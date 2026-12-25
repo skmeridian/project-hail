@@ -1,0 +1,8 @@
+{
+  "item": "Handler kit (dependency bundle, once-only effects, consent re-read before posting, stage order)",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": ["test/pipeline/handlers/registry.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
+  "limits": "Runs through the real job runner over in-memory stores and the fake code host, and through `hail worker` in shadow mode."
+}

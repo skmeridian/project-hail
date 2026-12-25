@@ -1,0 +1,9 @@
+{
+  "item": "`hail policy`",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["src/cli/README.md"],
+  "limits": "Would list policy plugins.",
+  "covers": ["planned-command:policy"]
+}

@@ -1,0 +1,13 @@
+{
+  "item": "Prompt rendering, context budgeting, rule-based skipping of model calls",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/pipeline/prompts/prompts.test.ts",
+    "test/pipeline/contextBudget.test.ts",
+    "test/pipeline/aiSkip.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "The prompts have never been given to a model, so nothing is known about the quality of the reviews or fixes they produce. Context budgeting is not called by any command yet."
+}
