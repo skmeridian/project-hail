@@ -84,6 +84,7 @@ describe("composeAgentStep: the review role", () => {
       readonly fence?: WriteFence;
       readonly budget?: number;
       readonly timeout?: string;
+      readonly fix?: boolean;
     } = {},
   ): Promise<AgentStepPorts> => {
     const agents: Record<string, unknown> = {};
@@ -114,8 +115,11 @@ describe("composeAgentStep: the review role", () => {
       agents,
       defaults: {
         trust: { maintainers: [{ id: "1001", login: "alice" }] },
-        roles: { review: { agents: modes.slice(0, 1), failover: modes.slice(1) } },
-        fix: { enabled: false },
+        roles: {
+          review: { agents: modes.slice(0, 1), failover: modes.slice(1) },
+          ...(options.fix === true ? { fix: { agents: modes.slice(0, 1) } } : {}),
+        },
+        fix: { enabled: options.fix === true },
       },
       budgets: {
         limits:
@@ -257,8 +261,11 @@ describe("composeAgentStep: the review role", () => {
 
   it("refuses the fix role, which this build does not compose", async () => {
     const w = await realWorld();
-    const ports = await compose(w, ["review"]);
-    assert.equal(ports.fixSettingsFor(w.pr.repo), null);
+    const ports = await compose(w, ["review"], { fix: true });
+    assert.throws(() => ports.fixSettingsFor(w.pr.repo), /does not compose the fix role/u);
+    const none = await compose(w, ["review"]);
+    assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
+    assert.equal(ports.fixSettingsFor({ ...w.pr.repo, slug: "octo-org/unknown" }), null);
     const request = {
       ...{ pull: w.pull(), headSha: w.head(), threadKey: "octo-org/widgets#7", jobId: "1" },
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },

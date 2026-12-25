@@ -171,8 +171,9 @@ function fencedBudget(
  *   executor builds each child's environment from an allowlist, and an agent
  *   configured with a forge's credential variable is refused.
  * - A run is given the time limits of the agent that runs it.
- * - What is not composed refuses. The fix role is not: it has no settings,
- *   so nothing is run for it, and its checkouts reject.
+ * - What is not composed refuses. The fix role is not: reading its settings
+ *   throws, so the job fails with its one notice and the loop does not end
+ *   without a word. Null means only that the repository wants no fixer.
  */
 export async function composeAgentStep(input: AgentStepInput): Promise<AgentStepPorts> {
   const { config, forges, db, clock, log, stores, tracker, hostname, env } = input;
@@ -252,7 +253,10 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
 
   return {
     settingsFor,
-    fixSettingsFor: () => null,
+    fixSettingsFor: (repo) => {
+      if (repoOf(repo)?.fix.enabled !== true) return null;
+      throw new AgentPortUnavailableError("the fix role");
+    },
     instructionsFor: (pull) => {
       const repo = repoOf(pull.ref.repo);
       return Promise.resolve(
