@@ -1,0 +1,146 @@
+/**
+ * Reads the report file a test runner wrote: which tests it says it ran and
+ * how each ended. Pure.
+ *
+ * Only a structured report counts. Console output is never read for a
+ * result, because a test can print whatever a summary line looks like.
+ */
+
+import { ownValue } from "../../util/ownValue.js";
+/** Report formats the host reads. Every common runner can write one of them to a file. */
+export type ReportFormat = "junit" | "jest-json";
+
+/** One test of a report. */
+export interface ReportedTest {
+  /** The names of the groups around it, outermost first, then its own. */
+  readonly path: readonly string[];
+  readonly outcome: "passed" | "failed" | "skipped";
+}
+
+const ENTITIES: Readonly<Record<string, string>> = {
+  ...{ lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" },
+};
+
+function decode(text: string): string {
+  return text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(\w+));/giu, (whole, hex, dec, name) => {
+    if (typeof name === "string") return ownValue(ENTITIES, name) ?? whole;
+    const code = typeof hex === "string" ? parseInt(hex, 16) : Number(dec);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+
+const attribute = (attributes: string, name: string): string => {
+  const found = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "u").exec(attributes);
+  return decode(found?.[1] ?? found?.[2] ?? "");
+};
+
+/** Comments, character data and processing instructions are matched so that a tag inside one is never read as a tag. */
+const TOKEN =
+  /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/gu;
+
+function parseJunit(text: string): ReportedTest[] | null {
+  const tests: ReportedTest[] = [];
+  const open: { readonly tag: string; readonly name: string }[] = [];
+  let sawSuite = false;
+  let test: { path: string[]; outcome: ReportedTest["outcome"] } | null = null;
+  for (const [, closing, tag, attributes = "", empty] of text.matchAll(TOKEN)) {
+    if (tag === undefined) continue;
+    if (closing === "/") {
+      if (open.pop()?.tag !== tag) return null;
+      if (tag === "testcase" && test !== null) {
+        tests.push(test);
+        test = null;
+      }
+      continue;
+    }
+    if (tag === "testsuite" || tag === "testsuites") sawSuite = true;
+    if (tag === "testcase") {
+      const groups = open.filter((one) => one.tag === "testsuite").map((one) => one.name);
+      test = { path: [...groups, attribute(attributes, "name")], outcome: "passed" };
+      if (empty === "/") {
+        tests.push(test);
+        test = null;
+      }
+    } else if (test !== null) {
+      if (tag === "failure" || tag === "error") test.outcome = "failed";
+      else if (tag === "skipped" && test.outcome === "passed") test.outcome = "skipped";
+    }
+    if (empty !== "/") open.push({ tag, name: attribute(attributes, "name") });
+  }
+  // Something left open is a report cut short.
+  return sawSuite && open.length === 0 ? tests : null;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+function parseJestJson(text: string): ReportedTest[] | null {
+  let root: unknown;
+  try {
+    root = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(root) || !Array.isArray(root["testResults"])) return null;
+  return list(root["testResults"]).flatMap((file) => {
+    if (!isRecord(file)) return [];
+    const entries = list(file["assertionResults"]);
+    // A file that could not be loaded has no tests, only a status of its own.
+    if (entries.length === 0 && file["status"] === "failed" && typeof file["name"] === "string") {
+      return [{ path: [file["name"]], outcome: "failed" as const }];
+    }
+    return entries.flatMap((entry): ReportedTest[] => {
+      if (!isRecord(entry) || typeof entry["title"] !== "string") return [];
+      const { status } = entry;
+      const groups = list(entry["ancestorTitles"]).filter((name) => typeof name === "string");
+      const outcome = status === "passed" || status === "failed" ? status : "skipped";
+      return [{ path: [...groups, entry["title"]], outcome }];
+    });
+  });
+}
+
+/** The tests of a report, or null when it is no complete report of that format. */
+export function parseReport(format: ReportFormat, text: string): ReportedTest[] | null {
+  return format === "junit" ? parseJunit(text) : parseJestJson(text);
+}
+
+/** Spacing and the `>` or `›` some runners print between group and test do not distinguish names. */
+const fold = (name: string): string =>
+  name
+    .replace(/\s+[>›]\s+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+
+/** True when a reported test is only the file itself: some runners report a file as a passed test when nothing in it ran. */
+function isFileEntry(name: string, file: string): boolean {
+  const path = name.replace(/\\/gu, "/");
+  return path === file || path.endsWith(`/${file}`);
+}
+
+/**
+ * Whether the report says the file itself failed, which is how runners report
+ * a file that could not be loaded.
+ */
+export const fileFailed = (tests: readonly ReportedTest[], file: string): boolean =>
+  tests.some(({ path, outcome }) => outcome === "failed" && isFileEntry(path.at(-1) ?? "", file));
+
+/**
+ * The tests of a report that carry a claimed name, alone or with any number
+ * of the groups around it. A name shared by several tests names all of them.
+ *
+ * Invariant: an entry that stands for the file never counts as a test.
+ */
+export function testsNamed(
+  tests: readonly ReportedTest[],
+  name: string,
+  file: string,
+): ReportedTest[] {
+  const wanted = fold(name);
+  if (wanted === "") return [];
+  return tests.filter(
+    ({ path }) =>
+      !isFileEntry(path.at(-1) ?? "", file) &&
+      path.some((_, from) => fold(path.slice(from).join(" ")) === wanted),
+  );
+}

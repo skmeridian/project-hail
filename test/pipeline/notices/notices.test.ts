@@ -38,13 +38,16 @@ const ALL_KINDS: NoticeKind[] = [
   "external-review-stalled",
   "budget-warning",
   "budget-exhausted",
+  "limit-warning",
   "limit-reached",
   "limit-parked",
   "runner-unavailable",
+  "runner-paused",
   "config-invalid",
   "job-failed",
   "wait-expired",
   "merged",
+  "resumed",
 ];
 
 describe("buildNotice", () => {
@@ -229,6 +232,15 @@ describe("builders", () => {
     assert.equal(notice.reason, "no-consent");
     assert.equal(notice.kind, "gate-blocked");
     assert.throws(() => gateBlockedNotice(context, []), TypeError);
+  });
+
+  it("says once what two conditions say in the same words, and counts what differs", () => {
+    const same = blocker("required-unread", "Not all rules could be read.");
+    const twice = [same, { ...same, predicate: "host-rules" }];
+    assert.equal(gateBlockedNotice(context, twice).why, same.message);
+    const held = blocker("hold", "Held.");
+    const { why } = gateBlockedNotice(context, [...twice, held, blocker("hold", "Held twice.")]);
+    assert.equal(why, `${same.message} (2 more: hold, hold)`);
   });
 
   it("writes tag hints in backticks", () => {

@@ -129,6 +129,7 @@ function normaliseCap(value: number | null): number | null {
  * - A full long lane and a memory hold exclude only long kinds; short jobs keep flowing.
  * - `once` claims at most one job; `drain` exits only when nothing is
  *   runnable and nothing is in flight, so follow-up jobs of a thread are run.
+ *   An empty claim counts only when no job ended while it ran.
  * - `done` resolves only after every started job has ended.
  */
 export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): ClaimLoop {
@@ -250,8 +251,8 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
         continue;
       }
 
-      const endedBefore = endedCount;
       let claimed: ClaimedJob | null;
+      const endedBefore = endedCount;
       try {
         const exclude = new Set<JobKind>((await deps.excludeKinds?.()) ?? []);
         if (longLaneClosed(caps.long)) {
@@ -267,7 +268,8 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
 
       if (claimed === null) {
         if (mode === "once") return "idle";
-        // A job that ended meanwhile may have queued a follow-up after the claim looked.
+        // A job that ended during the claim has queued its next step, which the claim may have
+        // missed. Ask again: a drain would otherwise end with that step left in the queue.
         if (endedCount !== endedBefore) continue;
         if (mode === "drain" && inFlight.size === 0) return "drained";
         await wait();

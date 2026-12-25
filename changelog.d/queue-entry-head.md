@@ -1,0 +1,1 @@
+Fixed: Hail no longer takes its own pull request out of a GitHub merge queue once the queue has built a batch for it (library code). The batch commit was read as the pull request's head, which looked like a changed pull request.

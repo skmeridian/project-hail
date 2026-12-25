@@ -22,6 +22,7 @@ import type {
   QueueStats,
   ReapResult,
   RequeueOptions,
+  RequeueResult,
   SupersedeGuard,
 } from "../../src/core/types.js";
 
@@ -205,12 +206,12 @@ export class MemoryJobStore implements JobStore {
     });
   }
 
-  requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<boolean> {
+  requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<RequeueResult> {
     const row = this.held(lease);
-    if (row === undefined) return Promise.resolve(false);
+    if (row === undefined) return Promise.resolve("lease-lost");
     this.requeue(row, options.availableAt);
     row.attempts -= 1;
-    return Promise.resolve(true);
+    return Promise.resolve(row.state === "queued" ? "requeued" : "superseded");
   }
 
   supersede(jobId: string, reason: string, expected: SupersedeGuard = {}): Promise<boolean> {

@@ -1,5 +1,6 @@
 import { assertSummonContext } from "./summonContext.js";
 import type { Comment, Sha } from "../forge/types.js";
+import { fillHead } from "../util/headPlaceholder.js";
 import { formatMarker, parseMarkers } from "../util/markers.js";
 import {
   actorMatcher,
@@ -7,6 +8,7 @@ import {
   commitMatchesHead,
   compilePattern,
   isAfter,
+  ownLines,
   ReviewerSpecError,
   scannable,
   timeOf,
@@ -37,6 +39,11 @@ export interface DeclineRule {
   readonly retryable: boolean;
 }
 
+/** The pattern for one line at a time: without the multi-line flag, so `^` is the beginning of the line only. */
+function perLine({ source, flags }: RegExp, more = ""): RegExp {
+  return new RegExp(source, flags.replace("m", "") + more);
+}
+
 /**
  * A reviewer described by data: an account that is asked through a comment or
  * a review request and answers in comments, reviews and review threads. All
@@ -49,8 +56,9 @@ export interface CommentSummonedSpec {
   readonly actors: readonly ReviewerAccount[];
   readonly summon: {
     /**
-     * Posted as written, followed on its own line by one hidden marker that
-     * names the reviewer, the head commit and the attempt.
+     * Posted as written, with every `{head}` (or `{head_sha}`) replaced by the head commit,
+     * followed on its own line by one hidden marker that names the reviewer,
+     * the head commit and the attempt.
      */
     readonly comment?: string;
     /**
@@ -64,10 +72,18 @@ export interface CommentSummonedSpec {
     /** Accounts to request a review from. */
     readonly requestReview?: readonly string[];
   };
-  readonly approved: {
+  /**
+   * How an approval looks. Absent: this reviewer never approves, because
+   * nobody knows how its approval would look. It can still raise findings.
+   */
+  readonly approved?: {
     readonly in: readonly AnswerSource[];
     readonly match: string;
-    /** Pattern whose first capture group is the commit the reviewer says it read. */
+    /**
+     * Pattern whose one capture group is the commit the reviewer says it
+     * read, anchored to the reviewer's own wording. It binds an approval, and
+     * it alone can say that a finding is about another commit.
+     */
     readonly commit?: string;
     /** True: a review's forge-recorded commit binds the approval when the text names none. */
     readonly commitFromReview?: boolean;
@@ -95,7 +111,10 @@ export interface CommentSummonedSpec {
 interface Answer {
   readonly source: AnswerSource;
   readonly id: string;
+  /** The whole text, for what takes an approval away. */
   readonly text: string;
+  /** The lines that can only be the reviewer's own: the approving words and the commit count here alone. */
+  readonly own: readonly string[];
   /** Milliseconds, or null when the forge's time did not parse. */
   readonly at: number | null;
   readonly reviewCommit?: Sha;
@@ -108,6 +127,8 @@ type Binding =
 const OTHER_COMMIT = "the reviewer answered for a different commit";
 const NO_COMMIT = "the reviewer's approval does not say which commit it covers";
 const UNRECOGNISED = "the reviewer's answer was not recognised";
+const NO_APPROVAL_FORM =
+  "the reviewer answered without findings, and no wording is configured that would make that an approval";
 
 /** Marker kind of the hidden marker a summon comment carries. */
 export const SUMMON_MARKER_KIND = "summon";
@@ -245,7 +266,8 @@ async function summonWithoutMarker(
  *
  * The verdict rules, in order:
  * 1. an open, current thread by the reviewer is `changes`, whatever else was said;
- * 2. findings stated after the latest approval are `changes`;
+ * 2. findings stated after the latest approval are `changes`, unless the
+ *    reviewer's own wording (`approved.commit`) names only another commit;
  * 3. an approval counts only when it is bound to the head: it names the head
  *    commit, or (only when `allowTimeBoundApproval` is set) it names no commit
  *    and came after the head was pushed;
@@ -256,12 +278,17 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
   const { id, policy } = spec;
   assertPolicy(id, policy);
   const isMine = actorMatcher(id, spec.actors);
-  const approved = compilePattern(id, "approved.match", spec.approved.match);
-  const commit =
-    spec.approved.commit === undefined
+  const approved =
+    spec.approved === undefined
+      ? null
+      : perLine(compilePattern(id, "approved.match", spec.approved.match));
+  // The careful looks take it as it is; what may approve is matched one line at a time.
+  const commitAnywhere =
+    spec.approved?.commit === undefined
       ? null
       : compilePattern(id, "approved.commit", spec.approved.commit, 1);
-  const commitFromReview = spec.approved.commitFromReview === true;
+  const commit = commitAnywhere === null ? null : perLine(commitAnywhere, "g");
+  const commitFromReview = spec.approved?.commitFromReview === true;
   const changes =
     spec.changes.match === undefined
       ? null
@@ -272,13 +299,15 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     rule,
     pattern: compilePattern(id, `declined[${String(index)}].match`, rule.match),
   }));
-  const approvedIn = new Set<AnswerSource>(spec.approved.in);
+  const approvedIn = new Set<AnswerSource>(spec.approved?.in ?? []);
   const comment = spec.summon.comment;
   const markerFree = spec.summon.marker === "none";
   const requestReview = spec.summon.requestReview ?? [];
 
-  if (approvedIn.size === 0) throw new ReviewerSpecError(id, "approved.in must list a source");
-  if (commit === null && !commitFromReview && !policy.allowTimeBoundApproval) {
+  if (approved !== null && approvedIn.size === 0) {
+    throw new ReviewerSpecError(id, "approved.in must list a source");
+  }
+  if (approved !== null && commit === null && !commitFromReview && !policy.allowTimeBoundApproval) {
     throw new ReviewerSpecError(
       id,
       "no approval could ever bind to a commit: set approved.commit, approved.commitFromReview or allowTimeBoundApproval",
@@ -298,6 +327,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
         source: "comment",
         id: c.id,
         text: scannable(c.body),
+        own: ownLines(c.body),
         at: timeOf(when),
         changesRequested: false,
       });
@@ -309,6 +339,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
         source: "review",
         id: r.id,
         text: scannable(r.body),
+        own: ownLines(r.body),
         at: timeOf(r.submittedAt),
         changesRequested: r.state === "changes_requested",
         ...(r.commit === undefined ? {} : { reviewCommit: r.commit }),
@@ -318,15 +349,44 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     return answers.sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
   };
 
+  /**
+   * The commits the answer names in the reviewer's own wording, never in a quote: the head, others,
+   * both, or none. The words and the commit stand on one line, because the next one can be somebody
+   * else's text. `unclear`: the pattern only matches across lines, which names nothing.
+   */
+  const statedCommit = (
+    answer: Answer,
+    head: Sha,
+  ): "head" | "other" | "both" | "unclear" | "none" => {
+    if (commit === null) return "none";
+    const named = answer.own.flatMap((line) =>
+      [...line.matchAll(commit)].flatMap((match) => match[1] ?? []),
+    );
+    if (named.length === 0) return commitAnywhere?.test(answer.own.join("\n")) ? "unclear" : "none";
+    const atHead = named.filter((sha) => commitMatchesHead(sha, head)).length;
+    return atHead === named.length ? "head" : atHead === 0 ? "other" : "both";
+  };
+
+  /** Whether the code host recorded the answer on another commit. */
+  const recordedElsewhere = (answer: Answer, head: Sha): boolean =>
+    answer.reviewCommit !== undefined && !commitMatchesHead(answer.reviewCommit, head);
+
   const bindingOf = (answer: Answer, activity: PrActivity, head: Sha): Binding => {
-    const named =
-      commit?.exec(answer.text)?.[1] ?? (commitFromReview ? answer.reviewCommit : undefined);
-    if (named !== undefined) {
-      return commitMatchesHead(named, head) ? { to: "head", how: "commit" } : { to: "other" };
+    const stated = statedCommit(answer, head);
+    // An answer that names two commits is not clear enough to approve one of them.
+    if (stated === "unclear") return { to: "nothing" };
+    if (stated !== "none") {
+      return stated === "head" ? { to: "head", how: "commit" } : { to: "other" };
+    }
+    if (commitFromReview && answer.reviewCommit !== undefined) {
+      return recordedElsewhere(answer, head) ? { to: "other" } : { to: "head", how: "commit" };
     }
     const pushed = timeOf(activity.headPushedAt);
+    // A commit named in or after a quote does not bind the answer, but it is a reason not to guess by time.
+    const unclear = commitAnywhere?.test(answer.text) === true;
     if (
       policy.allowTimeBoundApproval &&
+      !unclear &&
       pushed !== null &&
       answer.at !== null &&
       answer.at > pushed
@@ -336,16 +396,30 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     return { to: "nothing" };
   };
 
-  const isApproval = (answer: Answer): boolean =>
-    approvedIn.has(answer.source) && approved.test(answer.text);
+  /** Whether the answer states findings, for whatever commit. */
+  const statesFindings = (answer: Answer): boolean =>
+    (spec.changes.changesRequestedReviews && answer.changesRequested) ||
+    (changes !== null && changes.test(answer.text));
 
-  const raisesFindings = (answer: Answer, activity: PrActivity, head: Sha): boolean => {
-    const stated =
-      (spec.changes.changesRequestedReviews && answer.changesRequested) ||
-      (changes !== null && changes.test(answer.text));
-    // Findings that name another commit are not findings for this one; findings that name none stand.
-    return stated && bindingOf(answer, activity, head).to !== "other";
-  };
+  /**
+   * In doubt an answer is no approval. The approving words count only in {@link ownLines}, because the author of the pull request can choose what is quoted. Findings, a refusal or a sign of work in
+   * progress take the approval away wherever they stand in the text.
+   */
+  const isApproval = (answer: Answer): boolean =>
+    approved !== null &&
+    approvedIn.has(answer.source) &&
+    answer.own.some((line) => approved.test(line)) &&
+    !statesFindings(answer) &&
+    !declined.some(({ pattern }) => pattern.test(answer.text)) &&
+    pending?.test(answer.text) !== true;
+
+  /**
+   * Whether the answer raises findings that count for `head`. In doubt they
+   * do: only the reviewer's own statement of another commit takes them away.
+   * A link or a number in the text never does.
+   */
+  const raisesFindings = (answer: Answer, head: Sha): boolean =>
+    statesFindings(answer) && statedCommit(answer, head) !== "other";
 
   const toFinding = (answer: Answer): FindingRef => ({
     source: answer.source,
@@ -388,7 +462,13 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
       }
     });
 
-    const later = answers.slice(approvalIndex + 1).filter((a) => raisesFindings(a, activity, head));
+    const later = answers.slice(approvalIndex + 1).filter(
+      (answer) =>
+        raisesFindings(answer, head) &&
+        // Without an approval at the head, a review the host recorded on an earlier commit is
+        // history: the reviewer is asked about the head. After one, every finding stands.
+        (approvalIndex >= 0 || !commitFromReview || !recordedElsewhere(answer, head)),
+    );
     if (later.length > 0) return { kind: "changes", at: head, findings: later.map(toFinding) };
 
     const approval = answers[approvalIndex];
@@ -415,6 +495,8 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     if (pending?.test(newest.text) === true || spec.unrecognised === "pending") {
       return { kind: "pending" };
     }
+    // Asking again could not bring an approval either, and may cost money.
+    if (approved === null) return { kind: "declined", reason: NO_APPROVAL_FORM, retryable: false };
     return { kind: "declined", reason: UNRECOGNISED, retryable: true };
   };
 
@@ -425,15 +507,16 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     async summon(context) {
       assertSummonContext(context);
       if (!policy.autoReviewsOnPush) {
+        const request = comment === undefined ? undefined : fillHead(comment, context.head);
         if (requestReview.length > 0) await context.requestReview(requestReview);
-        if (comment !== undefined && markerFree) {
-          await summonWithoutMarker(context, comment, policy.summonIdentity);
-        } else if (comment !== undefined) {
+        if (request !== undefined && markerFree) {
+          await summonWithoutMarker(context, request, policy.summonIdentity);
+        } else if (request !== undefined) {
           const ns = context.markerNamespace;
           const posted = await context.listOwnComments();
           if (!hasSummonMarker(posted, ns, id, context.head, context.attempt)) {
             const marker = summonMarker(ns, id, context.head, context.attempt);
-            await context.postComment(`${comment}\n\n${marker}`, { as: policy.summonIdentity });
+            await context.postComment(`${request}\n\n${marker}`, { as: policy.summonIdentity });
           }
         }
       }

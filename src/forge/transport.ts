@@ -13,6 +13,8 @@ export interface FetchResponse {
   readonly status: number;
   readonly headers: { forEach(callback: (value: string, name: string) => void): void };
   text(): Promise<string>;
+  /** The body as it arrives. Absent: `text()` is read whole. */
+  readonly body?: AsyncIterable<Uint8Array> | null;
 }
 
 /** The part of `fetch` the transport calls. Injected, so tests never open a socket. */
@@ -107,6 +109,32 @@ function authorization(token: AccessToken): string {
     return `Basic ${Buffer.from(pair, "utf8").toString("base64")}`;
   }
   return `${token.scheme === "bearer" ? "Bearer" : "token"} ${token.value}`;
+}
+
+/**
+ * The last `max` bytes of a body. Invariant: about `max` bytes are held at
+ * any time, however long the body is; what falls out is not kept anywhere.
+ */
+async function readTail(
+  response: FetchResponse,
+  max: number,
+): Promise<{ readonly text: string; readonly truncated: boolean }> {
+  const kept: Uint8Array[] = [];
+  let size = 0;
+  let truncated = false;
+  const parts = response.body ?? [Buffer.from(await response.text(), "utf8")];
+  for await (const part of parts) {
+    kept.push(part);
+    size += part.length;
+    for (let first = kept[0]; first !== undefined && size - first.length >= max; first = kept[0]) {
+      kept.shift();
+      size -= first.length;
+      truncated ||= first.length > 0;
+    }
+  }
+  const bytes = Buffer.concat(kept);
+  const cut = Math.max(0, bytes.length - max);
+  return { text: bytes.subarray(cut).toString("utf8"), truncated: truncated || cut > 0 };
 }
 
 function parseJson(text: string, contentType: string | undefined, status: number): unknown {
@@ -253,7 +281,10 @@ export class FetchTransport implements HttpTransport {
       if (typeof request.body !== "string") headers["content-type"] ??= "application/json";
     }
     const cacheKey =
-      etagCache !== undefined && request.method === "GET" && request.etag === undefined
+      etagCache !== undefined &&
+      request.method === "GET" &&
+      request.etag === undefined &&
+      request.tailBytes === undefined
         ? etagCacheKey({
             identity: request.identity ?? "bot",
             scope: request.repo?.slug ?? "",
@@ -281,6 +312,7 @@ export class FetchTransport implements HttpTransport {
       return { ...raw, json: undefined, notModified: true };
     }
     if (raw.status >= 200 && raw.status < 300) {
+      if (request.tailBytes !== undefined) return { ...raw, json: undefined, notModified: false };
       const json = parseJson(raw.text, raw.headers["content-type"], raw.status);
       const etag = raw.headers["etag"];
       if (cacheKey !== undefined && etag !== undefined && raw.status === 200) {
@@ -309,7 +341,12 @@ export class FetchTransport implements HttpTransport {
     url: URL,
     headers: Record<string, string>,
     body: string | undefined,
-  ): Promise<{ status: number; headers: Record<string, string>; text: string }> {
+  ): Promise<{
+    status: number;
+    headers: Record<string, string>;
+    text: string;
+    truncated?: boolean;
+  }> {
     const timeout = new AbortController();
     const timer =
       this.options.timeoutMs === undefined
@@ -336,12 +373,15 @@ export class FetchTransport implements HttpTransport {
         signal,
         redirect: "follow",
       });
-      const text = await response.text();
+      const read =
+        request.tailBytes === undefined
+          ? { text: await response.text() }
+          : await readTail(response, request.tailBytes);
       const responseHeaders: Record<string, string> = {};
       response.headers.forEach((value, name) => {
         responseHeaders[name.toLowerCase()] = value;
       });
-      return { status: response.status, headers: responseHeaders, text };
+      return { status: response.status, headers: responseHeaders, ...read };
     } catch (cause) {
       if (request.signal?.aborted === true) {
         // The caller gave up on a read: hand back its own reason untouched.

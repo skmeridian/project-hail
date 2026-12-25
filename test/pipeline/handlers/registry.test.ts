@@ -94,7 +94,7 @@ describe("stage order", () => {
   it("picks the first stage configuration leaves on, and never one it turned off", () => {
     assert.equal(firstStage({ internal: "required", external: "required" }), "run.internal-review");
     assert.equal(firstStage({ internal: "advisory", external: "off" }), "run.internal-review");
-    assert.equal(firstStage({ internal: "off", external: "advisory" }), "run.external-review");
+    assert.equal(firstStage({ internal: "off", external: "advisory" }), "run.measure");
     assert.equal(firstStage({ internal: "off", external: "off" }), "run.merge");
   });
 
@@ -125,7 +125,7 @@ describe("effect and scope helpers", () => {
     const pr = harness.addOptedInPr();
     const host = harness.deps.forges.get(pr.ref.repo.forgeId);
     const threadKey = harness.threadKey(pr.ref);
-    const scope = { host, repo: pr.ref.repo, pr: pr.ref, epoch: 1 };
+    const scope = { host, repo: pr.ref.repo, pr: pr.ref, epoch: 1, roles: new Map() };
     const settings = harness.settings;
     assert.ok(settings);
     const post = (key = "k1") =>

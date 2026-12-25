@@ -1,0 +1,9 @@
+{
+  "item": "`azure-kv` (Azure Key Vault)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/secrets.md", "test/secrets/providers/azure.test.ts"],
+  "limits": "Experimental. Never called Azure.",
+  "covers": ["secrets:azure.ts"]
+}

@@ -1,0 +1,8 @@
+{
+  "item": "Container image",
+  "level": "integration",
+  "wired": "n/a",
+  "date": "2026-12-24",
+  "evidence": [".github/workflows/ci.yml"],
+  "limits": "Built and smoke-tested on Linux x86-64 in a job that is not a required check. No other architecture is built."
+}

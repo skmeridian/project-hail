@@ -5,14 +5,16 @@
  */
 import type { HandlerContext } from "../../core/types.js";
 import type { ReviewThread } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import { formatMarker } from "../../util/markers.js";
 import { guardOutbound } from "../outboundGuard.js";
 import { decideThreadResolution, judgeDecline, judgeFixClaim } from "../protocol/claims.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { FixClaimCheck } from "../types.js";
+import type { ClaimJudgement, FixClaimCheck } from "../types.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
+import type { FixThread } from "./fixThreads.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
@@ -22,6 +24,8 @@ import { ownershipLost } from "./shared.js";
 export const FIX_POST_EFFECT = "fix-post";
 export const THREAD_REPLY_EFFECT = "thread-reply";
 export const THREAD_RESOLVE_EFFECT = "thread-resolve";
+/** The record that shadow mode held a resolve back, keyed `<commit>:<thread>`: a live run would have resolved it. */
+export const WOULD_RESOLVE_EFFECT = "thread-would-resolve";
 /**
  * The record that the host verified a fix claim, keyed by the claimed commit
  * in lower case. The merge gate accepts a `Fixed in <sha>` reply only for a
@@ -34,13 +38,11 @@ export interface JudgedClaim {
   /** The finding id, or the id of the review thread the disposition answers. */
   readonly finding: string;
   readonly claimed: "fixed" | "declined" | "deferred";
-  /** `verified` and `accepted` close the finding; everything else leaves it open. */
-  readonly judgement:
-    | FixClaimCheck["kind"]
-    /** A decline that cites a trusted instruction line, and one that does not. */
-    | "accepted"
-    | "rejected"
-    | "deferred";
+  /**
+   * `verified` and `accepted` (a decline that cites a trusted instruction
+   * line) close the finding; everything else leaves it open.
+   */
+  readonly judgement: Exclude<ClaimJudgement, "unanswered">;
   /** Stable lowercase code for a claim that did not hold. */
   readonly reason?: string;
   /** The claimed commit, on a verified claim only. */
@@ -145,8 +147,8 @@ function resolutionClaim(claim: JudgedClaim | null): FixClaimCheck["kind"] | "ac
   return claim.judgement === "rejected" ? "refuted" : claim.judgement;
 }
 
-const MAX_REPLIES = 20;
-const MAX_REPLY_CHARS = 4_000;
+export const MAX_REPLIES = 20;
+export const MAX_REPLY_CHARS = 4_000;
 
 /** Where the outward writes of one fix go. */
 export interface FixAudience {
@@ -255,6 +257,8 @@ function published(
  *   was read back as published, and the repository lets the host resolve that
  *   thread. A reply to a thread the host does not know, or one already
  *   resolved, is dropped.
+ * - Only a thread in `readable` is answered: the fixer never saw the text of
+ *   another. One it saw only in part is answered and left open.
  * - Each verified commit is recorded (`FIX_VERIFIED_EFFECT`) before a reply
  *   names it.
  * - In shadow mode nothing is sent: the reply and the resolve it would have
@@ -270,6 +274,7 @@ export async function answerThreads(
   judged: readonly JudgedClaim[],
   settings: AgentStepSettings,
   fix: FixSettings,
+  readable: readonly FixThread[],
 ): Promise<number> {
   const { ctx, scope, threadKey, newHead } = to;
   const { host, pr } = scope;
@@ -288,8 +293,10 @@ export async function answerThreads(
   let resolved = 0;
   for (const reply of result.threadReplies.slice(0, MAX_REPLIES)) {
     const thread = open.get(reply.threadId);
-    if (thread === undefined) {
-      ctx.log.event("fix.reply.dropped", { reason: "unknown-or-resolved-thread" });
+    const seen = readable.find((item) => item.id === reply.threadId);
+    if (thread === undefined || seen === undefined) {
+      const reason = thread === undefined ? "unknown-or-resolved-thread" : "withheld-thread";
+      ctx.log.event("fix.reply.dropped", { reason });
       continue;
     }
     const claim = claimOfThread(thread.id, findingIds, judged);
@@ -325,12 +332,15 @@ export async function answerThreads(
     });
     const canResolve = host.threads.setResolved !== undefined;
     const canonical = claim?.answer !== undefined;
-    if (!decision.resolve || !canonical || !fix.mayResolveThread(thread) || !canResolve) {
+    const allowed = seen.settles && fix.mayResolveThread(thread) && canResolve;
+    if (!decision.resolve || !canonical || !allowed) {
       ctx.log.event("fix.thread.left-open", {
         reason: !decision.resolve
           ? decision.reason
           : canonical
-            ? "not-resolvable-by-host"
+            ? seen.settles
+              ? "not-resolvable-by-host"
+              : "text-withheld"
             : "reply-not-canonical",
       });
       continue;
@@ -349,6 +359,11 @@ export async function answerThreads(
       },
     );
     if (done.status === "not-owned") throw ownershipLost();
+    if (writeModeOf(host, scope.repo) === "shadow") {
+      // Per round: the row above names the thread only, and stands from an earlier round too.
+      const key = { threadKey, kind: WOULD_RESOLVE_EFFECT, key: `${newHead}:${thread.id}` };
+      await markDone(deps.kit, scope, { ...key, head: newHead });
+    }
     if (done.status === "shadowed") continue;
     resolved += 1;
   }

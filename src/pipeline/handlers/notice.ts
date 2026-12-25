@@ -1,20 +1,24 @@
+import { LeaseLostError, TransientError } from "../../core/types.js";
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
-import type { Comment } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
-import { findMarker } from "../../util/markers.js";
-import { INFORMATIONAL_NOTICES, buildNotice, noticeKey, renderNotice } from "../notices.js";
+import { INFORMATIONAL_NOTICES, buildNotice } from "../notices.js";
 import { tagHint } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 
-import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
-import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
+import { TERMINAL_NOTICE_EFFECT } from "./common.js";
+import { ignore, isOutcome, ownershipLost, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone, recordShadow } from "./effect.js";
-import { postOnce, readConsentOrRetry } from "./post.js";
-import type { EarlierPost } from "./post.js";
+import { isDone, markDone, recordShadow, standingRow } from "./effect.js";
+import { gateDepsOf } from "./gateFacts.js";
+import { readConsentOrRetry } from "./post.js";
+import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
+import { recordStop } from "./shadowDecision.js";
+
+/** How often a stop is tried again only because its row in the list of shadow decisions could not be written. */
+const RECORD_TRIES = 3;
 
 /** What stopped, per notice kind. Host text; the reason and the detail say why. */
 const WHAT: Readonly<Record<NoticeKind, string>> = {
@@ -26,13 +30,16 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "external-review-stalled": "The external review did not finish.",
   "budget-warning": "A budget is close to its limit.",
   "budget-exhausted": "A budget ran out and work on this pull request stopped.",
+  "limit-warning": "The change is over a size limit that is set to warn. The loop continues.",
   "limit-reached": "The loop stopped at a size limit or a loop bound.",
   "limit-parked": "The loop is parked at a limit and waits for a command.",
   "runner-unavailable": "No agent runner was available for this step.",
+  "runner-paused": "The agents for the next step are paused.",
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
   merged: "The pull request was merged.",
+  resumed: "The pause that had stopped this pull request was ended.",
 };
 
 function isNoticeKind(value: unknown): value is NoticeKind {
@@ -99,48 +106,6 @@ export async function noticeFor(
   }
 }
 
-/**
- * The notice as versions before the step was part of the key posted it: one
- * for every step that failed for this reason at this head.
- *
- * Invariant: it stands for `notice` when its text names the same failed step,
- * or names none. A ledger row whose comment is gone (somebody deleted it)
- * stands too: which step it was about can no longer be told, and a notice a
- * person removed is not posted again.
- */
-function withoutStep(notice: Notice, body: string, namespace: string | null): EarlierPost {
-  const heading = body.split("\n", 1)[0];
-  const old = { kind: notice.kind, reason: notice.reason, head: notice.head };
-  return {
-    effectKey: noticeKey(old),
-    stands: (own, confirmed) => {
-      const posted = own.filter((text) => {
-        if (namespace === null) return text.split(/\r?\n/u, 1)[0] === heading;
-        const fields = findMarker(text, namespace, "notice")?.fields;
-        return fields !== undefined && isAbout(fields, old);
-      });
-      if (posted.length === 0) return confirmed;
-      return posted.some((text) => {
-        const named = /The job ([a-z][a-z0-9.-]*) failed/u.exec(text)?.[1];
-        return named === undefined || named === notice.step;
-      });
-    },
-  };
-}
-
-/** Whether marker fields name exactly this notice. A marker with a step never names one without. */
-function isAbout(
-  fields: Readonly<Record<string, string>>,
-  notice: Pick<Notice, "kind" | "reason" | "head" | "step">,
-): boolean {
-  return (
-    fields["kind"] === notice.kind &&
-    fields["reason"] === notice.reason &&
-    fields["head"] === notice.head &&
-    fields["step"] === notice.step
-  );
-}
-
 function invalid(ctx: HandlerContext): Outcome {
   ctx.log.event("notice.invalid");
   return {
@@ -154,22 +119,19 @@ function invalid(ctx: HandlerContext): Outcome {
  * Posts the one notice of a stop (`run.notice`).
  *
  * Invariants:
- * - Exactly one notice per `(kind, reason, head)`, and per failed step for a
- *   failed job: the effect ledger holds the key, so a duplicated, retried or
- *   re-enqueued job posts nothing more.
- * - A post whose outcome is unknown is settled by reading the comments back
- *   for the notice's marker in a comment written by the bot's own account
- *   id; where the forge keeps no hidden markers, for the exact text.
- * - Consent is re-read immediately before posting: nothing is posted on a
- *   pull request that is not opted in.
- * - Everything posted passes the outbound guard (`renderNotice`): secrets
- *   are redacted, mentions, markers and command tags are defanged, size is
- *   capped.
+ * - How a notice is posted at most once, on fresh consent, through the
+ *   outbound guard, and whom it mentions: see `postNotice`.
+ * - A repository that is lost before the post goes out puts the job back in
+ *   the queue; its owner then posts the notice, still only once.
  * - A stop is about one head. When the pull request has moved on, the
  *   notice is void and is not posted.
  * - A stop that was posted is recorded as the thread's terminal notice at
  *   that head, which is what tells the router a human has the next move. An
  *   expired wait at such a head posts nothing more.
+ * - In shadow mode every stop is recorded as what a live run would have done
+ *   (`recordStop`), also by a repeated job whose first run did not get to it.
+ *   A row that cannot be written never keeps the stop from standing: the job
+ *   comes back a few times for it and then ends, and the log says it is lost.
  * - While writes are off nothing can be posted: the stop is logged once per
  *   head and recorded as in shadow mode, so it does not count once they are on.
  */
@@ -194,8 +156,13 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   // human already has the next move, and one stop is one notice.
   const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
   if (notice.kind === "wait-expired" && (await isDone(deps, scope, terminal))) {
-    ctx.log.event("notice.duplicate", { notice: notice.kind, reason: notice.reason, head });
-    return { kind: "done", summary: "a notice already stands at this commit", reason: "already" };
+    const own = (await standingRow(deps, scope, terminal))?.detail;
+    // This very stop may be repeated, to finish what an earlier try did not get to.
+    const same = own?.["kind"] === notice.kind && own["reason"] === notice.reason;
+    if (!same) {
+      ctx.log.event("notice.duplicate", { notice: notice.kind, reason: notice.reason, head });
+      return { kind: "done", summary: "a notice already stands at this commit", reason: "already" };
+    }
   }
 
   if (writeModeOf(scope.host, scope.repo) === "off") {
@@ -211,33 +178,27 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     return { kind: "done", summary: "writes are off: the notice was logged", reason: "writes-off" };
   }
 
-  const namespace = scope.settings.markerNamespace;
-  const body = renderNotice(notice, {
-    commandTags: Object.values(scope.settings.tags),
-    markerNamespace: namespace,
-  });
-  const normal = (value: string): string => value.replace(/\r\n/gu, "\n").trim();
-  const isThisPost = (comment: Comment): boolean => {
-    if (namespace === null) return normal(comment.body) === normal(body);
-    const fields = findMarker(comment.body, namespace, "notice")?.fields;
-    return fields !== undefined && isAbout(fields, notice);
-  };
-  const result = await postOnce(deps, ctx, scope, {
-    threadKey,
-    effectKind: NOTICE_EFFECT,
-    effectKey: noticeKey(notice),
-    head,
-    body,
-    isThisPost,
-    ...(notice.step === undefined ? {} : { earlier: withoutStep(notice, body, namespace) }),
-  });
-  if (result === "no-consent" || result === "not-owned") {
+  const result = await postNotice(deps, ctx, scope, notice);
+  // Ended here, the stop would never be announced: whoever owns the repository now posts it.
+  if (result === "not-owned") throw ownershipLost();
+  if (result === "no-consent") {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
   }
   if (!informational) {
+    let lost = false;
+    try {
+      await recordStop({ deps: gateDepsOf(deps), ctx, scope, threadKey, head }, notice);
+    } catch (error) {
+      if (error instanceof LeaseLostError) throw error;
+      lost = true;
+      ctx.log.event("shadow.decision-lost", { head, reason: notice.reason });
+    }
     // The same transition in shadow and live: a stop was announced at this head, so a human
     // has the next move. In shadow the row is flagged and nothing was posted.
     await markDone(deps, scope, terminal, { kind: notice.kind, reason: notice.reason });
+    if (lost && ctx.job.attempts < RECORD_TRIES) {
+      throw new TransientError("the stop stands; its row in the list could not be written yet");
+    }
   }
   if (result === "shadowed") {
     ctx.log.event("notice.shadowed", { notice: notice.kind, reason: notice.reason, head });

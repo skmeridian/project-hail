@@ -117,6 +117,15 @@ const cases: Case[] = [
     expect: "declined",
   },
   {
+    name: "time binding never overrides a different commit that is named after a code block",
+    spec: { policy: policy({ allowTimeBoundApproval: true }) },
+    activity: {
+      comments: [comment(BOT, `No blocking issues.\n\`\`\`\n\`\`\`\n${ok(OLD)}`, 5)],
+      headPushedAt: at(0),
+    },
+    expect: "declined",
+  },
+  {
     name: "a review's recorded commit binds only when configured",
     activity: {
       reviews: [review(BOT, "approved", 5, { body: "No blocking issues", commit: HEAD })],
@@ -187,6 +196,11 @@ const cases: Case[] = [
       reviews: [review(BOT, "changes_requested", 9, { body: "One more thing." })],
     },
     expect: "changes",
+  },
+  {
+    name: "an approval that says the review still runs is pending",
+    activity: { comments: [comment(BOT, `Review in progress.\n${ok(HEAD)}`, 5)] },
+    expect: "pending",
   },
   {
     name: "a decline phrase is declined with the host's reason, not the reviewer's text",
@@ -261,6 +275,30 @@ const cases: Case[] = [
     expect: "none",
   },
 ];
+
+describe("comment-summoned reviewer without an approval wording", () => {
+  const { kind, id, actors, summon, changes, declined, pending, policy: rules } = spec();
+  const reviewer = createCommentSummonedReviewer({
+    ...{ kind, id, actors, summon, changes, declined, policy: rules },
+    ...(pending === undefined ? {} : { pending }),
+  });
+  const verdictOf = (body: string) =>
+    reviewer.verdictAt(activity({ comments: [comment(BOT, body, 5)] }), HEAD, null);
+
+  it("never approves, and is not asked again after an answer without findings", () => {
+    const verdict = verdictOf(ok(HEAD));
+    assert.equal(verdict.kind, "declined");
+    assert.equal(verdict.kind === "declined" && verdict.retryable, false);
+  });
+
+  it("still raises findings, declines and reports progress", () => {
+    const open = activity({ threads: [thread(BOT, "Please check this.")] });
+    assert.equal(reviewer.verdictAt(open, HEAD, null).kind, "changes");
+    const declined = verdictOf("could not finish");
+    assert.equal(declined.kind === "declined" && declined.retryable, true);
+    assert.equal(verdictOf("review in progress").kind, "pending");
+  });
+});
 
 describe("comment-summoned reviewer: verdictAt", () => {
   for (const c of cases) {

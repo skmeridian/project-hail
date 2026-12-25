@@ -106,6 +106,14 @@ describe("parseReviewerSpec", () => {
   });
 });
 
+describe("a definition whose approval is none", () => {
+  it("loads and has no approval rule", () => {
+    const spec = parseReviewerSpec({ ...minimal, approved: "none" });
+    assert.equal("approved" in spec, false);
+    assert.equal(buildReviewer(spec).id, minimal.id);
+  });
+});
+
 describe("buildReviewer", () => {
   it("builds each kind and runs its definition checks", () => {
     assert.equal(buildReviewer(parseReviewerSpec(minimal)).id, "helper");
@@ -277,7 +285,7 @@ describe("examples/reviewers", () => {
 
   it("refuses a placeholder phrase wherever it stands, naming the place", () => {
     const source = readFileSync(path.join(dir, "hosted-comment-bot.yaml"), "utf8");
-    const phrase = source.replace("no blocking issues found", "fill in: the words");
+    const phrase = source.replace("^no blocking issues found", "fill in: the words");
     assert.throws(
       () => parseReviewerSpec(parseYaml(phrase)),
       /still has to be filled in: approved\.match/u,

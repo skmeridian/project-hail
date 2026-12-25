@@ -69,6 +69,8 @@ const vulnSource = z.discriminatedUnion("type", [
       })
       .optional(),
     timeout: duration.default("5m"),
+    /** Files that configure this tool, such as its ignore list. The base branch's version is used. */
+    config_files: globs.default([]),
   }),
 ]);
 
@@ -81,6 +83,8 @@ const vulnerabilities = z
     block_preexisting: z.boolean().default(false),
     /** A scanner error or timeout blocks the merge. */
     required: z.boolean().default(true),
+    /** How long a result counts. New advisories appear for old code, so a clean result does not stay true. */
+    max_age: duration.default("24h"),
   })
   .prefault({});
 

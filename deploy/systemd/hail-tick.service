@@ -1,5 +1,6 @@
 # One idempotent scheduler tick (reconcile, reap, janitor), started by hail-tick.timer.
-# STATUS: target shape. `hail tick` is not implemented yet; names and flags may change.
+# STATUS: never installed on a host. `hail tick` exists; it polls, reaps stale leases and
+# applies database retention. It does not reconcile or run the janitor yet.
 [Unit]
 Description=Project Hail scheduler tick
 Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md

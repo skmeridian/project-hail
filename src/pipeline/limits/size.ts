@@ -68,7 +68,15 @@ function fileFindings(facts: SizeFacts, configured: SizeLimit): SizeFinding[] {
   return found;
 }
 
-function growthFindings(facts: SizeFacts, config: SizeLimitsConfig): SizeFinding[] {
+/** A size limit with the figure it is judged on. */
+export interface SizeBound {
+  readonly limit: SizeLimitId;
+  readonly action: LimitAction;
+  readonly actual: number;
+  readonly max: number;
+}
+
+function growthBound(facts: SizeFacts, config: SizeLimitsConfig): SizeBound[] {
   if (facts.fixes === undefined) return [];
   const growth = config.fix.maxGrowth;
   const atOptIn = Math.max(0, facts.fixes.changedLinesAtOptIn);
@@ -77,9 +85,42 @@ function growthFindings(facts: SizeFacts, config: SizeLimitsConfig): SizeFinding
   const allowance = Math.max(floor, Math.ceil((atOptIn * percent) / 100));
   const max = Math.min(SIZE_CEILING["fix.max_growth"], allowance);
   const actual = facts.fixes.changedLinesByFixes;
-  if (actual <= max) return [];
-  const action = actionAt("fix.max_growth", growth.action, actual);
-  return [{ limit: "fix.max_growth", action, fixable: false, actual, max }];
+  return [{ limit: "fix.max_growth", action: growth.action, actual, max }];
+}
+
+function growthFindings(facts: SizeFacts, config: SizeLimitsConfig): SizeFinding[] {
+  return growthBound(facts, config).flatMap(({ limit, action, actual, max }) =>
+    actual <= max
+      ? []
+      : [{ limit, action: actionAt(limit, action, actual), fixable: false, actual, max }],
+  );
+}
+
+/**
+ * The limits a fix can run into by adding lines, with the lines used so far:
+ * the whole pull request, and the growth by fixes when it is known. A limit
+ * that only warns stops nothing below its hard ceiling, so the ceiling is
+ * its bound here.
+ */
+export function lineBounds(facts: SizeFacts, config: SizeLimitsConfig): SizeBound[] {
+  const { max, action } = config.pr.maxChangedLines;
+  const limit = "pr.max_changed_lines";
+  const whole: SizeBound = {
+    limit,
+    action,
+    actual: facts.pr.changedLines,
+    max: clampToBound(limit, max),
+  };
+  return [whole, ...growthBound(facts, config)].map((bound) =>
+    bound.action === "warn" ? { ...bound, action: "stop", max: SIZE_CEILING[bound.limit] } : bound,
+  );
+}
+
+/** The most lines one fix may change, whatever room the other limits leave. */
+export function linesPerRound(config: SizeLimitsConfig): number {
+  const { max, action } = config.fix.maxChangedLinesPerRound;
+  const limit = "fix.max_changed_lines_per_round";
+  return action === "warn" ? SIZE_CEILING[limit] : clampToBound(limit, max);
 }
 
 /**

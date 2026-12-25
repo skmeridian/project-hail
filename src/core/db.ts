@@ -7,7 +7,7 @@ import { TransientError } from "./types.js";
 
 /** A value that may be bound to a statement parameter. JSON is passed as text and cast in SQL. */
 export type SqlParam =
-  string | number | boolean | null | Date | readonly string[] | readonly number[];
+  string | number | boolean | null | Date | readonly string[] | readonly number[] | Uint8Array;
 
 /** Rows returned by a statement and the number of rows it affected. */
 export interface QueryResult<R> {
@@ -174,6 +174,12 @@ class PoolDb implements Db {
   async transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     let broken = false;
+    // The pool listens only to its idle connections. One lost while it is ours and no statement
+    // runs would otherwise end the process; with this, the next statement on it fails instead.
+    const onLost = (): void => {
+      broken = true;
+    };
+    client.on("error", onLost);
     try {
       await client.query("BEGIN");
       const tx: Queryable = {
@@ -184,11 +190,12 @@ class PoolDb implements Db {
       await client.query("COMMIT");
       return value;
     } catch (err) {
-      broken = classifyDbError(err) !== "other";
+      broken ||= classifyDbError(err) !== "other";
       if (!broken) await rollbackQuietly(client);
       throw err;
     } finally {
       // A connection that failed is destroyed rather than returned to the pool.
+      client.off("error", onLost);
       client.release(broken);
     }
   }

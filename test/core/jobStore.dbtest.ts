@@ -464,7 +464,7 @@ describe("PgJobStore: a write whose answer was lost", () => {
     assert.deepEqual((await plain.get(first.jobId))?.payload, { merges: 1 });
   });
 
-  it("reports a deferral that ended the job as exhausted, not as requeued", async () => {
+  it("ends a job deferred too often with one notice, also when the write is sent twice", async () => {
     await reset();
     const plain = pgStore(testDb.db, { maxRequeues: 0 });
     await plain.enqueue(job(1, "run.merge", "a"));
@@ -479,6 +479,40 @@ describe("PgJobStore: a write whose answer was lost", () => {
       "exhausted",
     );
     assert.equal((await plain.get(claimed.lease.jobId))?.outcome?.reason, "requeue-limit");
+    const notices = await plain.list({ kinds: ["run.notice"] });
+    assert.deepEqual(
+      notices.map((notice) => notice.payload),
+      [{ stoppedJob: claimed.job.id, reason: "requeue-limit" }],
+    );
+  });
+
+  it("ends a job deferred too often together with its notice, or not at all", async () => {
+    await reset();
+    const store = pgStore(testDb.db, {
+      maxRequeues: 0,
+      onExhausted: () => {
+        throw new Error("the notice cannot be built");
+      },
+    });
+    await store.enqueue(job(1, "run.merge", "a"));
+    const claimed = await store.claim({ workerId: "w" });
+    assert.ok(claimed);
+    await assert.rejects(
+      store.requeueBounded(claimed.lease, { availableAt: new Date(), reason: "paused" }),
+    );
+    assert.equal((await store.get(claimed.job.id))?.state, "claimed");
+  });
+
+  it("addresses the notice to the name the thread has when the job stops", async () => {
+    await reset();
+    const store = pgStore(testDb.db, { maxRequeues: 0 });
+    await store.enqueue(job(1, "run.merge", "a"));
+    const claimed = await store.claim({ workerId: "w" });
+    assert.ok(claimed);
+    await testDb.db.query("UPDATE job SET thread_key = 'octo-org/gadgets#1'");
+    await store.requeueBounded(claimed.lease, { availableAt: new Date(), reason: "paused" });
+    const [notice] = await store.list({ kinds: ["run.notice"] });
+    assert.equal(notice?.threadKey, "octo-org/gadgets#1");
   });
 
   it("reports a replayed deferral by what it did: requeued, or superseded by a twin", async () => {

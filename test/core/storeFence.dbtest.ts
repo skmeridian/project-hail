@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import { createArtifactStore } from "../../src/core/artifacts.js";
+import type { PreservedWorkEntry } from "../../src/core/artifacts.js";
 import type { Db, Queryable, SqlParam } from "../../src/core/db.js";
 import { PgEffectLedger } from "../../src/core/effects.js";
 import { PgHoldStore } from "../../src/core/holds.js";
@@ -17,6 +18,7 @@ import type { WriteFence } from "../../src/core/ownershipFence.js";
 import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import { PgRetryBudgetStore } from "../../src/core/retryBudgetStore.js";
+import { PgScanResultStore } from "../../src/core/scanResultsPg.js";
 import { ThreadRenamedError } from "../../src/core/threadNames.js";
 import { PgThreadStore } from "../../src/core/threads.js";
 import type { Lease, NewJob, OwnershipFence } from "../../src/core/types.js";
@@ -24,9 +26,12 @@ import type { Queryable as UsageQueryable, TransactionalDb } from "../../src/cor
 import { createUsageLedger, exclusiveLedger } from "../../src/core/usageStore.js";
 import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { PgWaitStore } from "../../src/core/waits.js";
+import { PgShadowCommitStore } from "../../src/core/shadowCommits.js";
+import { PgShadowDecisionStore } from "../../src/core/shadowDecisions.js";
 import { createBudgetLedger } from "../../src/pipeline/budgetLedger.js";
 import {
   PgCommandConsentStore,
+  PgConflictTries,
   PgLimitGrantStore,
   PgOptInStore,
   PgStepLedger,
@@ -36,6 +41,7 @@ import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
 const REPO = "https://forge.example#id:101";
+const OTHER_REPO = "https://forge.example#id:202";
 const KEY = "octo-org/widgets#1";
 const RENAMED = "octo-org/sprockets#1";
 const OTHER_KEY = "octo-org/gadgets#1";
@@ -53,6 +59,10 @@ const TABLES = [
   "command_consent",
   "verdict",
   "step_budget",
+  "shadow_commit",
+  "shadow_decision",
+  "conflict_try",
+  "scan_result",
   "usage_ledger",
 ] as const;
 const PAST = new Date(Date.now() - 60_000);
@@ -90,16 +100,20 @@ function stores(fence: WriteFence) {
   const state = { isShadow: () => false, fence };
   return {
     verdicts: new PgVerdictLog(strict, state),
+    scans: new PgScanResultStore(strict, state),
     optIns: new PgOptInStore(strict, state),
     limitGrants: new PgLimitGrantStore(strict, state),
     commandConsent: new PgCommandConsentStore(strict, state),
     steps: new PgStepLedger(strict, state),
+    conflicts: new PgConflictTries(strict, state),
     threads: new PgThreadStore(strict, { fence }),
     waits: new PgWaitStore(strict, { fence }),
     effects: new PgEffectLedger(strict, { fence }),
     holds: new PgHoldStore(strict, { fence }),
     jobs: new PgJobStore(testDb.db, { fence, onExhausted: stopNotice }),
     budget: new PgRetryBudgetStore(strict, { fence }),
+    shadowCommits: new PgShadowCommitStore(strict, { ...state, isShadow: () => true }),
+    shadowDecisions: new PgShadowDecisionStore(strict, { ...state, isShadow: () => true }),
     artifacts: createArtifactStore(rowsOf(strict), { fence }),
     usage: createBudgetLedger({
       rules: [],
@@ -119,6 +133,13 @@ interface Case {
   readonly write: (s: Stores) => Promise<unknown>;
 }
 
+const MERGED = { threadKey: KEY, headSha: HEAD, baseSha: "b1" } as const;
+const tried = (s: Stores): Promise<unknown> =>
+  s.conflicts.started({
+    ...MERGED,
+    files: [{ path: "a.ts" }],
+    conflictTry: { ordinal: 1, extension: null },
+  });
 const thread = (s: Stores): Promise<unknown> => s.threads.ensure(KEY, "octo-org/widgets", 1);
 const parked = (s: Stores): Promise<unknown> =>
   s.waits.wait(KEY, HEAD, "checks-pending", ["checks"], undefined, RESUME);
@@ -146,7 +167,7 @@ const claimed = (): Lease => {
 const NEXT: NewJob = { ...MERGE, kind: "run.fixer", dedupeKey: `${KEY}:fix` };
 const SCOPE = { threadKey: KEY, head: HEAD, step: "run.fixer" };
 const spent = (s: Stores): Promise<unknown> => s.budget.spend(SCOPE, "attempt");
-const saved = (s: Stores): Promise<unknown> =>
+const saved = (s: Stores): Promise<PreservedWorkEntry> =>
   s.artifacts.save({
     id: "w1",
     threadKey: KEY,
@@ -181,6 +202,7 @@ const CASES: Readonly<Record<string, Case>> = {
     },
     write: (s) => s.threads.handBackCycle(KEY, 1),
   },
+  "threads.setClosed": { seed: thread, write: (s) => s.threads.setClosed(KEY, true) },
   "threads.setPhase": { seed: thread, write: (s) => s.threads.setPhase(KEY, "fixing") },
   "threads.setHead": { seed: thread, write: (s) => s.threads.setHead(KEY, HEAD, null) },
   "waits.wait": { write: parked },
@@ -231,6 +253,15 @@ const CASES: Readonly<Record<string, Case>> = {
         detail: {},
       }),
   },
+  "scans.save": {
+    write: (s) =>
+      s.scans.save(
+        KEY,
+        { repoId: REPO, pr: 1, kind: "secrets", head: HEAD, base: "b2c3d4e", configHash: "x" },
+        { outcome: "clean", findings: [] },
+        0,
+      ),
+  },
   "optIns.open": { write: optedIn },
   "optIns.close": { seed: optedIn, write: (s) => s.optIns.close(KEY) },
   "limitGrants.grant": { write: granted },
@@ -245,6 +276,37 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   "steps.spend": {
     write: (s) => s.steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" }),
+  },
+  "shadowDecisions.record": {
+    write: (s) =>
+      s.shadowDecisions.record(
+        {
+          ...{ threadKey: KEY, headSha: "a".repeat(40), commitSha: "a".repeat(40) },
+          ...{ outcome: "would-merge", because: [], onlyIf: [] },
+          ...{ review: null, external: null, resolvedByFix: 0, notice: null },
+        },
+        new Date(),
+      ),
+  },
+  "shadowCommits.save": {
+    write: (s) =>
+      s.shadowCommits.save(
+        KEY,
+        {
+          ...{ headSha: "a".repeat(40), parentSha: "b".repeat(40), remoteSha: "b".repeat(40) },
+          bundle: new Uint8Array([1]),
+        },
+        PAST,
+      ),
+  },
+  "conflicts.started": { write: tried },
+  "conflicts.settled": {
+    seed: tried,
+    write: (s) => s.conflicts.settled({ ...MERGED, madeHead: "m1" }),
+  },
+  "conflicts.returned": {
+    seed: tried,
+    write: (s) => s.conflicts.returned({ ...MERGED, conflictTry: { ordinal: 1, extension: null } }),
   },
   "artifacts.take": { seed: saved, write: (s) => s.artifacts.take("w1", "run-2", new Date()) },
 };
@@ -264,10 +326,10 @@ async function contents(): Promise<string> {
   return JSON.stringify(rows);
 }
 
-async function lease(instanceId: string): Promise<OwnershipFence> {
+async function lease(instanceId: string, repo = REPO): Promise<OwnershipFence> {
   const claim = await createRepoOwnershipStore({
     query: async (text, values) => testDb.db.query(text, values as string[]),
-  }).claim(REPO, instanceId, 600_000);
+  }).claim(repo, instanceId, 600_000);
   assert.ok(claim.held, `${instanceId} takes the lease`);
   return claim.ownership;
 }
@@ -303,6 +365,10 @@ describe("ownership fence: every store write", () => {
   for (const [name, { seed, write }] of Object.entries(CASES)) {
     // Found by its id: the write is fenced for the key the work has now.
     if (name === "artifacts.take") continue;
+    // Kept for the pull request under its new key: "keeps the patch of the run that the rename interrupted".
+    if (name === "artifacts.save") continue;
+    // These say whose key it is. They pass for the leased repository (it has its old name back).
+    if (/^threads\.ensure \(/u.test(name)) continue;
     it(`${name}: refused under a key from before a rename, and nothing changed`, async () => {
       await reset();
       const seeds = stores(seeding);
@@ -382,7 +448,7 @@ describe("ownership fence: queue writes that do not need it", () => {
       return next.lease;
     };
     const requeue = { availableAt: PAST, reason: "ownership-lost" };
-    assert.equal(await jobs.requeueWithoutAttempt(await again(), requeue), true);
+    assert.equal(await jobs.requeueWithoutAttempt(await again(), requeue), "requeued");
     assert.equal(await jobs.fail(await again(), { error: "later", retry: true }), true);
     assert.equal(await jobs.finish(await again(), { kind: "done", summary: "merged" }), true);
   });
@@ -510,16 +576,167 @@ describe("a job that runs while its repository is renamed", () => {
     assert.equal(sent, 1);
   });
 
-  it("leaves a job that is claimed under the old key later free to write", async () => {
+  it("keeps the patch of the run that the rename interrupted, for its own pull request", async () => {
+    const { s } = await running();
+    // As in a worker: the job's lease covers the key the job was claimed under and no other.
+    const held = await lease("hail-a");
+    const job = stores(ownershipWriteFence((key) => (key === KEY ? held : null)));
+    await rename();
+    assert.equal((await saved(job)).threadKey, RENAMED);
+    assert.equal((await s.artifacts.latestOpen(RENAMED))?.id, "w1");
+    assert.equal(await s.artifacts.latestOpen(KEY), null);
+    assert.equal(await s.artifacts.take("w1", "run-2", new Date()), true);
+  });
+
+  it("never gives that patch to the repository that took the name", async () => {
+    const { s } = await running();
+    // The thread has stepped aside: its new name has not been seen yet.
+    await stores(seeding).threads.ensure(KEY, "octo-org/widgets", 1, "202");
+    assert.equal((await saved(s)).threadKey, "id:101#1");
+    await rename();
+    assert.equal((await s.artifacts.latestOpen(RENAMED))?.id, "w1");
+    assert.equal(await s.artifacts.latestOpen(KEY), null);
+    const stranger = holding(await lease("hail-c", `${REPO}-other`));
+    await testDb.db.query("TRUNCATE preserved_work");
+    await assert.rejects(saved(stranger), ThreadRenamedError);
+    assert.equal(await s.artifacts.latestOpen(RENAMED), null);
+  });
+
+  it("cannot write even when a job of the repository that took the name is running", async () => {
     const { s } = await running();
     await rename();
-    await s.jobs.claim({ workerId: "w2" });
-    await assert.rejects(s.optIns.open(KEY, AT), ThreadRenamedError);
-    await stores(seeding).jobs.enqueue({ ...NEXT, dedupeKey: "back" });
+    await testDb.db.query("TRUNCATE job");
+    await stores(seeding).jobs.enqueue({ ...NEXT, dedupeKey: "taken" });
     assert.equal((await s.jobs.claim({ workerId: "w3" }))?.job.threadKey, KEY);
+    await assert.rejects(s.optIns.open(KEY, AT), ThreadRenamedError, "the old worker");
+    const other = holding(await lease("hail-b", OTHER_REPO));
+    await other.optIns.open(KEY, AT);
+    await other.threads.settleKey(KEY, "octo-org/widgets", 1, "202");
+    assert.equal(await other.threads.get(KEY), null, "nothing was left there, so nothing is made");
+    await other.threads.ensure(KEY, "octo-org/widgets", 1, "202");
+    await other.threads.beginCycle(KEY, 0);
+    await assert.rejects(s.threads.beginCycle(KEY, 1), ThreadRenamedError);
+    await assert.rejects(s.threads.ensure(KEY, "octo-org/widgets", 1, "202"), ThreadRenamedError);
+    await s.threads.beginCycle(RENAMED, 0);
+  });
+
+  it("can write once the key is settled, when the repository has its old name back", async () => {
+    const { s } = await running();
+    await rename();
+    await assert.rejects(s.optIns.open(KEY, AT), ThreadRenamedError);
+    await s.threads.settleKey(KEY, "octo-org/widgets", 1, "101");
     await s.optIns.open(KEY, AT);
-    await s.threads.ensure(KEY, "octo-org/widgets", 1, "101");
-    assert.equal(await stores(seeding).threads.get(RENAMED), null, "the old name is back");
+    assert.equal(await s.threads.get(RENAMED), null);
+  });
+
+  it("settles a key that another repository left, and touches nothing when it is settled", async () => {
+    await running();
+    const other = holding(await lease("hail-b", OTHER_REPO));
+    await assert.rejects(other.optIns.open(KEY, AT), ThreadRenamedError);
+    await other.threads.settleKey(KEY, "octo-org/widgets", 1, "202");
+    assert.equal((await other.threads.get(KEY))?.repoId, "202");
+    await other.optIns.open(KEY, AT);
+    const before = await contents();
+    await other.threads.settleKey(KEY, "octo-org/widgets", 1, "202");
+    assert.equal(await contents(), before);
+  });
+
+  it("teaches a thread its repository's id, which a later rename needs", async () => {
+    await reset();
+    await thread(stores(seeding));
+    const s = holding(await lease("hail-a"));
+    await s.threads.settleKey(KEY, "octo-org/widgets", 1, "101");
+    assert.equal((await s.threads.get(KEY))?.repoId, "101");
+  });
+});
+
+describe("a repository takes the name of a renamed one", () => {
+  const db = (): Stores => stores(seeding);
+  const see = (key: string, id: string) =>
+    db().threads.ensure(key, key.slice(0, key.indexOf("#")), 1, id);
+  const ledger = async (key: string, repo: string): Promise<void> => {
+    await testDb.db.query(
+      `INSERT INTO usage_ledger (run_id, thread_key, repo, role, runner, state, estimated, started_at, expires_at)
+       VALUES ('run-1', $1, $2, 'fixer', 'r1', 'reserved', true, now(), now())`,
+      [key, repo],
+    );
+  };
+  const charged = async (): Promise<unknown[]> =>
+    (await testDb.db.query("SELECT thread_key, repo FROM usage_ledger")).rows;
+
+  it("gets a thread of its own, and the renamed one finds everything again", async () => {
+    await reset();
+    await testDb.db.query("TRUNCATE usage_ledger, repo_name");
+    await see(KEY, "101");
+    await db().threads.beginCycle(KEY, 0);
+    await held(db());
+    await optedIn(db());
+    await granted(db());
+    await spent(db());
+    await db().commandConsent.markStale(KEY);
+    await db().steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" });
+    await tried(db());
+    await db().verdicts.record({
+      ...{ threadKey: KEY, headSha: HEAD, source: "internal", verdict: "pass" },
+      ...{ cycle: 1, detail: {} },
+    });
+    const parkedUnder = async (key: string): Promise<string[]> => {
+      const found: string[] = [];
+      for (const table of TABLES) {
+        // Bound to the repository's immutable id and not to a name, so there is nothing to move.
+        if (table === "scan_result") continue;
+        const rows = await testDb.db.query(`SELECT 1 FROM ${table} WHERE thread_key = $1`, [key]);
+        if (rows.rowCount > 0) found.push(table);
+      }
+      return found;
+    };
+    await ledger(KEY, "octo-org/widgets");
+    const all = await parkedUnder(KEY);
+    assert.equal(all.length, 10, all.join(", "));
+
+    const other = await see(KEY, "202");
+    assert.deepEqual([other.threadKey, other.repoId, other.cycle], [KEY, "202", 0]);
+    assert.deepEqual(await parkedUnder(KEY), ["thread"], "nothing is inherited");
+    assert.deepEqual(await charged(), [{ thread_key: "id:101#1", repo: "id:101" }]);
+
+    const back = await see(RENAMED, "101");
+    assert.deepEqual([back.threadKey, back.repoId, back.cycle], [RENAMED, "101", 1]);
+    assert.deepEqual(await parkedUnder(RENAMED), all);
+    assert.deepEqual(await charged(), [{ thread_key: RENAMED, repo: "octo-org/sprockets" }]);
+    assert.equal((await db().threads.get(KEY))?.repoId, "202");
+  });
+
+  it("leaves the job that says so, and what is queued under the name, where they are", async () => {
+    await reset();
+    await see(KEY, "101");
+    await claimedJob(db());
+    await db().jobs.enqueue(NEXT);
+    await see(KEY, "202");
+    const rows = await testDb.db.query("SELECT thread_key, state FROM job ORDER BY id");
+    assert.deepEqual(rows.rows, [
+      { thread_key: KEY, state: "claimed" },
+      { thread_key: KEY, state: "queued" },
+    ]);
+    assert.equal(await db().jobs.finish(claimed(), { kind: "done", summary: "ok" }), true);
+  });
+
+  it("does not have its next job merged into one of the renamed repository", async () => {
+    await reset();
+    await see(KEY, "101");
+    await queued(db());
+    // Already queued under the new name before the thread was seen there.
+    await db().jobs.enqueue({ ...NEXT, dedupeKey: `${KEY}:fix` });
+    await db().jobs.enqueue({ ...NEXT, threadKey: RENAMED, dedupeKey: `${RENAMED}:fix` });
+    await see(RENAMED, "101");
+    await queued(db());
+    const rows = await testDb.db.query(
+      "SELECT thread_key, dedupe_key FROM job WHERE state = 'queued' ORDER BY dedupe_key",
+    );
+    assert.deepEqual(rows.rows, [
+      { thread_key: RENAMED, dedupe_key: `${RENAMED}:fix` },
+      { thread_key: RENAMED, dedupe_key: `${RENAMED}:merge` },
+      { thread_key: KEY, dedupe_key: `${KEY}:merge` },
+    ]);
   });
 });
 

@@ -21,9 +21,8 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ### Next steps
 
-- Composition must supply `FixSettings.failingChecks` from the same source as the gate's checks.
+- Composition must supply `FixSettings.failingChecks` from the same source as the gate's checks, with `pipelineId`, and `FixSettings.checkLog` through `toCheckLogSettings`. Job logs have never been read from a real code host.
 - Repeat the table with the merge executor once it is on `main`.
-- Silent ends that remain: an internal review of an empty diff, and `bot:fix` when nothing is open.
 
 ---
 
@@ -45,7 +44,7 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ### Current state
 
-- [`docs/status.md`](../status.md) is now the one place that says what is confirmed to work and on what evidence. It is generated from `docs/status.data.json` (`pnpm status:write`, `pnpm status:check`), and `test/docs/status.test.ts` holds it to the tree: a forge directory, bundled runner adapter, command, job kind, secrets provider, observability source file, audit format or deploy directory without a row fails the test, and so does a row whose evidence file is missing.
+- [`docs/status.md`](../status.md) is now the one place that says what is confirmed to work and on what evidence. It is generated from the facts under `docs/status/` (`pnpm status:write`, `pnpm status:check`; until 2026-12-25 from one file, `docs/status.data.json`), and `test/docs/status.test.ts` holds it to the tree: a forge directory, bundled runner adapter, command, job kind, secrets provider, observability source file, audit format or deploy directory without a row fails the test, and so does a row whose evidence file is missing.
 - The README's "What exists today" points there instead of repeating the detail.
 - This corrects the entry below in three places: a Postgres job store (`PgJobStore`), a migration runner and Postgres stores for threads, effects, waits and holds are on `main` and tested against a real Postgres; `hail config check` is a command; three adapters (GitLab, Gitea/Forgejo, Bitbucket Cloud) have a permission lookup and two (GitLab, Gitea/Forgejo) read who applied a label. Still true: no verdict or agent-run store on Postgres; every job handler except the notice handler is a placeholder; no worker command.
 - No row is Live-verified. The tree holds no record of any run against a real code host, agent CLI, model endpoint, cloud secret store or monitoring backend.
@@ -251,5 +250,5 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 
 - `src/pipeline/handlers` holds `createReviewHandler` (`run.internal-review`) and `createFixHandler` (`run.fixer`), both registered in `HANDLER_FACTORIES`. The handler bundle has an `agentStep` member (`ports.ts`) with what an agent step needs: runners, breakers, budget ledger, verdict log, step counters, checkout ports and per-repository agent settings.
 - Both are tested against in-memory fakes only (`test/pipeline/handlers/agentFakes.ts`, built into the harness).
-- `src/cli/compose/agentStep.ts` (`composeAgentStep`) builds `agentStep` for the review role; nothing calls it yet. Open: the fix role (security module to `FixSettings.scanPush`, push policy, fix checkouts), breaker probes, transcripts. `src/cli/compose/checkouts.ts` has the checkout adapters, tested with real git; it needs a runner for claimed tests (without one no claim is verified) and, for the shared cache, a cross-process lock.
+- `src/cli/compose/agentStep.ts` (`composeAgentStep`) builds `agentStep` for the review role; nothing calls it yet. Open: the fix role (security module to `FixSettings.scanPush`, push policy, fix checkouts), breaker probes, transcripts. `src/cli/compose/checkouts.ts` has the checkout adapters, tested with real git; `src/cli/compose/claimTests.ts` runs the test a claim names, once composition passes `claimTests` (without it no claim is verified). The shared cache needs a cross-process lock. `fix.verify_checks` is read by nothing.
 - The fixer is fed by the internal verdict and by the external reviewers' verdicts at the current head (`fixWork.ts`). Open: failing checks reach it only through a status-check reviewer. Findings are posted as one comment, not as review threads.

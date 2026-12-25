@@ -1,4 +1,5 @@
 import { DEFAULT_PERMISSION_MATRIX } from "../../../src/authz/matrix.js";
+import { MemoryShadowDecisions } from "../../fakes/memoryShadowDecisions.js";
 import { DEFAULT_COMMAND_RATE_LIMITS } from "../../../src/authz/rateLimit.js";
 import { NO_ROLE_SOURCES } from "../../../src/authz/roles.js";
 import { runJob } from "../../../src/core/jobRunner.js";
@@ -17,6 +18,7 @@ import type {
 } from "../../../src/pipeline/handlers/deps.js";
 import type { RepoSettings, StagePolicy } from "../../../src/pipeline/handlers/deps.js";
 import type { GateFactSources } from "../../../src/pipeline/handlers/gateFacts.js";
+import { unreadable } from "../../../src/pipeline/types.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import { MemoryAuditStore, MemoryCommandSpendStore } from "../../fakes/authzStores.js";
@@ -40,11 +42,15 @@ export const MONA: Actor = { login: "mona", id: "u-mona" };
 /** An outsider with no role. */
 /** Fact sources of a harness without a gate: whatever is asked cannot be read. */
 const UNREAD_FACTS: GateFactSources = {
-  checks: (pr) => Promise.resolve({ head: pr.headSha, verdict: "unreadable" }),
+  checks: (pr) => {
+    const hostRules = { state: "unread", cause: unreadable() } as const;
+    return Promise.resolve({ head: pr.headSha, verdict: "unreadable", hostRules });
+  },
   scans: (pr) => {
     const scan = { head: pr.headSha, outcome: "unreadable" } as const;
     return Promise.resolve({ secrets: scan, vulnerabilities: scan });
   },
+  runScans: () => Promise.reject(new Error("nothing to scan with")),
   budget: () => Promise.resolve({ stopped: false, statuses: [] }),
   body: () => Promise.reject(new Error("no body source")),
   trustedIds: () => [],
@@ -97,6 +103,7 @@ export interface Harness {
   readonly holds: MemoryHoldStore;
   readonly optIns: MemoryOptInStore;
   readonly limitGrants: MemoryLimitGrantStore;
+  readonly shadowDecisions: MemoryShadowDecisions;
   readonly audit: MemoryAuditStore;
   readonly commandConsent: MemoryCommandConsentStore;
   readonly permissions: FakePermissionLookup;
@@ -105,7 +112,7 @@ export interface Harness {
   /** Counter increments recorded through `deps.metrics`, as `name{label=value,…}`. */
   readonly metrics: string[];
   /** What `deps.loopGovernor` answers; replace to stop or park the loop. */
-  governor: (state: LoopQuestion) => LoopVerdict;
+  governor: (state: LoopQuestion) => LoopVerdict | Promise<LoopVerdict>;
   /** What `deps.stages` answers. */
   stages: StagePolicy;
   /** The settings `deps.settingsFor` returns; null makes the repository unconfigured. */
@@ -155,6 +162,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     holds: new MemoryHoldStore(now),
     optIns: new MemoryOptInStore(),
     limitGrants: new MemoryLimitGrantStore(),
+    shadowDecisions: new MemoryShadowDecisions(),
     audit: new MemoryAuditStore(now),
     commandConsent,
     permissions,
@@ -174,10 +182,13 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         matrix: DEFAULT_PERMISSION_MATRIX,
         edited: "ignore",
       },
+      externalReviewerIds: [],
       rateLimits: DEFAULT_COMMAND_RATE_LIMITS,
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,
+      holdMarker: "bot:hold-merge",
       markerNamespace: "hail",
+      mentions: { people: [], teams: [] },
       ...options.settings,
     },
     threadKey,
@@ -233,6 +244,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       },
       get limitGrants() {
         return harness.limitGrants;
+      },
+      get shadowDecisions() {
+        return harness.shadowDecisions;
       },
       get audit() {
         return harness.audit;

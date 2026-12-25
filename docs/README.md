@@ -47,7 +47,7 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 
 ## For contributors and maintainers
 
-- [decisions/](decisions/README.md): architecture decision records (ADRs) 0001 to 0009, the durable record of why Hail is built the way it is.
+- [decisions/](decisions/README.md): architecture decision records (ADRs) 0001 to 0010, the durable record of why Hail is built the way it is.
 - [memory/NOTES.md](memory/NOTES.md): the dated working log for maintainers and agents: current state, next steps, open questions.
 - [../AGENTS.md](../AGENTS.md): the working rules for people and AI coding agents, with the module layout and what each module may import.
 - [../src/README.md](../src/README.md): the source layout; each module directory has its own README with its status.

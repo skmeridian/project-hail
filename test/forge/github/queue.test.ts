@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { HostError, isHostError } from "../../../src/forge/types.js";
+import { nextQueueStep } from "../../../src/pipeline/merge/index.js";
 import { setup } from "./hostSetup.js";
 import { BASE, HEAD, R, pr, pullJson, repo } from "./restFixtures.js";
 import { data } from "./stubTransport.js";
@@ -12,9 +13,12 @@ describe("GitHub merge queue", () => {
       repository: { pullRequest: { id: "PR_node7", headRefOid: head, mergeQueueEntry: entry } },
     });
   const queued = {
+    id: "MQE_1",
     state: "AWAITING_CHECKS",
     enqueuedAt: "2026-01-02T00:00:00Z",
+    // The batch commit: another commit than the head, as soon as the queue has built one.
     headCommit: { oid: BASE },
+    enqueuer: { __typename: "Bot", login: "hail-bot", databaseId: 41 },
   };
 
   it("reads the queue entry and whether a branch has a queue", async () => {
@@ -28,13 +32,71 @@ describe("GitHub merge queue", () => {
       );
     assert.deepEqual(await host.mergeQueue.entry(pr), {
       pr,
-      headSha: BASE,
+      headSha: HEAD,
       state: "awaiting_checks",
       enqueuedAt: "2026-01-02T00:00:00Z",
+      id: "MQE_1",
+      enqueuedBy: { login: "hail-bot[bot]", id: "41", isBot: true },
     });
     assert.equal(await host.mergeQueue.entry(pr), null);
     assert.equal(await host.mergeQueue.enabledFor(repo, "main"), true);
     assert.equal(await host.mergeQueue.enabledFor(repo, "release"), false);
+  });
+
+  it("goes on waiting while the queue tests a batch commit that is not the head", async () => {
+    const { transport, host } = setup();
+    transport.onGraphql("mergeQueueEntry", () => entryReply(HEAD, queued));
+    const entry = await host.mergeQueue.entry(pr);
+    const step = nextQueueStep(
+      { head: HEAD, enqueuedAt: new Date("2026-01-02T00:00:00Z") },
+      {
+        pr: { ok: true, value: { state: "open", headSha: HEAD } },
+        entry: { ok: true, value: entry },
+      },
+      new Date("2026-01-02T00:05:00Z"),
+      { queueStuckAfterMs: 60 * 60_000 },
+    );
+    assert.deepEqual(step, { kind: "waiting" });
+  });
+
+  it("reads why the queue let go of a pull request, and the commit it had built", async () => {
+    const at = "2026-01-02T00:30:00Z";
+    const cases: readonly (readonly [readonly unknown[], unknown])[] = [
+      [[], null],
+      [
+        [{ createdAt: at, reason: "failed_checks", beforeCommit: { oid: BASE } }],
+        { at, reason: "checks-failed", batchSha: BASE },
+      ],
+      [
+        [{ createdAt: at, reason: "checks_timed_out", beforeCommit: { oid: BASE } }],
+        { at, reason: "checks-timed-out", batchSha: BASE },
+      ],
+      [
+        [{ createdAt: at, reason: "merge_conflict", beforeCommit: null }],
+        { at, reason: "conflict" },
+      ],
+      [
+        [{ createdAt: at, reason: "constructor", beforeCommit: { oid: BASE } }],
+        { at, reason: "unknown", batchSha: BASE },
+      ],
+      [[{ createdAt: at, reason: null, beforeCommit: null }], { at, reason: "unknown" }],
+    ];
+    for (const [nodes, expected] of cases) {
+      const { transport, host } = setup();
+      transport.onGraphql("REMOVED_FROM_MERGE_QUEUE_EVENT", () =>
+        data({ repository: { pullRequest: { timelineItems: { nodes } } } }),
+      );
+      assert.deepEqual(await host.mergeQueue.lastRemoval(pr), expected);
+      assert.equal(transport.writes.length, 0);
+    }
+  });
+
+  it("does not take an unreadable timeline for no removal", async () => {
+    const { transport, host } = setup();
+    transport.onGraphql("REMOVED_FROM_MERGE_QUEUE_EVENT", () =>
+      data({ repository: { pullRequest: { timelineItems: null } } }),
+    );
+    await assert.rejects(host.mergeQueue.lastRemoval(pr), isHostError);
   });
 
   it("refuses a stale head before sending anything", async () => {
@@ -49,7 +111,7 @@ describe("GitHub merge queue", () => {
   it("enqueues with the head guard, and leaves a queued pull request alone", async () => {
     const { transport, host } = setup();
     transport
-      .onGraphql("mergeQueueEntry { state enqueuedAt", (_variables, call) =>
+      .onGraphql("mergeQueueEntry { id state enqueuedAt", (_variables, call) =>
         entryReply(HEAD, call === 1 ? null : queued),
       )
       .onGraphql("enqueuePullRequest", (variables) => {
@@ -68,7 +130,7 @@ describe("GitHub merge queue", () => {
     ] as const) {
       const { transport, host } = setup();
       transport
-        .onGraphql("mergeQueueEntry { state enqueuedAt", (_variables, call) =>
+        .onGraphql("mergeQueueEntry { id state enqueuedAt", (_variables, call) =>
           entryReply(call === 1 ? HEAD : after, null),
         )
         .onGraphql("enqueuePullRequest", () => ({ json: { errors: [{ type: "UNPROCESSABLE" }] } }));
@@ -79,7 +141,7 @@ describe("GitHub merge queue", () => {
   it("dequeues only what is queued", async () => {
     const { transport, host } = setup();
     transport
-      .onGraphql("mergeQueueEntry { state enqueuedAt", (_variables, call) =>
+      .onGraphql("mergeQueueEntry { id state enqueuedAt", (_variables, call) =>
         entryReply(HEAD, call === 1 ? null : queued),
       )
       .onGraphql("dequeuePullRequest", () =>

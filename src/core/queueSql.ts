@@ -79,9 +79,12 @@ interface QueuedTwin {
 /** How many merged enqueue ids a row remembers. */
 const MERGE_IDS_KEPT = 16;
 
+/** Deferrals are counted per head: a job that now names another commit starts to count again. */
 const MERGE_QUEUED = `
   UPDATE job
   SET payload = $2::jsonb,
+      requeues = CASE WHEN payload ->> 'headSha' IS DISTINCT FROM $2::jsonb ->> 'headSha'
+                      THEN 0 ELSE requeues END,
       available_at = GREATEST(available_at, COALESCE($3::timestamptz, now())),
       delivery_id = COALESCE($4, delivery_id),
       merge_ids = (merge_ids || $5::text)[

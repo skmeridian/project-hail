@@ -1,0 +1,1 @@
+Fixed: ending a pause finds the jobs it held up by a stored reason and not by error text; a pull request whose step had already been reported as failed goes on, and is told once that work resumed. `hail breaker clear` no longer offers `run:<id>`, a pause that Hail never makes.

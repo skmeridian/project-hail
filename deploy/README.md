@@ -18,6 +18,8 @@ Hail is pre-alpha. What exists and is tested today:
 - the `Dockerfile` (it builds this repository and runs `hail --version`);
 - the two serverless wrappers and the container health check in [`src/deploy`](../src/deploy/README.md), with unit tests.
 
-What does **not** exist yet: the commands the manifests run (`hail serve`, `hail worker`, `hail tick`, `hail gc`, `hail migrate`) and the ingest function the wrappers wrap. The manifests here describe the intended shape so the pieces can be reviewed together; command names, flags, ports and setting names in them are placeholders that may change before v0.1. None of them has been run against a cluster, a VM or a cloud account.
+- `hail migrate`, `hail serve`, `hail gc`, `hail tick` (it cleans the database but no disk) and, in shadow mode only, `hail worker` (its flags differ from the ones in the manifests).
+
+A running worker does the scheduled work and cleans its own disk by itself, so an installation with a worker in loop mode needs none of the timers for `hail tick` shown here. The manifests here describe the intended shape so the pieces can be reviewed together; command names, flags, ports and setting names in them are placeholders that may change before v0.1. None of them has been run against a cluster, a VM or a cloud account.
 
 No file here contains a credential. Every secret is a reference to something you supply at deploy time.

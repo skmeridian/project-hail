@@ -19,6 +19,11 @@ export interface PollSource {
   listComments(target: Target, options?: { since?: string }): Promise<Comment[]>;
   listReviews(pr: PrRef): Promise<Review[]>;
   listThreads(pr: PrRef): Promise<ReviewThread[]>;
+  /**
+   * The forge's immutable id of the repository that has the name now. Absent where the adapter
+   * cannot read one; a cursor is then taken for the repository's by its name alone.
+   */
+  stableId?(repo: RepoRef): Promise<string>;
   /** Who applied a label the pull request carries (`EditHistory.labelAppliedBy`). Absent where the forge cannot say. */
   labelAppliedBy?(pr: PrRef, label: string): Promise<Actor | null>;
 }
@@ -59,6 +64,12 @@ export interface PollDeps {
    * because it forgot to say which ones matter.
    */
   readonly optIns: Pick<OptInStore, "get">;
+  /**
+   * Asks for the sole right to poll a repository now. Null: another process
+   * is polling it, and this pass leaves it out. It saves requests; two polls
+   * at once would still queue each change once.
+   */
+  readonly claimRepo?: (repoKey: string) => Promise<(() => Promise<void>) | null>;
   readonly options?: PollOptions;
 }
 
@@ -219,11 +230,17 @@ export async function observeRepo(
  * compare-and-set. A crash in between, or a second host doing the same poll,
  * replays events whose delivery ids are already recorded, so nothing runs
  * twice and nothing is lost.
+ *
+ * The cursor is stored under the repository's name but belongs to its
+ * immutable id. When another repository has taken the name, what the last
+ * poll saw is not about it: it starts with a first pass.
  */
 export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promise<RepoPollResult> {
   const repoKey = repoKeyFor(repo, deps.defaultForgeId);
   const stored = await deps.cursors.load(repoKey);
-  const cursor = stored?.cursor ?? null;
+  let cursor = stored?.cursor ?? null;
+  let repoId: string | undefined;
+  const source = deps.sourceFor(repo.forgeId);
   const { optIns } = deps;
   const optedIn = async (pr: PrRef): Promise<boolean> => {
     try {
@@ -232,18 +249,17 @@ export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promis
       return true; // Unknown: one read too many is harmless, a missed change is not.
     }
   };
-  const { observation, rateLimitedUntil } = await observeRepo(
-    deps.sourceFor(repo.forgeId),
-    cursor,
-    repo,
-    now,
-    {
-      maxReads: deps.options?.maxActivityReads ?? 50,
-      rereadMs: deps.options?.rereadActivityMs ?? 60 * 60_000,
-      marginMs: deps.options?.clockSkewMs ?? 5 * 60_000,
-    },
-    optedIn,
-  ).catch(async (err: unknown) => {
+  const limits = {
+    maxReads: deps.options?.maxActivityReads ?? 50,
+    rereadMs: deps.options?.rereadActivityMs ?? 60 * 60_000,
+    marginMs: deps.options?.clockSkewMs ?? 5 * 60_000,
+  };
+  const observe = async () => {
+    repoId = await source.stableId?.(repo);
+    if (repoId !== undefined && cursor?.repoId !== repoId) cursor = null;
+    return observeRepo(source, cursor, repo, now, limits, optedIn);
+  };
+  const { observation, rateLimitedUntil } = await observe().catch(async (err: unknown) => {
     if (err instanceof RateLimited) {
       const notBefore = pauseUntil(err.resetAt, now).toISOString();
       const paused = { ...(cursor ?? NO_CURSOR), notBefore };
@@ -260,10 +276,13 @@ export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promis
     if (result.duplicate) duplicates += 1;
     else enqueued += 1;
   }
-  const next: RepoCursor =
-    rateLimitedUntil === undefined
-      ? diff.cursor
-      : { ...diff.cursor, notBefore: pauseUntil(rateLimitedUntil, now).toISOString() };
+  const next: RepoCursor = {
+    ...diff.cursor,
+    ...(repoId === undefined ? {} : { repoId }),
+    ...(rateLimitedUntil === undefined
+      ? {}
+      : { notBefore: pauseUntil(rateLimitedUntil, now).toISOString() }),
+  };
   const cursorSaved = await deps.cursors.save(repoKey, next, stored?.revision ?? null);
   const result = {
     events: diff.events.length,
@@ -276,7 +295,7 @@ export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promis
   return rateLimitedUntil === undefined ? result : { ...result, rateLimitedUntil };
 }
 
-/** The id of the polling tick task. */
+/** The id of the polling tick task. A process that polls several forges adds the forge id to it. */
 export const POLL_TASK_ID = "ingest.poll";
 
 /**
@@ -314,7 +333,13 @@ export function createPollTask(deps: PollDeps): TickTask {
         if (ctx.signal.aborted) break;
         if (limitedForges.has(repo.forgeId)) continue;
         const fields = { repo: repo.slug, forge: repo.forgeId };
+        let release: (() => Promise<void>) | null | undefined;
         try {
+          release = await deps.claimRepo?.(repoKeyFor(repo, deps.defaultForgeId));
+          if (release === null) {
+            ctx.log.event("poll.repo.busy", fields);
+            continue;
+          }
           const result = await pollRepo(deps, repo, ctx.clock.now());
           counts.repos += 1;
           counts.events += result.events;
@@ -347,6 +372,9 @@ export function createPollTask(deps: PollDeps): TickTask {
             ...fields,
             error: isHostError(err) ? err.kind : "error",
           });
+        } finally {
+          // A lock whose connection was lost is gone already, and nothing done under it depends on it.
+          await release?.().catch(() => undefined);
         }
       }
       const summary = `polled ${String(counts.repos)} repositories, ${String(counts.enqueued)} new events`;

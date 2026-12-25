@@ -222,6 +222,31 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
         assert.deepEqual(kinds.sort(), ["comment", "run.fixer"]);
       }));
 
+    it("never starves a quiet repository beside one whose work never ends", () =>
+      withStore(async ({ store }) => {
+        let number = 0;
+        const add = (repo: string, kind: JobKind): Promise<unknown> => {
+          number += 1;
+          return store.enqueue(job(kind, {}, `${repo}#${String(number)}`));
+        };
+        const heavy = ["run.internal-review", "run.scan", "run.fixer", "run.measure"] as const;
+        for (let n = 0; n < 20; n += 1) await add("octo-org/busy", heavy[n % 4] ?? "run.scan");
+        for (let round = 0; round < 6; round += 1) {
+          // The busy one is served again and again, and gets new work each time.
+          for (let n = 0; n < 5; n += 1) {
+            const claimed = await claimOne(store);
+            assert.match(claimed.job.threadKey, /^octo-org\/busy#/u);
+            await store.finish(claimed.lease, { kind: "done", summary: "ok" });
+            await add("octo-org/busy", heavy[n % 4] ?? "run.scan");
+          }
+          // One job of the quiet one, the youngest of all, is the very next.
+          await add("octo-org/quiet", heavy[round % 4] ?? "run.scan");
+          const next = await claimOne(store);
+          assert.match(next.job.threadKey, /^octo-org\/quiet#/u, `round ${String(round)}`);
+          await store.finish(next.lease, { kind: "done", summary: "ok" });
+        }
+      }));
+
     it("serves a priority thread first within its repository, not before another's turn", () =>
       withStore(async ({ store }) => {
         for (const thread of ["octo-org/widgets#1", "octo-org/widgets#2", "octo-org/widgets#3"]) {
@@ -292,7 +317,7 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
             availableAt: now,
             reason: "rate-limited",
           }),
-          true,
+          "requeued",
         );
         assert.equal((await read(store, stale.job.id)).attempts, 0, "the attempt was refunded");
         // Same worker, same attempt number: only the token tells the two claims apart.
@@ -306,7 +331,7 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
         assert.equal(await store.fail(stale.lease, { error: "stale", retry: false }), false);
         assert.equal(
           await store.requeueWithoutAttempt(stale.lease, { availableAt: now, reason: "x" }),
-          false,
+          "lease-lost",
         );
         const row = await read(store, fresh.job.id);
         assert.equal(row.state, "claimed");

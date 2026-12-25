@@ -1,0 +1,13 @@
+{
+  "item": "Direct runner: OpenAI-compatible chat completions",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/open-models.md",
+    "test/runners/direct/openai.test.ts",
+    "test/runners/direct/runner.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "No request has ever been sent to any endpoint. Ollama and vLLM were checked in their documentation only, and their error bodies are undocumented. LM Studio, the llama.cpp server and other servers are not verified at all."
+}

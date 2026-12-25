@@ -1,0 +1,1 @@
+Added: `hail config check` and the start of `hail worker` warn about a required check that is written as a name without the app that must report it. No result is ever accepted for such a check, so every merge is blocked.

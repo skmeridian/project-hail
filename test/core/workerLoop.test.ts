@@ -86,30 +86,32 @@ describe("claim loop modes", () => {
     assert.equal(r.clock.pendingTimers, 0);
   });
 
-  for (const mode of ["drain", "loop"] as const) {
-    it(`${mode}: claims again at once when a job ended while a claim found nothing`, async () => {
-      const queue = [claimedJob("1", "comment", 1)];
-      const empty = deferred<null>();
-      let claims = 0;
-      const r = rig(mode, [], {
-        claim: () => {
-          claims += 1;
-          // The second claim looks before job 1 has written its follow-up, and answers after.
-          return claims === 2 ? empty.promise : Promise.resolve(queue.shift() ?? null);
-        },
-      });
-      await flush();
-      assert.equal(claims, 2);
-      queue.push(claimedJob("2", "run.notice", 1));
-      await r.finish("1");
-      empty.resolve(null);
-      await flush();
-      assert.ok(r.running.has("2"), "the follow-up runs without waiting for a poll");
-      r.loop.stop();
-      await r.finish("2");
-      assert.equal((await r.loop.done).claimed, 2);
+  it("drain: does not trust an empty claim during which the last job ended", async () => {
+    const answers: Deferred<ClaimedJob | null>[] = [];
+    const r = rig("drain", [], {
+      claim: () => {
+        const answer = deferred<ClaimedJob | null>();
+        answers.push(answer);
+        return answer.promise;
+      },
     });
-  }
+    await flush();
+    answers[0]?.resolve(claimedJob("1", "comment", 1));
+    await flush();
+    assert.equal(answers.length, 2, "the loop asks for more while job 1 runs");
+    // Job 1 ends and queues its next step. Then the claim answers with what it saw before that.
+    await r.finish("1");
+    answers[1]?.resolve(null);
+    await flush();
+    answers[2]?.resolve(claimedJob("2", "run.notice", 1));
+    await flush();
+    assert.ok(r.running.has("2"), "the next step is run by the same drain");
+    await r.finish("2");
+    for (const answer of answers) answer.resolve(null);
+    await flush();
+    for (const answer of answers) answer.resolve(null);
+    assert.deepEqual(await r.loop.done, { end: "drained", claimed: 2 });
+  });
 
   it("loop: keeps polling an empty queue and picks up work that arrives later", async () => {
     const r = rig("loop", []);

@@ -1,0 +1,14 @@
+{
+  "item": "Job queue (`PgJobStore`): ingest, dedupe, claim, one claimed job per pull request, repositories served in turn, follow-ups in the finishing write",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/core/jobStore.dbtest.ts",
+    "test/core/fairClaims.dbtest.ts",
+    "test/core/suites/jobStore.suite.ts",
+    "test/core/jobStore.conformance.test.ts",
+    "test/e2e/shadowOnce.dbtest.ts"
+  ],
+  "limits": "Includes concurrent claimers on a real Postgres. Never run under real load."
+}

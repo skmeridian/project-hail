@@ -3,11 +3,10 @@ import { describe, it } from "node:test";
 
 import {
   classifyError,
-  fixRounds,
   mergePayloadDroppingHeadBound,
   mergePayloadKeepingMissing,
 } from "../../src/core/types.js";
-import type { Classification, NewResource, VerdictRecord } from "../../src/core/types.js";
+import type { Classification, NewResource } from "../../src/core/types.js";
 import {
   HostError,
   commandAuthors,
@@ -42,20 +41,6 @@ import type {
 
 const head = "a".repeat(40);
 const older = "b".repeat(40);
-const threadKey = "octo-org/widgets#7";
-
-function verdict(partial: Partial<VerdictRecord>): VerdictRecord {
-  return {
-    threadKey,
-    headSha: head,
-    source: "internal",
-    verdict: "changes",
-    cycle: 0,
-    recordedAt: new Date(0),
-    detail: {},
-    ...partial,
-  };
-}
 
 describe("contracts v2: core", () => {
   it("keeps queued payload fields the newer payload lacks", () => {
@@ -92,33 +77,6 @@ describe("contracts v2: core", () => {
       headSha: head,
       verdictId: "v-2",
     });
-  });
-
-  it("counts a fix round only from a recorded, uncarried changes verdict", () => {
-    const history = [
-      verdict({ headSha: older, seq: 1 }),
-      verdict({ headSha: older, seq: 2 }),
-      verdict({ headSha: head, verdict: "pass", seq: 3 }),
-      verdict({ headSha: head, carriedFrom: older, seq: 4 }),
-      verdict({ headSha: head, source: "ext-reviewer", seq: 5 }),
-    ];
-    assert.equal(fixRounds(history, {}), 1);
-    assert.equal(fixRounds(history, {}, "ext-reviewer"), 1);
-    assert.equal(fixRounds([], {}), 0);
-  });
-
-  it("counts every fixer run at a head, so a head that never moves still uses up rounds", () => {
-    const history = [verdict({ headSha: older, seq: 1 }), verdict({ headSha: head, seq: 2 })];
-    assert.equal(fixRounds(history, {}), 2);
-    // The runs are a required argument: a caller that left them out would count heads only.
-    // @ts-expect-error the second argument cannot be omitted
-    assert.throws(() => fixRounds(history));
-    // Three fixer runs handed back at `older` without moving the head: three rounds, not one.
-    assert.equal(fixRounds(history, { [older]: 3 }), 4);
-    assert.equal(fixRounds(history, { [older]: 3, [head]: 2 }), 5);
-    // Runs at a head with no changes verdict are not rounds; junk counts never lower the total.
-    assert.equal(fixRounds(history, { ["c".repeat(40)]: 9 }), 2);
-    assert.equal(fixRounds(history, { [older]: 0, [head]: Number.NaN }), 2);
   });
 });
 

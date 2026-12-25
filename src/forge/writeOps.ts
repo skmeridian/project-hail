@@ -54,6 +54,8 @@ export const FORGE_METHOD_ACCESS = {
     get: "read",
     list: "read",
     mergeability: "read",
+    lastPusher: "read",
+    unsignedCommits: "read",
     size: "read",
     files: "read",
     diff: "read",
@@ -65,7 +67,7 @@ export const FORGE_METHOD_ACCESS = {
   comments: { post: "write", list: "read", get: "read" },
   reviews: { list: "read", approve: "write", approvals: "read", requestReview: "write" },
   threads: { list: "read", reply: "write", setResolved: "write" },
-  checks: { atCommit: "read" },
+  checks: { atCommit: "read", requiredFor: "read" },
   repo: {
     stableId: "read",
     defaultBranch: "read",
@@ -90,7 +92,13 @@ export const FORGE_METHOD_ACCESS = {
   graph: { behindBy: "read", isAncestor: "read", commit: "read", changedFiles: "read" },
   ci: { list: "read", failedLog: "read" },
   ciReruns: { rerun: "write" },
-  mergeQueue: { enabledFor: "read", entry: "read", enqueue: "write", dequeue: "write" },
+  mergeQueue: {
+    enabledFor: "read",
+    entry: "read",
+    enqueue: "write",
+    dequeue: "write",
+    lastRemoval: "read",
+  },
   editHistory: {
     lastEditors: "read",
     bodyEditor: "read",

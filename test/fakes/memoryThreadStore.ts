@@ -24,7 +24,13 @@ export class MemoryThreadStore implements ThreadStoreExt {
       thread.repoId === repoId &&
       thread.pr === pr &&
       forgeOf(thread.threadKey) === forge;
-    if (existing !== undefined) {
+    if (existing?.repoId != null && repoId !== undefined && existing.repoId !== repoId) {
+      // Another repository has the name now: its old thread waits under its id.
+      const aside = `id:${existing.repoId}#${String(pr)}${forge === "" ? "" : `@${forge}`}`;
+      this.threads.delete(threadKey);
+      this.write({ ...existing, threadKey: aside, repo: `id:${existing.repoId}` });
+      this.onRekey(threadKey, aside);
+    } else if (existing !== undefined) {
       const taken = [...this.threads.values()].some(sameIdentity);
       if (repoId === undefined || existing.repoId != null || existing.pr !== pr || taken) {
         return Promise.resolve(existing);
@@ -79,6 +85,15 @@ export class MemoryThreadStore implements ThreadStoreExt {
     return Promise.resolve(true);
   }
 
+  /** Threads recorded as closed. */
+  readonly closed = new Set<string>();
+
+  setClosed(threadKey: string, closed: boolean): Promise<void> {
+    if (closed && this.threads.has(threadKey)) this.closed.add(threadKey);
+    if (!closed) this.closed.delete(threadKey);
+    return Promise.resolve();
+  }
+
   setHead(threadKey: string, headSha: string, expectedPrevious: string | null): Promise<boolean> {
     const thread = this.threads.get(threadKey);
     if (thread === undefined || thread.headSha !== expectedPrevious) return Promise.resolve(false);
@@ -92,6 +107,7 @@ export class MemoryThreadStore implements ThreadStoreExt {
       .filter(
         (thread) =>
           (filter.repo === undefined || thread.repo === filter.repo) &&
+          (filter.headSha === undefined || thread.headSha === filter.headSha) &&
           (filter.phases === undefined || filter.phases.includes(thread.phase)),
       )
       .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
