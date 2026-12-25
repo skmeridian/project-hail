@@ -85,7 +85,7 @@ Two limits: a budget for everything under the managed directories together, and 
 
 ## Database retention
 
-`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effects, running times, conflict attempts, audit rows, commits of shadow mode, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
+`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effects, running times, conflict attempts, decisions and commits of shadow mode, usage, patches of interrupted runs, accepted commands, audit rows (commands, runtime settings, pauses), worker generations, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
 
 **An open pull request keeps its history, whatever its age.** These rows go only when they are old and the pull request has been closed for at least as long, as far as Hail has read from the code host (`thread.closed_at`). When it is open again, the time starts anew. `hail tick` finds a closing that Hail missed, by asking about open pull requests that were silent for a day.
 
@@ -96,6 +96,7 @@ Two limits: a budget for everything under the managed directories together, and 
 | `conflict_try`    | the limit on conflict attempts                                                                                                   | stays                                    |
 | `shadow_decision` | the comparison of shadow mode with what people did. Only the newest row of a pull request; one about an earlier head goes by age | stays                                    |
 | `job` (finished)  | clearing a pause, which queues again what ended because of it; a notice about a failed job                                       | age decides                              |
+| `usage_ledger`    | the budgets                                                                                                                      | age decides                              |
 | `processed_event` | webhook and polling ingest, so that a comment is taken in once                                                                   | age decides                              |
 
 Deleting old deliveries also forgets their ids. The comments in them are still known by `processed_event`. Keep the delivery limit at least as long as your code host may redeliver a webhook.
@@ -170,7 +171,7 @@ hail gc --host-gone <name>
 
 ## Patches of interrupted runs
 
-When a fixer's run ends without a push, the worker stores its work as a patch in the database (`preserved_work`) and logs `fix.work-preserved`. Work the host refused is not stored. **Nothing hands a stored patch to a later run.** An operator can look at one:
+When a fixer's run ends without a push, the worker stores its work as a patch in the database (`preserved_work`) and logs `fix.work-preserved`. Work the host refused is not stored. A patch goes when it is older than `retention.preserved_work` (30 days unless you set it), also while its pull request is open. To keep one longer, export it. **Nothing hands a stored patch to a later run.** An operator can look at one:
 
 ```bash
 hail patch list                        # newest first; --thread octo-org/widgets#7 for one pull request

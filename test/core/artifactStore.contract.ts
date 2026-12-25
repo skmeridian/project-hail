@@ -77,17 +77,5 @@ export function artifactStoreContract(name: string, make: () => Promise<Artifact
       assert.equal((await store.latestOpen("octo-org/widgets#7"))?.id, "w1");
       assert.deepEqual(await store.read("w2"), PATCH); // still readable by the run that took it
     });
-
-    it("prunes old entries in bounded batches", async () => {
-      await store.save(work("w1", { createdAt: at("2026-01-01T00:00:00Z") }));
-      await store.save(work("w2", { createdAt: at("2026-01-02T00:00:00Z") }));
-      await store.save(work("w3", { createdAt: at("2026-03-01T00:00:00Z") }));
-      const cutoff = at("2026-02-01T00:00:00Z");
-      assert.equal(await store.prune(cutoff, 1), 1);
-      assert.equal(await store.read("w1"), null); // oldest first
-      assert.equal(await store.prune(cutoff, 10), 1);
-      assert.equal(await store.prune(cutoff, 10), 0);
-      assert.deepEqual(await store.read("w3"), PATCH);
-    });
   });
 }
