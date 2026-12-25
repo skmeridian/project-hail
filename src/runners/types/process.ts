@@ -73,7 +73,11 @@ export function killReasonOf(
 export interface SpawnedProcess {
   /** Undefined when the spawn failed; `exited` then resolves with `launchError`. */
   readonly pid: number | undefined;
-  /** Registers a listener for complete stdout lines, without line endings (LF and CRLF both handled). */
+  /**
+   * Registers a listener for complete stdout lines, without line endings (LF
+   * and CRLF both handled). The first listener is given at once what the child
+   * printed before it, so a caller may do other work after the spawn.
+   */
   onStdoutLine(listener: (line: string) => void): void;
   onStderrLine(listener: (line: string) => void): void;
   /** Tells the host the agent gave its final answer, arming the post-final watchdog. */

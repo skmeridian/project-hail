@@ -84,6 +84,8 @@ export interface FencedStoreOptions {
  * instance holds none, which refuses the write. It must not answer with a
  * lease read afresh for a job that is already running: a worker that lost
  * the repository and took it back would then pass with stale decisions.
+ * `DecisionFence` keeps that rule for a worker; `() => null` suits a process
+ * that owns nothing, such as webhook ingest.
  */
 export function ownershipWriteFence(
   fenceFor: (threadKey: string) => OwnershipFence | null,
