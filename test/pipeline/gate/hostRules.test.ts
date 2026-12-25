@@ -215,6 +215,30 @@ describe("signed commits, where Hail may be able to bypass the rule", () => {
     const bound = [source({ signed: true }, { mayBypass: false })];
     assert.equal(decide({ sources: bound, unsigned: readable([sha(1)]) }).result, "pass");
   });
+
+  it("refuse a rebase merge, which writes commits that nobody signed", () => {
+    const rebase = { mode: "direct", strategy: "rebase" };
+    const unsigned = readable([]);
+    for (const mayBypass of [null, true, false]) {
+      const asked = [source({ signed: true }, { mayBypass })];
+      const { result, message } = decide({ sources: asked, unsigned, plan: rebase });
+      assert.deepEqual(result, ["rebase-loses-signatures", "refuse"], String(mayBypass));
+      assert.match(message, /`merge\.strategy` to `squash` or `merge`\./u);
+    }
+    const linear = [...sources, source({ methods: ["squash", "rebase"] })];
+    assert.match(decide({ sources: linear, unsigned, plan: rebase }).message, /to `squash`\./u);
+    const only = [source({ signed: true, methods: ["rebase"] })];
+    assert.match(decide({ sources: only, unsigned, plan: rebase }).message, /no other merge/u);
+  });
+
+  it("let a rebase pass without that rule, by a person, and through a queue", () => {
+    const unsigned = readable([]);
+    const rebase = (mode: string) => ({ mode, strategy: "rebase" });
+    assert.equal(decide({ sources: [source({})], plan: rebase("direct") }).result, "pass");
+    for (const mode of ["manual", "queue"]) {
+      assert.equal(decide({ sources, unsigned, plan: rebase(mode) }).result, "pass", mode);
+    }
+  });
 });
 
 describe("the code host's rules, where the account is bound by them", () => {

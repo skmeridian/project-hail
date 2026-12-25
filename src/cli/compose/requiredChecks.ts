@@ -2,6 +2,7 @@ import type { RepoConfig } from "../../config/types.js";
 import { TransientError } from "../../core/types.js";
 import type { CheckRun, CodeHost, PullRequest, RequiredChecks } from "../../forge/types.js";
 import { currentChecks } from "../../forge/types.js";
+import { isBound } from "../../pipeline/gate/hostRules.js";
 import { byNameOrder, checksVerdict, resolveRequired } from "../../pipeline/checks/index.js";
 import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js";
 import type { FailingCheck } from "../../pipeline/handlers/fixPorts.js";
@@ -31,7 +32,7 @@ function awaitUnreported(result: ChecksVerdict): ChecksVerdict {
  */
 function refuseUnread(result: ChecksVerdict, host: RequiredChecks | null): ChecksVerdict {
   const unread = host?.unread ?? null;
-  if (unread === null || unread.mayBypass === false) return result;
+  if (unread === null || isBound(unread)) return result;
   if (result.verdict === "red" || result.verdict === "unreadable") return result;
   return { ...result, verdict: "missing", reason: "required-unread" };
 }

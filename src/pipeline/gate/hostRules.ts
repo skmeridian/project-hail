@@ -54,7 +54,15 @@ export function strictApprovals({ approval, pull, selfIds, lastPusher }: Approva
   ).length;
 }
 
-const bound = (source: RulesLeftToHost): boolean => source.mayBypass === false;
+/**
+ * Whether the code host confirmed that Hail's account is held by these rules.
+ * The one place that decides it.
+ *
+ * Invariant: only a clear "cannot bypass" counts. "Not known" is not "bound".
+ */
+export function isBound(rules: Pick<RulesLeftToHost, "mayBypass">): boolean {
+  return rules.mayBypass === false;
+}
 
 /** The notice about rules Hail cannot prove and may be able to bypass. Pure. */
 function bypassText(left: readonly RulesLeftToHost[]): string {
@@ -101,7 +109,34 @@ function planBlocker(
       "refuse",
     );
   }
-  return null;
+  return rebaseBlocker(sources, plan);
+}
+
+/**
+ * A rebase merge where signatures are required. The code host writes the
+ * commits anew and cannot sign them for their authors, so signed commits go
+ * in and unsigned ones come out. Asked for a bound account too: the host
+ * would refuse that merge. A merge queue uses its own method, not this one.
+ */
+function rebaseBlocker(
+  sources: readonly RulesLeftToHost[],
+  plan: GateConfig["plannedMerge"],
+): StrictBlocker | null {
+  if (plan?.strategy !== "rebase" || plan.mode === "queue") return null;
+  if (!sources.some(({ terms }) => terms?.signed === true)) return null;
+  const others = (["squash", "merge"] as const).filter((method) =>
+    sources.every(({ terms }) => terms?.methods?.includes(method) ?? true),
+  );
+  return block(
+    ID,
+    "rebase-loses-signatures",
+    `The code host requires signed commits on this branch, and a rebase merge replaces the commits of the pull request with unsigned ones. ${
+      others.length > 0
+        ? `Set \`merge.strategy\` to ${others.map(inlineName).join(" or ")}.`
+        : "The rules allow no other merge method, so a person has to rebase, sign and push the commits, or the rules have to change."
+    }`,
+    "refuse",
+  );
 }
 
 /**
@@ -112,7 +147,7 @@ function signatureBlocker(
   sources: readonly RulesLeftToHost[],
   { unsigned }: NonNullable<ChecksInput["hostRules"]>,
 ): StrictBlocker | null {
-  const asks = sources.some((source) => !bound(source) && source.terms?.signed === true);
+  const asks = sources.some((source) => !isBound(source) && source.terms?.signed === true);
   if (unsigned === null || !asks) return null;
   if (!unsigned.ok) return unread(ID, unsigned, "Could not read which commits are signed.");
   const { length } = unsigned.value;
@@ -154,7 +189,7 @@ function approvalBlocker(
         : "The code host still asks for a review.",
     );
   }
-  const strict = sources.filter((source) => !bound(source) && (source.terms?.approvals ?? 0) > 0);
+  const strict = sources.filter((source) => !isBound(source) && (source.terms?.approvals ?? 0) > 0);
   if (strict.length === 0) return null;
   if (facts.selfIds.length === 0) {
     return block(
@@ -229,7 +264,7 @@ export const hostRules: Predicate = {
     if (host === undefined) return "pass";
     const { sources } = host;
     const unprovable = sources
-      .filter((source) => !bound(source))
+      .filter((source) => !isBound(source))
       .map((source) => ({
         ...source,
         rules: [

@@ -14,6 +14,7 @@ import type {
 } from "../../forge/types.js";
 import { createBudgetPolicy, NO_ESTIMATE } from "../../pipeline/budget.js";
 import type { AnyPredicate } from "../../pipeline/gate/evaluate.js";
+import { isBound } from "../../pipeline/gate/hostRules.js";
 import { DEFAULT_GATE_CONFIG } from "../../pipeline/gate/inputs.js";
 import type { ChecksInput } from "../../pipeline/gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
@@ -204,9 +205,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
       const ask = prs.lastPusher?.bind(prs);
       const lastPusher = approvals && ask !== undefined ? await attempt(() => ask(pull)) : null;
       // Where the account is bound, the code host checks the signatures itself.
-      const signed = sources.some(
-        ({ terms, mayBypass }) => mayBypass !== false && terms?.signed === true,
-      );
+      const signed = sources.some((source) => !isBound(source) && source.terms?.signed === true);
       const list = prs.unsignedCommits?.bind(prs);
       const unsigned = signed && list !== undefined ? await attempt(() => list(pull)) : null;
       return { ...input, hostRules: { sources, lastPusher, unsigned } };
