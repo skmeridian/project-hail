@@ -115,8 +115,7 @@ test("with the setting off, the author reviews its own change", async () => {
 });
 
 test("prefer: another agent reviews when one can run, else the author, with one log line", async () => {
-  const same = (w: World) =>
-    w.log.events.filter((entry) => entry.name === "assignment.same-agent");
+  const same = (w: World) => w.log.events.filter((entry) => entry.name === "assignment.same-agent");
   const two = await afterFix({ runners: TWO, distinctFromFixer: "prefer" });
   two.agents.script(reviewed("pass"));
   await review(two);

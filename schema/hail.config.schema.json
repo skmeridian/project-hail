@@ -1038,6 +1038,7 @@
         },
         "skip_paths": { "default": [], "$ref": "#/$defs/__schema48" },
         "distinct_from_fixer": {
+          "default": "require",
           "anyOf": [
             { "type": "string", "enum": ["require", "prefer", "off"] },
             { "type": "boolean" }

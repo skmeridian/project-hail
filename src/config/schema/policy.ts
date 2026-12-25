@@ -125,7 +125,7 @@ export const review = z
     /** When every changed file matches, no model is called and the review passes by rule. */
     skip_paths: globs.default([]),
     /** Whether the reviewer may be the agent that wrote the change under review. */
-    distinct_from_fixer: distinctFromFixer.default("require"),
+    distinct_from_fixer: distinctFromFixer.prefault("require"),
     /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
     max_diff_size: size.default("256KB"),
   })
