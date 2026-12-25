@@ -18,6 +18,7 @@ A fake implements the same interface as the real adapter and stays deliberately 
 | `memoryRetryBudget.ts`   | `RetryBudgetStore`                                                          | One counter per `(thread, head, step)`.                                                             |
 | `handlerStores.ts`       | `EffectLedger`, `WaitStore`, `ThreadStore`, `OptInStore`, `LimitGrantStore` | What pipeline handlers write to; effects keep `attempted` on a throw and settle by probe.           |
 | `limitGrantLog.ts`       | `LimitGrantLog`                                                             | Extensions of loop limits and what each was spent on; `use` is a compare-and-set.                   |
+| `memoryVerdictLog.ts`    | `VerdictLog`                                                                | Append-only with `seq`; `failReads` makes reads throw.                                              |
 
 `fakeCodeHost.ts` is the fake `CodeHost` (its services live in `codeHost/`). Seed it with the `add…` and `set…` methods, run the code under test against the `CodeHost` members, then assert on `calls`, `writes()` or the `peek…` methods. `fail` and `rateLimit` make any operation, every read or every write fail. It passes the shared conformance suite in [`test/forge`](../forge/README.md), so what a test learns from it holds for a real adapter.
 
