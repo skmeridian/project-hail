@@ -111,7 +111,6 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     const mode = deps.stages(ref.repo).external;
     const toGate: NewJob[] = [stepJob("run.merge", threadKey, head)];
     const stop = (notice: Notice, summary: string): StageOutcome => {
-      deps.metrics.inc("hail_external_reviews_total", { result: notice.reason });
       return { kind: "done", reason: notice.reason, summary, followUps: [stopJob(notice)] };
     };
     const context = { threadKey, head, retryTag: settings.tags.retry };
@@ -163,7 +162,6 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       mode,
     });
     const done = (summary: string, followUps: readonly NewJob[]): StageOutcome => {
-      deps.metrics.inc("hail_external_reviews_total", { result: verdict.kind });
       return { kind: "done", reason: `external-${verdict.kind}`, summary, followUps };
     };
 
