@@ -149,6 +149,7 @@ export function createAzureDevOpsHost(
     },
     checks: { atCommit: (repo, sha) => checks.atCommit(repo, sha) },
     repo: {
+      stableId: (repo) => repoReads.stableId(repo),
       defaultBranch: (repo) => repoReads.defaultBranch(repo),
       branchHead: (repo, branch) => repoReads.branchHead(repo, branch),
       deleteBranch: (repo, branch) => repoWrites.deleteBranch(repo, branch),

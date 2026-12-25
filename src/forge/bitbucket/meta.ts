@@ -9,7 +9,7 @@ import { toActor, toCheckRun, unexpected } from "./wire.js";
 import type { Wire } from "./wire.js";
 
 /** The read half of {@link RepoMeta}: everything but `deleteBranch`. */
-export type RepoReads = Omit<RepoMeta, "deleteBranch">;
+export type RepoReads = Omit<RepoMeta, "deleteBranch"> & Required<Pick<RepoMeta, "stableId">>;
 
 function stamp(raw: Wire): number {
   const at = Date.parse(asString(raw["updated_on"]) ?? asString(raw["created_on"]) ?? "");
@@ -44,6 +44,13 @@ export function createRepoReads(client: BitbucketClient): RepoReads {
     return `${options.webBase}/${encodeURIComponent(workspace)}/${encodeURIComponent(repo)}`;
   };
   return {
+    /** The repository's UUID in lower case without braces, the one spelling {@link accountIdOf} gives a UUID. */
+    async stableId(repo) {
+      const body = await client.getObject(repoPath(options, repo), repo);
+      const id = accountIdOf(asString(body["uuid"]));
+      if (id === undefined) throw unexpected("repository.uuid is not a UUID");
+      return id;
+    },
     async defaultBranch(repo) {
       const body = await client.getObject(repoPath(options, repo), repo);
       return needString(digString(body, "mainbranch", "name"), "repository.mainbranch.name");

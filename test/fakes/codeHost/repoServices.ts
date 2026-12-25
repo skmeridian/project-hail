@@ -117,6 +117,10 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
   const base = world.config.instance;
   return settled<RepoMeta>(
     {
+      stableId: (repo) => {
+        world.enter("repo.stableId", repo);
+        return Promise.resolve(world.repo(repo).id);
+      },
       defaultBranch: (repo) => {
         world.enter("repo.defaultBranch", repo);
         return Promise.resolve(world.repo(repo).defaultBranch);
