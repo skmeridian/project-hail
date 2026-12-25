@@ -340,21 +340,21 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 | `transcripts.max_age`        | `14d`   | Transcripts older than this are removed. **No effect yet.**                                                                                 |
 | `transcripts.max_total_size` | `1GB`   | The most disk all transcripts may use; the oldest go first. **No effect yet.**                                                              |
 | `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. **No effect yet.** |
-| `batch_size`                 | `500`   | Rows or resources handled per pass. **No effect yet.**                                                                                      |
+| `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                                         |
 
 ## `retention`
 
 How long finished rows are kept in the database. All are durations.
 
-| Key              | Default | Rows                                                                                                                             |
-| ---------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `deliveries`     | `14d`   | Received webhook deliveries. **No effect yet.**                                                                                  |
-| `jobs`           | `30d`   | Finished jobs. **No effect yet.**                                                                                                |
-| `agent_runs`     | `30d`   | Finished agent runs. **No effect yet.**                                                                                          |
-| `effects`        | `90d`   | Records of side effects already performed. **No effect yet.**                                                                    |
-| `audit`          | `365d`  | Audit rows. **No effect yet.**                                                                                                   |
-| `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. **No effect yet.** |
-| `usage`          | `400d`  | The usage ledger. **No effect yet.**                                                                                             |
+| Key              | Default | Rows                                                                                                          |
+| ---------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
+| `deliveries`     | `14d`   | Received webhook deliveries.                                                                                  |
+| `jobs`           | `30d`   | Finished jobs.                                                                                                |
+| `agent_runs`     | `30d`   | Finished agent runs.                                                                                          |
+| `effects`        | `90d`   | Records of side effects already performed.                                                                    |
+| `audit`          | `365d`  | Audit rows.                                                                                                   |
+| `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
+| `usage`          | `400d`  | The usage ledger. **No effect yet.**                                                                          |
 
 ## `jobs`
 

@@ -425,6 +425,9 @@ test("shadow mode: without an internal review nothing reviews the stored commit"
   await external(w, [refOf(thread)]);
   w.agents.script(says([fix(thread.id)]));
   const outcome = await run(w);
-  assert.equal(outcome.reason, "shadow-loop-ended");
-  assert.deepEqual(outcome.followUps ?? [], []);
+  assert.equal(outcome.reason, "shadow-to-gate");
+  assert.deepEqual(
+    outcome.followUps?.map(({ kind }) => kind),
+    ["run.merge"],
+  );
 });
