@@ -4,6 +4,7 @@ const LOGS: readonly string[] = ["worker", "serve", "tick", "poll", "gc"];
 /** The part of an output stream that is watched. */
 interface Output {
   on(event: "error", listener: (error: Error) => void): unknown;
+  write(text: string, done: () => void): unknown;
 }
 
 type OnStop = (listener: () => void) => () => void;
@@ -14,6 +15,8 @@ export interface OutputWatch {
   readonly onStop: OnStop;
   /** True once a log broke: whatever the command says, it did not end well. */
   readonly logLost: () => boolean;
+  /** Resolves when everything written so far arrived or failed, and a failure was acted on. */
+  readonly settled: () => Promise<void>;
 }
 
 /**
@@ -59,6 +62,11 @@ export function watchOutput(
 
   return {
     logLost: () => lost,
+    settled: () =>
+      new Promise((resolve) => {
+        // The stream reports the failure right after it calls back.
+        streams.stdout.write("", () => setImmediate(resolve));
+      }),
     onStop: (listener) => {
       const removeSignal = onSignal(listener);
       listeners.add(listener);

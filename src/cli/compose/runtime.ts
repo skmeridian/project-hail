@@ -34,6 +34,8 @@ export interface HostRuntime {
    * signal). Each request calls it once. @returns a function that removes it.
    */
   readonly onStop: (listener: () => void) => () => void;
+  /** Resolves when the lines so far arrived or failed; a failure is a stop request. Absent: they always have. */
+  readonly logSettled?: () => Promise<void>;
 }
 
 /**

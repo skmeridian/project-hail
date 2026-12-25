@@ -3,13 +3,19 @@ import { splitOutcome } from "./followUps.js";
 import { OwnershipLostError } from "./ownershipFence.js";
 import { DEFAULT_RETRY_POLICY, decideAfterError, errorText } from "./retry.js";
 import type { ErrorDisposition, RetryPolicy } from "./retry.js";
-import { resolveRetryScope } from "./retryBudget.js";
+import { INTERRUPTIONS_FREE, interruptionScope, resolveRetryScope } from "./retryBudget.js";
 import type { HeadReader, RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
 import { REASON_REQUEUE_LIMIT } from "./jobRow.js";
 import { defaultFailureNotice, defaultReplanJob, fallbackFailureNotice } from "./jobEndings.js";
 import type { FailureNoticeOf, ReplanJobOf } from "./jobEndings.js";
 import { withSendCheck } from "../util/sendCheck.js";
-import { classifyError, LeaseLostError, LeaseUnreadableError, LONG_KINDS } from "./types.js";
+import {
+  classifyError,
+  LeaseLostError,
+  LeaseUnreadableError,
+  LONG_KINDS,
+  TransientError,
+} from "./types.js";
 import type {
   ClaimedJob,
   Clock,
@@ -412,7 +418,25 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
   let notNowCount: number | undefined;
   let scope: RetryScope | null = null;
   let counter: RetryCounter | null = null;
-  const retryClass = classifyError(settled.error).retryClass;
+  let cause = settled.error;
+  // The handler gave up because this worker stops. That is nobody's fault, but it must not repeat for ever.
+  const interrupted =
+    deps.shutdown?.aborted === true && classifyError(cause).retryClass === "fatal";
+  let freeStop: RetryScope | null = null;
+  if (interrupted && deps.retryBudget !== undefined && deps.headReader !== undefined) {
+    const stops = await interruptionScope(job, deps.headReader);
+    try {
+      const before = stops === null ? 0 : await deps.retryBudget.read(stops, "attempt");
+      if (before < INTERRUPTIONS_FREE) freeStop = stops;
+      else
+        cause = new TransientError(
+          `interrupted again: its worker stopped ${String(before + 1)} times`,
+        );
+    } catch (err) {
+      log.event("job.retry-budget.error", { error: errorText(err) });
+    }
+  }
+  const retryClass = classifyError(cause).retryClass;
   if (retryClass === "transient") counter = "attempt";
   else if (retryClass === "rate-limited" || retryClass === "paused") counter = "not-now";
   if (deps.retryBudget !== undefined && deps.headReader !== undefined && counter !== null) {
@@ -440,7 +464,7 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     }
   };
   let disposition: ErrorDisposition = decideAfterError(
-    settled.error,
+    cause,
     {
       attempt,
       agentStep: LONG_KINDS.has(job.kind),
@@ -450,17 +474,10 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     },
     policy,
   );
-  if (
-    deps.shutdown?.aborted === true &&
-    disposition.action === "fail" &&
-    disposition.outcome.reason === "handler-error"
-  ) {
-    disposition = {
-      action: "requeue",
-      availableAt: clock.now(),
-      reason: "worker-shutdown",
-      error: disposition.error,
-    };
+  if (interrupted && retryClass === "fatal") {
+    const error = errorText(cause);
+    disposition = { action: "requeue", availableAt: clock.now(), reason: "worker-shutdown", error };
+    [scope, counter] = [freeStop, "attempt"];
   }
 
   switch (disposition.action) {
@@ -548,8 +565,8 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     case "requeue": {
       const { availableAt, reason, error } = disposition;
       const { written, ended } = await deferJob({ availableAt, reason }, settled.error);
-      // A shutdown re-queue is nobody's "not now": it spends nothing.
-      if (reason !== "worker-shutdown") await spend(written);
+      // After a shutdown this counts the interruption, and neither an attempt nor a "not now".
+      await spend(written);
       if (written !== "ok") return written;
       if (ended !== "requeued") return ended;
       log.event("job.requeued", {

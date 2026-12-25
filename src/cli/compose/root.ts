@@ -20,7 +20,7 @@ import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
 import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
-import type { WorkerSummary } from "../../core/worker.js";
+import type { Worker, WorkerSummary } from "../../core/worker.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue.js";
@@ -302,6 +302,18 @@ export async function composeWorker(
         const excludeKinds = options.capabilities.has("workspace")
           ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
           : undefined;
+        let stops = 0;
+        let started: Worker | undefined;
+        // The first request lets in-flight jobs finish; a second one interrupts them.
+        const pass = (): void => started?.stop(stops > 1 ? { abortInFlight: true } : {});
+        removeStop = runtime.onStop(() => {
+          stops += 1;
+          log.event("worker.stop-requested", { count: stops });
+          pass();
+        });
+        // A worker whose log is broken from the start claims nothing: this line has failed by then.
+        log.event("worker.starting", { mode: options.mode });
+        await runtime.logSettled?.();
         const worker = await startWorker(
           {
             store: jobs,
@@ -330,6 +342,7 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
+            drainRequested: () => stops > 0,
             takeExpiredWaits: expiredWaitsSweep({
               ...{ decisions, waits, repos, instanceId, decide, now },
               defaultForgeId: forges.defaultForgeId,
@@ -353,13 +366,9 @@ export async function composeWorker(
               : { shutdownGraceMs: options.shutdownGraceMs }),
           },
         );
-        let stops = 0;
-        removeStop = runtime.onStop(() => {
-          stops += 1;
-          log.event("worker.stop-requested", { count: stops });
-          // The first request lets in-flight jobs finish; a second one interrupts them.
-          worker.stop(stops > 1 ? { abortInFlight: true } : {});
-        });
+        started = worker;
+        // A request that came while the worker was starting.
+        if (stops > 0) pass();
         const endDueWork = workerDueWork({
           ...{ config, clock, log, db, forges, mode: options.mode },
           ...{ capabilities: options.capabilities, host: runtime.hostname },

@@ -40,6 +40,8 @@ export interface CliContext {
   readonly platform: NodeJS.Platform;
   /** Registers a listener for stop requests (interrupt, terminate). @returns a function that removes it. */
   readonly onStop: (listener: () => void) => () => void;
+  /** Resolves when what was written so far arrived or failed. Absent: it always has. */
+  readonly logSettled?: () => Promise<void>;
   /** The version string to report. */
   readonly version: string;
 }

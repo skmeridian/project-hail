@@ -73,3 +73,19 @@ export async function resolveRetryScope(
   if (typeof head !== "string" || head === "") return null;
   return { threadKey: job.threadKey, head, step };
 }
+
+/**
+ * How often a stopping worker may interrupt a step at one head before an
+ * interrupted attempt counts like any other. Without an end, a worker that is
+ * started again and again and stops each time, for example because its log
+ * cannot be written, would start an agent each time.
+ */
+export const INTERRUPTIONS_FREE = 3;
+
+/** Where the interruptions of a job's step are counted, beside its attempts. */
+export function interruptionScope(
+  job: Pick<Job, "threadKey" | "kind">,
+  reader: HeadReader,
+): Promise<RetryScope | null> {
+  return resolveRetryScope(job, reader, `${job.kind}#interrupted`);
+}

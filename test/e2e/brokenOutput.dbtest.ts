@@ -26,6 +26,22 @@ describe("a worker whose log nobody can read any more", () => {
     await loop?.close();
   });
 
+  it("claims nothing when the output is broken from the start", async () => {
+    const running = await Loop.start("shadow");
+    loop = running;
+    await running.poll();
+    const { child, ended } = running.start("worker", "--mode", "loop", "--capabilities", "agent");
+    worker = child;
+    child.stdout?.destroy();
+    const { code, text } = await ended;
+
+    assert.equal(code, 1, text);
+    const { rows } = await running.db.db.query("SELECT state, claimed_at FROM job");
+    assert.ok(rows.length > 0);
+    for (const row of rows) assert.deepEqual(row, { state: "queued", claimed_at: null });
+    assert.equal(await readFile(running.record, "utf8"), "", "no agent ran");
+  });
+
   it("ends its agent and gives the job back, and the attempt does not count", async () => {
     const running = await Loop.start("shadow");
     loop = running;
@@ -55,6 +71,8 @@ describe("a worker whose log nobody can read any more", () => {
     assert.deepEqual(rows, [{ state: "queued", attempts: 0 }]);
     const steps = await db.query("SELECT step FROM step_budget");
     assert.deepEqual(steps.rows, []);
+    const stops = await db.query("SELECT step, used FROM retry_budget WHERE used > 0");
+    assert.deepEqual(stops.rows, [{ step: "run.internal-review#interrupted", used: 1 }]);
     const processes = await db.query("SELECT state FROM resource WHERE kind = 'process'");
     assert.deepEqual(processes.rows, [{ state: "released" }]);
     assert.deepEqual(running.writes(), []);
