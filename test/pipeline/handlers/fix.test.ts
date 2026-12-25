@@ -13,6 +13,7 @@ import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
+import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { MONA } from "./harness.js";
 import {
   THREAD,
@@ -1020,7 +1021,11 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
   const [after] = w.host.peekThreads(w.pr);
   assert.equal(after?.replies.length, 0);
   assert.equal(after?.resolved, false);
-  assert.deepEqual(outcome.followUps ?? [], [], "the head never moved: nothing is queued at it");
+  assert.deepEqual(
+    outcome.followUps,
+    [unpushedReviewJob(THREAD, before, "f".repeat(40))],
+    "the stored commit is reviewed next; nothing else is queued",
+  );
   assert.deepEqual(
     w.log.events
       .filter((event) => event.name === "effect.would")
@@ -1029,6 +1034,7 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
   );
   const rows = w.effects.all();
   assert.deepEqual(rows.map((row) => row.kind).sort(), [
+    "fix-author",
     "fix-claims",
     "fix-post",
     "fix-push",
