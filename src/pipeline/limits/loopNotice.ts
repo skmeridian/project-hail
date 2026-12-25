@@ -1,3 +1,5 @@
+import type { ConflictFile } from "../handlers/deps.js";
+import { quotedPath } from "./conflictTries.js";
 import type { BoundAction, LimitId, LoopNotice, LoopStep } from "./loopTypes.js";
 import type { Progress } from "./progress.js";
 import type { SizeFinding } from "./sizeTypes.js";
@@ -15,6 +17,8 @@ export interface Halt {
   readonly step?: LoopStep;
   readonly progress?: Extract<Progress, { kind: "no-progress" }>;
   readonly finding?: SizeFinding;
+  /** The conflicting files that were tried too often, the worst first. */
+  readonly files?: readonly ConflictFile[];
   /** The limit is not passed, but nothing is left under it for a fix. */
   readonly noRoom?: true;
   /**
@@ -24,9 +28,6 @@ export interface Halt {
    */
   readonly unmeasured?: "total" | "file-list-truncated" | "sources-disagree";
 }
-
-/** Longest part of a file path quoted in a notice, so a path cannot push the advice out of the capped text. */
-const MAX_PATH_CHARS = 200;
 
 const NOT_CONVERGING: Readonly<Record<string, string>> = {
   oscillation: "a fix brought back something an earlier fix had removed",
@@ -84,10 +85,7 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     };
   }
   if (halt.finding !== undefined) {
-    const where =
-      halt.finding.path === undefined
-        ? ""
-        : ` in ${JSON.stringify(halt.finding.path.slice(0, MAX_PATH_CHARS))}`;
+    const where = halt.finding.path === undefined ? "" : ` in ${quotedPath(halt.finding.path)}`;
     return {
       what: "The change is over a size limit. A fixer cannot make a change smaller, so none was started.",
       why: `${figures}${where}.`,
@@ -113,6 +111,23 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
       what: `The external reviewers were asked and gave no verdict ${where}, so nobody was asked again.`,
       why: `${figures}. A refusal, silence and a reviewer that has used up its own allowance all count.`,
       first: ["Check that the external reviewer works for this repository and has allowance left."],
+    };
+  }
+  const [file] = halt.files ?? [];
+  if (file !== undefined) {
+    const more = (halt.files ?? []).length - 1;
+    const others =
+      more > 0 ? ` The same holds for ${more} more conflicting file${more === 1 ? "" : "s"}.` : "";
+    const other = file.otherPr;
+    return {
+      what: `The conflict in ${quotedPath(file.path)} came back or was not resolved, so no model was started again.`,
+      why: `${figures} for this file.${other === undefined ? "" : ` The other side comes from pull request ${other}.`}${others} Only a resolution that reached the code host clears the count.`,
+      first: [
+        "Resolve the conflict by hand and push.",
+        other === undefined
+          ? "Merge the pull requests that change this file one after the other, not side by side."
+          : `Merge the pull requests that change this file one after the other, not side by side: this one and pull request ${other} touch the same lines.`,
+      ],
     };
   }
   if (halt.step === "update") {
@@ -149,6 +164,7 @@ function buys({ limit, step }: Halt): string | null {
   if (limit === "no_progress") return "one more round";
   if (limit === "external.max_unanswered_per_pr") return "one more request";
   if (limit === "update.max_rounds_per_pr") return "one more update";
+  if (limit === "update.max_attempts_per_file") return "one more attempt";
   if (!limit.endsWith(".max_rounds_per_pr")) return null;
   return step === "fix" ? "one more fix and its review" : "one more round";
 }
