@@ -28,7 +28,7 @@ import type { ScriptedStep, World } from "./support.js";
 
 const commit = (n: number): string => `c${String(n)}`.repeat(20);
 
-/** A review that finds one new problem each time, in another file, or passes. */
+/** A review that finds one problem, the same each time (a number in a title is not compared), or passes. */
 let found = 0;
 const review = (verdict: "pass" | "changes", category = "correctness"): ScriptedStep =>
   answer((request) => {
@@ -90,6 +90,7 @@ async function loop(w: World, limits?: LoopLimitsConfig) {
               checksConfigured: true,
             }),
             effects: w.effects,
+            isShadow: () => w.harness.mode !== "live",
             ...{ verdicts: w.verdicts, steps: w.steps, optIns: w.harness.optIns, grants },
             conflicts: new MemoryConflictTries(),
             workLog: { spans: () => Promise.resolve([]) },
@@ -178,12 +179,18 @@ test("the loop runs several rounds on stored commits and ends in one recorded li
   assert.equal(w.agents.calls.length, 5);
 });
 
-test("the limit on rounds and the no-progress rule both end the loop, each in one notice", async () => {
-  const { rounds } = DEFAULT_LOOP_LIMITS;
+test("the limit on rounds and the no-progress rules end the loop as they would live, each in one notice", async () => {
+  const { rounds, noProgress } = DEFAULT_LOOP_LIMITS;
   const two = { ...rounds, fix: { ...rounds.fix, perPr: { ...rounds.fix.perPr, max: 2 } } };
   const cases: [LoopLimitsConfig, RegExp, number][] = [
     [{ ...DEFAULT_LOOP_LIMITS, rounds: two }, /^limit-fix-max-rounds-per-pr$/u, 2],
-    [DEFAULT_LOOP_LIMITS, /^no-progress-findings-not-decreasing$/u, 3],
+    // Read from the answers to the finding, which shadow mode records apart from live ones.
+    [DEFAULT_LOOP_LIMITS, /^no-progress-repeated-finding$/u, 3],
+    [
+      { ...DEFAULT_LOOP_LIMITS, noProgress: { ...noProgress, maxRepeatedFindings: 9 } },
+      /^no-progress-findings-not-decreasing$/u,
+      3,
+    ],
   ];
   for (const [limits, reason, fixed] of cases) {
     const w = await shadowWorld();
