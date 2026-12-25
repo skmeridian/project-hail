@@ -232,7 +232,18 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
           storedFindings(recorded),
         );
       }
-      return { kind: "ignored", reason: needed.reason, summary: "there is nothing to review" };
+      const { reason } = needed;
+      if (settings.stages.internal === "advisory") {
+        const next = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
+        const summary = "there is nothing to review; an advisory review holds nothing up";
+        return { kind: "ignored", reason, summary, followUps: [next] };
+      }
+      const what = "The internal review did not run.";
+      const why = "The pull request changes no files, so there is nothing to review.";
+      return stopWith(
+        stopNotice("gate-blocked", at, { reason, what, why }, ["Close it if it is not needed."]),
+        "the diff is empty; a person decides",
+      );
     }
 
     const diff = await host.prs.diff(pr);
