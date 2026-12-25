@@ -108,7 +108,7 @@ octo-org/widgets#8   e19a6b30f7d2  -                        outdated            
 ```
 
 - **An outcome is always about the current head.** The third column says what was judged there: the `pushed head`, or a `stored fix` that Hail made on top of it and did not push. Nobody can see a stored fix on the code host, so there is nothing to compare it with at that commit.
-- **`would-merge-if` is not a yes.** What follows `open:` is not answered.
+- **`would-merge-if` is not a yes.** What follows `open:` is not answered. On a code host whose rules about a merge Hail cannot read (every one but GitHub) `host-rules: unchecked-on-this-forge` is always open: live, the code host itself refuses a merge against them; in shadow mode nobody asked it.
 - **`outdated`** is a pull request whose only decisions are about earlier heads. It is counted apart, and `--outcome` never finds it. The same holds for `head unknown`: Hail has a decision, but no current head on record to compare it with.
 - `--outcome <outcome>` shows one outcome; `--missing` shows only pull requests whose current head has no decision, those that are `outdated` or `head unknown` included. The two cannot be combined.
 - `--since` takes days, hours or a UTC date, and counts from the decision or from the last change Hail stored about the pull request. Omitted, it is 30 days, so look further back for one that got stuck long ago. All times are UTC.

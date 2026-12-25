@@ -2,7 +2,11 @@
   "item": "Gitea and Forgejo: checks at a commit",
   "level": "docs",
   "wired": "no",
-  "date": "2026-12-24",
-  "evidence": ["docs/forges/gitea.md", "test/forge/gitea/trustFields.test.ts"],
-  "limits": "The producer identity is the status creator; for the built-in CI that is expected to be the account that triggered the run."
+  "date": "2026-12-25",
+  "evidence": [
+    "docs/forges/gitea.md",
+    "test/forge/gitea/trustFields.test.ts",
+    "test/pipeline/handlers/shadowDecision.test.ts"
+  ],
+  "limits": "The producer identity is the status creator; for the built-in CI that is expected to be the account that triggered the run. Hail does not read the target branch's rules about a merge here (required checks, approvals, merge method, queue): only the code host enforces them, and shadow mode answers `would-merge-if` with `host-rules: unchecked-on-this-forge`, never `would-merge`."
 }
