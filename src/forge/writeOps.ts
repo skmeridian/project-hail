@@ -67,6 +67,7 @@ export const FORGE_METHOD_ACCESS = {
   threads: { list: "read", reply: "write", setResolved: "write" },
   checks: { atCommit: "read" },
   repo: {
+    stableId: "read",
     defaultBranch: "read",
     branchHead: "read",
     deleteBranch: "write",

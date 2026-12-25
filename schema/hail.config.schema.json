@@ -251,6 +251,8 @@
       "type": "object",
       "properties": {
         "root": { "$ref": "#/$defs/__schema2" },
+        "host_root": { "$ref": "#/$defs/__schema2" },
+        "accept_detection_only": { "default": false, "type": "boolean" },
         "mode": { "default": "ephemeral", "type": "string", "enum": ["ephemeral", "per-thread"] },
         "ttl": { "default": "24h", "$ref": "#/$defs/__schema3" },
         "max_disk": { "default": "20GB", "$ref": "#/$defs/__schema33" },
@@ -444,7 +446,11 @@
     "routing": {
       "default": {},
       "type": "object",
-      "properties": { "owned_repos": { "type": "array", "items": { "type": "string" } } },
+      "properties": {
+        "owned_repos": { "type": "array", "items": { "type": "string" } },
+        "instance_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" },
+        "lease_ttl": { "default": "5m", "$ref": "#/$defs/__schema3" }
+      },
       "additionalProperties": false
     },
     "defaults": {
@@ -522,6 +528,7 @@
               "properties": {
                 "type": { "type": "string", "const": "token" },
                 "token": { "$ref": "#/$defs/__schema1" },
+                "read_token": { "$ref": "#/$defs/__schema1" },
                 "username": { "$ref": "#/$defs/__schema2" }
               },
               "required": ["type", "token"],
