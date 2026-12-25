@@ -3,7 +3,7 @@
  * checkout the host can commit in, inspect and push from, and the settings
  * that decide what may leave the host.
  */
-import type { ReviewThread } from "../../forge/types.js";
+import type { PullRequest, ReviewThread } from "../../forge/types.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
 import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
 
@@ -99,6 +99,12 @@ export interface FixCheckoutPort {
   acquire(request: CheckoutRequest): Promise<FixCheckout>;
 }
 
+/** A required check that failed at the head. The name and the link are untrusted text. */
+export interface FailingCheck {
+  readonly name: string;
+  readonly url?: string;
+}
+
 /** The per-repository settings of the fix step. Read from configuration or the base branch only. */
 export interface FixSettings {
   readonly fix: RoleSettings;
@@ -111,6 +117,13 @@ export interface FixSettings {
    */
   scanPush(diff: string): PushScan;
   readonly claimPolicy: FixClaimPolicy;
+  /**
+   * The required checks that fail at the pull request's head, read now. It
+   * must be the gate's own answer (the same required set and producers), or
+   * the gate and the fixer disagree about what is red. A failed read throws;
+   * it is never "nothing fails".
+   */
+  failingChecks(pull: PullRequest): Promise<readonly FailingCheck[]>;
   /** False for a thread the host must not resolve, such as one an external reviewer opened. */
   mayResolveThread(thread: ReviewThread): boolean;
 }

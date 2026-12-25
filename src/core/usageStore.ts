@@ -11,6 +11,7 @@
  * connection cannot double-count.
  */
 import type { Queryable as DbQueryable } from "./db.js";
+import type { FencedStoreOptions } from "./ownershipFence.js";
 import { currentThread } from "./threadNames.js";
 import { reservedCost } from "./usage.js";
 import type {
@@ -305,19 +306,33 @@ export async function moveRepoUsage(
  * Runs a block with exclusive access to the ledger: at most one such block is
  * in progress at a time across every worker and host, and what it writes
  * commits or rolls back as a whole. This is what lets a budget be checked and
- * reserved without another worker slipping in between.
+ * reserved without another worker slipping in between. `threadKey` names the
+ * thread the block reserves for.
  */
-export type ExclusiveLedger = <T>(fn: (ledger: UsageLedger) => Promise<T>) => Promise<T>;
+export type ExclusiveLedger = <T>(
+  threadKey: string,
+  fn: (ledger: UsageLedger) => Promise<T>,
+) => Promise<T>;
 
 /**
  * Exclusive ledger access on Postgres: a transaction holding a
  * transaction-scoped advisory lock, which is released on commit or rollback
  * even if the worker dies. Reservations are rare (one per agent run), so one
  * lock for the whole ledger costs nothing measurable.
+ *
+ * The block runs behind the ownership fence, which is taken before the lock:
+ * a reservation is the permission to start a paid run, so a stale owner must
+ * not get one. Settling, releasing and expiring happen outside such a block
+ * and are not fenced: the money was spent, or not, whoever owns the
+ * repository now.
  */
-export function exclusiveLedger(db: TransactionalDb): ExclusiveLedger {
-  return (fn) =>
+export function exclusiveLedger(
+  db: TransactionalDb,
+  { fence }: FencedStoreOptions,
+): ExclusiveLedger {
+  return (threadKey, fn) =>
     db.transaction(async (tx) => {
+      await fence(tx, threadKey);
       await tx.query(LOCK_LEDGER);
       return fn(createUsageLedger(tx));
     });
