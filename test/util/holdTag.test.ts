@@ -90,20 +90,32 @@ test("a longer tag with the same beginning is another tag", () => {
   assert.deepEqual(lines("bot:hold-merge\nbot:hold now", "bot:hold-merge"), [1]);
 });
 
-/** Processor time of one reading, the best of three, so that a busy machine does not count. */
-function cost(text: string, tag: string): number {
-  const runs = [1, 2, 3].map(() => {
-    const before = process.cpuUsage();
-    holdMarks(text, tag);
-    const { user, system } = process.cpuUsage(before);
-    return (user + system) / 1_000;
-  });
-  return Math.min(...runs);
+/** Milliseconds of processor time that `times` readings of `text` take. Other programs do not count. */
+function elapsed(text: string, tag: string, times: number): number {
+  const before = process.cpuUsage();
+  for (let i = 0; i < times; i += 1) holdMarks(text, tag);
+  const { user, system } = process.cpuUsage(before);
+  return (user + system) / 1_000;
+}
+
+/**
+ * How many times longer `make(4 * n)` takes than `make(n)`. The short text is read again and
+ * again until that takes 100 ms: Windows counts processor time in steps of about 16 ms.
+ */
+function growth(make: (n: number) => string, n: number, tag: string): number {
+  const short = make(n);
+  let times = 1;
+  let once = elapsed(short, tag, times);
+  while (once < 100) {
+    times = Math.ceil(times * Math.min(10, Math.max(2, 120 / Math.max(once, 0.001))));
+    once = elapsed(short, tag, times);
+  }
+  return elapsed(make(4 * n), tag, times) / once;
 }
 
 test("hostile input is read in time that grows with its length, not with its square", () => {
   const tag = "bot:hold-merge";
-  const n = 10_000;
+  const n = 5_000;
   const hostile: Readonly<Record<string, (n: number) => string>> = {
     spaces: (n) => " ".repeat(n),
     "list markers": (n) => "- ".repeat(n),
@@ -121,12 +133,10 @@ test("hostile input is read in time that grows with its length, not with its squ
     "a marker of spaces": (n) => `<!-- ${" ".repeat(n)}`,
   };
   for (const [what, make] of Object.entries(hostile)) {
-    const once = cost(make(n), tag);
-    const fourTimes = cost(make(4 * n), tag);
-    // Linear work costs 4 times as much, quadratic work 16 times. The constant covers what is too short to measure.
-    assert.ok(
-      fourTimes < 9 * once + 60,
-      `${what}: ${once.toFixed(1)} ms, then ${fourTimes.toFixed(1)} ms`,
-    );
+    // Linear work takes 4 times as long, quadratic work 16 times. Three tries, for a stray pause.
+    const tries: number[] = [];
+    while (tries.length < 3 && !tries.some((ratio) => ratio < 9)) tries.push(growth(make, n, tag));
+    const best = Math.min(...tries);
+    assert.ok(best < 9, `${what}: 4 times the text took ${best.toFixed(1)} times as long`);
   }
 });

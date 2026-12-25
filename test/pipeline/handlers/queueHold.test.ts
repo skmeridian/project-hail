@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Job } from "../../../src/core/types.js";
+import type { Job, JsonObject } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { DEQUEUE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
@@ -19,7 +19,7 @@ interface Scene {
   readonly h: StageHarness;
   readonly pr: PullRequest;
   readonly key: string;
-  merge(execute?: boolean): Promise<RunReport>;
+  merge(execute?: boolean, more?: JsonObject): Promise<RunReport>;
   sent(op: string): number;
   queue(): Promise<unknown>;
 }
@@ -37,10 +37,10 @@ function scene(
     h,
     pr,
     key,
-    merge: async (execute = true) => {
+    merge: async (execute = true, more = {}) => {
       // The harness claims the oldest job of the kind: set aside what the last run queued for it.
       await h.store.supersedeQueued(key, "test", ["run.merge", "run.notice"]);
-      const payload = { headSha: pr.headSha, ...(execute ? { execute } : {}) };
+      const payload = { headSha: pr.headSha, ...(execute ? { execute } : {}), ...more };
       return h.run(h.jobFor("run.merge", pr.ref, payload, execute ? "execute" : "gate"));
     },
     sent: (op) => h.host.writes().filter((call) => call.op === op).length,
@@ -122,6 +122,56 @@ describe("a hold on a pull request in the merge queue", () => {
     assert.equal(merges(queued)[0]?.payload["execute"], true);
     const row = await s.h.effects.get(s.key, MERGE_EFFECT, s.pr.headSha);
     assert.equal(row?.detail?.["state"], "requested");
+  });
+
+  it("holds that cannot be read count as a hold after a few reads, and nobody is told of one", async () => {
+    const s = scene();
+    await s.merge();
+    const active = s.h.holds.active.bind(s.h.holds);
+    s.h.holds.active = () => Promise.reject(new Error("connection refused"));
+    let payload: JsonObject = {};
+    for (const read of [1, 2]) {
+      const { job, queued } = await s.merge(true, payload);
+      assert.equal(job.outcome?.reason, "hold-unreadable");
+      assert.notEqual(await s.queue(), null, "still there while it is read again");
+      const [next] = merges(queued);
+      assert.equal(next?.payload["unreadHolds"], read);
+      const wait = (next?.availableAt.getTime() ?? Infinity) - s.h.clock.now().getTime();
+      assert.ok(wait <= 5_000, "within seconds");
+      payload = next?.payload ?? {};
+    }
+    const last = await s.merge(true, payload);
+    assert.equal(last.job.outcome?.reason, "hold-unreadable");
+    assert.equal(await s.queue(), null);
+    const gate = await s.merge(false);
+    for (const { queued } of [last, gate]) {
+      assert.ok(queued.every((next) => next.kind !== "run.notice"));
+    }
+    s.h.holds.active = active;
+    assert.equal((await s.merge(false)).job.outcome?.reason, "gate-pass");
+    assert.equal((await s.merge()).job.outcome?.reason, "merge-enqueued");
+    assert.equal(s.sent("mergeQueue.enqueue"), 2);
+  });
+
+  it("a holds store that answers again in time leaves the entry where it is", async () => {
+    const s = scene();
+    await s.merge();
+    assert.equal((await s.merge(true, { unreadHolds: 2 })).job.outcome?.reason, "merge-queued");
+    assert.notEqual(await s.queue(), null);
+  });
+
+  it("a removal the code host refuses is tried again soon", async () => {
+    const s = scene();
+    await s.merge();
+    s.h.host.editPr(s.pr.ref, { body: HELD });
+    s.h.host.fail("mergeQueue.dequeue", "forbidden", { times: 2 });
+    for (let i = 0; i < 2; i += 1) {
+      const { job, queued } = await s.merge();
+      assert.equal(job.outcome?.reason, "merge-queue-unknown");
+      assert.equal(merges(queued).length, 1);
+    }
+    assert.equal((await s.merge()).job.outcome?.reason, "hold");
+    assert.equal(await s.queue(), null);
   });
 
   it("does not call a merge that was faster a hold", async () => {
