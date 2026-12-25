@@ -37,15 +37,6 @@ describe("checks.publish", () => {
     assert.match(at(check(advisory)).join(), /needs review\.internal: required/u);
   });
 
-  it("warns about a merge queue, which tests a commit nobody reviewed", () => {
-    const queue = (mode: string) =>
-      check({ ...internal, merge: { mode } }).warnings.filter(({ path }) =>
-        path.endsWith("checks.publish.enabled"),
-      );
-    assert.equal(queue("queue").length, 1);
-    assert.deepEqual(queue("direct"), []);
-  });
-
   it("no longer knows a check for the gate", () => {
     const checks = { publish: { enabled: true, gate: "hail/gate" } };
     assert.notDeepEqual(check({ ...internal, checks }).problems, []);

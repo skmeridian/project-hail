@@ -43,6 +43,39 @@ describe("GitHub merge queue", () => {
     assert.equal(await host.mergeQueue.enabledFor(repo, "release"), false);
   });
 
+  it("reads what the queue's commit stands for: the entry and everything ahead of it", async () => {
+    const node = (id: string, position: number, number: number) => ({
+      ...{ id, position, pullRequest: { number, headRefOid: String(number).repeat(40) } },
+    });
+    const own = { ...node("MQE_1", 2, 7), pullRequest: { number: 7, headRefOid: HEAD } };
+    const whole = [node("MQE_0", 1, 5), own, node("MQE_2", 3, 9)];
+    const read = async (nodes: readonly unknown[], hasNextPage: unknown, commit: unknown) => {
+      const { transport, host } = setup();
+      const entries = { pageInfo: { hasNextPage }, nodes };
+      const entry = { id: "MQE_1", position: 2, headCommit: commit, mergeQueue: { entries } };
+      transport.onGraphql("entries(first", () => entryReply(HEAD, entry));
+      return host.mergeQueue.line(pr);
+    };
+    const ahead = [{ pr: { repo, number: 5 }, headSha: "5".repeat(40) }];
+    const full = { id: "MQE_1", headSha: HEAD, commit: BASE, ahead, complete: true };
+    assert.deepEqual(await read(whole, false, { oid: BASE }), full);
+    assert.deepEqual(await read(whole, false, null), { ...full, commit: null });
+    // More pages, no word about them, a gap, or a list without the entry itself: more may be ahead.
+    for (const [nodes, more] of [
+      [whole, true],
+      [whole, undefined],
+      [[...whole, null], false],
+      [[...whole, { id: "MQE_3", position: 1, pullRequest: null }], false],
+      [[whole[0]], false],
+    ] as const) {
+      const line = await read(nodes, more, { oid: BASE });
+      assert.deepEqual(line, { ...full, complete: false }, JSON.stringify([nodes.length, more]));
+    }
+    const { transport, host } = setup();
+    transport.onGraphql("entries(first", () => entryReply(HEAD, null));
+    assert.equal(await host.mergeQueue.line(pr), null);
+  });
+
   it("goes on waiting while the queue tests a batch commit that is not the head", async () => {
     const { transport, host } = setup();
     transport.onGraphql("mergeQueueEntry", () => entryReply(HEAD, queued));

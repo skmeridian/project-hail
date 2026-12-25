@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { ownCheckOf, withoutOwnCheck } from "../../../src/cli/compose/ownCheck.js";
-import { failingChecksAt, requiredChecksOf } from "../../../src/cli/compose/requiredChecks.js";
+import {
+  failingChecksAt,
+  failingQueueChecks,
+  requiredChecksOf,
+} from "../../../src/cli/compose/requiredChecks.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { CheckRun, RequiredCheck } from "../../../src/forge/types.js";
@@ -75,5 +79,20 @@ describe("Hail's own check among the required ones", () => {
       unread: null,
     });
     assert.deepEqual(await failingChecksAt(host, repo, pull), []);
+  });
+
+  it("is no failed test on the commit of a merge queue either", async () => {
+    const BUILT = "b".repeat(40);
+    const at = (found: CheckRun): void => {
+      host.setCheck(pull.ref.repo, BUILT, { ...found, headSha: BUILT });
+    };
+    at(run(NAME, OWN_SOURCE, "failure"));
+    const failed = () => failingQueueChecks(host, repo, pull.ref.repo, BUILT, "main");
+    assert.deepEqual(await failed(), []);
+    at(run("unit", "app:15368", "failure"));
+    assert.deepEqual(
+      (await failed()).map(({ name }) => name),
+      ["unit"],
+    );
   });
 });

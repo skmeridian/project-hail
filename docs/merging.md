@@ -191,7 +191,7 @@ After a confirmed merge the waits of the pull request are dropped and the branch
 
 ## The merge queue
 
-In `queue` mode Hail also follows an entry that somebody else made. It never removes that one, and looks every five minutes whether it is still there. After `merge.queue_stuck_after` one notice says that it is stuck, and Hail goes on looking. When the code host reports a merge, Hail records it. When the entry is gone without a merge, Hail does not know why, so it posts one notice and does not queue that commit itself: a new commit or a retry by a person does that.
+In `queue` mode Hail also follows an entry that somebody else made. It never removes that one, and looks every five minutes whether it is still there, or every minute while the queue may wait for [Hail's own check](checks.md#in-a-merge-queue). After `merge.queue_stuck_after` one notice says that it is stuck, and Hail goes on looking. When the code host reports a merge, Hail records it. When the entry is gone without a merge, Hail does not know why, so it posts one notice and does not queue that commit itself: a new commit or a retry by a person does that.
 
 Its own entry Hail tracks step by step (`nextQueueStep`):
 

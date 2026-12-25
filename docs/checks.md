@@ -165,7 +165,20 @@ To use it on GitHub:
 Know this before you require it:
 
 - **It is required for every pull request to that branch,** also for those Hail does not act on. Nobody publishes the check there, so they wait.
-- **It does not work in a merge queue.** The queue tests a commit of its own, which nobody reviewed, and Hail publishes nothing there. `hail config check` warns when both are on.
+- **In a merge queue** the same holds for every pull request ahead; see [below](#in-a-merge-queue).
+
+### In a merge queue
+
+A merge queue tests a commit of its own. It holds the base, the pull request and every pull request ahead of it, and nobody reviewed that commit as such. When the queue has built one, Hail publishes the check there too, for the entries it follows: its own, and those a person made for a pull request that opted in. The text names the pull request and the reviewed head, and says that the commit of the queue itself was not reviewed.
+
+- **It succeeds only for everything in the commit.** The reviews of this pull request must pass, and Hail's own check must be a success at the head of this pull request and of each one ahead. GitHub may merge a whole group on the last green commit, so an answer about one of them would not be enough. Right before the write Hail reads the reviews and the entries again; when anything changed, it publishes nothing and looks again.
+- **One pull request without a success holds those behind it.** A pull request that did not opt in never gets the check, so the ones behind it wait until it leaves the queue. The same goes for one whose reviews ask for changes.
+- **A long queue may have to shrink first.** Hail reads up to 100 entries at once. When the code host says that there are more, it does not know what is ahead and publishes no success.
+- **It takes up to a minute,** because Hail looks every minute while the commit has no answer, and every five minutes after that. Set the time limit of the queue's checks accordingly.
+- **A success is taken back** at the next look when the reviews no longer pass, or when one ahead lost its own. A merge that happened before stays.
+- **The queue builds a new commit whenever its order changes.** Each is decided anew.
+
+This too was tested against stubs and in-memory fakes only, never in a real merge queue.
 
 ## Configuration keys
 
