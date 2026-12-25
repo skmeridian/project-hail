@@ -830,20 +830,16 @@
     {
       "id": "pipeline",
       "title": "Pipeline",
-      "intro": "The loop itself. Every job kind except `run.notice` and `run.internal-review` is registered with a placeholder that ends the job as unhandled; a test proves the placeholder fails loudly. The decisions the handlers will make exist as pure functions and are listed after the handlers. To raise a handler row, land the handler with tests that run it through the real job runner, then compose it into a worker command.",
+      "intro": "The loop itself. Every job kind except `run.notice`, `run.internal-review` and the pull request, review and check events the router handles is registered with a placeholder that ends the job as unhandled; a test proves the placeholder fails loudly. The decisions the handlers will make exist as pure functions and are listed after the handlers. To raise a handler row, land the handler with tests that run it through the real job runner, then compose it into a worker command.",
       "rows": [
         {
-          "item": "Routing handlers for code-host events",
-          "level": "not-built",
+          "item": "Router (pull request, review and check events)",
+          "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": [
-            "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts"
-          ],
-          "limits": "Placeholder. An event is recorded and ends ignored; nothing starts.",
+          "evidence": ["test/pipeline/handlers/route.test.ts"],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. No composition code builds its dependencies and no command runs it. The jobs it enqueues for the external review and the merge gate still have placeholder handlers.",
           "covers": [
-            "job:comment",
             "job:review",
             "job:pr.opened",
             "job:pr.synchronize",
@@ -852,10 +848,21 @@
             "job:pr.edited",
             "job:pr.labeled",
             "job:pr.unlabeled",
-            "job:push",
             "job:check_suite",
             "job:workflow_run"
           ]
+        },
+        {
+          "item": "Comment and push events",
+          "level": "not-built",
+          "wired": "no",
+          "date": "2026-12-24",
+          "evidence": [
+            "src/pipeline/handlers/registry.ts",
+            "test/pipeline/handlers/registry.test.ts"
+          ],
+          "limits": "Placeholder. The event is recorded and ends ignored; no command in a comment does anything.",
+          "covers": ["job:comment", "job:push"]
         },
         {
           "item": "Internal review handler",

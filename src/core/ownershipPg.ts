@@ -5,7 +5,9 @@
  * is a single INSERT ... ON CONFLICT whose update applies only to the
  * caller's own row or an expired one, so of any number of simultaneous claims
  * exactly one wins and an unexpired lease is never taken; `renew` and
- * `release` match on the instance id; and every expiry comparison uses the
+ * `release` match on the instance id; every newly
+ * taken lease raises `epoch`, and a row is never deleted, so an epoch is never
+ * reused; and every expiry comparison uses the
  * database clock (`clock_timestamp()`, read once per statement), never the
  * calling host's.
  */
@@ -13,17 +15,25 @@ import { assertLeaseTtl } from "./ownership.js";
 import type { OwnershipClaim, RepoOwnership, RepoOwnershipStore } from "./types.js";
 import type { Queryable } from "./usageStore.js";
 
-const COLUMNS = "repo_id, instance_id, claimed_at, expires_at";
+const COLUMNS = "repo_id, instance_id, epoch, claimed_at, expires_at";
 
 function toDate(value: unknown): Date {
   if (value instanceof Date) return value;
   throw new TypeError("repo_ownership returned a timestamp that is not a date");
 }
 
+/** `bigint` arrives as text. An epoch that is not a positive whole number fences nothing, so it is an error. */
+function toEpoch(value: unknown): number {
+  const epoch = typeof value === "string" ? Number(value) : value;
+  if (typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch > 0) return epoch;
+  throw new TypeError("repo_ownership returned an epoch that is not a positive whole number");
+}
+
 function toOwnership(row: Record<string, unknown>): RepoOwnership {
   return {
     repoId: String(row["repo_id"]),
     instanceId: String(row["instance_id"]),
+    epoch: toEpoch(row["epoch"]),
     claimedAt: toDate(row["claimed_at"]),
     expiresAt: toDate(row["expires_at"]),
   };
@@ -35,7 +45,7 @@ function assertIds(repoId: string, instanceId: string): void {
   }
 }
 
-/** Builds the ownership store over a database connection. Requires `migrations/113_repo_ownership.sql`. */
+/** Builds the ownership store over a database connection. Requires migrations 113 and 114. */
 export function createRepoOwnershipStore(db: Queryable): RepoOwnershipStore {
   async function owner(repoId: string): Promise<RepoOwnership | null> {
     const result = await db.query(
@@ -55,9 +65,12 @@ export function createRepoOwnershipStore(db: Queryable): RepoOwnershipStore {
       const result = await db.query(
         `WITH t AS MATERIALIZED (SELECT clock_timestamp() AS at)
          INSERT INTO repo_ownership AS held (${COLUMNS})
-         SELECT $1::text, $2::text, t.at, t.at + $3::double precision * interval '1 millisecond' FROM t
+         SELECT $1::text, $2::text, 1, t.at, t.at + $3::double precision * interval '1 millisecond' FROM t
          ON CONFLICT (repo_id) DO UPDATE
            SET instance_id = EXCLUDED.instance_id,
+               epoch = CASE
+                 WHEN held.instance_id = EXCLUDED.instance_id AND held.expires_at > EXCLUDED.claimed_at
+                 THEN held.epoch ELSE held.epoch + 1 END,
                claimed_at = CASE
                  WHEN held.instance_id = EXCLUDED.instance_id AND held.expires_at > EXCLUDED.claimed_at
                  THEN held.claimed_at ELSE EXCLUDED.claimed_at END,
@@ -84,8 +97,10 @@ export function createRepoOwnershipStore(db: Queryable): RepoOwnershipStore {
     },
 
     async release(repoId: string, instanceId: string): Promise<boolean> {
+      // The row stays, expired, so the next holder's epoch is higher than this one's.
       const result = await db.query(
-        `DELETE FROM repo_ownership
+        `UPDATE repo_ownership
+            SET expires_at = GREATEST(clock_timestamp(), claimed_at + interval '1 microsecond')
           WHERE repo_id = $1 AND instance_id = $2 AND expires_at > clock_timestamp()`,
         [repoId, instanceId],
       );
