@@ -22,7 +22,7 @@ Statuses are as of 2026-12-24 and change only when code lands. This page is upda
 | -------------------------------------------------------------------- | ------ | -------------------------------------------------------------- |
 | Repository layout, tooling, licence and community files              | Done   |                                                                |
 | CI: lint, tests on three Node versions, unit tests on Windows, build | Done   |                                                                |
-| Decision records 0001 to 0005                                        | Done   |                                                                |
+| Decision records 0001 to 0007                                        | Done   |                                                                |
 | Contracts for every module (`src/*/types.ts`)                        | Done   | Three revisions so far; they still change as reviews find gaps |
 
 ## v0.1: the loop on existing pull requests
@@ -133,7 +133,7 @@ Deciding what to work on next across many pull requests and issues.
 - An IDE or desktop tool.
 - A general workflow engine.
 - A model or an agent of its own. Hail supervises agents and calls models that others build.
-- Swapping code inside a running worker, and policy compiled into the core. An upgrade is a new worker generation while the old one drains ([hot-reload.md](hot-reload.md)); organisation policy is a plugin ([policy.md](policy.md)). See [HISTORY.md](HISTORY.md).
+- Swapping code inside a running worker, and policy compiled into the core. An upgrade is a new worker generation while the old one drains ([hot-reload.md](hot-reload.md)); organisation policy is a plugin ([policy.md](policy.md)). See [ADR 0006](decisions/0006-policy-plugins-and-supervised-reload.md) and [HISTORY.md](HISTORY.md).
 
 ## Open questions
 

@@ -1,0 +1,123 @@
+import { z } from "zod";
+
+import type { Comment, IsoTime, PullRequest, RepoRef, Review } from "../../forge/types.js";
+import type { Readable } from "../types.js";
+
+/**
+ * How far activity (comments or reviews) of one pull request has been seen.
+ * Everything timed before `at` is seen. Of the items timed exactly at `at`,
+ * the ones in `ids` are seen; `ids: null` means all of them are. `at: null`
+ * means nothing is seen yet.
+ */
+export interface ActivityMark {
+  readonly at: IsoTime | null;
+  readonly ids: readonly string[] | null;
+}
+
+/** What the last poll saw of one pull request. Compared with the next listing to find what changed. */
+export interface SeenPr {
+  readonly state: "open" | "closed" | "merged";
+  readonly headSha: string;
+  readonly labels: readonly string[];
+  /** Digest of the title, body, base branch and draft flag. Text is never stored in the cursor. */
+  readonly textDigest: string;
+  readonly updatedAt: IsoTime;
+  readonly comments: ActivityMark;
+  readonly reviews: ActivityMark;
+}
+
+/**
+ * The polling state of one repository. Plain JSON, so it can live in a
+ * `jsonb` column. It holds no pull request text and no credential.
+ */
+export interface RepoCursor {
+  readonly version: 1;
+  /** Listings ask for pull requests updated at or after this. Null until the first full pass completes. */
+  readonly since: IsoTime | null;
+  /** When the first pass started; bounds `since` once that pass completes. Null afterwards. */
+  readonly baselineAt: IsoTime | null;
+  /** Keyed by pull request number in decimal. */
+  readonly prs: Readonly<Record<string, SeenPr>>;
+}
+
+const markSchema = z.strictObject({
+  at: z.string().nullable(),
+  ids: z.array(z.string()).nullable(),
+});
+const seenSchema = z.strictObject({
+  state: z.enum(["open", "closed", "merged"]),
+  headSha: z.string(),
+  labels: z.array(z.string()),
+  textDigest: z.string(),
+  updatedAt: z.string(),
+  comments: markSchema,
+  reviews: markSchema,
+});
+const cursorSchema = z.strictObject({
+  version: z.literal(1),
+  since: z.string().nullable(),
+  baselineAt: z.string().nullable(),
+  prs: z.record(z.string().regex(/^[1-9][0-9]*$/u), seenSchema),
+});
+
+/**
+ * Validates a cursor read back from storage. Returns null for anything that
+ * is not a well-formed version-1 cursor; the caller then starts over from a
+ * first pass, which is safe because delivery ids make replays harmless.
+ */
+export function parseRepoCursor(value: unknown): RepoCursor | null {
+  const parsed = cursorSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+/** A cursor as stored, with the revision used for compare-and-set. */
+export interface StoredCursor {
+  readonly cursor: RepoCursor;
+  readonly revision: number;
+}
+
+/**
+ * Durable polling cursors, one per repository key. Rows live in Postgres;
+ * an in-memory fake exists for tests.
+ *
+ * Invariant: `save` is compare-and-set on the revision, so when two hosts
+ * poll the same repository at once only one cursor write wins and the other
+ * returns false. Losing is harmless: both ingested the same delivery ids.
+ */
+export interface PollCursorStore {
+  load(repoKey: string): Promise<StoredCursor | null>;
+  /** Writes the cursor if the stored revision is still `expectedRevision` (null: no row yet). */
+  save(repoKey: string, cursor: RepoCursor, expectedRevision: number | null): Promise<boolean>;
+}
+
+/** The comments and reviews read for one pull request. */
+export interface PrActivityRead {
+  readonly comments: readonly Comment[];
+  readonly reviews: readonly Review[];
+}
+
+/** One pull request from the listing, with its activity where that was needed and could be read. */
+export interface ObservedPr {
+  readonly pr: PullRequest;
+  readonly activity: Readable<PrActivityRead>;
+}
+
+/** Everything one poll read about a repository. */
+export interface RepoObservation {
+  readonly repo: RepoRef;
+  /** The host clock when the listing was read. */
+  readonly observedAt: Date;
+  readonly prs: readonly ObservedPr[];
+}
+
+/** Tuning for the diff. Every field has a default. */
+export interface DiffOptions {
+  /** Emit `pr.opened` for an open pull request seen for the first time. Default true. */
+  readonly emitOnFirstSight?: boolean;
+  /** Closed pull requests are dropped from the cursor this long after their last update. Default 30 days. */
+  readonly forgetClosedAfterMs?: number;
+  /** Margin for clock difference between the host and the forge. Default 5 minutes. */
+  readonly clockSkewMs?: number;
+  /** Comment and review bodies longer than this are left out of the payload. Default 16000. */
+  readonly maxBodyChars?: number;
+}

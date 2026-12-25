@@ -62,7 +62,7 @@ On 2026-12-24 the decision was made to build a generic, vendor-neutral, configur
 - fix the structural problems at the start instead of patching them later;
 - keep the contracts that had proven themselves (job kinds, the thread key, the queue's shape, log event names), so that the original deployment can migrate onto Hail one repository at a time.
 
-The structural choices are recorded in [ADR 0004](decisions/0004-redesign-principles.md) and [ADR 0005](decisions/0005-deployment-cleanup-and-token-economy.md).
+The structural choices are recorded in [ADR 0004](decisions/0004-redesign-principles.md), [ADR 0005](decisions/0005-deployment-cleanup-and-token-economy.md) and [ADR 0006](decisions/0006-policy-plugins-and-supervised-reload.md).
 
 ## The name
 
@@ -80,10 +80,12 @@ The project is called Project Hail. The command, the package and the configurati
 
 **Licence.** Hail is source-available under the PolyForm Small Business License: free for individuals and small companies, with paid commercial licences for larger organisations. The aim is that the people who can least afford it pay nothing, and that organisations which benefit most help fund the work. Permissive and copyleft licences were considered and do not do that. The cost is that Hail is not open source and must not be described as such. See [ADR 0002](decisions/0002-license.md).
 
-**Deliberately not carried over.** Some parts of the earlier system belonged to one installation, or were conveniences that cost more than they gave. Among them:
+**Replaced, not dropped.** Two parts of the earlier system answered a real need in a form that could not be kept. The need stays; the form changes. Both replacements are planned and neither is on `main` yet.
 
-- hot code reload (an upgrade is a new worker generation while the old one drains);
-- policy compiled into the core.
+- Hot code reload inside a running worker was replaced by supervised worker generations (optional, VM-only: `hail supervise`). A supervisor starts a new worker generation, checks that it is healthy, and lets the old one finish its jobs and exit. No module is swapped inside a live process, and running agents are not killed.
+- Organisation-specific policy compiled into the code was replaced by configuration and policy plugins. A deployment supplies its own rules as plugins that can add or tighten conditions and cannot weaken a built-in one.
+
+The reasons are in [ADR 0006](decisions/0006-policy-plugins-and-supervised-reload.md). The requirements gathered on the day of the decision are summarised in [ADR 0007](decisions/0007-requirements-r1-r11.md).
 
 ## Timeline
 
@@ -98,4 +100,4 @@ The project is called Project Hail. The command, the package and the configurati
 
 ## Status today
 
-Pre-alpha. The foundation is in place and the first modules are being built. There is no release, and nothing on this page should be read as a description of software you can run today.
+Pre-alpha. The foundation and the module contracts (interfaces without implementations) are on `main`; the first modules are being built on branches. There is no release, and nothing on this page should be read as a description of software you can run today.

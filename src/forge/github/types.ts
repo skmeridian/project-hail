@@ -1,4 +1,6 @@
-import type { NormalisedPayload } from "../types.js";
+import { HostError } from "../types.js";
+import type { CheckRun, MergeMethod } from "../types.js";
+import type { Mergeability, NormalisedPayload, PullRequest, Sha } from "../types.js";
 
 /**
  * Additions the GitHub adapter makes to the shared forge contracts. Each one
@@ -32,4 +34,68 @@ export function canonicalLogin(login: string): string {
     .trim()
     .toLowerCase()
     .replace(/\[bot\]$/u, "");
+}
+
+/**
+ * Why GitHub says a pull request cannot merge right now, as the stable codes
+ * of the shared `Mergeability.blockedReasons`. More than one can hold.
+ */
+export type MergeBlockedReason =
+  | "conflicts"
+  | "behind-base"
+  | "draft"
+  /** A required review is missing or changes were requested. */
+  | "review-required"
+  /** Branch protection or a ruleset blocks the merge; GitHub does not say which rule. */
+  | "protection"
+  | "checks-unstable"
+  /** GitHub has not finished computing mergeability. Not a refusal: wait and re-read. */
+  | "unknown";
+
+/**
+ * Mergeability with every optional fact of the shared shape filled in.
+ * `blockedReasons` is empty exactly when GitHub reports the pull request as
+ * mergeable; `unknown` is its own state and must never be read as either
+ * "mergeable" or "blocked for good".
+ */
+export interface GitHubMergeability extends Mergeability {
+  /** The head the answer was computed for; a caller holding another head must discard it. */
+  readonly headSha: Sha;
+  readonly draft: boolean;
+  readonly inMergeQueue: boolean;
+  /** Native auto-merge is armed. */
+  readonly autoMerge: boolean;
+  readonly blockedReasons: readonly MergeBlockedReason[];
+}
+
+/** A pull request with the GitHub facts the shared shape leaves optional. */
+export interface GitHubPullRequest extends PullRequest {
+  readonly autoMerge: boolean;
+  /** The method native auto-merge will use, when armed. */
+  readonly autoMergeMethod?: MergeMethod;
+}
+
+/**
+ * A check result that always names its commit, with the identity needed to
+ * tell a real result from a stale or spoofed one. `sourceId` is `app:<id>`
+ * for a check run and `user:<id>` for a commit status: a stable id, never a
+ * display name, because anyone with status permission can reuse a name.
+ */
+export interface GitHubCheckRun extends CheckRun {
+  readonly headSha: Sha;
+  /** `check-run`: the Checks API. `status`: a commit status. */
+  readonly origin: "check-run" | "status";
+}
+
+/**
+ * A refusal by branch protection or a ruleset (required reviews, required
+ * checks, a restricted branch). It is a `not_mergeable` for code that only
+ * knows the shared kinds, and a distinct class for code that wants to tell
+ * "protection said no" from "GitHub could not merge".
+ */
+export class ProtectedBranchRefused extends HostError {
+  constructor(message: string, status?: number, options?: ErrorOptions) {
+    super("not_mergeable", message, status, options);
+    this.name = "ProtectedBranchRefused";
+  }
 }
