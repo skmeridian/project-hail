@@ -206,6 +206,7 @@ export interface JanitorWarning {
     | "root-unmanaged"
     | "expired-in-use"
     | "needed-by-live"
+    | "writer-alive"
     | "disk-unreadable"
     | "over-budget";
   readonly detail: string;
@@ -223,7 +224,10 @@ export interface DiskVerdict {
 
 /** The janitor's decision. */
 export interface JanitorPlan {
-  /** In execution order: a resource always comes before the one it depends on. */
+  /**
+   * In execution order: processes and containers first, then each resource
+   * before the one it depends on.
+   */
   readonly actions: readonly JanitorAction[];
   readonly warnings: readonly JanitorWarning[];
   /** The verdict BEFORE the actions run. */

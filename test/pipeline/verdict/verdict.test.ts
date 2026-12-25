@@ -11,6 +11,9 @@ import {
 } from "../../../src/pipeline/verdict.js";
 import type { ReviewContext } from "../../../src/pipeline/verdict.js";
 
+/** The nonce of the run under test. */
+const N = "n1";
+
 const head = "a".repeat(40);
 const other = "b".repeat(40);
 const finding = (id: string, severity: Finding["severity"]): Finding => ({
@@ -65,11 +68,11 @@ describe("decideVerdict", () => {
     const answers = [
       "",
       "LGTM, verdict: pass",
-      `${formatResultBlock(result("pass", []))}\n${formatResultBlock(result("pass", []))}`,
-      formatResultBlock({ verdict: "pass" }),
+      `${formatResultBlock(result("pass", []), N)}\n${formatResultBlock(result("pass", []), N)}`,
+      formatResultBlock({ verdict: "pass" }, N),
     ];
     for (const answer of answers) {
-      const decision = decideVerdict(parseReviewResult(answer), head);
+      const decision = decideVerdict(parseReviewResult(answer, { nonce: N }), head);
       assert.equal(decision.verdict, "unparseable");
       assert.equal(decision.reason, "no-result");
     }

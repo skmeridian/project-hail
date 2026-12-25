@@ -1,18 +1,11 @@
 import { killReasonOf, type ProcessHost } from "../types.js";
+import {
+  describeCommand,
+  matchCommandArgs,
+  type AllowedCommand,
+  type SandboxWrapper,
+} from "./commandPolicy.js";
 import { ToolError, type CommandResult } from "./toolHost.js";
-
-/** One allow-list entry: a command and the arguments its invocation must start with. */
-export interface AllowedCommand {
-  /** The exact command name the model must give, such as `git`. */
-  readonly command: string;
-  /** Leading arguments that must match exactly, such as `["commit"]`. Empty: any arguments. */
-  readonly args?: readonly string[];
-}
-
-/** Renders an allow-list entry for the tool description. Pure. */
-export function describeCommand(entry: AllowedCommand): string {
-  return [entry.command, ...(entry.args ?? [])].join(" ");
-}
 
 /** Where and how an allow-listed command runs. */
 export interface CommandRunSettings {
@@ -20,6 +13,8 @@ export interface CommandRunSettings {
   readonly allowed: readonly AllowedCommand[];
   /** Starts the process. Absent: every command is refused. */
   readonly processHost: ProcessHost | undefined;
+  /** Present: every command is started through this wrapper, never directly. */
+  readonly sandbox?: SandboxWrapper;
   /** The real workspace root; the only working directory a command gets. */
   readonly cwd: string;
   /** The complete environment of the child. Nothing is inherited. */
@@ -30,11 +25,16 @@ export interface CommandRunSettings {
 
 /**
  * Runs one model-requested command if, and only if, it matches an allow-list
- * entry: the command name exactly and the entry's leading arguments exactly.
+ * entry: the command name exactly and the entry's WHOLE argument shape
+ * ({@link matchCommandArgs}); an entry is never a prefix.
  *
  * The command that is started is the allow-list's own string, never the
  * model's, and the arguments go to the process host as an array, so nothing
- * is interpreted by a shell. Output from both streams is capped; the cap is
+ * is interpreted by a shell. With a sandbox wrapper configured, the wrapper
+ * is what is started and the command is appended to its arguments.
+ *
+ * This bounds WHICH process starts and with what arguments. It does not
+ * confine what that process then does: it runs as the host user. Output from both streams is capped; the cap is
  * reported, not hidden. An abort propagates as the signal's own error.
  */
 export async function runAllowedCommand(
@@ -50,22 +50,30 @@ export async function runAllowedCommand(
   ) {
     throw new ToolError("invalid-input", "command must be a string and args an array of strings");
   }
-  const entry = settings.allowed.find(
-    (candidate) =>
-      candidate.command === input.command &&
-      (candidate.args ?? []).every((arg, index) => args[index] === arg),
-  );
-  if (settings.processHost === undefined || entry === undefined) {
+  let entry: AllowedCommand | undefined;
+  let matched: readonly string[] | undefined;
+  for (const candidate of settings.allowed) {
+    if (candidate.command !== input.command) continue;
+    matched = matchCommandArgs(candidate, args, settings.cwd);
+    if (matched !== undefined) {
+      entry = candidate;
+      break;
+    }
+  }
+  if (settings.processHost === undefined || entry === undefined || matched === undefined) {
     throw new ToolError(
       "not-allowed",
       settings.allowed.length === 0 || settings.processHost === undefined
         ? "no commands are available in this run"
-        : `that command is not allowed; allowed: ${settings.allowed.map(describeCommand).join("; ")}`,
+        : `that command is not allowed; the whole command line must have one of these shapes: ${settings.allowed.map(describeCommand).join("; ")}`,
     );
   }
   const child = settings.processHost.spawn({
-    command: entry.command,
-    args: [...args],
+    command: settings.sandbox?.command ?? entry.command,
+    args:
+      settings.sandbox === undefined
+        ? [...matched]
+        : [...settings.sandbox.args, entry.command, ...matched],
     cwd: settings.cwd,
     env: settings.env,
     limits: {

@@ -8,7 +8,7 @@ import type { Job } from "./types.js";
  */
 export interface RetryScope {
   readonly threadKey: string;
-  /** The head commit the work is for, or an empty string for work bound to no commit. */
+  /** The head commit the work is for. Never empty: work bound to no known commit has no scope. */
   readonly head: string;
   /** The workflow step; by default the job kind. */
   readonly step: string;
@@ -21,8 +21,15 @@ export type RetryCounter = "attempt" | "not-now";
  * A durable counter per `(thread, head, step)`. It lives in the store, not in
  * the worker, so the budget holds across job rows, workers, hosts and
  * run-once invocations.
+ *
+ * Reading and spending are separate on purpose: the worker reads the count
+ * to decide, makes its lease-fenced write, and spends only when that write
+ * was applied. A worker that lost its lease therefore never spends budget
+ * for an attempt the store did not record.
  */
 export interface RetryBudgetStore {
+  /** The current value of the counter (0 when never spent). Changes nothing. */
+  read(scope: RetryScope, counter: RetryCounter): Promise<number>;
   /**
    * Atomically adds one to the counter and returns the new value (1 on first
    * use). Two concurrent callers never receive the same value.
@@ -30,15 +37,39 @@ export interface RetryBudgetStore {
   spend(scope: RetryScope, counter: RetryCounter): Promise<number>;
 }
 
-/** Maps a job to its retry scope. Composition code may replace the default. */
-export type RetryScopeOf = (job: Pick<Job, "threadKey" | "kind" | "payload">) => RetryScope;
+/**
+ * Reads the head commit a thread is at from the snapshot the host keeps (the
+ * thread row, refreshed from the code host), never from a job payload.
+ * Returns null when the thread has no known head or the read is not possible.
+ */
+export interface HeadReader {
+  headOf(threadKey: string): Promise<string | null>;
+}
 
 /**
- * The default scope of a job: its thread, the `headSha` its payload names (an
- * empty string when it names none) and its kind. The payload value only
- * selects a counter; it is never trusted as a fact about the pull request.
+ * Resolves the retry scope of a job, or null when the job is bound to no
+ * known head commit.
+ *
+ * Invariants:
+ * - The head comes from the snapshot reader. A payload's `headSha` is a hint
+ *   written by whoever enqueued the job and may be missing or stale; using it
+ *   would let every job without one share a single budget, and let a stale
+ *   one keep spending the budget of a head that has moved on.
+ * - No head means no scope, never a shared catch-all scope: the caller then
+ *   bounds the job by its own lease attempts.
+ * - A reader that throws is treated as "no head".
  */
-export const defaultRetryScope: RetryScopeOf = (job) => {
-  const head = job.payload["headSha"];
-  return { threadKey: job.threadKey, head: typeof head === "string" ? head : "", step: job.kind };
-};
+export async function resolveRetryScope(
+  job: Pick<Job, "threadKey" | "kind">,
+  reader: HeadReader,
+  step: string = job.kind,
+): Promise<RetryScope | null> {
+  let head: string | null;
+  try {
+    head = await reader.headOf(job.threadKey);
+  } catch {
+    return null;
+  }
+  if (typeof head !== "string" || head === "") return null;
+  return { threadKey: job.threadKey, head, step };
+}

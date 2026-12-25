@@ -6,7 +6,12 @@ import { describe, it } from "node:test";
 
 import { createDirectRunner } from "../../../src/runners/direct/runner.js";
 import type { DirectRunnerOptions } from "../../../src/runners/direct/runner.js";
-import { RunTokenLimitError, TOOL_LOOP_GUIDE } from "../../../src/runners/direct/toolLoop.js";
+import {
+  DEFAULT_TOOL_LOOP_LIMITS,
+  RunTokenLimitError,
+  TOOL_LOOP_GUIDE,
+} from "../../../src/runners/direct/toolLoop.js";
+import type { ToolLoopLimits } from "../../../src/runners/direct/toolLoop.js";
 import { workspaceToolHostFactory } from "../../../src/runners/direct/workspaceToolHost.js";
 import { FakeToolHost } from "./fakes.js";
 import { at, FakeFetch, makeContext, makeRequest, resultBlock } from "./helpers.js";
@@ -76,6 +81,48 @@ describe("tool loop: declaration", () => {
       () => createDirectRunner(options(new FakeToolHost(), { toolLimits: { maxTurns: 0 } })),
       /maxTurns/u,
     );
+  });
+
+  it("has a default for every bound and lets none be turned off", () => {
+    assert.equal(DEFAULT_TOOL_LOOP_LIMITS.maxTotalTokens, 1_000_000);
+    for (const name of Object.keys(DEFAULT_TOOL_LOOP_LIMITS)) {
+      for (const off of [0, -1, Number.POSITIVE_INFINITY, Number.NaN, 1.5]) {
+        assert.throws(
+          () => createDirectRunner(options(new FakeToolHost(), { toolLimits: { [name]: off } })),
+          new RegExp(`${name} must be a positive integer`, "u"),
+          `${name}=${String(off)}`,
+        );
+      }
+    }
+    assert.throws(
+      () =>
+        createDirectRunner(
+          options(new FakeToolHost(), {
+            toolLimits: { maxTotalTokens: undefined } as unknown as Partial<ToolLoopLimits>,
+          }),
+        ),
+      /maxTotalTokens must be a positive integer/u,
+    );
+  });
+
+  it("stops at the default token limit when none is configured", async () => {
+    const host = new FakeToolHost({ files: { "a.ts": "x" } });
+    const big = wants(["c1", "read_file", { path: "a.ts" }]);
+    const fake = new FakeFetch([
+      {
+        json: {
+          ...(big.json as object),
+          usage: { prompt_tokens: 999_990, completion_tokens: 10, total_tokens: 1_000_000 },
+        },
+      },
+      says("never requested"),
+    ]);
+    const runner = createDirectRunner(options(host));
+    const error: unknown = await runner
+      .run(makeRequest(), makeContext(fake).context)
+      .catch((e: unknown) => e);
+    assert.ok(error instanceof RunTokenLimitError);
+    assert.equal(fake.calls.length, 1);
   });
 });
 

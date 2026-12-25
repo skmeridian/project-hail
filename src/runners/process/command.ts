@@ -55,6 +55,17 @@ function envValue(env: Readonly<Record<string, string>>, name: string): string |
   return undefined;
 }
 
+/**
+ * True for a path that means the same place whatever the working directory
+ * and the current drive are. On Windows that needs a drive letter or a UNC
+ * root: `\dir` counts as absolute for the path library but is still relative
+ * to the current drive, which a child can choose.
+ */
+export function isFullDirectory(dir: string, windows: boolean): boolean {
+  if (!windows) return path.posix.isAbsolute(dir);
+  return /^[A-Za-z]:[\\/]/u.test(dir) || /^[\\/]{2}[^\\/]+[\\/]+[^\\/]+/u.test(dir);
+}
+
 /** A command that could not be found, worded like the operating system's own error. */
 function notFound(command: string): CommandResolution {
   return { ok: false, error: `spawn ${command} ENOENT` };
@@ -71,7 +82,7 @@ export function findOnPosixPath(
   fs: CommandFs,
 ): string | null {
   for (const directory of (env["PATH"] ?? "").split(":")) {
-    if (!path.posix.isAbsolute(directory)) continue;
+    if (!isFullDirectory(directory, false)) continue;
     const candidate = path.posix.join(directory, command);
     if (fs.isFile(candidate)) return candidate;
   }
@@ -103,7 +114,7 @@ export function findOnWindowsPath(
     : (envValue(env, "PATH") ?? "")
         .split(";")
         .map((dir) => dir.trim().replace(/^"(.*)"$/u, "$1"))
-        .filter((dir) => win.isAbsolute(dir));
+        .filter((dir) => isFullDirectory(dir, true));
 
   for (const directory of directories) {
     const base = hasDirectory ? win.resolve(cwd, command) : win.join(directory, command);
@@ -122,7 +133,7 @@ function inSystem32(
   ...parts: string[]
 ): string | null {
   const root = envValue(env, "SystemRoot");
-  if (root === undefined || !win.isAbsolute(root)) return null;
+  if (root === undefined || !isFullDirectory(root, true)) return null;
   const file = win.join(root, "System32", ...parts);
   return fs.isFile(file) ? file : null;
 }
@@ -232,7 +243,7 @@ export function resolveCommand(input: CommandInput, fs: CommandFs): CommandResol
   }
   const named = envValue(env, "ComSpec");
   const comSpec =
-    named !== undefined && win.isAbsolute(named) && fs.isFile(named)
+    named !== undefined && isFullDirectory(named, true) && fs.isFile(named)
       ? named
       : (inSystem32(env, fs, "cmd.exe") ?? findOnWindowsPath("cmd.exe", cwd, env, fs));
   if (comSpec === null) return notFound("cmd.exe");

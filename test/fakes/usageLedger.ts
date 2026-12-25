@@ -18,7 +18,8 @@ import {
 /**
  * In-memory usage ledger with the same observable behaviour as the Postgres
  * one: idempotent `reserve`, `settle` once from `reserved` or `expired`,
- * reservations counted as spend, expired ones included.
+ * reservations counted as spend, expired ones included, `release` of any
+ * unsettled row.
  */
 export class FakeUsageLedger implements UsageLedger {
   readonly rows = new Map<string, LedgerEntry>();
@@ -37,9 +38,10 @@ export class FakeUsageLedger implements UsageLedger {
   }
 
   release(runId: string): Promise<boolean> {
-    const reserved = this.rows.get(runId)?.state === "reserved";
-    if (reserved) this.rows.delete(runId);
-    return Promise.resolve(reserved);
+    const state = this.rows.get(runId)?.state;
+    const unsettled = state === "reserved" || state === "expired";
+    if (unsettled) this.rows.delete(runId);
+    return Promise.resolve(unsettled);
   }
 
   expireReservations(now: Date): Promise<number> {

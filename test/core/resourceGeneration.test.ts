@@ -25,7 +25,7 @@ describe("path generations", () => {
   const temp = useTempRoot("generation");
   const setup = (root: string) => {
     const store = new MemoryResourceStore();
-    return { store, deps: { store, removers: pathRemovers([root]) } };
+    return { store, deps: { store, removers: pathRemovers([root], HOST) } };
   };
 
   it("stamps a tracked directory with the generation it registered", async () => {

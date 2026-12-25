@@ -65,6 +65,14 @@ export interface RunnerInfo {
   readonly defaults: { readonly model?: string; readonly effort?: string };
   /** True for a local endpoint: no usage breaker applies and "not loaded" is transient. */
   readonly local: boolean;
+  /**
+   * Auth modes in which this runner reads configuration or environment files
+   * from the repository checkout and cannot be stopped from doing so. A pull
+   * request controls those files, so such a runner must not be used, in that
+   * mode, for a pull request whose content is not trusted (a fork, an author
+   * off the allowlist). Absent or empty: no such mode. Assignment enforces it.
+   */
+  readonly requiresTrustedRepoConfig?: readonly AuthMode[];
   /** Cheap health check used by `hail doctor` and by breaker re-probes. Starts no agent session. */
   probe?(): Promise<ProbeResult>;
 }
@@ -150,7 +158,9 @@ export interface InProcessResult {
  * A runner that calls a model API directly instead of starting a CLI. The
  * host wraps it with the same timeout, transcript, usage accounting and
  * failure handling as a CLI adapter. Tools, if any, are executed by the host
- * inside the workspace; the model never gets a credential or a shell of its own.
+ * inside the workspace. The model is given no credential and no shell of its
+ * own, but a command the operator allow-lists for it is an ordinary process
+ * on the host: that is a tool policy, not a sandbox.
  */
 export interface InProcessRunner extends RunnerInfo {
   readonly family: "in-process";

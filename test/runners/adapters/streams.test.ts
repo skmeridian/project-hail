@@ -112,6 +112,39 @@ describe("claude-code output", () => {
     };
     assert.equal(runner.classify(exit({ stdout: JSON.stringify(prose) })).class, "failed");
   });
+
+  it("does not classify a phrase that is only quoted inside an error line", () => {
+    for (const message of [
+      "The retry path prints 'usage limit reached' and exits.",
+      "Tool output said: You've hit your usage limit.",
+      "grep: 3 lines mention 'not logged in'",
+      "The handler logs that the service is overloaded.",
+    ]) {
+      const stdout = JSON.stringify({ type: "result", is_error: true, result: message });
+      assert.equal(runner.classify(exit({ stdout })).class, "failed", message);
+      assert.equal(runner.classify(exit({ stderr: message })).class, "failed", message);
+    }
+  });
+
+  it("never opens a breaker for a run the host killed", () => {
+    for (const message of ["You've hit your usage limit.", "Not logged in.", "Invalid API key."]) {
+      for (const killed of [{ timedOut: true }, { idleKilled: true }]) {
+        assert.deepEqual(
+          runner.classify(exit({ stderr: message, exitCode: null, ...killed })),
+          { class: "failed" },
+          message,
+        );
+      }
+    }
+    // A transient class is still read: retrying a killed run costs nothing a breaker would save.
+    const busy = exit({ stderr: "The service is overloaded.", exitCode: null, timedOut: true });
+    assert.equal(runner.classify(busy).class, "capacity");
+  });
+
+  it("emits a final event the host can arm its post-final timer from", () => {
+    const run = replay(runner, transcript);
+    assert.equal(run.events.filter((event) => event.kind === "final").length, 1);
+  });
 });
 
 describe("codex output", () => {
@@ -212,6 +245,19 @@ describe("codex output", () => {
     };
     assert.equal(runner.classify(exit({ stdout: JSON.stringify(prose) })).class, "failed");
   });
+
+  it("does not classify a quoted phrase, nor a killed run", () => {
+    const quoted = "patch failed: the test expects 'You've hit your usage limit'";
+    const turnFailed = JSON.stringify({ type: "turn.failed", error: { message: quoted } });
+    assert.equal(runner.classify(exit({ stdout: turnFailed })).class, "failed");
+    const killed = exit({ stderr: "ERROR: You've hit your usage limit.", idleKilled: true });
+    assert.deepEqual(runner.classify(killed), { class: "failed" });
+  });
+
+  it("emits a final event when the turn completes", () => {
+    const run = replay(runner, transcript);
+    assert.deepEqual(run.events.at(-1), { kind: "final" });
+  });
 });
 
 describe("gemini output", () => {
@@ -273,6 +319,21 @@ describe("gemini output", () => {
       assert.equal(runner.classify(exit({ stdout: errorEvent })).class, expected);
     });
   }
+
+  it("does not classify a quoted phrase, nor a killed run", () => {
+    const quoted = JSON.stringify({
+      type: "error",
+      message: "The test asserts on the text 'API key not valid'.",
+    });
+    assert.equal(runner.classify(exit({ stdout: quoted })).class, "failed");
+    const real = JSON.stringify({ type: "error", message: "API key not valid." });
+    assert.deepEqual(runner.classify(exit({ stdout: real, timedOut: true })), { class: "failed" });
+  });
+
+  it("emits a final event with the result", () => {
+    const run = replay(runner, transcript);
+    assert.deepEqual(run.events.at(-1), { kind: "final" });
+  });
 });
 
 describe("opencode output", () => {
@@ -294,14 +355,18 @@ describe("opencode output", () => {
     { type: "text", part: { type: "text", text: `Looks right.\n\n${RESULT_BLOCK}` } },
     {
       type: "step_finish",
-      part: { cost: 0, tokens: { input: 640, output: 75, cache: { read: 0, write: 0 } } },
+      part: {
+        reason: "stop",
+        cost: 0,
+        tokens: { input: 640, output: 75, cache: { read: 0, write: 0 } },
+      },
     },
   ];
 
   it("parses a run and reports a zero cost as reported, not missing", () => {
     const run = replay(runner, transcript);
-    assert.deepEqual(kinds(run.events), ["tool", "tool-result", "text", "usage"]);
-    assert.deepEqual(run.events.at(-1), {
+    assert.deepEqual(kinds(run.events), ["tool", "tool-result", "text", "usage", "final"]);
+    assert.deepEqual(run.events.at(-2), {
       kind: "usage",
       inputTokens: 640,
       outputTokens: 75,
@@ -329,6 +394,28 @@ describe("opencode output", () => {
       assert.equal(runner.classify(exit({ stdout: event })).class, expected);
     });
   }
+
+  it("emits a final event for the step that stops, not for one that ends in tool calls", () => {
+    const toolStep = { type: "step_finish", part: { reason: "tool-calls", tokens: { input: 1 } } };
+    const midRun = replay(runner, [toolStep]);
+    assert.deepEqual(kinds(midRun.events), ["usage"]);
+    assert.deepEqual(replay(runner, transcript).events.at(-1), { kind: "final" });
+  });
+
+  it("does not classify a quoted status or a killed run as a breaker class", () => {
+    const quoted = JSON.stringify({
+      type: "error",
+      error: { data: { message: "The fixture replays a 'status code 401' response." } },
+    });
+    assert.equal(runner.classify(exit({ stdout: quoted })).class, "failed");
+    const real = JSON.stringify({
+      type: "error",
+      error: { data: { message: "Request failed with status code 401" } },
+    });
+    assert.deepEqual(runner.classify(exit({ stdout: real, idleKilled: true })), {
+      class: "failed",
+    });
+  });
 });
 
 describe("aider output", () => {
@@ -343,9 +430,32 @@ describe("aider output", () => {
       ...RESULT_BLOCK.split("\n"),
     ];
     const run = replay(runner, lines);
-    assert.equal(run.events.length, lines.length);
     assert.ok(run.finalMessage.startsWith("Model: example-model"));
     assert.ok(run.finalMessage.endsWith(RESULT_BLOCK));
+    // No line of the output marks the answer, so the one final event comes at exit.
+    assert.equal(run.events.length, lines.length + 1);
+    assert.deepEqual(
+      kinds(run.events.slice(0, -1)),
+      lines.map(() => "text"),
+    );
+    assert.deepEqual(run.events.at(-1), { kind: "final", text: run.finalMessage });
+  });
+
+  it("emits no final event when there was no answer", () => {
+    assert.deepEqual(replay(runner, []).events, []);
+  });
+
+  it("classifies from stderr only: stdout is the model's prose", () => {
+    for (const message of [
+      "litellm.RateLimitError: You exceeded your current quota",
+      "litellm.AuthenticationError: the key was rejected",
+    ]) {
+      assert.deepEqual(runner.classify(exit({ stdout: `${message}\r\n` })), { class: "failed" });
+    }
+    const quoted = "warning: the diff adds a handler for litellm.AuthenticationError";
+    assert.equal(runner.classify(exit({ stderr: quoted })).class, "failed");
+    const killed = exit({ stderr: "litellm.AuthenticationError: rejected", timedOut: true });
+    assert.deepEqual(runner.classify(killed), { class: "failed" });
   });
 
   const failures: [string, string, FailureClass][] = [
@@ -357,7 +467,7 @@ describe("aider output", () => {
   ];
   for (const [name, message, expected] of failures) {
     it(`classifies a failure: ${name}`, () => {
-      assert.equal(runner.classify(exit({ stdout: `${message}\r\n` })).class, expected);
+      assert.equal(runner.classify(exit({ stderr: `${message}\r\n` })).class, expected);
     });
   }
 });

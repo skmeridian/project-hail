@@ -1,0 +1,259 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import { describe, it } from "node:test";
+
+import {
+  BASE_ENV_NAMES,
+  buildChildEnv,
+  jobDirsUnder,
+  withoutUserinfo,
+} from "../../../src/runners/process/envPolicy.js";
+import type { ChildEnvPlan, RunnerAuth } from "../../../src/runners/types.js";
+
+const dirs = jobDirsUnder(path.join("scratch", "run-1"));
+const NO_PLAN: ChildEnvPlan = { inherit: [], set: {}, strip: [] };
+const hostEnv = {
+  PATH: "/usr/bin",
+  LANG: "C.UTF-8",
+  HOME: "/home/operator",
+  TMPDIR: "/var/tmp",
+  WIDGET_API_KEY: "widget-key-value",
+  WIDGET_HOME: "/home/operator/.widget",
+  WIDGET_BASE_URL: "http://localhost:8080/v1",
+  GH_TOKEN: "host-forge-credential",
+  GITLAB_TOKEN: "host-forge-credential",
+  HAIL_WEBHOOK_SECRET: "host-secret",
+  DATABASE_URL: "postgres://localhost/hail",
+  DEPLOY_PASSWORD: "host-secret",
+  SOME_UNRELATED: "value",
+};
+
+function build(plan: Partial<ChildEnvPlan>, auth: RunnerAuth, platform: NodeJS.Platform = "linux") {
+  return buildChildEnv({ plan: { ...NO_PLAN, ...plan }, auth, hostEnv, platform, dirs });
+}
+
+describe("buildChildEnv", () => {
+  it("is an allowlist: unnamed host variables never reach the child", () => {
+    const { env } = build({}, { mode: "api-key" });
+    assert.equal(env["PATH"], "/usr/bin");
+    assert.equal(env["LANG"], "C.UTF-8");
+    for (const name of ["SOME_UNRELATED", "WIDGET_API_KEY", "WIDGET_HOME", "DEPLOY_PASSWORD"]) {
+      assert.equal(env[name], undefined, name);
+    }
+  });
+
+  it("never passes a code-host credential or a host secret, even when the plan asks", () => {
+    const names = ["GH_TOKEN", "GITLAB_TOKEN", "HAIL_WEBHOOK_SECRET", "DATABASE_URL"];
+    const { env, refused } = build(
+      { inherit: names, set: { GITHUB_TOKEN: "from-plan", HAIL_CONFIG: "from-plan" } },
+      { mode: "api-key", passthroughEnv: names },
+    );
+    for (const name of [...names, "GITHUB_TOKEN", "HAIL_CONFIG"]) {
+      assert.equal(env[name], undefined, name);
+      assert.ok(refused.includes(name), `${name} is reported as refused`);
+    }
+    assert.ok(!JSON.stringify(refused).includes("host-"), "names only, never values");
+  });
+
+  it("passes the runner's own key in api-key mode and nothing else credential-shaped", () => {
+    const auth: RunnerAuth = { mode: "api-key", apiKeyEnv: ["WIDGET_API_KEY"] };
+    const { env, refused } = build({ inherit: ["DEPLOY_PASSWORD", "WIDGET_BASE_URL"] }, auth);
+    assert.equal(env["WIDGET_API_KEY"], "widget-key-value");
+    assert.equal(env["WIDGET_BASE_URL"], "http://localhost:8080/v1");
+    assert.equal(env["DEPLOY_PASSWORD"], undefined);
+    assert.deepEqual(refused, ["DEPLOY_PASSWORD"]);
+  });
+
+  it("strips the API key in subscription mode and passes the config home through", () => {
+    const auth: RunnerAuth = {
+      mode: "subscription",
+      apiKeyEnv: ["WIDGET_API_KEY"],
+      configHomeEnv: "WIDGET_HOME",
+    };
+    const { env } = build({ inherit: ["WIDGET_API_KEY"], set: { WIDGET_API_KEY: "sneaky" } }, auth);
+    assert.equal(env["WIDGET_API_KEY"], undefined);
+    assert.equal(env["WIDGET_HOME"], "/home/operator/.widget");
+  });
+
+  it("lets strip win over inherit and set", () => {
+    const { env } = build(
+      { inherit: ["LANG", "WIDGET_BASE_URL"], set: { MODE: "x" }, strip: ["LANG", "MODE"] },
+      { mode: "api-key" },
+    );
+    assert.equal(env["LANG"], undefined);
+    assert.equal(env["MODE"], undefined);
+    assert.equal(env["WIDGET_BASE_URL"], "http://localhost:8080/v1");
+  });
+
+  it("refuses an inherited value that is itself shaped like a secret", () => {
+    const result = buildChildEnv({
+      plan: { ...NO_PLAN, inherit: ["UPSTREAM"] },
+      auth: { mode: "api-key" },
+      // Assembled at run time so no credential-shaped literal sits in the repository.
+      hostEnv: { UPSTREAM: ["https://alice:", "hunter2hunter2", "@proxy.example.com"].join("") },
+      platform: "linux",
+      dirs,
+    });
+    assert.equal(result.env["UPSTREAM"], undefined);
+    assert.deepEqual(result.refused, ["UPSTREAM"]);
+  });
+
+  it("points home, temporary and cache variables at the per-job directories", () => {
+    const { env } = build({}, { mode: "api-key" });
+    assert.equal(env["HOME"], dirs.home);
+    assert.equal(env["TMPDIR"], dirs.tmp);
+    assert.equal(env["TMP"], dirs.tmp);
+    assert.equal(env["TEMP"], dirs.tmp);
+    assert.equal(env["XDG_CACHE_HOME"], dirs.cache);
+    assert.ok(env["npm_config_cache"]?.startsWith(dirs.cache));
+    assert.ok(env["XDG_CONFIG_HOME"]?.startsWith(dirs.home));
+
+    const windows = build({}, { mode: "api-key" }, "win32");
+    assert.equal(windows.env["USERPROFILE"], dirs.home);
+    assert.ok(windows.env["LOCALAPPDATA"]?.startsWith(dirs.home));
+    assert.ok(windows.env["APPDATA"]?.startsWith(dirs.home));
+  });
+
+  it("lets an adapter keep the real home by naming it", () => {
+    assert.equal(
+      build({ inherit: ["HOME"] }, { mode: "subscription" }).env["HOME"],
+      "/home/operator",
+    );
+    assert.equal(
+      build({ set: { HOME: "/elsewhere" } }, { mode: "subscription" }).env["HOME"],
+      "/elsewhere",
+    );
+  });
+
+  it("keeps a credential prompt from blocking and applies the host's own values last", () => {
+    const result = buildChildEnv({
+      plan: { ...NO_PLAN, set: { GIT_TERMINAL_PROMPT: "1" }, strip: ["HAIL_RESULT_FILE"] },
+      auth: { mode: "api-key" },
+      hostEnv,
+      platform: "linux",
+      dirs,
+      hostSet: { HAIL_RESULT_FILE: "result.txt" },
+    });
+    assert.equal(result.env["GCM_INTERACTIVE"], "never");
+    assert.equal(result.env["HAIL_RESULT_FILE"], "result.txt");
+  });
+
+  it("applies the forbidden list to the host's own additions too", () => {
+    const result = buildChildEnv({
+      plan: NO_PLAN,
+      auth: { mode: "api-key" },
+      hostEnv,
+      platform: "linux",
+      dirs,
+      hostSet: {
+        HAIL_RESULT_FILE: "result.txt",
+        HAIL_DATABASE_URL: "postgres://localhost/hail",
+        GH_TOKEN: "host-forge-credential",
+        NODE_OPTIONS: "--require ./x.js",
+      },
+    });
+    assert.equal(result.env["HAIL_RESULT_FILE"], "result.txt");
+    for (const name of ["HAIL_DATABASE_URL", "GH_TOKEN", "NODE_OPTIONS"]) {
+      assert.equal(result.env[name], undefined, name);
+      assert.ok(result.refused.includes(name), name);
+    }
+  });
+
+  it("refuses variables that make git or a runtime run someone else's code", () => {
+    const names = [
+      "GIT_CONFIG_COUNT",
+      "GIT_CONFIG_KEY_0",
+      "GIT_CONFIG_VALUE_0",
+      "GIT_CONFIG_VALUE_12",
+      "GIT_CONFIG_PARAMETERS",
+      "GIT_SSH_COMMAND",
+      "GIT_ASKPASS",
+      "NODE_OPTIONS",
+      "LD_PRELOAD",
+      "DYLD_INSERT_LIBRARIES",
+      "BASH_ENV",
+      "PYTHONSTARTUP",
+    ];
+    const host = Object.fromEntries(names.map((name) => [name, "x"]));
+    const set = Object.fromEntries(names.map((name) => [name, "y"]));
+    const result = buildChildEnv({
+      plan: { inherit: names, set, strip: [] },
+      auth: { mode: "api-key" },
+      hostEnv: { ...hostEnv, ...host },
+      platform: "linux",
+      dirs,
+    });
+    for (const name of names) assert.equal(result.env[name], undefined, name);
+    assert.deepEqual(result.refused, [...names].sort());
+  });
+
+  it("removes the user and password from an inherited proxy address", () => {
+    const secret = ["hunter2", "hunter2"].join("");
+    const result = buildChildEnv({
+      plan: NO_PLAN,
+      auth: { mode: "api-key" },
+      hostEnv: {
+        HTTPS_PROXY: `http://alice:${secret}@proxy.example.com:8080/`,
+        http_proxy: `alice:${secret}@proxy.example.com:8080`,
+        NO_PROXY: "localhost,.example.com",
+      },
+      platform: "linux",
+      dirs,
+    });
+    assert.equal(result.env["HTTPS_PROXY"], "http://proxy.example.com:8080/");
+    assert.equal(result.env["http_proxy"], "proxy.example.com:8080");
+    assert.equal(result.env["NO_PROXY"], "localhost,.example.com");
+    assert.ok(!JSON.stringify(result.env).includes(secret));
+    assert.equal(withoutUserinfo("http://proxy.example.com/a@b"), "http://proxy.example.com/a@b");
+    assert.equal(withoutUserinfo("socks5://u:p@w@proxy.example.com"), "socks5://proxy.example.com");
+  });
+
+  it("always provides the base variables adapter plans assume", () => {
+    for (const name of ["PATH", "SystemRoot", "ComSpec", "PATHEXT", "LANG", "HTTPS_PROXY"]) {
+      assert.ok(BASE_ENV_NAMES.includes(name), name);
+    }
+    const linux = buildChildEnv({
+      plan: NO_PLAN,
+      auth: { mode: "api-key" },
+      hostEnv: { PATH: "/usr/bin::bin:.:/opt/tools" },
+      platform: "linux",
+      dirs,
+    });
+    assert.equal(linux.env["PATH"], "/usr/bin:/opt/tools", "only absolute directories are kept");
+    for (const name of ["HOME", "TMPDIR", "TMP", "TEMP"]) assert.ok(linux.env[name], name);
+
+    const windows = buildChildEnv({
+      plan: NO_PLAN,
+      auth: { mode: "api-key" },
+      hostEnv: {
+        Path: "C:\\tools;.;bin;;\\dir;/dir;C:relative;\\\\server\\share\\bin;C:\\node",
+        SystemRoot: "C:\\Windows",
+      },
+      platform: "win32",
+      dirs,
+    });
+    // A drive letter or a UNC root is required: "\\dir" is relative to the current drive.
+    assert.equal(windows.env["Path"], "C:\\tools;\\\\server\\share\\bin;C:\\node");
+    assert.equal(windows.env["SystemRoot"], "C:\\Windows");
+    for (const name of ["USERPROFILE", "HOME", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA"]) {
+      assert.ok(windows.env[name], name);
+    }
+  });
+
+  it("matches names without regard to case on Windows, and exactly elsewhere", () => {
+    const host = { Path: "C:\\tools", gh_token: "host-forge-credential", Widget_Api_Key: "k" };
+    const input = {
+      plan: { ...NO_PLAN, inherit: ["GH_TOKEN", "gh_token"] },
+      auth: { mode: "api-key", apiKeyEnv: ["WIDGET_API_KEY"] } as const,
+      hostEnv: host,
+      dirs,
+    };
+    const windows = buildChildEnv({ ...input, platform: "win32" });
+    assert.equal(windows.env["Path"], "C:\\tools");
+    assert.equal(windows.env["Widget_Api_Key"], "k");
+    assert.equal(windows.env["gh_token"], undefined);
+    const linux = buildChildEnv({ ...input, platform: "linux" });
+    assert.equal(linux.env["gh_token"], undefined, "a forbidden name is forbidden in any case");
+    assert.equal(linux.env["Widget_Api_Key"], undefined);
+  });
+});

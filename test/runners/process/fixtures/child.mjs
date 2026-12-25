@@ -1,5 +1,6 @@
 // A tiny child process for the process-host tests. The first argument picks a behaviour.
 import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { setInterval, setTimeout } from "node:timers";
 import { fileURLToPath } from "node:url";
 
@@ -26,6 +27,22 @@ switch (mode) {
     process.stdin.on("data", (chunk) => (stdin += chunk));
     process.stdin.on("end", () => {
       print(JSON.stringify({ args: rest, stdin, env: process.env, cwd: process.cwd() }));
+    });
+    break;
+  }
+  case "agent": {
+    // A pretend agent: answers through the result file and reports the environment it was given.
+    let prompt = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => (prompt += chunk));
+    process.stdin.on("end", () => {
+      // One line per variable: a transcript line is clipped at a fixed length,
+      // and a whole environment on one line is longer than that on some hosts.
+      for (const [name, value] of Object.entries(process.env)) {
+        print(`ENV ${JSON.stringify([name, value])}`);
+      }
+      writeFileSync(process.env.HAIL_RESULT_FILE, `answer to: ${prompt}`);
+      print("SAY result written");
     });
     break;
   }
@@ -63,7 +80,7 @@ switch (mode) {
     setTimeout(() => process.exit(0), 100);
     break;
   case "final":
-    print("FINAL");
+    print(["FINAL", ...rest].join(" "));
     stayAlive();
     break;
   case "chatty":

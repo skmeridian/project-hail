@@ -114,6 +114,7 @@ budgetLedgerContract("postgres", async (clock) => {
     exclusive: exclusiveLedger(transactional()),
     now: () => clock.now,
     reservationTtlMs: CONTRACT_TTL_MS,
+    unpricedCostUsd: null,
   });
 });
 

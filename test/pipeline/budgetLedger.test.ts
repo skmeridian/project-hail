@@ -18,7 +18,14 @@ describe("createBudgetLedger", () => {
     const ledger = new FakeUsageLedger();
     const bad = [{ ...CONTRACT_RULES[0], id: "bad", limit: 0 }] as typeof CONTRACT_RULES;
     assert.throws(
-      () => createBudgetLedger({ rules: bad, ledger, exclusive: serialExclusive(ledger), now }),
+      () =>
+        createBudgetLedger({
+          rules: bad,
+          ledger,
+          exclusive: serialExclusive(ledger),
+          now,
+          unpricedCostUsd: null,
+        }),
       TypeError,
     );
   });
@@ -57,6 +64,7 @@ describe("createBudgetLedger", () => {
       ledger,
       exclusive: serialExclusive(ledger),
       now,
+      unpricedCostUsd: null,
       log,
     });
     const subject = {
@@ -135,5 +143,60 @@ describe("createBudgetLedger", () => {
       amount,
     );
     assert.equal(refused.ok, false);
+  });
+
+  it("holds the unpriced ceiling for a run without a price, and settles at it", async () => {
+    // Cost limit 0.5 per day for the repository; an unpriced run holds 0.3.
+    const { budget, usage } = createFakeBudgetLedger(CONTRACT_RULES, now, undefined, 0.3);
+    const subject = (runId: string, pr: number) => ({
+      runId,
+      threadKey: `octo-org/widgets#${String(pr)}`,
+      repo: "octo-org/widgets",
+      runner: "local",
+    });
+    const unpriced = { inputTokens: 100, outputTokens: 0, estimated: true };
+    const first = await budget.reserve(subject("r1", 7), unpriced);
+    assert.equal(first.ok && first.reservation.estimate.costUsd, 0.3);
+    // A second unpriced run would cross the cost limit: it does not start.
+    const second = await budget.reserve(subject("r2", 8), unpriced);
+    assert.equal(second.ok, false);
+    assert.equal(!second.ok && second.status.limit.unit, "cost_usd");
+    // The runner reports tokens and no cost: the row keeps 0.3, as an estimate.
+    await budget.settle("r1", { inputTokens: 80, outputTokens: 10, estimated: false });
+    const row = usage.rows.get("r1");
+    assert.deepEqual(
+      [row?.state, row?.inputTokens, row?.costUsd, row?.estimated],
+      ["settled", 80, 0.3, true],
+    );
+    assert.equal((await budget.reserve(subject("r3", 9), unpriced)).ok, false);
+    // A reported cost is taken as it is.
+    await budget.reserve({ ...subject("r4", 7), repo: "octo-org/gadgets" }, unpriced);
+    await budget.settle("r4", { inputTokens: 1, outputTokens: 1, costUsd: 0.01, estimated: false });
+    assert.deepEqual(
+      [usage.rows.get("r4")?.costUsd, usage.rows.get("r4")?.estimated],
+      [0.01, false],
+    );
+  });
+
+  it("settles a row reserved before a ceiling was configured at the ceiling", async () => {
+    const usage = new FakeUsageLedger();
+    const build = (unpricedCostUsd: number | null) =>
+      createBudgetLedger({
+        rules: CONTRACT_RULES,
+        ledger: usage,
+        exclusive: serialExclusive(usage),
+        now,
+        unpricedCostUsd,
+      });
+    const subject = {
+      runId: "r1",
+      threadKey: "octo-org/widgets#7",
+      repo: "octo-org/widgets",
+      runner: "local",
+    };
+    await build(null).reserve(subject, { inputTokens: 5, outputTokens: 0, estimated: true });
+    assert.equal(usage.rows.get("r1")?.costUsd, undefined);
+    await build(0.2).settle("r1", { inputTokens: 5, outputTokens: 1, estimated: false });
+    assert.deepEqual([usage.rows.get("r1")?.costUsd, usage.rows.get("r1")?.estimated], [0.2, true]);
   });
 });

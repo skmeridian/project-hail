@@ -8,7 +8,9 @@ import {
 import { ReviewerSpecError } from "../../src/reviewers/shared.js";
 import type { ExternalVerdict, PrActivity, SummonReceipt } from "../../src/reviewers/types.js";
 import {
+  account,
   activity,
+  actor,
   at,
   comment,
   HEAD,
@@ -26,7 +28,7 @@ function spec(overrides: Partial<CommentSummonedSpec> = {}): CommentSummonedSpec
   return {
     kind: "comment-summoned",
     id: "helper",
-    actors: [BOT],
+    actors: [account(BOT)],
     summon: { comment: "/review-helper review" },
     approved: {
       in: ["comment", "review"],
@@ -312,13 +314,19 @@ describe("comment-summoned reviewer: isSilent", () => {
 });
 
 describe("comment-summoned reviewer: summon", () => {
-  it("posts exactly the configured text as the configured identity and returns a receipt", async () => {
+  it("posts the configured text and the summon marker as the configured identity and returns a receipt", async () => {
     const reviewer = createCommentSummonedReviewer(
       spec({ policy: policy({ summonIdentity: "operator" }) }),
     );
     const { context, calls } = recordingContext(2);
     const got = await reviewer.summon(context);
-    assert.deepEqual(calls, [{ kind: "comment", value: "/review-helper review", as: "operator" }]);
+    assert.deepEqual(calls, [
+      {
+        kind: "comment",
+        value: `/review-helper review\n\n<!-- hail: summon reviewer=helper head=${HEAD} attempt=2 -->`,
+        as: "operator",
+      },
+    ]);
     assert.deepEqual(got, { head: HEAD, attempt: 2, at: at(0) });
   });
 
@@ -368,7 +376,69 @@ describe("comment-summoned reviewer: definition checks", () => {
 
   it("isMine follows the configured accounts", () => {
     const reviewer = createCommentSummonedReviewer(spec());
-    assert.equal(reviewer.isMine({ login: "Review-Helper" }), true);
-    assert.equal(reviewer.isMine({ login: "alice" }), false);
+    assert.equal(reviewer.isMine(actor(BOT)), true);
+    assert.equal(reviewer.isMine({ login: "renamed-helper[bot]", id: "9001", isBot: true }), true);
+    assert.equal(reviewer.isMine(actor("alice")), false);
+  });
+
+  it("a person who takes the bot's name is not the bot reviewer", () => {
+    const reviewer = createCommentSummonedReviewer(spec());
+    // Same login without the suffix, the suffixed login itself, and no id at all.
+    const impostors = [
+      { login: "review-helper", id: "777", isBot: false },
+      { login: BOT, id: "777", isBot: false },
+      { login: BOT },
+      // The bot's id, but the forge says it is a person: not the configured kind of account.
+      { login: BOT, id: "9001", isBot: false },
+      { login: BOT, id: "9001" },
+    ];
+    for (const impostor of impostors) {
+      assert.equal(reviewer.isMine(impostor), false, JSON.stringify(impostor));
+      const forged = { ...comment("mallory", ok(HEAD), 5), author: impostor };
+      assert.equal(
+        reviewer.verdictAt(activity({ comments: [forged] }), HEAD, null).kind,
+        "none",
+        JSON.stringify(impostor),
+      );
+    }
+  });
+
+  it("does not post a summon again when its marker is already on the pull request", async () => {
+    const reviewer = createCommentSummonedReviewer(spec());
+    const first = recordingContext(1);
+    await reviewer.summon(first.context);
+    const posted = first.calls[0]?.value ?? "";
+    assert.match(posted, /<!-- hail: summon /u);
+
+    // The post's outcome was never learned; the retry finds the comment on the forge.
+    const own = [comment("hail-bot[bot]", posted.replace(/\n/gu, "\r\n"), 1)];
+    const retry = recordingContext(1, own);
+    assert.deepEqual(await reviewer.summon(retry.context), { head: HEAD, attempt: 1, at: at(0) });
+    assert.deepEqual(retry.calls, []);
+
+    // A later attempt, another head and another reviewer are different summons.
+    const next = recordingContext(2, own);
+    await reviewer.summon(next.context);
+    assert.equal(next.calls.length, 1);
+    const moved = recordingContext(1, own);
+    await reviewer.summon({ ...moved.context, head: OLD });
+    assert.equal(moved.calls.length, 1);
+    const other = createCommentSummonedReviewer(spec({ id: "other" }));
+    const third = recordingContext(1, own);
+    await other.summon(third.context);
+    assert.equal(third.calls.length, 1);
+  });
+
+  it("posts nothing when the read-back fails", async () => {
+    const reviewer = createCommentSummonedReviewer(spec());
+    const { context, calls } = recordingContext(1);
+    await assert.rejects(
+      reviewer.summon({
+        ...context,
+        listOwnComments: () => Promise.reject(new Error("read failed")),
+      }),
+      /read failed/u,
+    );
+    assert.deepEqual(calls, []);
   });
 });
