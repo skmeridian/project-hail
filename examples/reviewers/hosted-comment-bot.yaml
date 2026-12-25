@@ -14,6 +14,9 @@ summon:
   # request from being posted twice. Add nothing else: many products read
   # everything after the command as an instruction.
   comment: "/review-helper review"
+  # If the product also reads the hidden marker as an instruction, post the
+  # comment bare. Hail then recognises the request by the comment's stored id.
+  # marker: none
 approved:
   in: [comment, review]
   match: "no blocking issues found"

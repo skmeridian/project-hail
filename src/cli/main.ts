@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 
+import { nodeConfigFiles } from "../config/nodeFiles.js";
 import { runCli } from "./run.js";
 
 /** Reads the package version; works from both `src/cli` and `dist/cli`. */
@@ -15,7 +16,12 @@ function readVersion(): string {
   return "unknown";
 }
 
-process.exitCode = runCli(process.argv.slice(2), readVersion(), {
+// The only place in the command line that touches `process`: everything below
+// receives the environment, the file system and the output sinks as values.
+process.exitCode = await runCli(process.argv.slice(2), {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
+  env: process.env,
+  files: nodeConfigFiles,
+  version: readVersion(),
 });

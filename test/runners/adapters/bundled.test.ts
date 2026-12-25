@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import {
   CLAUDE_CODE_GIT_ALLOW,
   CLAUDE_CODE_GIT_DENY,
+  CLAUDE_CODE_GIT_DIR_DENY,
 } from "../../../src/runners/adapters/claudeCode.js";
 import { BUNDLED_ADAPTERS, bundledAdapterNames } from "../../../src/runners/adapters/index.js";
 import { assign } from "../../../src/runners/assignment.js";
@@ -161,6 +162,55 @@ describe("claude-code workspace-write git policy", () => {
     }
   });
 
+  it("denies the file tools everything named .git or under it, at any depth", () => {
+    /** A gitignore-style path pattern, as the vendor documents it for file-tool rules. */
+    const pathMatches = (rule: string, tool: string, file: string): boolean => {
+      const body = new RegExp(`^${tool}\\((.*)\\)$`, "u").exec(rule)?.[1];
+      if (body === undefined) return false;
+      const source = body
+        .split("/")
+        .map((part) => (part === "**" ? "<any>" : part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")))
+        .join("/")
+        .replace(/^<any>\//u, "(?:.*/)?")
+        .replace(/\/<any>$/u, "/.*");
+      return new RegExp(`^${source}$`, "u").test(file);
+    };
+    const denied = (tool: string, file: string): boolean =>
+      CLAUDE_CODE_GIT_DIR_DENY.some((rule) => pathMatches(rule, tool, file));
+    for (const tool of ["Edit", "Write"]) {
+      for (const file of [
+        ".git",
+        ".git/config",
+        ".git/hooks/pre-commit",
+        ".git/info/attributes",
+        "vendor/lib/.git",
+        "vendor/lib/.git/config",
+        "a/b/.git/hooks/post-checkout",
+      ]) {
+        assert.equal(denied(tool, file), true, `${tool} ${file}`);
+      }
+      for (const file of [
+        "src/widget.ts",
+        ".gitignore",
+        ".github/workflows/ci.yml",
+        "docs/git/x",
+      ]) {
+        assert.equal(denied(tool, file), false, `${tool} ${file}`);
+      }
+    }
+    // No rule is wider than a path under .git: the profile stays usable.
+    for (const rule of CLAUDE_CODE_GIT_DIR_DENY) {
+      assert.match(rule, /^(?:Edit|Write)\((?:\*\*\/)?\.git(?:\/\*\*)?\)$/u, rule);
+    }
+  });
+
+  it("requires no -c option of the allowed git rules and keeps the blanket deny of -c", () => {
+    // Requiring `-c core.fsmonitor=false …` would mean dropping this deny rule; see the adapter's note.
+    assert.ok(CLAUDE_CODE_GIT_DENY.includes("Bash(git -c *)"));
+    assert.ok(CLAUDE_CODE_GIT_ALLOW.every((rule) => !rule.includes(" -c ")));
+    assert.equal(allowed("git -c core.fsmonitor=false -c core.hooksPath=/dev/null status"), false);
+  });
+
   it("matches none of the known escapes", () => {
     for (const command of [
       "git -c alias.x=!id x",
@@ -291,6 +341,8 @@ describe("bundled adapter launch plans", () => {
       "--safe-mode",
       "--tools",
       "Read,Grep,Glob",
+      "--disallowedTools",
+      ...CLAUDE_CODE_GIT_DIR_DENY,
     ]);
     assert.deepEqual(read.env.inherit, ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"]);
     const write = runner.plan(
@@ -302,7 +354,10 @@ describe("bundled adapter launch plans", () => {
     const denyAt = write.args.indexOf("--disallowedTools");
     // One permission rule per argument, the allow list ended by the next option.
     assert.deepEqual(write.args.slice(allowAt + 1, denyAt), CLAUDE_CODE_GIT_ALLOW);
-    assert.deepEqual(write.args.slice(denyAt + 1), CLAUDE_CODE_GIT_DENY);
+    assert.deepEqual(write.args.slice(denyAt + 1), [
+      ...CLAUDE_CODE_GIT_DENY,
+      ...CLAUDE_CODE_GIT_DIR_DENY,
+    ]);
     assert.ok(write.args.includes("--restricted"));
     assert.deepEqual(write.env.set, { CLAUDE_CONFIG_DIR: join("scratch", "home") });
     // The write profile's rules were never observed in a session, so it claims nothing.

@@ -6,7 +6,7 @@ Instructions for AI coding agents and humans working in this repository. This fi
 
 **Project Hail** (HAIL: Human AI Loop), called Hail below, is a self-hosted, configurable, vendor-neutral bot that drives pull requests through a loop of AI coding agents and human gates: an AI reviewer reviews a pull request, an AI fixer answers the findings, an optional external reviewer gives a second opinion, and a merge gate merges only when explicit, checkable conditions hold. It is webhook-driven with a durable Postgres job queue. Any agent CLI can be configured per role; GitHub is the first code host, behind a provider interface.
 
-**Status: pre-alpha.** Every module holds tested library code, and nothing is wired into a running bot yet: there is no job store, no worker and no command beyond `hail --version` and `hail --help`. [`docs/roadmap.md`](docs/roadmap.md) lists what is on `main` item by item. Do not describe a feature as existing unless its code and tests are in the tree.
+**Status: pre-alpha.** Every module holds tested library code, and nothing is composed into a runnable worker yet: there is no Postgres job store, no job handler and no command beyond `hail --version` and `hail --help`. The worker engine runs only against an in-memory fake in tests, and no adapter has been verified against a live code host or agent CLI. [`docs/roadmap.md`](docs/roadmap.md) lists what is on `main` item by item. Do not describe a feature as existing unless its code and tests are in the tree.
 
 **This repository is public.** Everything committed here is published. See [Confidentiality and public-repo hygiene](#confidentiality-and-public-repo-hygiene).
 
@@ -35,31 +35,37 @@ Before you say a change is done, run `pnpm lint`, `pnpm format:check`, `pnpm typ
 ## Layout and dependency direction
 
 ```
-src/core        job queue, threads, state machine, resource ledger, config   -> util only
-src/forge       code-host provider interface; src/forge/github is the first  -> core (types), util
-src/runners     agent CLI adapters                                           -> core (types), util
-src/reviewers   external reviewer adapters                                   -> core (types), forge, util
-src/pipeline    review / fix / gate / merge handlers                         -> core, forge, runners, reviewers, util
-src/webhook     stateless webhook ingest                                     -> core, forge, util
-src/cli         the `hail` command; composes everything                      -> anything
-src/util        small pure helpers                                           -> nothing
-src/config      typed configuration file, per-repository resolution          -> util only
-src/secrets     secret wrapper, resolver, providers, audit                   -> util only
-src/security    secret and risky-change scanning of diffs (pure)             -> core (types), util
-src/authz       roles, permission matrix, command rules, audit               -> core (types), forge (types), util
-src/policy      policy plugins: extra gate predicates and rules              -> pipeline (types), forge (types), core (types), util
-src/workspace   checkouts, object cache, host-side git                       -> core (types), forge (types), util
-src/observability metrics registry, catalogue, exporters                     -> core (types), util
-src/supervisor  worker generations for reload on long-lived hosts            -> core (types), runners (types), util
-src/deploy      serverless ingest wrappers, container health check           -> webhook (types), util
-migrations/     plain SQL, numbered
-prompts/        prompt templates
-test/           unit tests, integration tests, fakes (mirrors src/)
-docs/           decisions (ADRs) and the working log
-examples/       example configurations (none yet)
+src/util           small pure helpers                                          -> nothing
+src/core           job queue contracts, worker engine, resource ledger, janitor, usage ledger, breakers -> util
+src/secrets        secret wrapper, resolver, providers, audit                  -> util
+src/config         typed configuration file, per-repository resolution         -> secrets, util
+src/security       secret, vulnerability and risky-change gate (pure)          -> core (types), util
+src/forge          code-host provider interface, shared HTTP layer, adapters   -> core (types), util
+src/authz          roles, permission matrix, command rules, audit              -> core (types), forge (types), util
+src/runners        process host, agent CLI adapters, direct runner, assignment -> core (types and pure helpers), util
+src/reviewers      external reviewer adapters and chains                       -> core (types), forge (types), util
+src/workspace      checkouts, object cache, host-side git                      -> core (types), forge (types), util
+src/observability  metrics registry, catalogue, exporters, log sinks, tracer   -> core (types and the log sanitiser), util
+src/supervisor     worker generations for reload on long-lived hosts           -> core (types), runners (types), util
+src/policy         policy plugins: extra gate predicates and rules             -> pipeline (types), forge (types), core (types), util
+src/pipeline       review / fix / gate / merge decisions and handlers          -> core, forge, runners, reviewers, authz, util
+src/webhook        stateless webhook ingest                                    -> core, forge, util
+src/deploy         serverless ingest wrappers, container health check          -> webhook (types), util
+src/cli            the `hail` command; composes everything                     -> anything
+migrations/        plain SQL, numbered
+prompts/           prompt templates
+schema/            generated JSON Schema of the configuration file
+scripts/           repository tooling (supply-chain check, secret scan, schema writer)
+test/              unit tests, integration tests, fakes (mirrors src/)
+docs/              guides, decisions (ADRs) and the working log
+examples/          example configurations, reviewer definitions and policy plugins
+deploy/            example deployment manifests, dashboards and alert rules
+changelog.d/       changelog fragments, one per pull request
 ```
 
-Dependencies point one way: `cli`/`webhook` -> `pipeline` -> adapters (`forge`, `runners`, `reviewers`) -> `core` -> `util`. `core` depends on nothing else in the repository. Each directory has a README stating its responsibility and allowed dependencies; keep it true when you change the module.
+How to read a row: a module may import only from the modules after its arrow. `(types)` means only the other module's contracts: its `types.ts` (with the few pure helpers that file exports), its `types/` directory, or an `import type` from any of its files. `(types and pure helpers)` also allows pure functions with no IO. A bare name allows any export. `test/docs/layout.test.ts` checks this table against the tree: every directory under `src/` has a row and a README, and no module imports what its row does not allow.
+
+Dependencies point one way: `cli`/`webhook` -> `pipeline` -> adapters (`forge`, `runners`, `reviewers`) -> `core` -> `util`. `core` depends on nothing else in the repository. The other modules sit beside that line as the table says, and none of them may be imported by a module it depends on. Each directory has a README stating its responsibility and allowed dependencies; keep it true when you change the module.
 
 ## Engineering rules
 
@@ -193,7 +199,7 @@ Agents start each session without memory, so the repository is the memory.
 
 - **Decisions** are architecture decision records in [`docs/decisions/`](docs/decisions/README.md). Read them before proposing a change in direction. A decision changes by adding a new ADR that supersedes the old one, never by editing history.
 - **Working state** is the dated log in [`docs/memory/NOTES.md`](docs/memory/NOTES.md): current state, next steps, open questions. Read it at the start of a session and add an entry when you finish something that changes the state.
-- **User-visible changes** go in [`CHANGELOG.md`](CHANGELOG.md) under Unreleased.
+- **User-visible changes:** add a fragment in [`changelog.d/`](changelog.d/README.md), one small file per pull request. Do not edit [`CHANGELOG.md`](CHANGELOG.md) directly; fragments are folded into it under Unreleased with `pnpm changelog:collect`, and CI refuses a direct edit.
 
 ## Definition of done
 
@@ -202,7 +208,7 @@ A change is done when all of these hold:
 - [ ] `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test` and `pnpm build` pass; `pnpm test:db` passes if the change touches SQL.
 - [ ] A test exists that fails without the change.
 - [ ] No invariant above is weakened.
-- [ ] Documentation is true again: the module README, the main README, an ADR if a decision changed, `CHANGELOG.md` for user-visible changes, `docs/memory/NOTES.md` if the project state changed.
+- [ ] Documentation is true again: the module README, the main README, an ADR if a decision changed, add a fragment in `changelog.d/` for user-visible changes (never edit `CHANGELOG.md` directly), `docs/memory/NOTES.md` if the project state changed.
 - [ ] The change runs on Windows as well as Linux and macOS, or the reason it cannot is documented.
 - [ ] Nothing private is included and every fixture is invented: the diff passes the check in [Confidentiality and public-repo hygiene](#confidentiality-and-public-repo-hygiene).
 - [ ] `pnpm check:supply-chain` passes, and no dependency, action, image or tool was added or upgraded unless that is the stated purpose of the pull request.

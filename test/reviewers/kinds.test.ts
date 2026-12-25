@@ -451,7 +451,7 @@ describe("agent reviewer (placeholder)", () => {
     at: at(minute),
     id: `run-${String(minute)}`,
     runner: "runner-b",
-    authorRunner: "runner-a",
+    author: A,
     result,
     ...extra,
   });
@@ -473,6 +473,7 @@ describe("agent reviewer (placeholder)", () => {
     );
     return { reviewer, launcher };
   };
+  const A = { kind: "runner", runner: "runner-a" } as const;
   const finding = { source: "comment" as const, id: "f1", body: "missing null check" };
 
   const table: [string, AgentReviewRecord[], Kind][] = [
@@ -504,14 +505,14 @@ describe("agent reviewer (placeholder)", () => {
   }
 
   it("a review by the runner that wrote the change is unavailable, never a pass", () => {
-    const same = { runner: "runner-a", authorRunner: "runner-a" };
+    const same = { runner: "runner-a", author: A };
     const own = activity({ agentReviews: [record(5, { kind: "approved" }, same)] });
     const strict = build().reviewer.verdictAt(own, HEAD, null);
     assert.equal(strict.kind, "unavailable", JSON.stringify(strict));
     assert.deepEqual(strict.kind === "unavailable" && strict.independence, {
       policy: "different-runner",
       reviewerRunner: "runner-a",
-      authorRunner: "runner-a",
+      author: A,
     });
     // Its findings are not the configured review either.
     const ownFindings = activity({
@@ -529,30 +530,58 @@ describe("agent reviewer (placeholder)", () => {
     assert.equal(build().reviewer.isSilent(own, receipt(0), new Date(at(500))), false);
   });
 
+  it("an author the host could not establish is not independence", () => {
+    const unknowns: unknown[] = [
+      { kind: "unknown" },
+      // What a careless host might store instead of saying "human".
+      null,
+      undefined,
+      { kind: "runner", runner: "" },
+      { kind: "runner" },
+      { kind: "somebody" },
+    ];
+    for (const author of unknowns) {
+      const stored = { ...record(5, { kind: "approved" }), author } as AgentReviewRecord;
+      const verdict = build().reviewer.verdictAt(activity({ agentReviews: [stored] }), HEAD, null);
+      assert.equal(verdict.kind, "unavailable", JSON.stringify(author));
+      // Under `allow` the question is not asked.
+      const lax = build("allow").reviewer.verdictAt(
+        activity({ agentReviews: [stored] }),
+        HEAD,
+        null,
+      );
+      assert.equal(lax.kind, "approved", JSON.stringify(author));
+    }
+  });
+
   it("records the rule and both runners with the verdict", () => {
     const independent = activity({ agentReviews: [record(5, { kind: "approved" })] });
     const strict = build().reviewer.verdictAt(independent, HEAD, null);
     assert.deepEqual(strict.kind === "approved" && strict.independence, {
       policy: "different-runner",
       reviewerRunner: "runner-b",
-      authorRunner: "runner-a",
+      author: A,
     });
-    // No agent wrote to the pull request: any runner is independent of it.
+    // The host recorded that a person pushed the head: any runner is independent of it.
     const human = activity({
-      agentReviews: [record(5, { kind: "approved" }, { runner: "runner-a", authorRunner: null })],
+      agentReviews: [
+        record(5, { kind: "approved" }, { runner: "runner-a", author: { kind: "human" } }),
+      ],
     });
-    assert.equal(build().reviewer.verdictAt(human, HEAD, null).kind, "approved");
+    const byHuman = build().reviewer.verdictAt(human, HEAD, null);
+    assert.equal(byHuman.kind, "approved");
+    assert.deepEqual(byHuman.kind === "approved" && byHuman.independence?.author, {
+      kind: "human",
+    });
     // Allowing the same runner is an explicit choice and is recorded as such.
     const same = activity({
-      agentReviews: [
-        record(5, { kind: "approved" }, { runner: "runner-a", authorRunner: "runner-a" }),
-      ],
+      agentReviews: [record(5, { kind: "approved" }, { runner: "runner-a", author: A })],
     });
     const lax = build("allow").reviewer.verdictAt(same, HEAD, null);
     assert.deepEqual(lax.kind === "approved" && lax.independence, {
       policy: "allow",
       reviewerRunner: "runner-a",
-      authorRunner: "runner-a",
+      author: A,
     });
   });
 

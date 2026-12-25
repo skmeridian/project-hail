@@ -153,23 +153,25 @@ Every write is made by the host. Agents never receive a GitLab credential.
 | Merge trains              | `GET /projects/:id` (`merge_trains_enabled`), `GET` and `POST /projects/:id/merge_trains/merge_requests/:iid`, `POST …/merge_requests/:iid/cancel_auto_merge`                            | See [Merge trains](#merge-trains).                                    |
 | CI pipelines              | `GET /projects/:id/pipelines`, `GET /projects/:id/pipelines/:pipeline_id/jobs?scope[]=failed`, `GET /projects/:id/jobs/:job_id/trace`, `POST /projects/:id/pipelines/:pipeline_id/retry` | Failed-job logs are cut to a size limit, keeping the end.             |
 | Server-side branch update | none                                                                                                                                                                                     | GitLab only offers a rebase. Hail merges the base locally and pushes. |
+| Label provenance          | `GET /projects/:id/merge_requests/:iid/resource_label_events`, then `GET /projects/:id/merge_requests/:iid`                                                                              | Who applied a label. See [Trust fields](#trust-fields).               |
+| Permission lookup         | `GET /projects/:id/members/all/:user_id`, `GET /groups/:id/members/all/:user_id`                                                                                                         | Not a `CodeHost` member; see [Trust fields](#trust-fields).           |
 
 ## Capabilities
 
-| Capability        | Value                              | What it means here                                                                                               |
-| ----------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `labels`          | yes                                | Merge request labels; `label` consent works.                                                                     |
-| `hiddenMarkers`   | yes                                | HTML comments in notes. **Not confirmed from the documentation**; Hail's state lives in its database either way. |
-| `threadResolve`   | yes                                | Resolvable discussions.                                                                                          |
-| `drafts`          | title prefix                       | Read from the `draft` field, changed through the title.                                                          |
-| `mergeHeadGuard`  | native                             | The `sha` parameter of the merge call.                                                                           |
-| `mergeQueue`      | only when merge trains are enabled | Paid tiers.                                                                                                      |
-| `checks`          | yes                                | Commit statuses.                                                                                                 |
-| `approvals`       | unbound                            | The approvals answer does not say which commit an approval was given on.                                         |
-| `webhookAuth`     | token header, or HMAC-SHA256       | HMAC when a signing token is configured.                                                                         |
-| `editHistory`     | no                                 | Not implemented. Body trust falls back to the stricter rule.                                                     |
-| `reviewerRequest` | yes                                | Reviewers; `reviewer` consent works.                                                                             |
-| `branchSync`      | no                                 | See above.                                                                                                       |
+| Capability        | Value                              | What it means here                                                                                                                                                     |
+| ----------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `labels`          | yes                                | Merge request labels; `label` consent works.                                                                                                                           |
+| `hiddenMarkers`   | yes                                | HTML comments in notes. **Not confirmed from the documentation**; Hail's state lives in its database either way.                                                       |
+| `threadResolve`   | yes                                | Resolvable discussions.                                                                                                                                                |
+| `drafts`          | title prefix                       | Read from the `draft` field, changed through the title.                                                                                                                |
+| `mergeHeadGuard`  | native                             | The `sha` parameter of the merge call.                                                                                                                                 |
+| `mergeQueue`      | only when merge trains are enabled | Paid tiers.                                                                                                                                                            |
+| `checks`          | yes                                | Commit statuses.                                                                                                                                                       |
+| `approvals`       | unbound                            | The approvals answer does not say which commit an approval was given on.                                                                                               |
+| `webhookAuth`     | token header, or HMAC-SHA256       | HMAC when a signing token is configured.                                                                                                                               |
+| `editHistory`     | no                                 | The REST API does not say who last edited a description. The `editHistory` member is still present, for label provenance only; its `lastEditors` throws `unsupported`. |
+| `reviewerRequest` | yes                                | Reviewers; `reviewer` consent works.                                                                                                                                   |
+| `branchSync`      | no                                 | See above.                                                                                                                                                             |
 
 ## Merging
 
@@ -202,7 +204,7 @@ Not confirmed from the documentation: the status codes of a refused enqueue. The
 
 ## Checks
 
-`GET /projects/:id/repository/commits/:sha/statuses` returns the latest status per name for CI jobs and for statuses set by external systems. If a name appears more than once (the same job in a branch pipeline and a merge request pipeline), the newest wins.
+`GET /projects/:id/repository/commits/:sha/statuses` returns the latest status per name for CI jobs and for statuses set by external systems. The adapter keeps one result per producer and name; if one producer reports a name more than once (the same job in a branch pipeline and a merge request pipeline), the newest wins. Each result carries the commit GitLab names in `sha` and the producer `user:<author id>`; see [Trust fields](#trust-fields).
 
 | GitLab status                                                          | Hail                       |
 | ---------------------------------------------------------------------- | -------------------------- |
@@ -218,6 +220,28 @@ Not confirmed from the documentation: the status codes of a refused enqueue. The
 
 `unknown` is never treated as success.
 
+## Trust fields
+
+Hail's trust decisions fail closed on these fields, so this section states exactly where each comes from. Checked against the documentation on **2026-12-24**; nothing here was run against a live instance.
+
+| Field               | Source                                                                                                                 | Verified in the documentation                                                                          | Assumed                                                                                                                                                                                                                           |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Actor.id`          | The numeric `id` of every user object (authors, note authors, reviewers, approvers, status authors, label event users) | User objects in the merge request, notes, approvals, commit status and label event examples carry `id` | The same `id` is on webhook `user` objects and as `user_id` on push events: taken from the documented example payloads, not from a field reference                                                                                |
+| Comment edit state  | `created_at` and `updated_at` of a note                                                                                | Both fields are in the notes examples. There is no edit flag and no editor field in the REST API       | That `updated_at` equals `created_at` on a note nobody edited. The documentation does not say when `updated_at` changes. If GitLab moves it for another reason, the note stops counting as a command, which is the safe direction |
+| `CheckRun.headSha`  | `sha` of the commit status                                                                                             | The field is in the statuses example                                                                   | None. A status without `sha` gets no `headSha` and is never current; the commit that was asked about is never substituted                                                                                                         |
+| `CheckRun.sourceId` | `user:<id>` from the status `author`                                                                                   | `author` is "the user who created the status"                                                          | See the limitation below                                                                                                                                                                                                          |
+| Who applied a label | Newest `add` event for the label in `resource_label_events`, only while the label is on the merge request              | Endpoint, `user`, `created_at`, `label` and `action` (`add`, `remove`)                                 | That every way of adding a label writes an event, and that a deleted label reads as a null `label`. A label with no event on record grants nothing                                                                                |
+| Permission level    | `access_level` from `members/all/:user_id` (inherited and invited membership included)                                 | Endpoints, addressing by user id, and the levels 5, 10, 15, 20, 25, 30, 40, 50                         | That a non-member answers `404` (the page does not state it) and that a blocked member is reported with a `state` other than `active`. Both read as no access                                                                     |
+| Group membership    | `GET /groups/:id/members/all/:user_id` with the group's URL-encoded full path                                          | Endpoint and addressing                                                                                | As above                                                                                                                                                                                                                          |
+
+Access levels map to Hail's permission levels as: Owner (50) `admin`, Maintainer (40) `maintain`, Developer (30) `write`, Reporter (20) and Security Manager (25) `triage`, Planner (15) and Guest (10) `read`, Minimal Access (5) and no membership `none`. An undocumented level is an error.
+
+**Limitation of `sourceId`.** GitLab's status list does not distinguish a CI job from a status posted through the API, and names no application. The only producer identity it gives is the account in `author`: for a CI job that is the user whose push or action started the pipeline, for an external status the account whose token posted it. A required check bound to a `sourceId` therefore works well for an external system that posts with its own account, and poorly for GitLab CI jobs, whose `sourceId` changes with whoever pushed. Bind CI jobs by name and protect them with GitLab's own rules (protected branches, "pipelines must succeed").
+
+**Label consent.** The events are read first and the merge request's labels second, so a label removed in between reads as absent. If the newest event for the label is a removal while the label is present, the two reads contradict each other and the read fails as `transient`; it is repeated, not interpreted. The read needs no more than the Reporter role the token already has for merge requests.
+
+The permission lookup is exported as `gitlabPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet). It answers for the account id only and never reads a username.
+
 ## Rate limits
 
 GitLab reports `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` (a Unix time) and `RateLimit-Name` on responses; the adapter keeps the latest values as the request budget. A throttled request gets `429`, with `Retry-After` in seconds. The adapter's helper turns that into "not now" with a reset time: `Retry-After` first, then `RateLimit-Reset`, then one minute. The headers describe only the most restrictive request-level limit, so a `429` can arrive while the headers still show budget left (for example a limit on creating notes); that case is reported as a secondary limit.
@@ -230,7 +254,7 @@ Lists are read 100 items at a time. The adapter follows the `Link` header's `rel
 
 - **Not run against a live instance.** See the status at the top.
 - Issues (needed only by the planned issue-to-merge-request builder) are not implemented, apart from reading and posting issue notes.
-- Who last edited a description, and when a label was added, are not read.
+- Who last edited a description or a note is not reported by the REST API and is not read.
 - Commit-graph questions (behind-by, ancestry) are answered by the host with local `git`, not by the API.
 - Forks: Hail reads a merge request from a fork but never pushes to one.
 - Approval rules, code owners and security policies are visible only through `detailed_merge_status`, which Hail treats as advisory.
@@ -251,6 +275,7 @@ Read on 2026-12-24, all under `https://docs.gitlab.com`:
 
 - `/api/rest/` and `/api/rest/authentication/`
 - `/api/merge_requests/`, `/api/merge_request_approvals/`, `/api/discussions/`, `/api/notes/`
+- `/api/resource_label_events/`, `/api/project_members/`, `/api/group_members/`
 - `/api/commits/`, `/api/pipelines/`, `/api/jobs/`, `/api/branches/`, `/api/labels/`, `/api/projects/`, `/api/users/`
 - `/api/merge_trains/` and `/ci/pipelines/merge_trains/`
 - `/user/project/integrations/webhooks/` and `/user/project/integrations/webhook_events/`

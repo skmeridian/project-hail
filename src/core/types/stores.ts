@@ -374,3 +374,47 @@ export interface RuntimeConfigStore {
   /** Audit rows, newest first, optionally for one key. */
   audit(key?: string, limit?: number): Promise<RuntimeConfigAudit[]>;
 }
+
+/**
+ * Identity of one version of one object an event reports: a comment or a
+ * review as it stood after one particular edit.
+ *
+ * The same object version reaches ingest more than once with different
+ * delivery ids: by webhook and by polling, or by a redelivery. Delivery ids
+ * therefore cannot say "this was already taken in"; this key can.
+ */
+export interface ProcessedEventKey {
+  /** The forge instance (configuration id). */
+  readonly forgeId: string;
+  /** The repository on that forge, as its slug. */
+  readonly repo: string;
+  /** The object, with its type: `comment:<id>` or `review:<id>`. */
+  readonly objectId: string;
+  /**
+   * The object's version: its last-modified time as the forge states it,
+   * normalised. An edit is a new version and is taken in again.
+   */
+  readonly editVersion: string;
+}
+
+/**
+ * Durable record of the object versions ingest has already turned into jobs,
+ * shared by webhook ingest and polling ingest. Rows live in Postgres; an
+ * in-memory fake exists for tests.
+ *
+ * Invariant: a key is recorded only AFTER its job was durably enqueued, and
+ * an event is dropped as a duplicate only when its key is recorded. So a
+ * crash between the two can enqueue an event twice (harmless: the queue
+ * merges queued twins and the command effect key makes a second run a
+ * no-op) but can never lose one. Rows are pruned by age by the janitor; keep
+ * them at least as long as a forge may redeliver or a poll may look back.
+ */
+export interface ProcessedEventStore {
+  /** True when this object version is recorded. Throws when the store cannot answer; it never answers "no" in place of an error. */
+  has(key: ProcessedEventKey): Promise<boolean>;
+  /**
+   * Records the object version. Idempotent across hosts.
+   * @returns true when this call created the record, false when it already existed.
+   */
+  record(key: ProcessedEventKey, deliveryId: string, at: Date): Promise<boolean>;
+}

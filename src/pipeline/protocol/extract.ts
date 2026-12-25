@@ -18,12 +18,17 @@ export interface ExtractOptions {
 /** Default cap on the size of a result block body. A larger block is invalid, not truncated. */
 export const MAX_RESULT_CHARS = 262_144;
 
-const NONCE_RE = /^[A-Za-z0-9_-]{1,64}$/u;
+/** Fewest characters a nonce may have. A shorter token could be guessed by text quoted into the prompt. */
+export const MIN_NONCE_CHARS = 16;
+const NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/u;
 const FENCE_RE = /^(`{3,}|~{3,})[A-Za-z0-9_-]*$/u;
 
 /**
- * True when `nonce` can be used on a marker line: 1 to 64 ASCII letters,
- * digits, `_` or `-`. The narrow alphabet keeps a marker line unambiguous.
+ * True when `nonce` can be used on a marker line: 16 to 64 ASCII letters,
+ * digits, `_` or `-`. The narrow alphabet keeps a marker line unambiguous,
+ * and the minimum length ({@link MIN_NONCE_CHARS}) keeps it from being
+ * guessed: a one-character nonce is one of 64 values, which planted text
+ * can simply enumerate.
  */
 export function isValidNonce(nonce: string): boolean {
   return NONCE_RE.test(nonce);
@@ -42,7 +47,7 @@ export function endLine(nonce: string): string {
 function assertNonce(nonce: string): string {
   // The type says string; a caller without types must not get a block with no nonce.
   if (typeof nonce !== "string" || !isValidNonce(nonce)) {
-    throw new TypeError("invalid result nonce: expected 1 to 64 letters, digits, `_` or `-`");
+    throw new TypeError("invalid result nonce: expected 16 to 64 letters, digits, `_` or `-`");
   }
   return nonce;
 }

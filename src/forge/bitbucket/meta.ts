@@ -4,7 +4,7 @@ import { bitbucketGitCredentials } from "./auth.js";
 import type { BitbucketCredentials } from "./auth.js";
 import type { BitbucketClient } from "./client.js";
 import { commitId, encodeBranch, parseBitbucketSlug, repoPath } from "./config.js";
-import { asString, bareUuid, digString, needRecord, needString } from "./wire.js";
+import { accountIdOf, asString, bareUuid, digString, needRecord, needString } from "./wire.js";
 import { toActor, toCheckRun, unexpected } from "./wire.js";
 import type { Wire } from "./wire.js";
 
@@ -99,7 +99,8 @@ export function createIdentity(
   return {
     async whoami(as = "bot") {
       if (as === "bot" && client.options.botUuid !== null) {
-        return { login: client.options.botUuid };
+        const id = accountIdOf(client.options.botUuid);
+        return { login: client.options.botUuid, ...(id === undefined ? {} : { id }) };
       }
       const response = await client.transport.request({
         method: "GET",

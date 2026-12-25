@@ -1,3 +1,4 @@
+import { ingestOnce } from "../core/processedEvents.js";
 import type { IngestResult } from "../core/types.js";
 import { HostError, deliveryOf, jobOf } from "../forge/types.js";
 import type { NormalisedEvent, WebhookSource } from "../forge/types.js";
@@ -33,7 +34,9 @@ export function forgeIdOf(path: string): string | undefined {
  * - The body is verified over its raw bytes before anything parses it; a body
  *   that fails verification never reaches `parse`.
  * - It makes no decision: a verified event becomes exactly the delivery and
- *   job that `deliveryOf` and `jobOf` derive, recorded in one store call.
+ *   job that `deliveryOf` and `jobOf` derive, recorded in one store call,
+ *   unless the comment or review version it reports was already taken in
+ *   (by an earlier delivery or by polling); that is answered as a duplicate.
  * - It keeps no state between calls and touches no file, so any number of
  *   copies can run anywhere, including inside a serverless function.
  * - It never throws and never puts an error message, a stack trace or request
@@ -86,7 +89,11 @@ export function createWebhookHandler(deps: WebhookDeps): HandleWebhook {
 
     let result: IngestResult;
     try {
-      result = await deps.store.ingest(deliveryOf(event), [jobOf(event)]);
+      result = await ingestOnce(
+        { jobs: deps.store, processed: deps.processedEvents, now: () => deps.clock.now() },
+        deliveryOf(event),
+        [jobOf(event)],
+      );
     } catch (error) {
       log.event("webhook.store_unavailable", {
         delivery: event.deliveryId,

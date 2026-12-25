@@ -36,10 +36,11 @@ function voteThread(id: number, voterId: string, at: string): WireThread {
 
 describe("azure devops mappers", () => {
   it("never uses a display name as a login", () => {
-    assert.deepEqual(actorOf(ALICE, "unique-name"), { login: "alice" });
-    assert.deepEqual(actorOf(ALICE, "id"), { login: ALICE.id });
+    assert.deepEqual(actorOf(ALICE, "unique-name"), { login: "alice", id: ALICE.id });
+    assert.deepEqual(actorOf(ALICE, "id"), { login: ALICE.id, id: ALICE.id });
     assert.deepEqual(actorOf({ id: ALICE.id, displayName: "Alice" }, "unique-name"), {
       login: ALICE.id,
+      id: ALICE.id,
     });
     assert.deepEqual(actorOf({ displayName: "alice" }, "unique-name"), { login: "" });
     assert.deepEqual(actorOf(null, "unique-name"), { login: "" });
@@ -81,8 +82,12 @@ describe("azure devops mappers", () => {
     const summary = approvalsOf(reviewers, threads, "2026-03-01T10:00:00Z", "unique-name");
     assert.equal(summary.state, "approved");
     assert.deepEqual(summary.approvers, [
-      { approver: { login: "alice" }, state: "approved", at: "2026-03-02T09:00:00Z" },
-      { approver: { login: "bob" }, state: "approved", at: "2026-03-01T10:00:00Z" },
+      {
+        approver: { login: "alice", id: ALICE.id },
+        state: "approved",
+        at: "2026-03-02T09:00:00Z",
+      },
+      { approver: { login: "bob", id: BOB.id }, state: "approved", at: "2026-03-01T10:00:00Z" },
     ]);
     assert.ok(summary.approvers.every((a) => a.commit === undefined));
     assert.deepEqual(
@@ -155,10 +160,10 @@ describe("azure devops mappers", () => {
         resolved: false,
         path: "src/widget.ts",
         line: 5,
-        author: { login: "bob" },
+        author: { login: "bob", id: BOB.id },
         body: "Rename this.",
         createdAt: "2026-03-01T11:00:00Z",
-        replies: [{ author: { login: "alice" }, body: "Done.", published: true }],
+        replies: [{ author: { login: "alice", id: ALICE.id }, body: "Done.", published: true }],
       },
     ]);
   });

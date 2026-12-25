@@ -1,0 +1,1 @@
+Added: Webhook ingest (`src/webhook`): the framework-free handler (verify over the raw bytes, normalise, record the delivery and its job), a `node:http` server with a body size cap, health and readiness endpoints and graceful shutdown. No command starts the server yet, and the Postgres job store it would write to is not implemented.

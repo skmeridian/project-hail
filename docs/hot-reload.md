@@ -54,14 +54,18 @@ The version file is a doorbell only. Nothing is stored in it that matters: if it
 
 ## What happens when things go wrong
 
-| Situation                                    | What the supervisor does                                                                                                                                                                                                         |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The live worker dies                         | Records it as `exited`, logs `supervisor.generation.crashed`, and starts a new generation after a delay that doubles on repeated failure up to a cap. Jobs the dead worker held become claimable again when their leases expire. |
-| A new generation fails while nothing is live | Rejects it, notifies once, and tries again after the delay.                                                                                                                                                                      |
-| The database is unreachable during a poll    | Logs `supervisor.step.failed` and tries again on the next poll. Workers keep running.                                                                                                                                            |
-| A worker cannot read its generation row      | It claims nothing on that poll and asks again. It does not abandon in-flight jobs and does not exit.                                                                                                                             |
-| The supervisor itself dies or is restarted   | Workers keep running. On start the supervisor reads the generation rows: a worker that is still running stays live until a fresh generation is healthy, then drains. Restarting the supervisor is therefore itself a reload.     |
-| The supervisor is stopped                    | It marks every generation `draining` and waits for the workers to finish. Workers are killed only if a stop timeout is configured and passes.                                                                                    |
+| Situation                                    | What the supervisor does                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The live worker dies                         | Records it as `exited`, logs `supervisor.generation.crashed`, and starts a new generation after a delay that doubles on repeated failure up to a cap. Jobs the dead worker held become claimable again when their leases expire.                                                                                                                                                                                                            |
+| The live worker stops heartbeating           | A worker whose process is still there but which has not checked in for the heartbeat timeout (five minutes by default) is treated as wedged. The supervisor logs `supervisor.generation.unresponsive` and starts a replacement exactly as a reload would: the silent worker stays live until the new one is healthy, then is told to drain. It is not killed. If the replacement is rejected, the next attempt waits for the restart delay. |
+| A drain outlasts the drain deadline          | Once per generation: logs `supervisor.generation.drain-overdue` and sends one operator notice (default deadline six hours). The worker is left running unless `killAfterDrainDeadline` is set, and even then only a worker this supervisor started is killed.                                                                                                                                                                               |
+| A new generation fails while nothing is live | Rejects it, notifies once, and tries again after the delay.                                                                                                                                                                                                                                                                                                                                                                                 |
+| The database is unreachable during a poll    | Logs `supervisor.step.failed` and tries again on the next poll. Workers keep running.                                                                                                                                                                                                                                                                                                                                                       |
+| A worker cannot read its generation row      | It claims nothing on that poll and asks again. It does not abandon in-flight jobs and does not exit.                                                                                                                                                                                                                                                                                                                                        |
+| The supervisor itself dies or is restarted   | Workers keep running. On start the supervisor reads the generation rows: a worker that is still running stays live until a fresh generation is healthy, then drains. Restarting the supervisor is therefore itself a reload.                                                                                                                                                                                                                |
+| The supervisor is stopped                    | It marks every generation `draining` and waits for the workers to finish. Workers are killed only if a stop timeout is configured and passes.                                                                                                                                                                                                                                                                                               |
+
+The probe is a start-up check, not the last word on health: the heartbeat watch is what notices a generation that passed its probe and stopped working an hour later. Set `heartbeatTimeoutMs` well above the worker's heartbeat interval (thirty seconds by default) and above any clock difference between the supervisor's host and the database. The drain deadline is counted from the generation row's own state change, so it survives a supervisor restart; the "told once" memory does not, so a restarted supervisor may tell the operator once more about a drain that is still overdue.
 
 The supervisor never kills a process by an id it read from a row, because the operating system may have reused the id. A worker left by an earlier supervisor is only ever asked to drain.
 
@@ -82,26 +86,28 @@ SELECT id, version, state, pid, host, started_at, heartbeat_at, reason
 
 These names are a stable contract.
 
-| Event                                       | Meaning                                                            |
-| ------------------------------------------- | ------------------------------------------------------------------ |
-| `supervisor.started`                        | The supervisor started and adopted what it found                   |
-| `supervisor.generation.adopted`             | A generation from an earlier supervisor process was taken over     |
-| `supervisor.generation.starting`            | A new generation was recorded and its worker is being started      |
-| `supervisor.generation.live`                | A generation passed its probe and now claims jobs                  |
-| `supervisor.generation.draining`            | A generation was told to stop claiming                             |
-| `supervisor.generation.exited`              | A draining generation's worker finished and exited                 |
-| `supervisor.generation.rejected`            | A new generation failed to start or failed its probe               |
-| `supervisor.generation.crashed`             | The live worker ended without being asked to                       |
-| `supervisor.generation.killed`              | A worker was killed because the configured stop timeout passed     |
-| `supervisor.generation.left-running`        | On stop timeout, an adopted worker was left running                |
-| `supervisor.generation.conflict`            | A generation row did not hold the expected state; the row wins     |
-| `supervisor.reload.failed`                  | A reload could not begin (the build version could not be read)     |
-| `supervisor.trigger.failed`                 | A trigger could not be polled or answered                          |
-| `supervisor.notice.failed`                  | The operator notice could not be delivered                         |
-| `supervisor.step.failed`                    | One poll failed; it is retried                                     |
-| `supervisor.stopping`, `supervisor.stopped` | The supervisor is draining, then done                              |
-| `generation.drain`                          | (worker) The worker was told to drain                              |
-| `generation.checkin.failed`                 | (worker) The worker could not read its generation row on this poll |
+| Event                                       | Meaning                                                                        |
+| ------------------------------------------- | ------------------------------------------------------------------------------ |
+| `supervisor.started`                        | The supervisor started and adopted what it found                               |
+| `supervisor.generation.adopted`             | A generation from an earlier supervisor process was taken over                 |
+| `supervisor.generation.starting`            | A new generation was recorded and its worker is being started                  |
+| `supervisor.generation.live`                | A generation passed its probe and now claims jobs                              |
+| `supervisor.generation.draining`            | A generation was told to stop claiming                                         |
+| `supervisor.generation.exited`              | A draining generation's worker finished and exited                             |
+| `supervisor.generation.rejected`            | A new generation failed to start or failed its probe                           |
+| `supervisor.generation.crashed`             | The live worker ended without being asked to                                   |
+| `supervisor.generation.killed`              | A worker was killed because a configured stop timeout or drain deadline passed |
+| `supervisor.generation.unresponsive`        | The live generation stopped heartbeating; a replacement is started             |
+| `supervisor.generation.drain-overdue`       | A generation drained past the drain deadline; the operator is told             |
+| `supervisor.generation.left-running`        | On stop timeout, an adopted worker was left running                            |
+| `supervisor.generation.conflict`            | A generation row did not hold the expected state; the row wins                 |
+| `supervisor.reload.failed`                  | A reload could not begin (the build version could not be read)                 |
+| `supervisor.trigger.failed`                 | A trigger could not be polled or answered                                      |
+| `supervisor.notice.failed`                  | The operator notice could not be delivered                                     |
+| `supervisor.step.failed`                    | One poll failed; it is retried                                                 |
+| `supervisor.stopping`, `supervisor.stopped` | The supervisor is draining, then done                                          |
+| `generation.drain`                          | (worker) The worker was told to drain                                          |
+| `generation.checkin.failed`                 | (worker) The worker could not read its generation row on this poll             |
 
 ## Running under systemd
 
@@ -146,11 +152,24 @@ Node programs are not Windows services by themselves. Run the supervisor through
 
 If the wrapper does terminate the process tree, no decision is lost: the jobs the workers held become claimable again when their leases expire. The agent work in progress is lost, which is what a graceful drain avoids.
 
+## Migrations: expand, then contract
+
+During every reload two builds run against one database: the new generation is probed and goes live while the old one is still finishing its jobs, for as long as its longest agent run. A rejected reload leaves the old build running against whatever the new build's migrations already did. A schema change must therefore be safe for the build before it:
+
+1. **Expand** in the release that needs the change. Add tables, add nullable columns or columns with a default, add indexes. Do not drop, rename or retype anything the previous build reads or writes, and do not add a constraint its writes would violate. Both builds must work on the expanded schema.
+2. **Migrate data** in the background if needed, in steps that are safe to repeat. New code writes the new shape and still reads the old one.
+3. **Contract** in a later release, only when no generation of an older build is `live` or `draining` (the query under "Seeing what is live" shows this) and a rollback to that build is no longer wanted. Only then drop the old column or table, or tighten the constraint.
+
+A rename is an expand (add the new name, write both), then a contract (drop the old name) one release later. A migration that cannot be written this way is not a hot reload: stop the supervisor, let the drain finish, migrate, and start again.
+
+The health check `migrations` reports whether the build's migrations are applied; it cannot tell whether they are compatible with the generation still draining. That is this rule's job, and a reviewer's.
+
 ## For authors of a worker
 
 A supervised worker is started with the environment variable `HAIL_WORKER_GENERATION` set to its generation id. It must:
 
 1. run its health checks and store the report once (`runHealthChecks`, `GenerationCheckIn.reportHealth`);
-2. ask the claim gate before every claim attempt (`ClaimGate.directive()`): `claim` proceeds, `hold` skips this poll, `drain` means stop claiming for good, let in-flight jobs finish, and exit with code 0.
+2. ask the claim gate before every claim attempt (`ClaimGate.directive()`): `claim` proceeds, `hold` skips this poll, `drain` means stop claiming for good, let in-flight jobs finish, and exit with code 0;
+3. keep heartbeating for as long as the process lives, while live and while draining (`runGenerationHeartbeat`), on the same event loop as its work. A worker that only checks in when it polls for a job looks dead during a long job; one that heartbeats from a separate process looks alive when it is wedged.
 
 A worker without that variable is not supervised and always claims.

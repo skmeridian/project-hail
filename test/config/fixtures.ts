@@ -18,6 +18,7 @@ export function minimal(patch: Raw = {}): Raw {
       main: {
         kind: "github",
         auth: { type: "app", app_id: 1001, private_key: "${env:HAIL_APP_KEY}" },
+        bot_id: "4000",
         webhook: { secret: "${env:HAIL_WEBHOOK_SECRET}" },
       },
     },

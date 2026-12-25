@@ -1,0 +1,219 @@
+/** Rules over the pull request itself: its title, description, labels, branch, approvals and commits. */
+import { globToRegExp } from "../paths.js";
+import { RULE_PARAMS } from "./params.js";
+import { humanApprovalsAtHead, visibleText } from "./text.js";
+import { defineRule } from "./types.js";
+
+const TITLE = /^([a-z][a-z0-9-]*)(?:\(([^()\r\n]+)\))?!?: \S/u;
+
+/** The title follows Conventional Commits: `type(scope): subject`. */
+export const conventionalTitle = defineRule({
+  id: "conventional-title",
+  title: "The title follows Conventional Commits",
+  defaultMode: "off",
+  params: RULE_PARAMS["conventional-title"],
+  paramHelp: {
+    types: "Accepted types.",
+    require_scope: "`true`: a `(scope)` is mandatory.",
+    scopes: "Accepted scopes. Empty: any scope.",
+  },
+  needs: ["pr"],
+  fixable: false,
+  waivableBy: "maintainer",
+  notice: {
+    what: "The pull request title is not a Conventional Commits title.",
+    why: "This repository requires titles of the form `type(scope): subject`, because the title becomes the merge commit message.",
+    actions: ["Edit the title, for example `fix(widgets): handle an empty list`."],
+  },
+  check({ pr }, params) {
+    const match = TITLE.exec(pr.title.slice(0, 300));
+    if (match === null)
+      return [{ message: "The title is not of the form `type(scope): subject`." }];
+    const [, type = "", scope] = match;
+    if (!params.types.includes(type)) {
+      return [{ message: `The title's type is not one of: ${params.types.join(", ")}.` }];
+    }
+    if (scope === undefined) {
+      return params.require_scope ? [{ message: "The title has no `(scope)`." }] : [];
+    }
+    return params.scopes.length > 0 && !params.scopes.includes(scope)
+      ? [{ message: `The title's scope is not one of: ${params.scopes.join(", ")}.` }]
+      : [];
+  },
+});
+
+/** The description says something. */
+export const descriptionNotEmpty = defineRule({
+  id: "description-not-empty",
+  title: "The description is not empty",
+  defaultMode: "off",
+  params: RULE_PARAMS["description-not-empty"],
+  paramHelp: {
+    min_length: "Fewest characters, not counting HTML comments and surrounding whitespace.",
+  },
+  needs: ["pr"],
+  fixable: false,
+  waivableBy: "maintainer",
+  notice: {
+    what: "The pull request has no description.",
+    why: "This repository requires a description, so a reviewer knows what the change is for.",
+    actions: ["Edit the description and say what the change does and why."],
+  },
+  check({ pr }, params) {
+    const length = visibleText(pr.body).trim().length;
+    return length >= params.min_length
+      ? []
+      : [{ message: `The description is shorter than ${String(params.min_length)} character(s).` }];
+  },
+});
+
+const ISSUE_REFERENCE = /(?<![&#\w])#[0-9]+\b|[\w.-]#[0-9]+\b|\/issues\/[0-9]+\b/u;
+const ISSUE_KEYWORD =
+  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?[ \t]+(?:[\w./:-]{0,200})?(?:#|\/issues\/)[0-9]+\b/iu;
+
+/** The description names an issue. */
+export const linkedIssue = defineRule({
+  id: "linked-issue",
+  title: "The description links an issue",
+  defaultMode: "off",
+  params: RULE_PARAMS["linked-issue"],
+  paramHelp: {
+    require_keyword:
+      "`true`: a closing keyword (`Closes #123`, `Fixes …`, `Resolves …`) is needed; a bare `#123` is not enough.",
+  },
+  needs: ["pr"],
+  fixable: false,
+  waivableBy: "maintainer",
+  notice: {
+    what: "The pull request description links no issue.",
+    why: "This repository requires every pull request to name the issue it belongs to.",
+    actions: ["Edit the description and add a reference such as `Closes #123`."],
+  },
+  check({ pr }, params) {
+    const body = visibleText(pr.body);
+    const pattern = params.require_keyword ? ISSUE_KEYWORD : ISSUE_REFERENCE;
+    if (pattern.test(body)) return [];
+    return [
+      {
+        message: params.require_keyword
+          ? "The description has no closing keyword followed by an issue reference."
+          : "The description has no issue reference.",
+      },
+    ];
+  },
+});
+
+/** The pull request carries the configured labels. Labels compare without regard to case. */
+export const requiredLabels = defineRule({
+  id: "required-labels",
+  title: "Required labels are present",
+  defaultMode: "off",
+  params: RULE_PARAMS["required-labels"],
+  paramHelp: {
+    labels: "Required. The labels.",
+    match: "`all`: every label must be present. `any`: one is enough.",
+  },
+  needs: ["labels"],
+  fixable: false,
+  waivableBy: "maintainer",
+  notice: {
+    what: "The pull request lacks a required label.",
+    why: "This repository requires certain labels before a merge.",
+    actions: ["Add the missing label."],
+  },
+  check({ labels }, params) {
+    const present = new Set(labels.map((label) => label.toLowerCase()));
+    const missing = params.labels.filter((label) => !present.has(label.toLowerCase()));
+    if (params.match === "any") {
+      return missing.length < params.labels.length
+        ? []
+        : [{ message: `None of these labels is present: ${params.labels.join(", ")}.` }];
+    }
+    return missing.length === 0 ? [] : [{ message: `Missing label(s): ${missing.join(", ")}.` }];
+  },
+});
+
+/** The head branch has an accepted name. */
+export const branchNaming = defineRule({
+  id: "branch-naming",
+  title: "The branch name matches a pattern",
+  defaultMode: "off",
+  params: RULE_PARAMS["branch-naming"],
+  paramHelp: {
+    patterns: "Required. Globs; the head branch must match one. `*` does not cross `/`.",
+  },
+  needs: ["pr"],
+  fixable: false,
+  waivableBy: "maintainer",
+  notice: {
+    what: "The branch name does not follow the repository's naming rule.",
+    why: "This repository accepts pull requests only from branches with certain names.",
+    actions: ["Open the pull request from a branch with an accepted name."],
+  },
+  check({ pr }, params) {
+    const branch = pr.headBranch.slice(0, 512);
+    return params.patterns.some((glob) => globToRegExp(glob).test(branch))
+      ? []
+      : [{ message: `The branch name matches none of: ${params.patterns.join(", ")}.` }];
+  },
+});
+
+/** Enough humans approved the current head. */
+export const humanApprovals = defineRule({
+  id: "human-approvals",
+  title: "Humans approved the current commit",
+  defaultMode: "off",
+  params: RULE_PARAMS["human-approvals"],
+  paramHelp: {
+    count: "Approvals needed. Bots, the author and approvals of an earlier commit do not count.",
+  },
+  needs: ["pr", "approval"],
+  fixable: false,
+  waivableBy: "operator",
+  notice: {
+    what: "The current commit lacks human approvals.",
+    why: "This repository requires people to approve the exact commit that is merged.",
+    actions: ["Ask a reviewer to approve the current head commit."],
+  },
+  check({ pr, approval, botLogins }, params) {
+    const have = humanApprovalsAtHead(pr, approval, botLogins);
+    return have >= params.count
+      ? []
+      : [
+          {
+            message: `${String(have)} of ${String(params.count)} required human approval(s) of the current commit.`,
+          },
+        ];
+  },
+});
+
+const SIGN_OFF = /^Signed-off-by: \S[^<>\r\n]* <[^<>\s]+>[ \t]*$/mu;
+
+/** Every commit carries a `Signed-off-by:` trailer. */
+export const commitSignoff = defineRule({
+  id: "commit-signoff",
+  title: "Every commit is signed off",
+  defaultMode: "off",
+  params: RULE_PARAMS["commit-signoff"],
+  paramHelp: { ignore_merges: "`true`: merge commits need no sign-off." },
+  needs: ["commits"],
+  fixable: false,
+  waivableBy: "maintainer",
+  notice: {
+    what: "A commit has no `Signed-off-by:` line.",
+    why: "This repository requires contributors to sign off every commit.",
+    actions: [
+      "Add commits with `git commit --signoff`; Hail never rewrites history, so a maintainer decides about the earlier commits.",
+    ],
+  },
+  check({ commits }, params) {
+    const unsigned = commits.filter(
+      (commit) =>
+        !(params.ignore_merges && commit.parents > 1) &&
+        !SIGN_OFF.test(commit.message.slice(0, 16_384).replace(/\r\n?/gu, "\n")),
+    );
+    return unsigned.length === 0
+      ? []
+      : [{ message: `${String(unsigned.length)} commit(s) have no \`Signed-off-by:\` line.` }];
+  },
+});
