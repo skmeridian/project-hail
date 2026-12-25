@@ -110,7 +110,7 @@ export const requiredLabels = defineRule({
   defaultMode: "off",
   params: RULE_PARAMS["required-labels"],
   paramHelp: {
-    labels: "Required. The labels.",
+    labels: "The labels.",
     match: "`all`: every label must be present. `any`: one is enough.",
   },
   needs: ["labels"],
@@ -140,7 +140,7 @@ export const branchNaming = defineRule({
   defaultMode: "off",
   params: RULE_PARAMS["branch-naming"],
   paramHelp: {
-    patterns: "Required. Globs; the head branch must match one. `*` does not cross `/`.",
+    patterns: "Globs; the head branch must match one. `*` does not cross `/`.",
   },
   needs: ["pr"],
   fixable: false,
