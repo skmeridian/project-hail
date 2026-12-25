@@ -161,7 +161,21 @@ describe("checkConfig", () => {
     assert.deepEqual(full.warnings, []);
     assert.deepEqual(
       full.notes.map((note) => note.path),
-      ['repos["octo-group/tools/gears"].review.external'],
+      ['repos["octo-group/tools/gears"].review.external', "approval.carry_on_base_merge"],
     );
+  });
+
+  it("notes once that carrying an approval has no effect yet, unless no repository has it on", () => {
+    const carry = (repos: Record<string, unknown>) => {
+      const check = checkConfig(minimal({ repos }));
+      assert.equal(check.ok, true, JSON.stringify(check.problems));
+      return check.notes.filter((note) => note.path === "approval.carry_on_base_merge");
+    };
+    const notes = carry({ "octo-org/widgets": {}, "octo-org/gadgets": {} });
+    assert.equal(notes.length, 1);
+    assert.match(notes[0]?.message ?? "", /no effect yet/u);
+    const off = { approval: { carry_on_base_merge: false } };
+    assert.deepEqual(carry({ "octo-org/widgets": off }), []);
+    assert.deepEqual(carry({ "octo-org/widgets": { mode: "off" }, "octo-org/gadgets": off }), []);
   });
 });

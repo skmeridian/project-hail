@@ -243,7 +243,10 @@ export const approval = z
   .strictObject({
     /** Native approvals by humans required at the head. */
     human_approvals: count.default(0),
-    /** Keep an approval across a clean base merge whose files are disjoint from the pull request's. */
+    /**
+     * Keep an approval across a clean base merge whose files are disjoint from
+     * the pull request's. No handler applies it yet; `hail config check` says so.
+     */
     carry_on_base_merge: z.boolean().default(true),
   })
   .prefault({});

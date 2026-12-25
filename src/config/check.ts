@@ -235,6 +235,25 @@ function selfReviewWarnings(config: HailConfig): ConfigIssue[] {
 }
 
 /**
+ * One note for the whole file, not one per repository: the setting is on by
+ * default, so nearly every configuration has it. Remove it together with the
+ * first handler that carries an approval.
+ */
+function carryNotes(config: HailConfig): ConfigIssue[] {
+  const on = Object.values(config.repos).some(
+    (repo) => repo.mode !== "off" && repo.approval.carry_on_base_merge,
+  );
+  if (!on) return [];
+  return [
+    {
+      path: "approval.carry_on_base_merge",
+      message:
+        "is on, and has no effect yet: after a merge of the base branch the new commit is always reviewed again",
+    },
+  ];
+}
+
+/**
  * The logic of `hail config check`: validates a configuration exactly as the
  * loader does (unknown keys are refused) and, when it loads, reports the
  * effective value of every setting per repository. Pure: text or plain data
@@ -282,7 +301,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     ok: true,
     problems: [],
     warnings,
-    notes: stageFindings.notes,
+    notes: [...stageFindings.notes, ...carryNotes(config)],
     stages: Object.values(repos).map(stagesOf),
     installation: flattenSettings(installation),
     effective: Object.fromEntries(

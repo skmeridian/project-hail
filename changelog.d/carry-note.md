@@ -1,0 +1,1 @@
+Changed: `hail config check` prints a note when `approval.carry_on_base_merge` is on, which is the default: the setting has no effect yet. After a merge of the base branch the new commit is always reviewed again.

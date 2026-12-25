@@ -635,10 +635,10 @@ In every mode, a reviewer that asks for changes on the current commit blocks app
 
 ### `approval`
 
-| Key                   | Default | Meaning                                                                                                 |
-| --------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `human_approvals`     | `0`     | Approvals by humans required on the current commit.                                                     |
-| `carry_on_base_merge` | `true`  | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. |
+| Key                   | Default | Meaning                                                                                                                                                                                                                  |
+| --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `human_approvals`     | `0`     | Approvals by humans required on the current commit.                                                                                                                                                                      |
+| `carry_on_base_merge` | `true`  | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet:** nothing applies it, so every new commit is reviewed again. `hail config check` prints a note. |
 
 ### `gate`
 
