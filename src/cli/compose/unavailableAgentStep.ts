@@ -35,6 +35,7 @@ export function unavailableAgentStep(
     breakers: { listOpen: refuse("breakers"), open: refuse("breakers"), close: refuse("breakers") },
     runners: { get: () => undefined, ids: () => [] },
     runnerAuth: refuseNow("runner credentials"),
+    accountOf: refuseNow("accounts"),
     onExhaustion: refuse("exhaustion"),
     runs: { start: refuse("runs"), startWithin: refuse("runs"), finish: refuse("runs") },
     agents: { run: refuse("agents") },
