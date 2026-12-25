@@ -33,6 +33,14 @@ export const DEQUEUE_EFFECT = "fix-dequeue";
 /** The record that a fix was pushed (in shadow mode: would have been), keyed by the head it produced. */
 export const FIX_PUSH_EFFECT = "fix-push";
 
+/** The push rules that keep the tests out of the fixer's reach. */
+const JUDGED_BY: ReadonlySet<string> = new Set([
+  "harness-changed",
+  "test-deleted",
+  "test-disabled",
+  "test-expectation-changed",
+]);
+
 /** What a pushed fix leaves for the outward writes that follow the checkout. */
 export interface Pushed {
   /** The head the round ended at: the pushed head, the local head of a dry run, or the unchanged head. */
@@ -272,7 +280,10 @@ export async function finishInCheckout(
       const notice = fixRejectedNotice(
         context,
         "push-refused",
-        `The host's push policy refused the change (${cleanRules}).`,
+        `The host's push policy refused the change (${cleanRules}).` +
+          (rules.some((rule) => JUDGED_BY.has(rule))
+            ? " A fixer may not change the tests that judge its work, so these findings are yours to settle."
+            : ""),
       );
       return stopWith(notice, "the push policy refused the change");
     }

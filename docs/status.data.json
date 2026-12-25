@@ -966,7 +966,7 @@
             "test/pipeline/handlers/updateBranch.test.ts",
             "test/cli/compose/checkouts.test.ts"
           ],
-          "limits": "The host merges the base and pushes, with no model; a conflict is handed on. Tested with in-memory fakes, and the checkout with real git against a local repository. The worker composes neither the gate that queues this job nor the push policy, so it cannot run in a real installation yet. An approval is not carried to the new head: it is reviewed again.",
+          "limits": "The host merges the base and pushes, with no model; a conflict is handed on. Tested with in-memory fakes, and the checkout with real git against a local repository. The worker composes neither the gate that queues this job nor the push policy, so it cannot run in a real installation yet. A stacked pull request is left to a person. An approval is not carried to the new head: it is reviewed again.",
           "covers": ["job:run.update-branch"]
         },
         {

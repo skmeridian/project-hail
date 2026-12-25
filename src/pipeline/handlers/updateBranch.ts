@@ -44,6 +44,8 @@ const EVENT = "update.skipped";
  *   number of times per head, then to a person.
  * - The host never rebases and never forces a push, and never pushes to a
  *   fork or to a branch that waits in a merge queue.
+ * - A stacked pull request is never updated: neither one based on the branch
+ *   of another open pull request, nor one another is based on.
  * - The governor is asked with the tip that was merged, before the push.
  *   Consent, ownership and the head are read again before the push.
  * - A verdict is bound to its commit, so the new head goes to the first
@@ -101,6 +103,7 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
         "The head of this pull request is in a fork, and the host never pushes to a fork.",
       );
     }
+    if (await isStacked(update)) return stacked(update);
 
     const checkout = await deps.sync.acquire({
       ...{ pull, headSha, threadKey },
@@ -157,6 +160,32 @@ function stop({ threadKey, headSha }: Update, reason: string, why: string): Outc
     ["Merge the base branch into this branch yourself."],
   );
   return stopWith(notice, "the branch was not updated");
+}
+
+/**
+ * Whether the base of this pull request is the branch of another open one, or
+ * another open one is based on this branch. An update would then change what
+ * a second pull request shows, and its author did not ask for that. A listing
+ * that fails throws: the job is retried and nothing is pushed.
+ */
+async function isStacked({ target }: Update): Promise<boolean> {
+  const { host, pull, repo } = target;
+  // A pull request that releases the default branch into another one stacks nothing on it.
+  if (pull.baseBranch !== (await host.repo.defaultBranch(repo))) {
+    const below = await host.prs.list(repo, { state: "open", headBranch: pull.baseBranch });
+    // A branch of the same name in a fork is another branch.
+    if (below.some((other) => !other.headIsFork)) return true;
+  }
+  const above = await host.prs.list(repo, { state: "open", baseBranch: pull.headBranch });
+  return above.length > 0;
+}
+
+function stacked(update: Update): OutcomeWithFollowUps {
+  return stop(
+    update,
+    "stacked",
+    "This pull request is stacked: its base is the branch of another open pull request, or another open one is based on its branch. The host updates neither.",
+  );
 }
 
 /**
@@ -236,6 +265,8 @@ async function pushMerge(
 ): Promise<OutcomeWithFollowUps> {
   const { kit, ctx, target, threadKey, headSha } = update;
   const { host, pr } = target;
+  // Read again: another pull request may have been stacked on this one since.
+  if (await isStacked(update)) return stacked(update);
   const withdrawn = await consentStop(kit, ctx, EVENT, pr);
   if (withdrawn !== null) return withdrawn;
   const grant = await ownership(kit, target.repo);

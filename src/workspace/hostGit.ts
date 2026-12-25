@@ -21,6 +21,7 @@ import {
 } from "./agentRepo.js";
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
+import { pathMatcher } from "./glob.js";
 import { readHistory } from "./history.js";
 import { readPushFacts } from "./inspect.js";
 import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
@@ -459,6 +460,17 @@ export class GitHost implements HostGit {
     return readHistory(this.options.git, at(workspace, signal), workspace.headSha, head);
   }
 
+  async baseTip(
+    workspace: Workspace,
+    baseBranch: string,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    assertSafeBranchName(baseBranch, "the base branch");
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    return this.fetchVerified(workspace, `refs/heads/${baseBranch}`, auth, signal);
+  }
+
   async contains(
     workspace: Workspace,
     head: string,
@@ -508,6 +520,7 @@ export class GitHost implements HostGit {
     const { signal } = check;
     const ready = await this.inspectPush(workspace, {
       ...{ host: check.host, remoteUrl: check.remoteUrl },
+      ...(check.baseTip === undefined ? {} : { baseTip: check.baseTip }),
       expected: check.expectedRemoteHead ?? workspace.headSha,
       ...(check.mergedBase === undefined ? {} : { mergedBase: check.mergedBase }),
       ...(signal === undefined ? {} : { signal }),
@@ -524,6 +537,7 @@ export class GitHost implements HostGit {
       readonly remoteUrl: string;
       readonly expected: string;
       readonly mergedBase?: string;
+      readonly baseTip?: () => Promise<string>;
       readonly signal?: AbortSignal;
     },
   ): Promise<PushFacts | PushOutcome> {
@@ -575,7 +589,7 @@ export class GitHost implements HostGit {
         },
       ]);
     }
-    let comparedWith: string | undefined;
+    let { baseTip } = request;
     if (request.mergedBase !== undefined && agent.sha !== expected) {
       const parents = await git.text(["rev-list", "--parents", "-n", "1", agent.sha], local);
       if (parents !== [agent.sha, expected, request.mergedBase].join(" ")) {
@@ -587,8 +601,8 @@ export class GitHost implements HostGit {
           },
         ]);
       }
-      const merged = await this.autoMerge(workspace, expected, request.mergedBase, request.signal);
-      comparedWith = merged.tree;
+      const { mergedBase } = request;
+      baseTip = () => Promise.resolve(mergedBase);
     }
     const facts = await readPushFacts(git, {
       ...local,
@@ -597,7 +611,8 @@ export class GitHost implements HostGit {
       startHead: workspace.headSha,
       remoteHead: expected,
       newHead: agent.sha,
-      ...(comparedWith === undefined ? {} : { comparedWith }),
+      isTest: pathMatcher(pushPolicy.testPaths),
+      ...(baseTip === undefined ? {} : { baseTip }),
     });
     if (facts.newHead === expected) return { kind: "nothing-to-push", head: expected };
     const violations = evaluatePushPolicy(facts, pushPolicy);
@@ -628,6 +643,7 @@ export class GitHost implements HostGit {
     const facts = await this.inspectPush(workspace, {
       ...{ host, expected, remoteUrl: request.auth.url },
       ...(request.mergedBase === undefined ? {} : { mergedBase: request.mergedBase }),
+      ...(request.baseTip === undefined ? {} : { baseTip: request.baseTip }),
       ...(signal === undefined ? {} : { signal }),
     });
     if ("kind" in facts) return facts;
