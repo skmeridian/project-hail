@@ -17,6 +17,7 @@ export interface Explained {
 /** What waits for a machine, or tells how a step ended. */
 const NOBODY: Readonly<Record<string, string>> = {
   "account-busy": "Hail waits for a free place in the account of the AI agent.",
+  "all-carried": "Hail looked at every open pull request, and none had lost its work.",
   already: "The notice about this stop had been posted before.",
   "already-answered": "Every finding already had an answer.",
   "already-armed": "The code host already has the order to merge it.",
@@ -84,6 +85,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "no-comment": "There was no comment to read.",
   "no-conflict": "The conflict is gone.",
   "no-push": "The work was not pushed.",
+  "no-repository": "The step named no repository, so nothing was done.",
   "no-review-at-head": "The review of this commit is still to come.",
   "no-thread": "The event belonged to no pull request.",
   "no-verdict-at-head": "There is no review of this commit yet.",
@@ -114,6 +116,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "scan-again": "The security scan is due again.",
   scanned: "The security scan ended.",
   "scans-finished": "The security scans finished after all.",
+  "secrets-clean-pending": "Hail waits for the search for secrets.",
   shadow: "Shadow mode is on, so Hail changed nothing.",
   "shadow-decided": "Shadow mode wrote down what Hail would have done.",
   "shadow-review-changes": "The review of the stored fix asks for more changes.",
@@ -124,12 +127,15 @@ const NOBODY: Readonly<Record<string, string>> = {
   stale: "The security result is for an older commit. Hail needs a new one.",
   superseded: "Newer work took its place.",
   "update-shadowed": "Hail would have updated the branch. In shadow mode it pushes nothing.",
+  "vulns-within-policy-pending": "Hail waits for the search for known security problems.",
+  "work-was-lost": "Hail found a pull request without any work and planned it again.",
   "worker-shutdown": "The worker was stopped. The work goes back into the queue.",
   "wrong-start-head": "A new commit arrived during the fix, so it was not used.",
 };
 
 /** What whoever changes the pull request can move. */
 const AUTHOR: Readonly<Record<string, string>> = {
+  "behind-base-human": "The branch is behind its base, and Hail may not update it.",
   "blocking-findings": "The review found problems that must be fixed.",
   "changes-requested": "A person asked for changes in a review.",
   "checks-failed": "A required check failed.",
@@ -137,7 +143,6 @@ const AUTHOR: Readonly<Record<string, string>> = {
   closed: "The pull request is closed.",
   "commits-not-signed": "The code host wants signed commits, and some are not signed.",
   conflict: "The branch conflicts with its base branch.",
-  "behind-base-human": "The branch is behind its base, and Hail may not update it.",
   draft: "The pull request is still a draft.",
   "fork-head": "The branch is in a fork, and Hail never pushes to a fork.",
   "not-open": "The pull request is not open.",
@@ -145,6 +150,18 @@ const AUTHOR: Readonly<Record<string, string>> = {
   "pr-gone": "The pull request does not exist any more.",
   "pr-not-open": "The pull request is not open.",
   "queue-unmergeable": "The merge queue says that it cannot be merged.",
+  "rule-branch-naming": "The name of the branch does not follow the rule of this repository.",
+  "rule-changelog-fragment-required": "The pull request has no changelog entry.",
+  "rule-commit-signoff": "A commit is not signed off.",
+  "rule-conventional-title": "The title does not have the form of a Conventional Commit.",
+  "rule-description-not-empty": "The pull request has no description.",
+  "rule-forbidden-paths":
+    "The pull request changes a file that this repository does not allow to change.",
+  "rule-linked-issue": "The description links no issue.",
+  "rule-lockfile-only-change": "A lockfile changed without its manifest.",
+  "rule-no-new-skip-markers":
+    "The pull request adds a marker that skips a test or leaves work open.",
+  "rule-tests-changed-with-source": "The code changed and no test did.",
   "secrets-found": "The change may contain a secret, such as a password or a key.",
   "secrets-in-commit": "A commit may contain a secret, such as a password or a key.",
   "threads-unanswered": "Review threads were resolved without an answer.",
@@ -221,6 +238,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "limit-update-max-rounds-per-pr": "Hail resolved as many conflicts as the limit allows.",
   lockfile: "A conflict in a lockfile needs a person.",
   "loop-governor": "The loop stopped at a limit.",
+  "lost-again": "Hail lost its work on this pull request twice and stopped.",
   manual: "All conditions hold. A person has to merge it.",
   "markers-left": "The AI agent left conflict markers in a file.",
   "merge-freeze": "Merging is stopped for a freeze.",
@@ -258,6 +276,10 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "risky-change-approver-unread":
     "Whether somebody who approved this risky change may approve it could not be read.",
   "risky-change-unapproved": "A risky change needs the approval of a person.",
+  "rule-dependency-added-needs-approval":
+    "A dependency changed, and nobody has approved this commit.",
+  "rule-human-approvals": "This commit lacks approvals by people.",
+  "rule-required-labels": "A label that this repository asks for is missing.",
   "scan-incomplete": "The search for secrets could not read the whole fix.",
   "secret-scan-incomplete": "The search for secrets could not read the whole change.",
   "shadow-commit-gone": "The fix stored in shadow mode is gone.",
@@ -283,7 +305,12 @@ const OPERATOR: Readonly<Record<string, string>> = {
   "agent-paused": "The AI agent for this step is paused.",
   auth: "The sign-in of an AI agent does not work any more.",
   budget: "A budget ran out.",
+  "budget-agent_runs": "The budget for runs of AI agents ran out.",
+  "budget-cost_usd": "The budget for the cost ran out.",
   "budget-exhausted": "A budget for this pull request ran out.",
+  "budget-rounds": "The budget for rounds ran out.",
+  "budget-tokens": "The budget for tokens ran out.",
+  "budget-wall_clock": "The budget for time ran out.",
   "checkout-unreadable": "Hail could not read its own copy of the change.",
   "checks-missing": "A required check never reported for this commit.",
   "checks-not-configured": "Hail has no test command, so it cannot prove a fix.",
@@ -312,6 +339,9 @@ const OPERATOR: Readonly<Record<string, string>> = {
   "own-account-unknown": "Hail does not know its own account on the code host.",
   "policy-error": "A rule could not be checked.",
   "policy-invalid": "The settings for the opt-in are wrong.",
+  "provider-auth": "The sign-in of an AI agent does not work.",
+  "provider-outdated": "The program of an AI agent is too old.",
+  "provider-usage-exhausted": "The quota of an AI agent is used up.",
   "rebase-loses-signatures": "The merge method that is set would lose the signatures.",
   "replan-build-failed": "Hail could not plan the next step.",
   "replan-not-built": "Hail could not plan the next step.",
@@ -326,101 +356,106 @@ const OPERATOR: Readonly<Record<string, string>> = {
   "rule-error": "A rule failed to run.",
   "runners-paused": "The AI agent for this step is paused.",
   "scan-failed": "The security scan failed.",
+  "secrets-clean-failed": "The search for secrets failed to run.",
   "strategy-not-allowed": "The repository does not allow the merge method that is set.",
   unhandled: "This version of Hail cannot do the step.",
   "unknown-rule": "The code host has a rule for this branch that Hail does not know.",
   "unreviewed-merge": "No review is required, and the settings do not allow that.",
   "usage-exhausted": "The quota of an AI agent is used up.",
   "vuln-check-unavailable": "The search for known security problems did not finish.",
+  "vulns-within-policy-failed": "The search for known security problems failed to run.",
   "window-invalid": "The times for merging in the settings are wrong.",
   "workspace-tampered": "Something changed Hail's own files during a fix.",
   "writes-off": "Writing is switched off for this repository.",
 };
 
-const SENTENCES: ReadonlyMap<string, Explained> = new Map(
-  Object.entries({ nobody: NOBODY, author: AUTHOR, maintainer: MAINTAINER, operator: OPERATOR })
-    .map(([who, codes]) =>
-      Object.entries(codes).map(
-        ([code, sentence]) => [code, { who: who as WhoActs, sentence, known: true }] as const,
-      ),
-    )
-    .flat(),
-);
+/** The conditions of a merge. A condition that waits or cannot be read is stored as its name with an ending. */
+export const CONDITIONS: readonly string[] = [
+  ...[
+    "already-requested",
+    "approval-at-head",
+    "budget",
+    "checks-green",
+    "consent",
+    "external-review",
+  ],
+  ...["gate", "hold", "host-rules", "human-review", "kill-switch", "mergeable", "open"],
+  ...["pending-instruction", "pull-request", "queue", "review-policy", "risky-change-approved"],
+  ...["risky-changes-approved", "rule-branch-naming", "rule-changelog-fragment-required"],
+  ...["rule-commit-signoff", "rule-conventional-title", "rule-dependency-added-needs-approval"],
+  ...["rule-description-not-empty", "rule-forbidden-paths", "rule-human-approvals"],
+  ...["rule-linked-issue", "rule-lockfile-only-change", "rule-no-new-skip-markers"],
+  ...["rule-required-labels", "rule-tests-changed-with-source", "secrets-clean", "settled"],
+  ...["strategy", "threads-resolved", "trusted-author", "vulns-within-policy", "window"],
+];
+
+/** The steps that can wait for a worker, without `run.`. */
+const STEPS: readonly string[] = [
+  ...["external-agent", "external-review", "fixer", "internal-review", "measure", "merge"],
+  ...["resolve-conflict", "scan", "update-branch"],
+];
 
 const inWords = (part: string): string => part.replaceAll("-", " ");
+const isWaiting = (code: string): string => `Hail waits for one fact: ${inWords(code)}.`;
 
-/** Codes that are composed of a fixed part and the name of a condition, a limit or a budget. */
-const FAMILIES: readonly (readonly [RegExp, (name: string) => Omit<Explained, "known"> | null])[] =
+const SENTENCES: ReadonlyMap<string, Explained> = new Map(
   [
-    [
-      /^(.+)-expired$/u,
-      (name) => {
-        const { sentence, known } = explainReason(name);
-        return known
-          ? { who: "maintainer", sentence: `Hail stopped waiting for this: ${sentence}` }
-          : null;
-      },
-    ],
-    [
-      /^(rate-limited|runners-paused)-too-long$/u,
-      (name) => ({
-        who: "operator",
-        sentence: `A step was put off for too long. ${explainReason(name).sentence}`,
-      }),
-    ],
-    [
-      /^limit-(.+)$/u,
-      (name) => ({ who: "maintainer", sentence: `It reached a limit of Hail: ${inWords(name)}.` }),
-    ],
-    [
-      /^no-worker-for-(.+)$/u,
-      (name) => ({
-        who: "operator",
-        sentence: `No worker has started this step for hours: ${inWords(name)}.`,
-      }),
-    ],
-    [
-      /^(.+)-again$/u,
-      (name) => {
-        const { who, sentence, known } = explainReason(name);
-        return known ? { who, sentence } : null;
-      },
-    ],
-    [
-      /^no-progress-(.+)$/u,
-      (name) => {
-        const { sentence, known } = explainReason(name);
-        return known ? { who: "maintainer", sentence } : null;
-      },
-    ],
-    [
-      /^budget-(.+)$/u,
-      (name) => ({ who: "operator", sentence: `A budget ran out: ${inWords(name)}.` }),
-    ],
-    [
-      /^provider-(auth|outdated|usage-exhausted)$/u,
-      (name) => ({ who: "operator", sentence: explainReason(name).sentence }),
-    ],
-    [
-      /^(.+)-(?:transient|rate-limited|stale|pending)$/u,
-      (name) => ({ who: "nobody", sentence: `Hail waits for one fact: ${inWords(name)}.` }),
-    ],
-    [
-      /^(.+)-unreadable$/u,
-      (name) => ({
-        who: "maintainer",
-        sentence: `Hail could not read one fact: ${inWords(name)}.`,
-      }),
-    ],
-    [
-      /^(secrets|vulnerabilities|vulns)-failed$/u,
-      (name) => ({ who: "operator", sentence: `The security scan failed: ${name}.` }),
-    ],
-  ];
+    ...CONDITIONS.flatMap((name): [string, WhoActs, string][] => [
+      ...["pending", "rate-limited", "stale", "transient"].map((end): [string, WhoActs, string] => [
+        `${name}-${end}`,
+        "nobody",
+        isWaiting(name),
+      ]),
+      [`${name}-unreadable`, "maintainer", `Hail could not read one fact: ${inWords(name)}.`],
+      [`${name}-failed`, "operator", `A check failed to run: ${inWords(name)}.`],
+    ]),
+    ...STEPS.map((step): [string, WhoActs, string] => [
+      ...([`no-worker-for-${step}`, "operator"] as const),
+      `No worker has started this step for hours: ${inWords(step)}.`,
+    ]),
+    ...Object.entries({
+      ...{ nobody: NOBODY, author: AUTHOR, maintainer: MAINTAINER, operator: OPERATOR },
+    }).flatMap(([who, codes]) =>
+      Object.entries(codes).map(([code, sentence]): [string, WhoActs, string] => [
+        ...([code, who as WhoActs] as const),
+        sentence,
+      ]),
+    ),
+  ].map(([code, who, sentence]) => [code, { who, sentence, known: true }]),
+);
+
+/** Every code that has a sentence of its own. A closed list, which {@link explainReason} extends by fixed endings only. */
+export const STATUS_CODES: readonly string[] = [...SENTENCES.keys()].sort();
+
+/**
+ * Codes that say something about another code. A name in them counts only when
+ * it is on the closed list, so that no other text is ever put in a sentence.
+ */
+const FAMILIES: readonly (readonly [RegExp, (inner: Explained) => Omit<Explained, "known">])[] = [
+  [/^(.+)-again$/u, (inner) => inner],
+  [
+    /^(.+)-expired$/u,
+    ({ sentence }) => ({
+      who: "maintainer",
+      sentence: `Hail stopped waiting for this: ${sentence}`,
+    }),
+  ],
+  [
+    /^(rate-limited|runners-paused)-too-long$/u,
+    ({ sentence }) => ({
+      who: "operator",
+      sentence: `A step was put off for too long. ${sentence}`,
+    }),
+  ],
+  [/^no-progress-(.+)$/u, ({ sentence }) => ({ who: "maintainer", sentence })],
+];
+
+/** The code of a budget that the operator named. The name is theirs, so it is in no sentence. */
+const OWN_BUDGET = /^budget-/u;
 
 /** The code itself when it looks like one, else null: other text in its place is never passed on. Pure. */
 export function safeCode(code: string): string | null {
-  return code.length <= 80 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u.test(code) ? code : null;
+  return code.length <= 80 && /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/u.test(code) ? code : null;
 }
 
 /**
@@ -435,8 +470,11 @@ export function explainReason(code: string): Explained {
   const isCode = safeCode(code) !== null;
   for (const [shape, explain] of isCode ? FAMILIES : []) {
     const name = shape.exec(code)?.[1];
-    const found = name === undefined ? null : explain(name);
-    if (found !== null) return { ...found, known: true };
+    const inner = name === undefined ? null : explainReason(name);
+    if (inner?.known === true) return { ...explain(inner), known: true };
+  }
+  if (isCode && OWN_BUDGET.test(code)) {
+    return { who: "operator", sentence: "A budget that the operator set ran out.", known: true };
   }
   const named = isCode ? `: ${code}` : "";
   return {

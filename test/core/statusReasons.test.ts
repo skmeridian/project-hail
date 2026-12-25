@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { explainReason } from "../../src/core/statusReasons.js";
+import { CONDITIONS, explainReason } from "../../src/core/statusReasons.js";
+import { UNIVERSAL_PREDICATES } from "../../src/pipeline/gate/predicates.js";
+import { MERGE_PRECONDITIONS } from "../../src/pipeline/merge/preconditions.js";
+import { RISKY_CHANGE_PREDICATE_ID } from "../../src/policy/rules.js";
+import { RULES } from "../../src/policy/rules/catalogue.js";
+import { SECURITY_PREDICATES } from "../../src/security/gate.js";
 import { LIMIT_BOUNDS } from "../../src/util/limitBounds.js";
 import { reasonCodesIn } from "./support/reasonCodes.js";
 
@@ -16,7 +21,7 @@ const NOT_STORED = [
 ];
 
 /** Names of conditions, which the reader of the syntax tree takes for reasons. */
-const CONDITIONS =
+const NAMES =
   "consent external-review host-rules human-review mergeable open review-policy threads-resolved trusted-author".split(
     " ",
   );
@@ -42,7 +47,7 @@ describe("explainReason", () => {
     const stored = [...codes]
       .filter(([, files]) => ![...files].every((file) => NOT_STORED.some((no) => no.test(file))))
       .map(([code]) => code)
-      .filter((code) => ![...CONDITIONS, ...LOGGED].includes(code));
+      .filter((code) => ![...NAMES, ...LOGGED].includes(code));
     assert.ok(stored.length > 200, "the reader of the syntax tree found the codes");
     const without = [...stored, ...THROUGH_VARIABLES].filter((code) => !explainReason(code).known);
     assert.deepEqual(without, [], "add a sentence to src/core/statusReasons.ts for each");
@@ -63,12 +68,34 @@ describe("explainReason", () => {
       [],
     );
     const samples =
-      "external-pending-expired secrets-pending secrets-failed vulnerabilities-unreadable consent-rate-limited kill-switch-transient limit-fix-rounds no-progress-oscillation budget-per-pr-tokens provider-auth no-worker-for-fixer drift-leave external-agent-declined secrets-failed-again vulnerabilities-pending-expired-again";
+      "external-pending-expired secrets-clean-pending secrets-clean-failed vulns-within-policy-unreadable consent-rate-limited kill-switch-transient rule-linked-issue-unreadable limit-fix-max-rounds-per-pr no-progress-oscillation budget-per-pr-tokens budget-cost_usd provider-auth rate-limited-too-long no-worker-for-fixer drift-leave external-agent-declined secrets-clean-failed-again vulns-within-policy-pending-expired-again";
     for (const code of samples.split(" ")) assert.ok(explainReason(code).known, code);
     assert.equal(
       explainReason("external-pending-expired").sentence,
       "Hail stopped waiting for this: Hail waits for the external review of this commit.",
     );
+  });
+
+  it("knows every condition and rule, whatever became of it", () => {
+    const ids = [
+      ...[...UNIVERSAL_PREDICATES, ...MERGE_PRECONDITIONS, ...SECURITY_PREDICATES],
+      ...[{ id: RISKY_CHANGE_PREDICATE_ID }, ...RULES.map(({ id }) => ({ id: `rule-${id}` }))],
+    ].map(({ id }) => id);
+    assert.ok(ids.length > 35);
+    assert.deepEqual([...new Set(ids)].sort(), [...CONDITIONS].sort());
+    for (const rule of RULES) assert.ok(explainReason(`rule-${rule.id}`).known, rule.id);
+  });
+
+  it("puts no other word in a sentence, however much it looks like a code", () => {
+    const word = "secret-launch";
+    for (const code of [
+      ...[`${word}-pending`, `${word}-unreadable`, `${word}-expired`, `${word}-again`],
+      ...[`no-progress-${word}`, `no-worker-for-${word}`, `limit-${word}`, `provider-${word}`],
+    ]) {
+      assert.equal(explainReason(code).known, false, code);
+    }
+    const budget = explainReason(`budget-${word}`);
+    assert.deepEqual([budget.known, budget.sentence.includes("launch")], [true, false]);
   });
 
   it("says in words which limit was reached", () => {
@@ -77,9 +104,7 @@ describe("explainReason", () => {
       .map(
         (key) => `limit-${key.replace(/^(fix\.max_growth)\..*$/u, "$1").replace(/[._]/gu, "-")}`,
       );
-    const general = limits.filter((code) =>
-      explainReason(code).sentence.includes("limit of Hail:"),
-    );
+    const general = limits.filter((code) => !explainReason(code).known);
     assert.deepEqual(general, []);
   });
 
