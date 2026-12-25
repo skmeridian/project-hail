@@ -26,3 +26,23 @@ Every adapter talks to its forge through these, so the rules are enforced once:
 | `github/auth.ts`   | GitHub credentials: the app JWT, installation tokens (cached, refreshed before expiry, limited to one repository and to the permissions of its use) and the operator token.                                                                                                                                            |
 
 A typical composition is `withWriteThrottle(new FetchTransport({ tokens, budget, etagCache, … }), …)`. Tests use a scripted `fetch` (`test/forge/stubFetch.ts`); nothing in the tests opens a socket.
+
+## The write guard (shadow mode's chokepoint)
+
+`guardWrites(host, decide, { log })` in [`writeGuard.ts`](writeGuard.ts) wraps a `CodeHost` so that every write is decided per repository at the moment it is made:
+
+| Mode     | What a write does                                                                                                                  |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `live`   | Passed through unchanged.                                                                                                          |
+| `shadow` | Not sent. Logged as `effect.would` with the operation, the target and the arguments (redacted, each string cut to 240 characters). |
+| `off`    | Refused with `WriteRefusedError` (fatal) and logged as `effect.refused`. A decider that throws is treated as `off`.                |
+
+Reads pass through in every mode.
+
+**Composition must wrap every `CodeHost` it builds, and hand out only the wrapped one.** This is the single place shadow mode is enforced; a handler that reaches an unwrapped host writes for real. Rules that keep it a single place:
+
+- [`writeOps.ts`](writeOps.ts) marks every method of every service `read` or `write`. The table is checked by the compiler against the contract in `types/`, so a method added to the contract and not classified does not compile, and a method that returns `Promise<void>` cannot be marked `read`.
+- The wrapped host exposes only the methods in that table. An adapter's extra method is not reachable through it.
+- A shadowed write that returns an object returns a synthetic one: `isShadowed(result)` is true and its ids satisfy `isShadowId`. Never store such an id or record such a result as an effect that happened.
+- A write that returns nothing cannot carry a mark. Code that records effects uses `onceWhenLive(...)` in place of `effects.once(...)`: in `shadow` it runs the function (the guard holds the writes back) and records nothing, so the effect still happens when the repository goes live.
+- `identity.gitCredentials` is a read, but the credential can push. Anything that changes the forge outside a `CodeHost` method (`git push` above all) calls `writeModeOf(host, repo)` first and proceeds only on `live`. An unwrapped host answers `off`.

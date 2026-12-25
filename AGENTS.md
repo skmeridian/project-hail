@@ -198,7 +198,7 @@ Agents start each session without memory, so the repository is the memory.
 
 - **Decisions** are architecture decision records in [`docs/decisions/`](docs/decisions/README.md). Read them before proposing a change in direction. A decision changes by adding a new ADR that supersedes the old one, never by editing history.
 - **Working state** is the dated log in [`docs/memory/NOTES.md`](docs/memory/NOTES.md): current state, next steps, open questions. Read it at the start of a session and add an entry when you finish something that changes the state.
-- **User-visible changes** go in [`CHANGELOG.md`](CHANGELOG.md) under Unreleased.
+- **User-visible changes:** add a fragment in [`changelog.d/`](changelog.d/README.md), one small file per pull request. Do not edit [`CHANGELOG.md`](CHANGELOG.md) directly; fragments are folded into it under Unreleased with `pnpm changelog:collect`, and CI refuses a direct edit.
 
 ## Definition of done
 
@@ -207,7 +207,7 @@ A change is done when all of these hold:
 - [ ] `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test` and `pnpm build` pass; `pnpm test:db` passes if the change touches SQL.
 - [ ] A test exists that fails without the change.
 - [ ] No invariant above is weakened.
-- [ ] Documentation is true again: the module README, the main README, an ADR if a decision changed, `CHANGELOG.md` for user-visible changes, `docs/memory/NOTES.md` if the project state changed.
+- [ ] Documentation is true again: the module README, the main README, an ADR if a decision changed, add a fragment in `changelog.d/` for user-visible changes (never edit `CHANGELOG.md` directly), `docs/memory/NOTES.md` if the project state changed.
 - [ ] The change runs on Windows as well as Linux and macOS, or the reason it cannot is documented.
 - [ ] Nothing private is included and every fixture is invented: the diff passes the check in [Confidentiality and public-repo hygiene](#confidentiality-and-public-repo-hygiene).
 - [ ] `pnpm check:supply-chain` passes, and no dependency, action, image or tool was added or upgraded unless that is the stated purpose of the pull request.

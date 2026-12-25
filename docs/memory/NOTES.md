@@ -183,3 +183,13 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - `AGENTS.md` has a "Supply chain" section; [`docs/supply-chain.md`](../supply-chain.md) lists what is enforced mechanically and what is rule only.
 - `pnpm check:supply-chain` (`scripts/check-supply-chain.mjs`, no dependencies) runs as the `supply-chain` CI job, required by the aggregate `ci` job. pnpm controls live in `pnpm-workspace.yaml`.
 - Open: repository settings the maintainer still has to turn on are listed at the end of `docs/supply-chain.md`. The `packageManager` field pins a version but carries no integrity hash yet. No release process exists, so the release rules are untested.
+
+---
+
+## 2026-12-24: Configuration, second pass
+
+- The schema now covers `secrets` (with `${secret:NAME}` references), `observability`, `policy.plugins`, `supervisor`, `routing.owned_repos`, a per-repository `mode` (`live`, `shadow`, `off`), `authz`, `markers` and `merge.allow_emulated_head_guard`. `src/config` imports `src/secrets` for the declaration rules.
+- Every trusted account in the configuration is a stable account id, or `{ id, login }` with the login for display only: maintainers, command authors, role members, blocked accounts, foreign bots, the bot (`bot_id`) and external reviewers (`reviewers.<id>.accounts`). A bare login is refused and nothing resolves a login to an id.
+- `checkConfig` (`src/config/check.ts`) is the logic of `hail config check`; `pnpm schema:write` regenerates the JSON Schema.
+- `src/cli/compose` holds pure mappers from configuration to module options. They are tested against `examples/full.yaml`; nothing calls them.
+- Open: no CLI command is wired (`hail config check` included). No mapper yet for the webhook server, worker, runners, reviewers, security gate, observability or supervisor. `routing.owned_repos` and shadow mode are decided by `routeRepo` but nothing enforces them at run time. Nothing checks that a secret source's scheme has a configured provider. The merge module has no `{author}` placeholder, so `toMergeConfig` refuses a template that uses it although the schema accepts it.
