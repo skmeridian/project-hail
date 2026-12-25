@@ -30,7 +30,7 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 - [secrets.md](secrets.md): where secrets come from and the least privilege each needs.
 - [policy.md](policy.md): policy plugins.
 - [hot-reload.md](hot-reload.md): replacing workers on a long-lived host without stopping running agents.
-- Code hosts: [forges/gitlab.md](forges/gitlab.md), [forges/gitea.md](forges/gitea.md), [forges/azure-devops.md](forges/azure-devops.md), [forges/bitbucket.md](forges/bitbucket.md): what each experimental adapter was checked against.
+- Code hosts: [forges/github.md](forges/github.md) (every call, its documentation, permissions and what was verified live), [forges/gitlab.md](forges/gitlab.md), [forges/gitea.md](forges/gitea.md), [forges/azure-devops.md](forges/azure-devops.md), [forges/bitbucket.md](forges/bitbucket.md): what each experimental adapter was checked against.
 
 ## Security
 

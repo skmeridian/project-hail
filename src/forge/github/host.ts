@@ -1,0 +1,176 @@
+import type { Clock } from "../../core/types.js";
+import type { BranchSync, CodeHost, EditHistory, ForgeCapabilities } from "../types.js";
+import type { HttpTransport, Identity, Labels, MergeQueue, RepoMeta } from "../types.js";
+import type { ReviewThreads, TokenProvider, WebhookSource } from "../types.js";
+import { GitHubApi } from "./api.js";
+import { createBranchSync } from "./branchSync.js";
+import { createChecks } from "./checks.js";
+import type { GitHubChecks } from "./checks.js";
+import { createCommentReads, createCommentWrites } from "./comments.js";
+import type { CommentReads, CommentWrites } from "./comments.js";
+import { createEditHistory } from "./editHistory.js";
+import { createIdentity } from "./identity.js";
+import { createLabelReads, createLabelWrites } from "./labels.js";
+import { createMergeQueue } from "./mergeQueue.js";
+import { createWritePacer } from "./pacing.js";
+import type { WritePacer } from "./pacing.js";
+import { createPullRequestWrites } from "./pullWrites.js";
+import type { GitHubPullRequestWrites } from "./pullWrites.js";
+import { createPullRequestReads } from "./pulls.js";
+import type { GitHubPullRequestReads } from "./pulls.js";
+import { DEFAULT_WEB_URL, createDeleteBranch, createRepoReads } from "./repo.js";
+import { createReviewReads, createReviewWrites } from "./reviews.js";
+import type { GitHubReviewReads, GitHubReviewWrites } from "./reviews.js";
+import { createReviewThreads } from "./threads.js";
+import { createGitHubWebhookSource } from "./webhook.js";
+
+/** Configuration of one GitHub instance. */
+export interface GitHubCodeHostOptions {
+  /** The configuration key of this instance. */
+  readonly forgeId: string;
+  /** The installation's default forge; decides whether keys carry a forge suffix. */
+  readonly defaultForgeId: string;
+  readonly transport: HttpTransport;
+  /**
+   * A transport bound to read-only credentials (for a GitHub App, the
+   * `read` use of its token provider). Every GET and GraphQL query then
+   * travels with a token that cannot write. Defaults to `transport`.
+   */
+  readonly readTransport?: HttpTransport;
+  /** Credentials for host-side `git`. API calls get theirs from the transport. */
+  readonly tokens: TokenProvider;
+  /** Webhook secrets; at least one. */
+  readonly webhookSecrets: readonly string[];
+  /** Web base URL. Default public GitHub. */
+  readonly webUrl?: string;
+  /** REST base URL. Default public GitHub; a self-hosted instance uses `https://<host>/api/v3`. */
+  readonly apiUrl?: string;
+  /** GraphQL endpoint. A self-hosted instance uses `https://<host>/api/graphql`. */
+  readonly graphqlUrl?: string;
+  readonly apiVersion?: string;
+  readonly maxPages?: number;
+  /** Every login the bot writes as, in any spelling. */
+  readonly selfLogins?: readonly string[];
+  /**
+   * What kind of account the bot is. An App cannot be requested as a
+   * reviewer, so `reviewer` consent needs a `user` account. Default `app`.
+   */
+  readonly botAccount?: "app" | "user";
+  /** Time source for write pacing and rate-limit fallbacks. Default: the system clock. */
+  readonly clock?: Pick<Clock, "now" | "sleep">;
+  /** Replaces the built-in write pacer, for callers that pace in the transport. */
+  readonly pacer?: WritePacer;
+}
+
+/**
+ * The GitHub `CodeHost`, with the adapter's richer return types visible to
+ * code that imports it directly. Code written against `CodeHost` sees the
+ * shared shapes.
+ */
+export interface GitHubCodeHost extends CodeHost {
+  readonly kind: "github";
+  readonly prs: GitHubPullRequestReads & GitHubPullRequestWrites;
+  readonly comments: CommentReads & CommentWrites;
+  readonly reviews: GitHubReviewReads &
+    Partial<GitHubReviewWrites> &
+    Pick<GitHubReviewWrites, "approve">;
+  readonly threads: Required<ReviewThreads>;
+  readonly checks: GitHubChecks;
+  readonly repo: RepoMeta;
+  readonly identity: Identity;
+  readonly webhooks: WebhookSource;
+  readonly labels: Labels;
+  readonly branchSync: BranchSync;
+  readonly mergeQueue: MergeQueue;
+  readonly editHistory: Required<EditHistory>;
+}
+
+/** What GitHub can do. `reviewerRequest` depends on the kind of bot account. */
+export function githubCapabilities(botAccount: "app" | "user" = "app"): ForgeCapabilities {
+  return {
+    labels: true,
+    hiddenMarkers: true,
+    threadResolve: true,
+    drafts: "native",
+    mergeHeadGuard: "native",
+    mergeQueue: true,
+    checks: true,
+    approvals: "commit-bound",
+    webhookAuth: "hmac-sha256",
+    editHistory: true,
+    reviewerRequest: botAccount === "user",
+    branchSync: true,
+  };
+}
+
+const SYSTEM_CLOCK: Pick<Clock, "now" | "sleep"> = {
+  now: () => new Date(),
+  sleep: (ms) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    }),
+};
+
+/**
+ * Assembles the GitHub `CodeHost` from its services.
+ *
+ * Every call goes through the given transport; the adapter never starts a
+ * process and never hands a credential to anything but the host's own `git`.
+ * All writes share one pacer, so comment bursts stay inside GitHub's
+ * secondary rate limits.
+ */
+export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
+  const clock = options.clock ?? SYSTEM_CLOCK;
+  const api = new GitHubApi({
+    transport: options.transport,
+    ...(options.readTransport === undefined ? {} : { readTransport: options.readTransport }),
+    now: () => clock.now(),
+    ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }),
+    ...(options.graphqlUrl === undefined ? {} : { graphqlUrl: options.graphqlUrl }),
+    ...(options.apiVersion === undefined ? {} : { apiVersion: options.apiVersion }),
+    ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
+  });
+  const pacer = options.pacer ?? createWritePacer({ clock });
+  const webUrl = (options.webUrl ?? DEFAULT_WEB_URL).replace(/\/+$/u, "");
+  const botAccount = options.botAccount ?? "app";
+  const selfLogins = options.selfLogins ?? [];
+
+  const pullReads = createPullRequestReads(api);
+  const repoReads = createRepoReads(api, webUrl);
+  const deleteBranch = createDeleteBranch(api, repoReads, pacer);
+  const reviewWrites = createReviewWrites(api, pullReads, pacer);
+
+  return {
+    kind: "github",
+    forgeId: options.forgeId,
+    instance: webUrl,
+    capabilities: githubCapabilities(botAccount),
+    prs: {
+      ...pullReads,
+      ...createPullRequestWrites({ api, reads: pullReads, pacer, deleteBranch }),
+    },
+    comments: { ...createCommentReads(api), ...createCommentWrites(api, pacer) },
+    reviews: {
+      ...createReviewReads(api),
+      approve: (pr, body, guard) => reviewWrites.approve(pr, body, guard),
+      // Present exactly when the capability is declared.
+      ...(botAccount === "user"
+        ? { requestReview: (pr, reviewers) => reviewWrites.requestReview(pr, reviewers) }
+        : {}),
+    },
+    threads: createReviewThreads(api, pacer),
+    checks: createChecks(api),
+    repo: { ...repoReads, deleteBranch },
+    identity: createIdentity({ api, tokens: options.tokens, selfLogins }),
+    webhooks: createGitHubWebhookSource({
+      forgeId: options.forgeId,
+      defaultForgeId: options.defaultForgeId,
+      secrets: options.webhookSecrets,
+      selfLogins,
+    }),
+    labels: { ...createLabelReads(api), ...createLabelWrites(api, pacer) },
+    branchSync: createBranchSync(api, pullReads, pacer),
+    mergeQueue: createMergeQueue(api, pacer),
+    editHistory: createEditHistory(api),
+  };
+}
