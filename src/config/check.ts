@@ -1,5 +1,6 @@
 import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
 import { looksLikeSecret } from "../util/redact.js";
+import { noPassWarnings } from "./checks/noPass.js";
 import { secretDeclarations } from "./checks/secrets.js";
 import { ConfigError, formatPath } from "./errors.js";
 import type { ConfigIssue } from "./errors.js";
@@ -248,7 +249,12 @@ export function checkConfig(
   const { repos, ...installation } = config;
   const stageFindings = reviewStageFindings(config);
   const staff = staffing(config);
-  const warnings = [...secretWarnings(config), ...stageFindings.warnings, ...staff.warnings];
+  const warnings = [
+    ...secretWarnings(config),
+    ...stageFindings.warnings,
+    ...staff.warnings,
+    ...noPassWarnings(config),
+  ];
   for (const repo of Object.values(repos)) {
     if (!repo.owned) {
       warnings.push({

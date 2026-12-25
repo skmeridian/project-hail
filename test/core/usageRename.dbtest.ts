@@ -13,6 +13,7 @@ import type { TestDb } from "./support/testDb.js";
 
 const OLD = "octo-org/gadgets";
 const NEW = "octo-org/widgets";
+const fence = unfenced("usage rename test without an owner");
 const NOW = new Date("2031-03-04T12:00:00Z");
 
 let testDb: TestDb;
@@ -82,7 +83,7 @@ const budgetOf = (limit: number) =>
       },
     ],
     ledger: ledger(),
-    exclusive: exclusiveLedger(ledgerDb()),
+    exclusive: exclusiveLedger(ledgerDb(), { fence }),
     now: () => NOW,
     unpricedCostUsd: null,
   });
@@ -136,7 +137,7 @@ describe("usage of a renamed repository", () => {
   it("does not miss a reservation that is being made during the rename", async () => {
     await see(OLD, 7);
     let renamed: Promise<unknown> = Promise.resolve();
-    await exclusiveLedger(ledgerDb())(async (locked) => {
+    await exclusiveLedger(ledgerDb(), { fence })(`${OLD}#7`, async (locked) => {
       await locked.reserve({
         runId: "slow",
         threadKey: `${OLD}#7`,
