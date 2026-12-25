@@ -23,14 +23,24 @@ export interface StagePolicy {
   readonly external: StageMode;
 }
 
-/** What the loop governor is asked about: one more round of one stage, on one thread, at one head. */
-export interface LoopState {
+/** A step the loop governor bounds, under the governor's own names (`src/pipeline/limits`). */
+export type LoopStep = "review" | "fix" | "external";
+
+/**
+ * What the loop governor is asked: may this thread start one more round of
+ * `step` at `headSha`?
+ *
+ * Invariant: the handler passes no counter of its own. The budget is per
+ * `(thread, head, step)` and per pull request, and the governor builds its
+ * full state for that question (rounds at this head, rounds for the pull
+ * request, review history, size facts, extend grants, elapsed time) from the
+ * stores behind this seam, so there is one count and one place it is kept.
+ */
+export interface LoopQuestion {
   readonly threadKey: string;
-  readonly head: string;
-  /** The step about to be enqueued. */
-  readonly step: "internal-review" | "fix" | "external-review";
-  /** Rounds the thread has completed (`Thread.cycle`). */
-  readonly cycle: number;
+  readonly headSha: string;
+  /** The step about to be enqueued, under the governor's own name. */
+  readonly step: LoopStep;
 }
 
 /**
@@ -51,13 +61,11 @@ export type LoopVerdict =
 /**
  * The answer of the ownership seam. `epoch` identifies the lease the answer
  * was read under: a write decided under one epoch must not be sent under
- * another, because another instance took the repository over in between.
- * Null: the store has no fencing epoch yet (only "allowed now" is known).
+ * another, because another instance took the repository over in between. A
+ * refusal has no epoch, so there is no absent value two answers could agree on.
  */
-export interface OwnershipGrant {
-  readonly allowed: boolean;
-  readonly epoch: number | null;
-}
+export type OwnershipGrant =
+  { readonly allowed: true; readonly epoch: number } | { readonly allowed: false };
 
 /**
  * Hail's own record of when a pull request's current opt-in began. A command
@@ -194,7 +202,7 @@ export interface HandlerDeps {
   /** Which review stages the repository runs. */
   stages(repo: RepoRef): StagePolicy;
   /** Bounds every loop: asked before each review or fix round is enqueued. */
-  loopGovernor(state: LoopState): Promise<LoopVerdict>;
+  loopGovernor(question: LoopQuestion): Promise<LoopVerdict>;
   /** The bot's own accounts on a forge, for the self-event rule and for proving a comment is the bot's. */
   self(forgeId: string): SelfIdentity;
   readonly clock: Clock;

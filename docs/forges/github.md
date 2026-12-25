@@ -164,3 +164,4 @@ It was run on 2026-12-24 against a public repository: every read path passed. Th
 - Review threads with content, a queued merge-queue entry and the compare call were not exercised live.
 - App installation tokens were not used live; the live run used a user token.
 - GitHub Enterprise Server is not covered. The API and web URLs are options, but nothing was checked against it.
+- Whether editing the text of a review, or dismissing one, moves the pull request's `updated_at` is unknown. The REST reference for pull requests and reviews, the webhook reference and the GraphQL schema were searched on 2026-12-24 and do not say; the schema only describes `updatedAt` as when "the object was last updated". Polling reads the reviews of a pull request only when that time moves, so without webhooks such a change may be noticed late: at the next change that does move it.

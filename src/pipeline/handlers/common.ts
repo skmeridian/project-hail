@@ -12,16 +12,21 @@ export interface Scope {
   readonly pr: PrRef;
   readonly settings: RepoSettings;
   /** The ownership epoch the job started under; `effect()` refuses to write under another. */
-  readonly epoch: number | null;
+  readonly epoch: number;
 }
 
-/** Asks the ownership seam, failing closed: a throw or a malformed answer is "not allowed". */
+/**
+ * Asks the ownership seam, failing closed: a throw or a malformed answer is
+ * "not allowed", and so is a grant without a usable epoch, because a write
+ * could not be fenced under it.
+ */
 export async function ownership(deps: HandlerDeps, repo: RepoRef): Promise<OwnershipGrant> {
   try {
     const grant = await deps.mayAct(repo);
-    return grant.allowed === true ? grant : { allowed: false, epoch: null };
+    const usable = grant.allowed === true && Number.isSafeInteger(grant.epoch) && grant.epoch > 0;
+    return usable ? grant : { allowed: false };
   } catch {
-    return { allowed: false, epoch: null };
+    return { allowed: false };
   }
 }
 
