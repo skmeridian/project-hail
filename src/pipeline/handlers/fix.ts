@@ -26,13 +26,13 @@ import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { FIX_RUN_STEP } from "./review.js";
+import { EXTERNAL_DECLINED_EFFECT, readFixWork } from "./fixWork.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
-import { repairPrompt, storedFindings } from "./reviewPrompt.js";
+import { repairPrompt } from "./reviewPrompt.js";
 import {
   enterStep,
   governRound,
   internalAt,
-  isSizeFinding,
   nextStageKind,
   refusalStop,
   stopNotice,
@@ -59,9 +59,10 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  * Invariants (each has a test):
  * - Consent is read fresh first, again before the push and again before the
  *   replies; absent or unreadable consent means no push and no post.
- * - The findings come from the internal verdict recorded for the current
- *   head. No verdict, nothing blocking, or only size findings: no model call.
- *   A size finding is never handed to the fixer.
+ * - The findings are every open blocking finding recorded for the current
+ *   head, from the internal review and the external reviewers
+ *   (`readFixWork`). None, or only size findings: no model call. A size
+ *   finding is never handed to the fixer.
  * - Hail never pushes to a fork, and the round governor is asked before
  *   every round.
  * - The agent never pushes. The host commits leftovers, scans the diff for
@@ -70,8 +71,13 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  * - A head whose blocking findings were all declined on a trusted
  *   instruction is recorded as passed (source `decline`), and is not handed
  *   to a model again. A deferred finding stays open and is a human's to decide.
- * - The handler keeps no loop count of its own: a finished round is spent
- *   once in the step ledger (`FIX_RUN_STEP`), which the governor reads.
+ * - A declined external finding is recorded as declined, not as that
+ *   reviewer's approval. The external stage looks once more; when the
+ *   reviewer still asks for changes the loop ends in one notice.
+ * - The handler keeps no loop count of its own: a run that gave a final
+ *   answer is spent once in the step ledger (`FIX_RUN_STEP`), which the
+ *   governor reads, whatever became of the answer. A run without one spends
+ *   only the retry brake (`FIX_STEP`).
  * - A repository that changes hands during the job stops it before the next
  *   write, and the job comes back later (paused), without a verdict or a notice.
  * - Shadow mode counts and records what live does. The head never moves
@@ -107,7 +113,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
 
     const history = await deps.verdicts.history(threadKey);
     const recorded = internalAt(history, headSha).at(-1);
-    if (recorded === undefined) {
+    if (recorded === undefined && settings.stages.internal !== "off") {
       // Nothing was found at this head yet: the thread goes to its first enabled stage.
       skipped("no-verdict-at-head");
       return {
@@ -119,15 +125,6 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     }
     const shadow = writeModeOf(host, scope.repo) === "shadow";
     const onward = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
-    if (newestReviewAt(history, headSha, shadow)?.source === DECLINE_SOURCE) {
-      skipped("already-answered");
-      return {
-        kind: "ignored",
-        reason: "already-answered",
-        summary: "every blocking finding of this head was declined on a trusted instruction",
-        followUps: [onward],
-      };
-    }
     const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: headSha, head: headSha };
     if (shadow) {
       // Both records: a trusted retry clears the terminal one, and then the head may run again.
@@ -141,18 +138,49 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         };
       }
     }
-    const blocking =
-      recorded.verdict === "changes"
-        ? storedFindings(recorded).filter((finding) => finding.severity !== "MINOR")
-        : [];
-    const findings = blocking.filter((finding) => !isSizeFinding(finding));
+    const declinedRow = (id: string) => ({
+      ...{ threadKey, kind: EXTERNAL_DECLINED_EFFECT, head: headSha },
+      key: `${headSha}:${id}`,
+    });
+    const work = await readFixWork({
+      ...{ scope, pull, history, shadow },
+      stages: settings.stages,
+      fixSeverities: settings.fixSeverities,
+      answeredBefore: await isDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }),
+      declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
+    });
+    const { findings } = work;
+    if (findings.length === 0 && work.declined + work.unreadable > 0) {
+      const unreadable = work.unreadable > 0;
+      const reason = unreadable ? "external-unreadable" : "external-declined";
+      skipped(reason);
+      const notice = stopNotice(
+        "gate-blocked",
+        at,
+        {
+          reason,
+          what: "An external reviewer asks for changes the fixer cannot settle.",
+          why: unreadable
+            ? `${String(work.unreadable)} external finding(s) have no text the host can read.`
+            : `${String(work.declined)} external finding(s) were declined on a maintainer instruction, and the reviewer still raises them at this commit.`,
+        },
+        ["Resolve the external reviewer's findings yourself, or ask it to look again."],
+      );
+      return stopWith(notice, "external findings stay open; nothing was run");
+    }
+    const newest = newestReviewAt(history, headSha, shadow);
     if (findings.length === 0) {
-      skipped("nothing-to-fix");
+      const answered = settings.stages.internal !== "off" && newest?.source === DECLINE_SOURCE;
+      const reason = answered ? "already-answered" : "nothing-to-fix";
+      skipped(reason);
       return {
         kind: "ignored",
-        reason: "nothing-to-fix",
-        summary: "no fixable finding is open at this head",
-        followUps: recorded.verdict === "pass" ? [onward] : [],
+        reason,
+        summary: answered
+          ? "every blocking finding of this head was declined on a trusted instruction"
+          : "no fixable finding is open at this head",
+        // Only an open size finding ends the thread here: its reviewer already told a human.
+        followUps: work.internalBlockingIds.length === 0 ? [onward] : [],
       };
     }
     if (pull.headIsFork) {
@@ -270,6 +298,10 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
           parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
         }
       }
+      if (first.result.ok) {
+        // Before anything is judged: an answer that is refused later has cost its tokens all the same.
+        await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
+      }
       ended = await finishInCheckout(deps, scene, checkout, parsed, keep);
     } finally {
       if (keep.work) {
@@ -311,7 +343,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       deps,
       audience,
       result,
-      findings.map((finding) => finding.id),
+      work.internalIds,
       judged,
       settings,
       fix,
@@ -337,8 +369,17 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     }
     if (mode === "answered") {
       const accepted = judged.filter((claim) => claim.judgement === "accepted");
-      const open = blocking.filter(({ id }) => !accepted.some((claim) => claim.finding === id));
-      if (open.length === 0) {
+      const isOpen = (id: string): boolean => !accepted.some((claim) => claim.finding === id);
+      for (const { finding } of accepted) {
+        // The reviewer has not agreed: this says "answered", and only the external stage can say "approved".
+        const external = !work.internalIds.includes(finding);
+        if (external && findings.some(({ id }) => id === finding)) {
+          await markDone(kit, scope, declinedRow(finding));
+        }
+      }
+      const open = work.blockingIds.filter(isOpen).length + work.unreadable;
+      const ownIds = work.internalBlockingIds;
+      if (recorded !== undefined && ownIds.length > 0 && !ownIds.some(isOpen)) {
         // The gate reads this pass, so it does not send the same head back to the fixer.
         await deps.verdicts.record({
           threadKey,
@@ -347,22 +388,22 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
           verdict: "pass",
           cycle: recorded.cycle,
           detail: {
-            declined: accepted.map((claim) => ({
-              finding: claim.finding,
-              answer: claim.answer ?? "",
-            })),
+            declined: accepted
+              .filter((claim) => work.internalIds.includes(claim.finding))
+              .map((claim) => ({ finding: claim.finding, answer: claim.answer ?? "" })),
             ...(shadow ? { [SHADOW_FLAG]: true } : {}),
           },
           specLines: [...instructions.specLines],
         });
-      } else if (settings.stages.internal === "required") {
+      }
+      if (open > 0) {
         const notice = stopNotice(
           "gate-blocked",
           at,
           {
             reason: "findings-open",
             what: "The fixer answered every finding without changing the code, and some stay open.",
-            why: `${String(open.length)} blocking finding(s) were deferred or cannot be fixed by an agent; only a person can accept that.`,
+            why: `${String(open)} blocking finding(s) were deferred or cannot be fixed by an agent; only a person can accept that.`,
           },
           ["Decide the open findings yourself."],
         );
