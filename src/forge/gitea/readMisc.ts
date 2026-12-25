@@ -3,10 +3,11 @@ import type { Actor, CheckRun, Checks, Comment, Comments, ForgeIdentity } from "
 import type { Identity, Labels, PrRef, RateBudget, RepoMeta, RepoRef } from "../types.js";
 import type { Sha, Target, WebTarget } from "../types.js";
 import { API_PREFIX, assertOwnRepo, encodeRef, repoPath, splitSlug } from "./context.js";
+import { withQuery } from "./context.js";
 import type { GiteaContext } from "./context.js";
 import { toActor, toCheckRun, toComment } from "./mappers.js";
 import { listAll } from "./paginate.js";
-import { asWire, child, sha, str } from "./wire.js";
+import { asWire, child, optSha, sha, str } from "./wire.js";
 
 /** The read half of {@link Comments}. */
 export type CommentReads = Pick<Comments, "list" | "get">;
@@ -79,23 +80,34 @@ export function createLabelReads(context: GiteaContext): LabelReads {
 
 /**
  * Check reads, built from commit statuses. A context reported several times
- * keeps only its newest status, so a superseded failure does not block and a
- * superseded success does not pass.
+ * by one producer keeps only its newest status, so a superseded failure does
+ * not block and a superseded success does not pass.
+ *
+ * A `CommitStatus` does not name its commit, and the route takes a "branch,
+ * tag or commit" reference. So the commit every result is stamped with is
+ * the `sha` the forge reports in the combined status for the same
+ * reference: what the forge resolved, not what was asked. When that answer
+ * carries no commit id the results carry none and are never current.
  */
 export function createCheckReads(context: GiteaContext): Checks {
   return {
     async atCommit(repo: RepoRef, commit: Sha): Promise<CheckRun[]> {
       assertOwnRepo(context, repo);
-      const raw = await listAll(
-        context,
-        repoPath(repo, `/commits/${encodeURIComponent(sha(commit, "commit"))}/statuses`),
-        { repo },
-      );
+      const base = repoPath(repo, `/commits/${encodeURIComponent(sha(commit, "commit"))}`);
+      const raw = await listAll(context, `${base}/statuses`, { repo });
+      if (raw.length === 0) return [];
+      const combined = await context.transport.request({
+        method: "GET",
+        path: withQuery(`${base}/status`, { page: 1, limit: 1 }),
+        repo,
+      });
+      const resolved = optSha(asWire(combined.json, "combined status")["sha"]);
       const newest = new Map<string, ReturnType<typeof toCheckRun>>();
       for (const item of raw) {
-        const status = toCheckRun(item, context.instance);
-        const seen = newest.get(status.run.name);
-        if (seen === undefined || status.id > seen.id) newest.set(status.run.name, status);
+        const status = toCheckRun(item, context.instance, resolved);
+        const key = JSON.stringify([status.run.sourceId ?? null, status.run.name]);
+        const seen = newest.get(key);
+        if (seen === undefined || status.id > seen.id) newest.set(key, status);
       }
       return [...newest.values()]
         .map((status) => status.run)
