@@ -342,6 +342,8 @@ const OPERATOR: Readonly<Record<string, string>> = {
   "provider-auth": "The sign-in of an AI agent does not work.",
   "provider-outdated": "The program of an AI agent is too old.",
   "provider-usage-exhausted": "The quota of an AI agent is used up.",
+  "rate-limited-too-long":
+    "A step was put off for too long, because a service allowed no more requests.",
   "rebase-loses-signatures": "The merge method that is set would lose the signatures.",
   "replan-build-failed": "Hail could not plan the next step.",
   "replan-not-built": "Hail could not plan the next step.",
@@ -355,6 +357,7 @@ const OPERATOR: Readonly<Record<string, string>> = {
   "review-not-configured": "The review is not set up.",
   "rule-error": "A rule failed to run.",
   "runners-paused": "The AI agent for this step is paused.",
+  "runners-paused-too-long": "A step was put off for too long, because the AI agents are paused.",
   "scan-failed": "The security scan failed.",
   "secrets-clean-failed": "The search for secrets failed to run.",
   "strategy-not-allowed": "The repository does not allow the merge method that is set.",
@@ -438,13 +441,6 @@ const FAMILIES: readonly (readonly [RegExp, (inner: Explained) => Omit<Explained
     ({ sentence }) => ({
       who: "maintainer",
       sentence: `Hail stopped waiting for this: ${sentence}`,
-    }),
-  ],
-  [
-    /^(rate-limited|runners-paused)-too-long$/u,
-    ({ sentence }) => ({
-      who: "operator",
-      sentence: `A step was put off for too long. ${sentence}`,
     }),
   ],
   [/^no-progress-(.+)$/u, ({ sentence }) => ({ who: "maintainer", sentence })],
