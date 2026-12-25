@@ -574,6 +574,17 @@ test("a repository this installation does not own is left alone", async () => {
   assert.deepEqual(w.host.writes(), []);
 });
 
+test("a repository taken over during the review pauses the job; the verdict is kept", async () => {
+  const w = world();
+  w.agents.script((runner, request) => {
+    w.harness.epoch += 1;
+    return review("pass")(runner, request);
+  });
+  await assert.rejects(run(w), RunnersPausedError);
+  assert.deepEqual(w.posted(), []);
+  assert.equal((await w.verdicts.atHead(THREAD, w.head())).length, 1);
+});
+
 test("a repository with no agent settings runs nothing", async () => {
   const w = world();
   w.agent.settings = null;
