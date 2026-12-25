@@ -235,7 +235,13 @@ describe("run.merge handler: the merge executor", () => {
     const off = scene();
     off.h.world.killSwitch = true;
     assert.deepEqual(notices((await off.merge()).queued), ["kill-switch"]);
-    for (const s of [red, off]) assert.equal(s.sent("prs.merge"), 0);
+    // A switch nobody could read is not said to be on, but nothing is merged either.
+    const unread = scene();
+    Object.defineProperty(unread.h.world, "killSwitch", {
+      get: () => assert.fail("no database"),
+    });
+    assert.deepEqual(notices((await unread.merge()).queued), ["kill-switch-unreadable"]);
+    for (const s of [red, off, unread]) assert.equal(s.sent("prs.merge"), 0);
   });
 
   it("writes switched off before the job ran, or under the plan, send nothing", async () => {

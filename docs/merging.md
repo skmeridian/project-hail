@@ -58,6 +58,8 @@ An input the gate could not read is a wait, never a pass; a read that failed for
 | 6   | queue             | In queue mode: the queue has not already rejected this head.                  | Refuse.                                                               |
 | 7   | already requested | The queue entry or auto-merge this plan would create does not exist yet.      | Stop silently.                                                        |
 
+**The kill switch.** `hail kill-switch on` stops every merge by every worker on the same database; `hail kill-switch off` allows merging again and `hail kill-switch status` says how it stands. Each change is stored with who made it and when. The switch is read from Postgres at every merge decision. A stored value that Hail does not understand counts as on, and when the switch cannot be read nothing is merged. It does not take back what the code host was already asked to do: a pull request in a merge queue or with auto-merge armed can still merge there. A pull request refused meanwhile needs a retry afterwards. The worker does not merge yet, so nothing asks for the switch today.
+
 The gate comes first on purpose: without consent Hail does nothing on a pull request, and posting a notice is doing something.
 
 A quiet stop from the gate reaches the merge with the gate's expiry and the notice due at that expiry; past it the gate's answer is already a refusal with that notice.

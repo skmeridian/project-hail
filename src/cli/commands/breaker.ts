@@ -9,7 +9,8 @@ import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "../commands.js";
 import { ENV_DATABASE_URL, databaseUrl, describeFailure } from "./migrate.js";
 
-const SCHEMA: FlagSpec = {
+/** `--schema`, for the commands an operator runs against the database. */
+export const SCHEMA: FlagSpec = {
   name: "schema",
   kind: "value",
   placeholder: "<name>",
@@ -46,7 +47,7 @@ function endOf(breaker: BreakerRecord): string {
 }
 
 /** Runs `work` on a connection of its own and reports a failure by its kind only. */
-async function withDb(
+export async function withDb(
   context: CliContext,
   args: ParsedArgs,
   name: string,
