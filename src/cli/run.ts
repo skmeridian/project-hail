@@ -15,7 +15,14 @@ import {
 import type { CliContext, Command } from "./commands.js";
 import { breakerClearCommand, breakerListCommand } from "./commands/breaker.js";
 import { configCheckCommand } from "./commands/configCheck.js";
+import {
+  killSwitchOffCommand,
+  killSwitchOnCommand,
+  killSwitchStatusCommand,
+} from "./commands/killSwitch.js";
 import { migrateCommand } from "./commands/migrate.js";
+import { pollCommand } from "./commands/poll.js";
+import { workerCommand } from "./commands/worker.js";
 
 export { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "./commands.js";
 export type { CliContext } from "./commands.js";
@@ -24,8 +31,13 @@ export type { CliContext } from "./commands.js";
 export const COMMANDS: readonly Command[] = [
   configCheckCommand,
   migrateCommand,
+  pollCommand,
   breakerListCommand,
   breakerClearCommand,
+  killSwitchStatusCommand,
+  killSwitchOnCommand,
+  killSwitchOffCommand,
+  workerCommand,
 ];
 
 function usageError(context: CliContext, message: string, hint: string): number {

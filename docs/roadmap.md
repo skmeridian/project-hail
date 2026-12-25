@@ -38,7 +38,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Job queue: dedupe, claim, fenced leases, heartbeat, retry and backoff                        | In progress | The contract, the retry and backoff decisions, and an in-memory store that passes the shared conformance suite. No Postgres store                                                                            |
 | One job in flight per pull request, proven with concurrent workers against a real Postgres   | Not started |                                                                                                                                                                                                              |
 | Worker modes: loop, run-once, drain; workers claim only the kinds of job they can run        | In progress | The worker engine (claim loop, job runner, heartbeats, follow-up jobs, graceful shutdown), tested against the in-memory store. No command starts it and no handler is registered                             |
-| Scheduled work as `hail tick`: reconcile, reap expired leases, sweeps                        | In progress | The tick runner and the `queue.reap` and `ingest.poll` tasks. No `hail tick` command, no reconcile task                                                                                                      |
+| Scheduled work as `hail tick`: reconcile, reap expired leases, sweeps                        | In progress | The tick runner and the `queue.reap` and `ingest.poll` tasks (both run today in `hail poll --once`, and every running worker reaps). No `hail tick` command, no reconcile task                               |
 | Typed configuration file with per-repository overrides; configuration from environment alone | In progress | Schema, loader (file or environment) and per-repository resolution. Nothing consumes it                                                                                                                      |
 | Small audited set of runtime settings (pauses, concurrency, kill switch, dry run)            | Not started | Contract only                                                                                                                                                                                                |
 | `hail` command line                                                                          | In progress | `--version` and `--help`, and pure mappers from configuration to module options that nothing calls                                                                                                           |
@@ -108,7 +108,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 
 ## v0.2: issue to pull request
 
-A builder role turns an opted-in issue into a pull request, which then enters the v0.1 loop.
+A builder role turns an opted-in issue into a pull request, which then enters the v0.1 loop. [ADR 0008](decisions/0008-issue-to-pull-request-builder.md) proposes how; it is not accepted, and nothing is built.
 
 | Item                                    | Status      |
 | --------------------------------------- | ----------- |

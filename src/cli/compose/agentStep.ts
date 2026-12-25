@@ -1,0 +1,377 @@
+import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
+import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
+import { configFor, routeRepo } from "../../config/resolve.js";
+import type { HailConfig, RepoConfig } from "../../config/types.js";
+import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifacts.js";
+import { createBreakerStore } from "../../core/breakerStore.js";
+import type { Db, SqlParam } from "../../core/db.js";
+import type { WriteFence } from "../../core/ownershipFence.js";
+import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
+import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
+import type { CodeHost, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
+import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
+import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
+import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
+import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
+import type { FixCheckoutPort, FixSettings } from "../../pipeline/handlers/fixPorts.js";
+import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
+import { PROMPT_FILES } from "../../pipeline/prompts.js";
+import type { StateStores } from "../../pipeline/stores/index.js";
+import { assessBody, DEFAULT_BODY_MARKERS, isSelf } from "../../pipeline/trust.js";
+import type { StoredBodyState } from "../../pipeline/trust.js";
+import { pauseFor, readBreakers } from "../../runners/breakers.js";
+import { createAgentExecutor } from "../../runners/process/executor.js";
+import type { HostRunRequest } from "../../runners/process/executorTypes.js";
+import { createNodeProcessHost } from "../../runners/process/nodeProcessHost.js";
+import { createProcessControl } from "../../runners/process/processControl.js";
+import { nodeScratchFs } from "../../runners/process/scratchFs.js";
+import { createTreeKiller } from "../../runners/process/tree.js";
+import { satisfiesEnforcement } from "../../runners/types.js";
+import type { RoleAssignment } from "../../runners/types.js";
+import { NodeExec } from "../../workspace/exec.js";
+import { GitRunner } from "../../workspace/git.js";
+import { resolveWorkRoot } from "../../workspace/paths.js";
+import type { CommitIdentity } from "../../workspace/types.js";
+import { toTrustPolicy } from "./access.js";
+import { toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
+import { composeCheckouts } from "./checkouts.js";
+import { claimSettingsFor } from "./claimTests.js";
+import type { MeasuringInput } from "./governor.js";
+import { createOnExhaustion } from "./exhaustion.js";
+import { toBudgetRules, toExhaustionConfig } from "./loop.js";
+import { toPushPolicy } from "./pushPolicy.js";
+import { failingChecksAt } from "./requiredChecks.js";
+import { agentKeyValues, composeRunners } from "./runners.js";
+
+const HOUR_MS = 3_600_000;
+
+/** Thrown when a handler reaches a port this build does not compose. */
+export class AgentPortUnavailableError extends Error {
+  constructor(port: string) {
+    super(`this build does not compose ${port}`);
+    this.name = "AgentPortUnavailableError";
+  }
+}
+
+type SharedCache = NonNullable<MeasuringInput["shared"]>;
+
+/** What the composition root hands to {@link composeAgentStep}. Everything here exists already. */
+export interface AgentStepInput {
+  readonly config: HailConfig;
+  /** Relative adapter files resolve against this directory. */
+  readonly configDir: string;
+  readonly files: ConfigFiles;
+  /** The guarded hosts, the same objects the handlers get. */
+  readonly forges: ForgeRegistry;
+  readonly db: Db;
+  /** From `createStateStores`. */
+  readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs">;
+  /** Checked in the transaction of every budget reservation: a stale owner starts no paid run. */
+  readonly fence: WriteFence;
+  readonly tracker: TwoPhaseResourceTracker;
+  readonly clock: Clock;
+  readonly log: Logger;
+  readonly hostname: string;
+  /** The platform the commands that check a fix claim run on. */
+  readonly platform: NodeJS.Platform;
+  /** The host's environment. An agent sees only the names its own policy allows. */
+  readonly env: ConfigEnv;
+  /** Registers a credential for redaction; see `composeSecrets`. */
+  readonly protect: (value: string) => void;
+  /** Where agents work. Must exist. */
+  readonly workRoot: string;
+  /** Where only the host writes; outside `workRoot`. Must exist. */
+  readonly hostRoot: string;
+  /** The object cache measuring uses too, with the lock other workers honour. Absent: every checkout is fetched from the remote. */
+  readonly shared?: SharedCache;
+  /** Reads a bundled prompt template by file name. Default: the package's `prompts/` directory. */
+  readonly readPrompt?: (file: string) => Promise<string>;
+}
+
+/** Reads from the `prompts/` directory shipped with this package, from source and from `dist/` alike. */
+function readBundledPrompt(file: string): Promise<string> {
+  return readFile(new URL(`../../../prompts/${file}`, import.meta.url), "utf8");
+}
+
+/** The identity on commits made on this host: the default forge's bot, under a domain that can never exist. */
+export function commitIdentity(config: HailConfig): CommitIdentity {
+  const forge = config.forges[config.default_forge];
+  const name = forge?.bot_login ?? "hail";
+  return { name, email: [forge?.bot_id ?? "hail", "bot.invalid"].join("@") };
+}
+
+/** The last recorded trusted `Spec:` lines of a thread, as the body assessment to carry over. */
+export function storedBodyOf(history: readonly VerdictRecord[]): StoredBodyState | null {
+  const last = [...history].reverse().find((record) => record.specLines !== undefined);
+  const specLines = last?.specLines ?? [];
+  return last === undefined ? null : { trusted: specLines.length > 0, specLines, holds: [] };
+}
+
+/**
+ * Reads what may instruct the agent for a pull request. The handlers ask once
+ * per job, and that is the only place the body's editor is read.
+ *
+ * When Hail itself edited the body last, the lines recorded with the last
+ * verdict stay in force and nothing new is taken from the text.
+ */
+export async function readInstructions(
+  config: HailConfig,
+  repo: RepoConfig,
+  pull: PullRequest,
+  from: {
+    readonly host: Pick<CodeHost, "editHistory">;
+    readonly history: (threadKey: string) => Promise<readonly VerdictRecord[]>;
+    readonly defaultForgeId: string;
+  },
+): Promise<TrustedInstructions> {
+  const editor =
+    pull.bodyLastEditor === undefined
+      ? await from.host.editHistory?.bodyEditor?.(pull)
+      : pull.bodyLastEditor;
+  if (editor === undefined) return instructionsOf(config, repo, pull);
+  const byHail = isSelf(editor ?? pull.author, toTrustPolicy(config, repo));
+  const stored = byHail
+    ? storedBodyOf(await from.history(threadKeyFor(pull.ref, from.defaultForgeId)))
+    : null;
+  return instructionsOf(config, repo, { ...pull, bodyLastEditor: editor }, stored);
+}
+
+/**
+ * What may instruct the agent for a pull request. Pure.
+ *
+ * Invariant: `Spec:` lines come only from a body whose last editor may
+ * instruct. The forge reports the editor in the same read as the body, so
+ * nobody's trust is lent to text someone else wrote in between. A forge that
+ * does not say who edited the body last gives no lines.
+ */
+export function instructionsOf(
+  config: HailConfig,
+  repo: RepoConfig,
+  pull: PullRequest,
+  stored: StoredBodyState | null = null,
+): TrustedInstructions {
+  const { body, author, bodyLastEditor } = pull;
+  const { specLines, ignoredSpecLines } = assessBody(
+    {
+      ...{ body, author, stored },
+      lastEditor: bodyLastEditor ?? null,
+      editHistoryKnown: bodyLastEditor !== undefined,
+    },
+    toTrustPolicy(config, repo),
+    {
+      ...DEFAULT_BODY_MARKERS,
+      hold: repo.commands.hold,
+      requireEvidence: repo.commands.require_evidence,
+    },
+  );
+  return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
+}
+
+/** The budget ledger. A reservation asks the ownership fence in its own transaction. */
+function fencedBudget(input: AgentStepInput, ttlMs: number): HailBudgetLedger {
+  const { config, db, clock, log, fence } = input;
+  return createBudgetLedger({
+    rules: toBudgetRules(config),
+    ledger: createUsageLedger(db),
+    exclusive: exclusiveLedger(
+      {
+        // The ledger only ever passes text, numbers, dates and null, which is what the driver accepts.
+        query: (text, values) => db.query(text, values as readonly SqlParam[]),
+        transaction: (fn) => db.transaction(fn),
+      },
+      { fence },
+    ),
+    now: () => clock.now(),
+    reservationTtlMs: ttlMs,
+    unpricedCostUsd: config.budgets.unpriced_reservation_usd,
+    log,
+  });
+}
+
+/**
+ * Builds everything the agent-step handlers need from the validated
+ * configuration and the root's IO.
+ *
+ * Invariants:
+ * - It refuses to start rather than run weaker: an agent whose settings
+ *   cannot be honoured, a prompt that cannot be read, a missing root and an
+ *   unusable `git` all throw here, before any job is claimed.
+ * - Agents get no code-host credential and no ambient environment: the
+ *   executor builds each child's environment from an allowlist, and an agent
+ *   configured with a forge's credential variable is refused.
+ * - A run is given the time limits of the agent that runs it.
+ * - The fix role runs in shadow mode only: a fix is made, checked and shown
+ *   as what it would push, and nothing leaves the host. For a live repository
+ *   its settings and its checkouts refuse, so the job fails with its one
+ *   notice. The mode is read at each call. Null settings mean only that the
+ *   repository wants no fixer.
+ * - Every push goes through the repository's own push policy
+ *   (`toPushPolicy`); a repository that is not configured has none and
+ *   refuses.
+ * - A fix claim counts as verified only through the claim runner, with the
+ *   commands of `checks.claim_tests`. Without a matching one it is unproven.
+ */
+export async function composeAgentStep(input: AgentStepInput): Promise<AgentStepPorts> {
+  const { config, forges, db, clock, log, stores, tracker, hostname, env } = input;
+  const killer = createTreeKiller();
+  const layout = await resolveWorkRoot(input.workRoot, input.hostRoot);
+  const host = createNodeProcessHost({ killer, hostEnv: env, sweepCwdUnder: [layout.jobs] });
+  const runners = await composeRunners(config, {
+    files: input.files,
+    configDir: input.configDir,
+    processHost: host,
+  });
+  agentKeyValues(config, env).forEach(input.protect);
+  const readPrompt = input.readPrompt ?? readBundledPrompt;
+  const reviewer = await readPrompt(PROMPT_FILES.reviewer);
+  const fixer = await readPrompt(PROMPT_FILES.fixer);
+  const identity = commitIdentity(config);
+  const git = new GitRunner({ exec: new NodeExec(), hostEnv: env });
+  const gitVersion = await git.text(["--version"], { cwd: layout.hostRoot });
+  const breakers = createBreakerStore(db, () => clock.now());
+  const longestRunMs = Math.max(
+    0,
+    ...runners.registry.ids().map((id) => runners.limitsOf(id).timeoutMs),
+  );
+  // A reservation outlives the longest run it can be for.
+  const budget = fencedBudget(input, longestRunMs + HOUR_MS);
+
+  const repoOf = (repo: RepoRef): RepoConfig | null => {
+    const found = configFor(config, repo.slug);
+    return found?.forge === repo.forgeId ? found : null;
+  };
+  const settingsFor: AgentStepPorts["settingsFor"] = (repo) => {
+    const found = repoOf(repo);
+    return found === null ? null : toAgentRepoSettings(config, found, reviewer);
+  };
+  const assertShadow = (repo: RepoRef): void => {
+    if (routeRepo(config, repo.slug) !== "shadow") {
+      throw new AgentPortUnavailableError(
+        "the fix role for a repository that is not in shadow mode",
+      );
+    }
+  };
+  const fixSettingsOf = (repo: RepoConfig): FixSettings | null =>
+    toFixSettings(config, repo, fixer, {
+      failingChecks: (pull) => failingChecksAt(forges.get(repo.forge), repo, pull),
+    });
+  const fixSettingsFor: AgentStepPorts["fixSettingsFor"] = (repo) => {
+    const found = repoOf(repo);
+    const settings = found === null ? null : fixSettingsOf(found);
+    if (settings !== null) assertShadow(repo);
+    return settings;
+  };
+  // Settings that cannot be honoured stop the worker here, not the first fix job.
+  for (const repo of Object.values(config.repos)) fixSettingsOf(repo);
+  const assignmentOf = (repo: RepoRef, role: string): RoleAssignment | undefined => {
+    const found = repoOf(repo);
+    if (found === null) return undefined;
+    return [
+      toAgentRepoSettings(config, found, reviewer).review?.assignment,
+      fixSettingsOf(found)?.fix.assignment,
+    ].find((assignment) => assignment?.role === role);
+  };
+
+  const candidates = async (subject: {
+    readonly threadKey: string;
+    readonly role: string;
+  }): Promise<readonly RunnerAvailability[]> => {
+    const pr = prRefFromThreadKey(subject.threadKey, forges.defaultForgeId);
+    const assignment = pr === null ? undefined : assignmentOf(pr.repo, subject.role);
+    if (pr === null || assignment === undefined) return [];
+    const { threadKey } = subject;
+    const repo = pr.repo.slug;
+    const open = await readBreakers(breakers, { threadKey, repo }, clock.now());
+    return Promise.all(
+      [...new Set([...assignment.runners, ...assignment.failover])].map(async (id) => {
+        const offered = runners.registry.get(id)?.profiles[assignment.profile];
+        const lines = await budget.status({ threadKey, repo, runner: id });
+        return {
+          id,
+          paused: pauseFor(open, id) !== undefined,
+          meetsMinEnforcement:
+            offered !== undefined &&
+            satisfiesEnforcement(offered, assignment.minEnforcement ?? "prompt-only"),
+          hasBudget: lines.every((line) => line.level !== "exhausted"),
+          // The configuration has no model floor: naming an agent for a role accepts its model.
+          meetsModelFloor: true,
+        };
+      }),
+    );
+  };
+
+  const executor = createAgentExecutor({
+    ...{ host, ledger: tracker, runs: stores.runs, hostName: hostname, clock, log },
+    ...{ hostEnv: env, fs: nodeScratchFs, gitVersion, agentGitIdentity: identity },
+    hostScratchRoot: path.join(layout.hostRoot, "runs"),
+    inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
+  });
+  const composed = await composeCheckouts({
+    ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
+    ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
+    artifacts: createArtifactStore(db, { fence: input.fence }),
+    maxPatchBytes: DEFAULT_MAX_PATCH_BYTES,
+    ...(input.shared === undefined
+      ? {}
+      : { shared: { ...input.shared, policy: { mode: "ephemeral" as const } } }),
+    pushPolicyFor: (repo) => {
+      const found = repoOf(repo);
+      if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");
+      return toPushPolicy(found);
+    },
+    claimTests: {
+      ...{ processHost: host, tracker, platform: input.platform },
+      inspect: (pid) => createProcessControl({ killer }).inspect(pid),
+      settingsFor: (repo) => claimSettingsFor(config, repo),
+    },
+  });
+  const fixCheckouts: FixCheckoutPort = {
+    acquire: async (request) => {
+      assertShadow(request.pull.ref.repo);
+      return composed.fixCheckouts.acquire(request);
+    },
+  };
+
+  return {
+    settingsFor,
+    fixSettingsFor,
+    instructionsFor: async (pull) => {
+      const repo = repoOf(pull.ref.repo);
+      if (repo === null) return { specLines: [] };
+      return readInstructions(config, repo, pull, {
+        host: forges.get(pull.ref.repo.forgeId),
+        history: (threadKey) => stores.verdicts.history(threadKey),
+        defaultForgeId: forges.defaultForgeId,
+      });
+    },
+    steps: stores.steps,
+    verdicts: stores.verdicts,
+    runs: stores.runs,
+    budget,
+    breakers,
+    runners: runners.registry,
+    runnerAuth: (id) => runners.authOf(id),
+    onExhaustion: createOnExhaustion({
+      ...{ breakers, clock, log, candidates },
+      policy: toExhaustionConfig(config),
+    }),
+    agents: {
+      run: (runner, request) => {
+        const run: HostRunRequest = {
+          ...request,
+          ...runners.limitsOf(runner.id),
+          // Everything of this job's workspace is the agent's to write, not only the checkout.
+          agentWritableDirs: [path.dirname(request.cwd)],
+        };
+        return executor.run(runner, run);
+      },
+    },
+    checkouts: composed.checkouts,
+    fixCheckouts,
+    hostName: hostname,
+    newNonce: () => randomBytes(24).toString("base64url"),
+  };
+}

@@ -4,19 +4,12 @@ import { describe, it } from "node:test";
 import { actorOf, parseScope } from "../../src/cli/commands/breaker.js";
 import { EXIT_FAILURE, EXIT_USAGE, runCli } from "../../src/cli/run.js";
 import { scopeKey } from "../../src/pipeline/budget.js";
-import { FakeConfigFiles } from "../fakes/configFiles.js";
+import { testContext } from "./support.js";
 
 async function run(argv: string[], env: Record<string, string>) {
-  let text = "";
-  const write = (part: string): void => {
-    text += part;
-  };
-  const code = await runCli(["breaker", ...argv], {
-    ...{ stdout: write, stderr: write, env, files: new FakeConfigFiles({}), version: "0.0.0" },
-    connectDb: () => assert.fail("no database in this test"),
-    readMigrations: () => Promise.resolve([]),
-  });
-  return { code, text };
+  const { context, out, err } = testContext({ env });
+  const code = await runCli(["breaker", ...argv], context);
+  return { code, text: out() + err() };
 }
 
 describe("hail breaker", () => {
@@ -26,12 +19,11 @@ describe("hail breaker", () => {
       ["repo", "octo-org/widgets"],
       ["repo", "id:42@second"],
       ["thread", "octo-org/widgets#7"],
-      ["run", "run-1"],
       ["global", ""],
     ] as const) {
       assert.deepEqual(parseScope(scopeKey(scope, scopeId)), { scope, scopeId });
     }
-    for (const text of ["", "hosted", "runner", "runner:", ":x", "global:x", "agent:hosted"]) {
+    for (const text of ["", "hosted", "runner", "runner:", ":x", "global:x", "run:run-1"]) {
       assert.equal(parseScope(text), null, text);
     }
   });

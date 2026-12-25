@@ -13,7 +13,17 @@ import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
-import { THREAD, answer, fails, fakeRunner, followUpKinds, notices, world } from "./support.js";
+import { MONA } from "./harness.js";
+import {
+  THREAD,
+  answer,
+  fails,
+  fakeRunner,
+  followUpKinds,
+  listReviewer,
+  notices,
+  world,
+} from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 
 const KIND = "run.fixer";
@@ -32,7 +42,13 @@ function fixed(seed: FixSeed = {}): ScriptedStep {
     startHead: seed.startHead ?? request.headSha,
     commits: [COMMIT],
     dispositions: seed.dispositions ?? [
-      { finding: "F1", kind: "fixed", sha: COMMIT, test: "test/widget.test.ts" },
+      {
+        finding: "F1",
+        kind: "fixed",
+        sha: COMMIT,
+        test: "test/widget.test.ts",
+        testName: "counts",
+      },
     ],
     evidence: [{ command: "pnpm test", outcome: "passed" }],
     threadReplies: seed.threadReplies ?? [],
@@ -46,6 +62,7 @@ function withThreads(...threadIds: string[]): readonly unknown[] {
     kind: "fixed",
     sha: COMMIT,
     test: "test/widget.test.ts",
+    testName: "counts",
   }));
 }
 
@@ -134,9 +151,21 @@ test("a fix is committed, scanned and pushed by the host, then the thread goes b
   });
 });
 
+test("an unproven fix of the internal review leaves no thread open; the review of the new head decides", async () => {
+  const w = await ready();
+  w.fixCheckouts.observation = { shaOnBranch: true, testExists: true, run: { kind: "not-run" } };
+  w.agents.script(fixed());
+  const outcome = await run(w);
+
+  assert.match(w.posted()[0] ?? "", /F1: claimed fixed, unproven/u);
+  assert.deepEqual(followUpKinds(outcome), ["run.internal-review"], "and no notice to a person");
+  assert.equal(outcome.followUps?.[0]?.payload["headSha"], w.head());
+  assert.deepEqual(w.host.peekThreads(w.pr), []);
+});
+
 test("the fixer is handed the findings and the starting commit, as data and host values", async () => {
   const w = await ready();
-  w.host.addThread(w.pr, { body: "Please rename this." });
+  w.host.addThread(w.pr, { author: MONA, body: "Please rename this." });
   w.agents.script(fixed());
   await run(w);
 
@@ -287,6 +316,41 @@ test("every push outcome is answered", async (t) => {
   });
 });
 
+test("a fix that touches the tests that judge it hands the findings to a person", async () => {
+  const notice = async (rule: string): Promise<string> => {
+    const w = await ready();
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ rule, action: "needs-human" }] };
+    w.agents.script(fixed());
+    return JSON.stringify((await run(w)).followUps);
+  };
+  assert.match(await notice("harness-changed"), /harness-changed.*yours to settle/u);
+  assert.match(await notice("test-expectation-changed"), /yours to settle/u);
+  assert.doesNotMatch(await notice("protected-path"), /yours to settle/u);
+});
+
+type Helper = NonNullable<
+  Extract<FixPushOutcome, { kind: "refused" }>["violations"][number]["helper"]
+>;
+
+test("a refused helper is named with the reason, and a person is told what to do", async () => {
+  const path = "src/routes/a`\n# b.ts";
+  const by = { importedBy: "test/routes.test.ts" };
+  const notice = async (helper: Helper) => {
+    const w = await ready();
+    const violation = { rule: "test-helper-changed", action: "needs-human" } as const;
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ ...violation, helper }] };
+    w.agents.script(fixed());
+    const text = JSON.stringify((await run(w)).followUps);
+    assert.match(text, /`src\/routes\/a\?\?# b\.ts`.*`fix\.allow: \[harness-changes\]`/u);
+    return text;
+  };
+  const only = await notice({ path, basis: "only-tests", ...by });
+  assert.match(only, /The test `test\/routes\.test\.ts` imports .* no other code does/u);
+  const unclear = await notice({ path, basis: "unclear", ...by });
+  assert.match(unclear, /import in `test\/routes\.test\.ts` could not be resolved and may mean/u);
+  assert.match(await notice({ path, basis: "limit" }), /could not be determined/u);
+});
+
 test("after a push that did arrive, the next job finds no verdict at the new head and routes on", async () => {
   const w = await ready();
   w.agents.script(fixed());
@@ -412,6 +476,19 @@ test("the loop governor is asked before every fix round and can park it", async 
   assert.equal(waits[0]?.expiresAt?.getTime(), until.getTime());
 });
 
+test("the fixer is told how many lines it may change, when the governor names a number", async () => {
+  const w = await ready();
+  w.agents.script(fixed());
+  w.governor.next = { action: "continue", lineAllowance: 137 };
+  await run(w);
+  assert.match(w.agents.calls[0]?.request.prompt ?? "", /^- maxChangedLines: 137$/mu);
+
+  const none = await ready();
+  none.agents.script(fixed());
+  await run(none);
+  assert.doesNotMatch(none.agents.calls[0]?.request.prompt ?? "", /^- maxChangedLines/mu);
+});
+
 test("rules decide before the model is called", async (t) => {
   await t.test("a fork is never pushed to: one notice, no run", async () => {
     const w = await ready({ headIsFork: true });
@@ -453,6 +530,29 @@ test("rules decide before the model is called", async (t) => {
   });
 });
 
+test("the record of a round names a finding the fixer left out, and no size finding", async () => {
+  const w = await ready({
+    findings: [
+      { id: "F1", severity: "BLOCKER", title: "Too large", body: "Split it.", category: "size" },
+      { id: "F2", severity: "MAJOR", title: "Off by one", body: "Stops early." },
+      { id: "F3", severity: "MAJOR", title: "Never closed", body: "Leaks." },
+    ],
+  });
+  const before = w.head();
+  w.agents.script(fixed({ dispositions: [{ finding: "F2", kind: "fixed", sha: COMMIT }] }));
+  await run(w);
+  const row = await w.effects.get(THREAD, "fix-claims", before);
+  const claims = row?.detail?.["claims"] as { claimed: unknown; judged: unknown }[];
+  assert.deepEqual(
+    claims.map(({ claimed, judged }) => [claimed, judged]),
+    [
+      // The claim names no test, so nothing proves it.
+      ["fixed", "unproven"],
+      [null, "unanswered"],
+    ],
+  );
+});
+
 test("after a fix the next job is the first enabled stage", async (t) => {
   const cases = [
     { internal: "required", external: "required", next: "run.internal-review" },
@@ -485,7 +585,7 @@ test("threads are answered by the host and resolved only on verified claims", as
     "verified claim: the reply is posted, guarded, and the thread resolved",
     async () => {
       const w = await ready();
-      const thread = w.host.addThread(w.pr);
+      const thread = w.host.addThread(w.pr, { author: MONA });
       w.agents.script(
         fixed({ dispositions: withThreads(thread.id), threadReplies: reply(thread.id) }),
       );
@@ -502,7 +602,7 @@ test("threads are answered by the host and resolved only on verified claims", as
     "a claim that does not hold: the reply is posted, the thread stays open",
     async () => {
       const w = await ready();
-      const thread = w.host.addThread(w.pr);
+      const thread = w.host.addThread(w.pr, { author: MONA });
       w.fixCheckouts.observation = {
         shaOnBranch: true,
         testExists: true,
@@ -521,7 +621,7 @@ test("threads are answered by the host and resolved only on verified claims", as
 
   await t.test("a claim the host could not measure is not verified", async () => {
     const w = await ready();
-    const thread = w.host.addThread(w.pr);
+    const thread = w.host.addThread(w.pr, { author: MONA });
     w.fixCheckouts.observation = new Error("the test runner did not start");
     w.agents.script(
       fixed({ dispositions: withThreads(thread.id), threadReplies: reply(thread.id) }),
@@ -532,7 +632,12 @@ test("threads are answered by the host and resolved only on verified claims", as
 
   await t.test("a thread the host may not resolve stays open", async () => {
     const w = await ready();
+    listReviewer(w, "u-ext");
     const thread = w.host.addThread(w.pr, { author: { login: "external-reviewer", id: "u-ext" } });
+    await w.verdicts.record({
+      ...{ threadKey: THREAD, headSha: w.head(), source: "second-reader", verdict: "changes" },
+      ...{ cycle: 0, detail: { findings: [{ source: "thread", id: thread.id }] } },
+    });
     w.agents.script(
       fixed({ dispositions: withThreads(thread.id), threadReplies: reply(thread.id) }),
     );
@@ -544,7 +649,7 @@ test("threads are answered by the host and resolved only on verified claims", as
 
   await t.test("a decline without a trusted instruction closes nothing", async () => {
     const w = await ready();
-    const thread = w.host.addThread(w.pr);
+    const thread = w.host.addThread(w.pr, { author: MONA });
     const [f1] = withThreads();
     w.agents.script(
       fixed({
@@ -572,7 +677,7 @@ test("threads are answered by the host and resolved only on verified claims", as
     "consent withdrawn after the push: no reply, no summary, nothing queued",
     async () => {
       const w = await ready();
-      const thread = w.host.addThread(w.pr);
+      const thread = w.host.addThread(w.pr, { author: MONA });
       w.fixCheckouts.onPushed = (head) => {
         w.host.pushHead(w.pr, head);
         w.revokeConsent();
@@ -603,11 +708,11 @@ test("a thread rests on the disposition that names it and on no other", () => {
 test("a fix of a nearby finding never resolves an unrelated thread", async () => {
   const w = await ready();
   // Both threads sit on F1's own line; only one of them is named by a disposition.
-  const named = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
-  const nearby = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
-  const farAway = w.host.addThread(w.pr, { path: "docs/guide.md", line: 90 });
-  const untested = w.host.addThread(w.pr, { path: "docs/guide.md", line: 3 });
-  const deferred = w.host.addThread(w.pr, { path: "src/pool.ts", line: 9 });
+  const named = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
+  const nearby = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
+  const farAway = w.host.addThread(w.pr, { author: MONA, path: "docs/guide.md", line: 90 });
+  const untested = w.host.addThread(w.pr, { author: MONA, path: "docs/guide.md", line: 3 });
+  const deferred = w.host.addThread(w.pr, { author: MONA, path: "src/pool.ts", line: 9 });
   const all = [named, nearby, farAway, untested, deferred];
   w.agents.script(
     fixed({
@@ -626,7 +731,7 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   assert.equal(after.get(named.id)?.resolved, true);
   assert.equal(after.get(farAway.id)?.resolved, true, "position plays no part");
   assert.equal(after.get(nearby.id)?.resolved, false, "F1's fix does not count for it");
-  assert.equal(after.get(untested.id)?.resolved, false, "the canonical form names a test");
+  assert.equal(after.get(untested.id)?.resolved, false, "it names no test");
   assert.equal(after.get(deferred.id)?.resolved, false, "a deferral closes nothing");
 
   // The first line is what the merge gate reads.
@@ -636,14 +741,14 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   );
   assert.match(reply(deferred.id), /^Deferred to #12\.\n/u);
   assert.match(reply(nearby.id), /^\*\*Hail:\*\* the fixer gave no disposition/u);
-  assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, verified\./u);
+  assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, unproven\./u);
   assert.equal(await w.effects.has(THREAD, "fix-verified", COMMIT), true, "the gate's record");
 });
 
 test("a thread declined on a trusted instruction is answered in the canonical form and resolved", async () => {
   const w = await ready();
   w.agent.instructions = { specLines: [SPEC] };
-  const thread = w.host.addThread(w.pr);
+  const thread = w.host.addThread(w.pr, { author: MONA });
   const [f1] = withThreads();
   w.agents.script(
     fixed({
@@ -663,7 +768,7 @@ test("a thread declined on a trusted instruction is answered in the canonical fo
 test("a reply whose outcome is unknown is found again by its marker, not by its exact text", async () => {
   const w = await ready();
   const newHead = "1".repeat(40);
-  const thread = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
+  const thread = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
   // An earlier attempt reached the forge, which stored the text its own way; the ledger never saw it confirmed.
   const marker = formatMarker("hail", "fix-reply", { head: newHead, thread: thread.id });
   await w.host.threads.reply(w.pr, thread.id, `Stored its own way.\n\n${marker}`);
@@ -704,7 +809,7 @@ test("a reply names its head: in a hidden marker, and in a line where the forge 
 test("without markers, an earlier round's reply is not taken for this round's", async () => {
   const w = await ready({ markerNamespace: null });
   const newHead = "1".repeat(40);
-  const thread = w.host.addThread(w.pr);
+  const thread = w.host.addThread(w.pr, { author: MONA });
   const claim: JudgedClaim = {
     finding: thread.id,
     claimed: "fixed",
@@ -807,6 +912,16 @@ async function answering(
   return w;
 }
 
+test("a fix says in the log that `Spec:` lines were not used", async () => {
+  const w = await answering(decline(SPEC));
+  w.agent.instructions = {
+    specLines: [],
+    ignoredSpecLines: { count: 1, reason: "last-editor-not-trusted" },
+  };
+  await run(w);
+  assert.ok(w.log.names().includes("instructions.ignored"));
+});
+
 test("accepted declines are that head's pass, and the head is not handed to a model again", async () => {
   const w = await answering(decline(SPEC));
   const head = w.head();
@@ -880,7 +995,7 @@ test("a pass from declines made in shadow mode does not count once the repositor
 
 test("shadow mode: every step runs as a recorded, held-back effect and the round ends terminally", async () => {
   const w = await ready();
-  const thread = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
+  const thread = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
   await w.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
   const before = w.head();
   w.harness.mode = "shadow";
@@ -1075,11 +1190,28 @@ test("shadow mode: a head another notice already stands at still runs its fix on
   assert.equal(w.agents.calls.length, 2);
 });
 
-test("a repository with no fixer configured runs nothing", async () => {
+test("without a fixer, open findings end in one notice to a person", async () => {
   const w = await ready();
   w.agent.fixSettings = null;
   const outcome = await run(w);
-  assert.equal(outcome.reason, "repo-not-configured");
+  assert.equal(outcome.reason, "no-fixer");
+  assert.equal(notices(outcome).length, 1);
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(w.agents.calls.length, 0);
+});
+
+test("a gate that keeps asking for a fix where there is none is stopped with one notice", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  const sent = () => createFixHandler(w.deps)(w.context(KIND, { reason: "checks-red" }));
+  const first = await sent();
+  assert.deepEqual(
+    followUpKinds(first),
+    ["run.merge"],
+    "the check may have turned green meanwhile",
+  );
+  const second = await sent();
+  assert.equal(second.reason, "nothing-to-fix");
+  assert.deepEqual(followUpKinds(second), ["run.notice"]);
   assert.equal(w.agents.calls.length, 0);
 });
 

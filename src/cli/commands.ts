@@ -1,6 +1,8 @@
 import type { ConfigEnv, ConfigFiles } from "../config/load.js";
 import type { ConnectOptions, Db } from "../core/db.js";
 import type { Migration } from "../core/migrate.js";
+import type { Clock } from "../core/types.js";
+import type { FetchFn } from "../forge/transport.js";
 import type { ArgSpec, ParsedArgs } from "./args.js";
 
 /** Exit code for a successful run. */
@@ -27,6 +29,15 @@ export interface CliContext {
   readonly connectDb: (options: ConnectOptions) => Db;
   /** Reads the migrations shipped with this build. */
   readonly readMigrations: () => Promise<Migration[]>;
+  /** The network. Injected, so a command never opens a socket in a test. */
+  readonly fetch: FetchFn;
+  readonly clock: Clock;
+  /** This host's name and process id, for the worker id. */
+  readonly hostname: string;
+  readonly pid: number;
+  readonly platform: NodeJS.Platform;
+  /** Registers a listener for stop requests (interrupt, terminate). @returns a function that removes it. */
+  readonly onStop: (listener: () => void) => () => void;
   /** The version string to report. */
   readonly version: string;
 }

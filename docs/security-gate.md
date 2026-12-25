@@ -2,15 +2,15 @@
 
 Project Hail (HAIL: Human AI Loop) keeps secrets and known vulnerabilities out of the pull requests it drives. Everything on this page is decided by code on the host. No model is asked whether something is a secret, a vulnerability or a risky change.
 
-**Status: pre-alpha.** The logic described here exists in `src/security` as pure functions with tests. It is not yet wired into a running pipeline: nothing scans a pull request, refuses a push or blocks a merge until the pipeline handlers and the configuration loader call these functions. The repository does scan itself with the secret scanner in CI.
+**Status: pre-alpha.** The logic described here exists in `src/security` as pure functions with tests. `composeScans` runs both scans on a real checkout, with tests, but no command calls it yet: nothing scans a pull request, refuses a push or blocks a merge. The repository does scan itself with the secret scanner in CI.
 
 ## What it does
 
-| Part                | What it checks                                                 | What a hit leads to                                                         |
-| ------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Secret scan         | The diff an agent wants pushed, and the head of a pull request | Push refused with one notice; or a BLOCKER finding and a blocked merge gate |
-| Vulnerability check | Dependencies at the base and at the head                       | The merge gate blocks on vulnerabilities the pull request introduces        |
-| Risky-change rules  | The paths a pull request changes                               | A human approval is required, or a finding is raised                        |
+| Part                | What it checks                                                    | What a hit leads to                                                         |
+| ------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Secret scan         | The commits an agent wants pushed, and the head of a pull request | Push refused with one notice; or a BLOCKER finding and a blocked merge gate |
+| Vulnerability check | Dependencies at the base and at the head                          | The merge gate blocks on vulnerabilities the pull request introduces        |
+| Risky-change rules  | The paths a pull request changes                                  | A human approval is required, or a finding is raised                        |
 
 Three gate predicates carry the result to the merge gate: `secrets-clean`, `vulns-within-policy` and `risky-changes-approved`. Each one:
 
@@ -46,6 +46,10 @@ The scanner reads unified diffs (added lines only) or whole files and applies a 
 The generic rules skip placeholders (`${NAME}`, `<password>`, `changeme` and similar) and use Shannon entropy to tell a random value from a word. Detection is by shape, so both false positives and misses are possible; the scanner is a guard, not proof that a repository holds no secret.
 
 **A finding never carries the matched text.** It has a rule id, a path, a line and an origin, and nothing else: no value, no excerpt, no hash. Notices and review findings are built from findings, and file names are sanitised before they are posted.
+
+**A change is read commit by commit.** `readHistory` prints what each commit adds, so a secret that a later commit removes is found too: it stays readable in the history. Every file is read as text, whatever an attribute in the repository says about it. A merge commit shows what its author added beyond the automatic merge, so the base's content is not blamed on the change. A finding then names its commit.
+
+**A scan that did not see everything is never clean.** A text that is cut off, or in which git left content out, gives an `incomplete` result. It refuses the push (reason `scan-incomplete`) and blocks `secrets-clean`. A merge of more than two parents cannot be shown this way and is an error.
 
 **When an agent's commit contains a hit,** `decidePush` refuses the push. Nothing leaves the host, and the refusal carries the text of one notice listing file, line and rule id.
 
@@ -91,6 +95,7 @@ security:
     required: true # a failed or missing scan blocks
     block_severity: high # low | moderate | high | critical
     block_preexisting: false
+    max_age: 24h # a result older than this is not used
     sources:
       - type: command
         name: deps
@@ -113,6 +118,19 @@ security:
 - A scan that errors, times out or returns output that does not fit its mapping is never read as "no vulnerabilities". With `required: true` it blocks, and so does a configured source that produced no report. With no source configured there is nothing to check and the predicate passes.
 - A vulnerability with no stated severity blocks.
 
+### Outcomes and remembered results
+
+`judgeSecretScan` and `judgeVulnerabilities` (`src/security/outcome.ts`) turn a scan into one of four outcomes:
+
+| Outcome       | Meaning                                                                                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `clean`       | The scan saw everything and nothing blocks                                                                 |
+| `blocked`     | Something was found that blocks a merge                                                                    |
+| `unreadable`  | The scan failed or saw only part. This includes a failed scan of the base: nothing can then be called new  |
+| `not-scanned` | The scan is switched off, or it failed and `required` is `false`. It does not block, and it is never clean |
+
+`PgScanResultStore` (`src/core/scanResultsPg.ts`) remembers `clean` and `blocked`, so that a second look at the same commit does not scan again. A result counts only for the same repository id, pull request, head, base commit and scanner settings, and a vulnerability result only for `max_age`. What is stored of a finding is the rule, file, line and commit, or the package, advisory and severity.
+
 A command source names a bundled `format` or supplies a `mapping`. In a mapping, `items` is a dot-separated path in which `*` visits every element of an array or every value of an object; the other paths are relative to an item. Severity may be a word or a CVSS base score. Exit codes 0 and 1 mean "the tool ran and printed a report"; any other code is a failed scan. The bundled mappings use a richer form of the same dialect (alternatives, parent references) that is not yet exposed in configuration.
 
 The configuration schema also accepts the formats `pip-audit` and `cargo-audit` and the source types `forge-alerts` and `dependency-review`. None of these is implemented: the two formats are rejected when the settings are built, with a message asking for a `mapping`, and no forge adapter supplies a forge-backed source yet, so with `required: true` such a source blocks.
@@ -127,7 +145,36 @@ Checked on 2026-12-24. "Observed" means the tool was run and its output inspecte
 | `npm-audit`   | `npm audit --json`                    | Observed with npm 11.21.3: `auditReportVersion: 2`, `vulnerabilities` keyed by package, each with a `via` list mixing advisory objects (`source`, `name`, `url`, `severity`, `range`) and plain package names; exit code 1 with vulnerabilities. Documented: exit code 0 when none are found.            | The JSON shape is not described in the documentation. The exact non-zero exit code is documented only as depending on the audit level. Report version 1 is not supported. |
 | `osv-scanner` | `osv-scanner scan --format json -r .` | Documented for version 2: `results[].packages[]` with `package` (`name`, `version`, `ecosystem`) and `groups[]` (`ids`, `aliases`, `max_severity`), from the output documentation and the published result types; exit code 0 for none, 1 for vulnerabilities, 127 and 128 for errors.                   | The tool was not run. The exact flag combination, and the reading of `max_severity` as a CVSS base score, are untested. Treat this format as experimental.                |
 
+On 2026-12-25 `composeScans` ran `npm audit` (11.21.3) and `pnpm audit` (10.34.10) by hand, on Linux, over a small invented project: a vulnerable package the base already had passed, and one the change added blocked. With the registry out of reach, `npm audit` printed an error report that does not fit the mapping, and `pnpm audit` did not end within a minute; the first is `unreadable`, and the second is once its time limit ends it. No automated test runs these tools.
+
 When a tool's output does not fit its mapping, the scan fails closed; it does not report a clean result.
+
+## How a head is scanned
+
+`composeScans` (`src/cli/compose/scans.ts`) builds the source of both outcomes for the merge gate:
+
+1. It looks for a remembered result for this head, the base branch's current commit and the current settings.
+2. Without one it checks the head out on its own, in a workspace no agent has run in, and fetches the base branch.
+3. The secret scan reads what each commit adds that the base does not have.
+4. The vulnerability check writes the files of the head, and of the commit the branch began at, into two directories and runs each audit command in both. A fix that landed on the base later is therefore not held against the pull request.
+5. The checkout, the directories and every process are gone before the answer is given. All of them are in the resource ledger.
+
+What an audit command gets:
+
+- **An allowlisted environment without credentials,** with its own home, temporary and cache directories. A private registry that needs a token cannot be asked; such a check is `unreadable`.
+- **Files without links and submodules.** A lockfile or manifest that is a link makes the check `unreadable`, because the tool would not see it.
+- **Settings from the base branch only:** `.npmrc`, `pnpm-workspace.yaml`, `.pnpmfile.cjs`, `.yarnrc.yml`, `osv-scanner.toml`, `.cargo/config.toml`, `.cargo/audit.toml` and similar files, the `packageManager`, `devEngines` and `pnpm` keys of `package.json`, and whatever `config_files` names. Ignore files such as `.gitignore` are left out.
+- **A program from the host, never from the pull request.** The worker looks each program up once, at start, through the absolute entries of `PATH`, and starts it by its full path. A program under `workspace.root` or `workspace.host_root` is refused, and so is every program while `PATH` leads there. One that is not found is logged as `scan.program-missing`, and its check is `unreadable` until the worker is started again with the program installed.
+- **A time limit** (`timeout`), after which the whole process tree is killed.
+
+**What an operator installs:** each program named in `run`, on the `PATH` of every worker that can check code out, and network access from there to the advisory service the program asks. Git 2.35 or later is needed for the secret scan. Hail installs nothing.
+
+**What is not covered:**
+
+- A history longer than 16 Mi characters, and a merge of more than two parents, are `unreadable`.
+- A tool that reads settings from a file Hail does not know takes them from the pull request until `config_files` names it.
+- Secrets in commit messages, branch names and the pull request text are not looked for.
+- A worker without a workspace cannot scan. It answers from remembered results and is otherwise `unreadable`.
 
 ## Risky-change rules
 

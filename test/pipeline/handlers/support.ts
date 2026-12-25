@@ -21,10 +21,14 @@ export interface WorldOptions extends AgentFakeOptions {
   /** The pull request's author; alice (trusted) unless stated. */
   readonly author?: Actor;
   readonly headIsFork?: boolean;
+  /** The head branch and commit, for tests over a real repository. */
+  readonly head?: { readonly branch: string; readonly sha: string; readonly cloneUrl: string };
   readonly title?: string;
   readonly body?: string;
   readonly files?: readonly { readonly path: string; readonly patch: string }[];
   readonly markerNamespace?: string | null;
+  /** Whom a notice mentions; nobody unless stated. */
+  readonly mentions?: { readonly people: readonly string[]; readonly teams: readonly string[] };
 }
 
 /** Builds the harness with pull request 7 by a trusted author, opted in by a maintainer. */
@@ -32,9 +36,13 @@ export function world(options: WorldOptions = {}) {
   const harness = createHarness({
     stages: { internal: "required", external: "required", ...options.stages },
     agent: options,
-    ...(options.markerNamespace === undefined
-      ? {}
-      : { settings: { markerNamespace: options.markerNamespace } }),
+    ...(options.head === undefined ? {} : { host: { cloneUrl: options.head.cloneUrl } }),
+    settings: {
+      ...(options.markerNamespace === undefined
+        ? {}
+        : { markerNamespace: options.markerNamespace }),
+      ...(options.mentions === undefined ? {} : { mentions: options.mentions }),
+    },
   });
   const { host, clock, log, agent } = harness;
   const files = options.files ?? [
@@ -49,6 +57,9 @@ export function world(options: WorldOptions = {}) {
     title: options.title ?? "Add a widget",
     body: options.body ?? "Adds the widget.",
     headIsFork: options.headIsFork ?? false,
+    ...(options.head === undefined
+      ? {}
+      : { headBranch: options.head.branch, headSha: options.head.sha }),
     files: files.map((file) => ({ ...file, status: "modified" as const })),
   });
   const pr: PrRef = pull.ref;
@@ -151,4 +162,11 @@ export function notices(outcome: OutcomeWithFollowUps): Job["payload"][] {
   return (outcome.followUps ?? [])
     .filter((job) => job.kind === "run.notice")
     .map((job) => job.payload);
+}
+
+/** Lists an account as an external reviewer of the repository, by its id. */
+export function listReviewer(w: World, id: string): void {
+  const { settings } = w.harness;
+  if (settings === null) throw new Error("the repository has no settings");
+  w.harness.settings = { ...settings, externalReviewerIds: [id] };
 }

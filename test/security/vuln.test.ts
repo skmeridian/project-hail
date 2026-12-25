@@ -83,6 +83,13 @@ describe("bundled output mappings", () => {
     ]);
   });
 
+  it("does not read a missing list as an empty one", () => {
+    for (const value of ["null", '"none"', "0"]) {
+      const output = `{"results":${value}}`;
+      assert.throws(() => mapAuditOutput(output, preset("osv-scanner").mapping, "s"), /no list/u);
+    }
+  });
+
   it("fails closed on output that does not fit, without quoting it", () => {
     const mapping = preset("pnpm-audit").mapping;
     const marker = "MARKER-do-not-echo";

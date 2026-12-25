@@ -4,7 +4,16 @@ import { defangTags } from "../util/tags.js";
 import type { Blocker, Notice, NoticeKind } from "./types.js";
 
 /** Notice kinds that only inform. Every other kind is a stop and must say what a human can do. */
-export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = ["budget-warning", "merged"];
+export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = ["budget-warning", "merged", "resumed"];
+
+/**
+ * Notice kinds that are kept once per step. Each failed job is a stop of its
+ * own. Every other kind reports a condition of the pull request (a limit, a
+ * budget, the configuration), which is told once however many steps meet it.
+ */
+export const STEP_NOTICES: readonly NoticeKind[] = ["job-failed"];
+
+const STEP_RE = /^[a-z][a-z0-9.-]{0,63}$/u;
 
 const REASON_RE = /^[a-z][a-z0-9-]{0,63}$/u;
 
@@ -14,6 +23,8 @@ export interface NoticeInput {
   readonly threadKey: string;
   readonly head: string;
   readonly reason: string;
+  /** The step that stopped. Kept only for a kind in {@link STEP_NOTICES}, and only when it is a valid step name. */
+  readonly step?: string;
   readonly what: string;
   readonly why: string;
   readonly actions?: readonly string[];
@@ -50,6 +61,9 @@ export function buildNotice(input: NoticeInput): Notice {
     threadKey: input.threadKey,
     head: input.head,
     reason: input.reason,
+    ...(input.step !== undefined && STEP_NOTICES.includes(input.kind) && STEP_RE.test(input.step)
+      ? { step: input.step }
+      : {}),
     what,
     why,
     actions,
@@ -57,7 +71,8 @@ export function buildNotice(input: NoticeInput): Notice {
 }
 
 /**
- * The idempotency key of a notice within its thread: `(kind, reason, head)`.
+ * The idempotency key of a notice within its thread: `(kind, reason, head)`,
+ * and the step where the notice has one.
  *
  * Invariant: a repeated or duplicated job computes the same key and so
  * cannot post the notice again; a new head computes a new key and can. The
@@ -65,8 +80,9 @@ export function buildNotice(input: NoticeInput): Notice {
  * clears the key for the current head, which is the only way the same
  * notice is posted twice for one head.
  */
-export function noticeKey(notice: Pick<Notice, "kind" | "reason" | "head">): string {
-  return `${notice.kind}:${notice.reason}:${notice.head}`;
+export function noticeKey(notice: Pick<Notice, "kind" | "reason" | "head" | "step">): string {
+  const step = notice.step === undefined ? "" : `${notice.step}:`;
+  return `${notice.kind}:${step}${notice.reason}:${notice.head}`;
 }
 
 /** How a notice is rendered. */
@@ -77,7 +93,16 @@ export interface NoticeRenderOptions {
   readonly markerNamespace: string | null;
   /** Longest `what`, `why` or action posted, in characters. Defaults to {@link MAX_NOTICE_FIELD_CHARS}. */
   readonly maxFieldChars?: number;
+  /**
+   * Mentions to add, already in the code host's own syntax. From the
+   * operator's configuration only, never from a pull request: they are the
+   * one text that is not defanged.
+   */
+  readonly mentions?: readonly string[];
 }
+
+/** How the line that mentions people opens. No field of a notice can open a line of its own. */
+export const MENTION_LEAD = "Needs an answer from: ";
 
 /** Default cap for one field of a notice. A notice is read at a glance or not at all. */
 export const MAX_NOTICE_FIELD_CHARS = 1_000;
@@ -99,6 +124,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "job-failed": "Job failed",
   "wait-expired": "Waiting ended without an answer",
   merged: "Merged",
+  resumed: "Work resumed",
 };
 
 /**
@@ -136,12 +162,16 @@ export function renderNotice(notice: Notice, options: NoticeRenderOptions): stri
   if (notice.actions.length > 0) {
     lines.push("", "What you can do:", ...notice.actions.map((action) => `- ${guard(action)}`));
   }
-  const body = defangTags(lines.join("\n"), options.commandTags);
+  const guarded = defangTags(lines.join("\n"), options.commandTags);
+  const mentions = options.mentions ?? [];
+  const body =
+    mentions.length === 0 ? guarded : `${guarded}\n\n${MENTION_LEAD}${mentions.join(", ")}`;
   if (options.markerNamespace === null) return body;
   const marker = formatMarker(options.markerNamespace, "notice", {
     kind: notice.kind,
     reason: notice.reason,
     head: notice.head,
+    ...(notice.step === undefined ? {} : { step: notice.step }),
   });
   return `${body}\n\n${marker}`;
 }

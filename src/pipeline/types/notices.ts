@@ -1,7 +1,8 @@
 /**
  * Why the loop is telling a human something. Each kind is a stop that needs a
- * person, except the informational `budget-warning` and `merged`, and
- * `runner-paused`, after which the pull request waits and goes on by itself.
+ * person, except the informational `budget-warning`, `merged` and
+ * `resumed` (a stop that was announced no longer holds), and `runner-paused`,
+ * after which the pull request waits and goes on by itself.
  */
 export type NoticeKind =
   | "gate-blocked"
@@ -19,12 +20,13 @@ export type NoticeKind =
   | "config-invalid"
   | "job-failed"
   | "wait-expired"
-  | "merged";
+  | "merged"
+  | "resumed";
 
 /**
  * One message to the humans on a pull request. A stop posts exactly one: the
- * effect store keys it by `(kind, reason, head)`, so a repeated job cannot
- * post it again and a new head can.
+ * effect store keys it by `(kind, reason, head)`, for a failed job also by the
+ * step that failed, so a repeated job cannot post it again and a new head can.
  */
 export interface Notice {
   readonly kind: NoticeKind;
@@ -33,6 +35,11 @@ export interface Notice {
   readonly head: string;
   /** Stable lowercase code; part of the idempotency key. */
   readonly reason: string;
+  /**
+   * The step that stopped, as a job kind; part of the idempotency key. Set only
+   * where several steps can stop for one reason at one head (`STEP_NOTICES`).
+   */
+  readonly step?: string;
   /** What stopped. */
   readonly what: string;
   /** Why it stopped. */

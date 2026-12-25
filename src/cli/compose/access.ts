@@ -26,6 +26,19 @@ function forgeOf(config: HailConfig, repo: RepoConfig): ForgeConfig {
 }
 
 /**
+ * The bot's own account ids on a forge: the one identity "written by Hail"
+ * is proved against, by id. Empty for a forge that is not configured, so
+ * nothing is ever taken for the bot's own work there.
+ *
+ * Invariant: the only place the bot's identity is built. Foreign bots are
+ * not the bot; see {@link botAccounts} for the wider "never a source of
+ * commands" list.
+ */
+export function ownAccountIds(forge: ForgeConfig | undefined): string[] {
+  return forge === undefined ? [] : [forge.bot_id];
+}
+
+/**
  * The account ids that are never a source of commands or trust on a forge:
  * the bot's own account and every listed foreign bot. Ids only; a login is
  * never turned into an id here or anywhere else.
@@ -107,4 +120,19 @@ export function toTrustPolicy(config: HailConfig, repo: RepoConfig): TrustPolicy
     trustedAuthors: repo.authz.roles.maintainer.users.map(ref),
     selfAccounts: botAccounts(forgeOf(config, repo)).map(ref),
   };
+}
+
+/**
+ * The account ids of every external reviewer the repository lists, whether
+ * its stage is required, advisory or off: a thread from any of them holds the
+ * merge, so the fixer has to be able to read it. A reviewer without accounts
+ * (a status check) adds none, and Hail's own account is never one.
+ */
+export function externalReviewerIds(config: HailConfig, repo: RepoConfig): string[] {
+  const listed = repo.external_review.reviewers.flatMap((name) => {
+    const reviewer = config.reviewers[name];
+    return reviewer !== undefined && "accounts" in reviewer ? reviewer.accounts : [];
+  });
+  const own = ownAccountIds(forgeOf(config, repo));
+  return [...new Set(listed.map((entry) => accountOf(entry).id))].filter((id) => !own.includes(id));
 }

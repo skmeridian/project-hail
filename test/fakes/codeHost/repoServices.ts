@@ -113,10 +113,14 @@ export function fakeChecks(world: World): Checks {
 }
 
 /** Repository facts and URL building. URLs never carry a credential. */
-export function fakeRepoMeta(world: World): RepoMeta {
+export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
   const base = world.config.instance;
   return settled<RepoMeta>(
     {
+      stableId: (repo) => {
+        world.enter("repo.stableId", repo);
+        return Promise.resolve(world.repo(repo).id);
+      },
       defaultBranch: (repo) => {
         world.enter("repo.defaultBranch", repo);
         return Promise.resolve(world.repo(repo).defaultBranch);
@@ -132,7 +136,7 @@ export function fakeRepoMeta(world: World): RepoMeta {
         }
         return Promise.resolve();
       },
-      cloneUrl: (repo) => `${base}/${repo.slug}.git`,
+      cloneUrl: (repo) => cloneUrl ?? `${base}/${repo.slug}.git`,
       prHeadRefspec: (pr) => `refs/pull/${String(pr.number)}/head`,
       webUrl: (target) => {
         const root = `${base}/${target.repo.slug}`;

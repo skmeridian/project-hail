@@ -1,0 +1,79 @@
+# Project Hail: one installation whose repositories run different stages.
+#
+# `defaults` holds the full process. A repository states only what differs.
+#
+# All values are invented placeholders. Hail is pre-alpha: this file validates,
+# but the loop is not runnable yet. Every combination of stages is described in
+# docs/stages.md.
+
+version: 1
+
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+  webhook_secret: env:HAIL_WEBHOOK_SECRET
+
+forges:
+  main:
+    kind: github
+    bot_id: "4000"
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: ${secret:app_key}
+    webhook:
+      secret: ${secret:webhook_secret}
+
+agents:
+  writer:
+    type: cli
+    adapter: example-cli-a
+    auth: { mode: subscription }
+  checker:
+    type: cli
+    adapter: example-cli-b
+    auth: { mode: subscription }
+
+reviewers:
+  second-opinion:
+    type: native-review
+    accounts:
+      - { id: "5150", login: review-service }
+    silence: 30m
+
+budgets:
+  limits:
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
+    - { scope: global, window: per_day, unit: agent_runs, limit: 60 }
+
+defaults:
+  trust:
+    maintainers:
+      - { id: "1001", login: alice }
+  roles:
+    review: { agents: [checker] }
+    fix: { agents: [writer] }
+  review:
+    internal: required
+    external: required
+  external_review:
+    reviewers: [second-opinion]
+  fix:
+    test_paths: ["test/**"]
+  merge:
+    mode: direct
+  checks:
+    # Name what must be green, and which app must have reported it.
+    required:
+      - { name: build, source: example-ci }
+      - { name: test, source: example-ci }
+
+repos:
+  # Every stage, and Hail merges.
+  octo-org/widgets: {}
+  # No external review: nobody outside is asked or waited for.
+  octo-org/gadgets:
+    review: { external: "off" }
+  # Only the fixer: no review by an agent, so a person merges.
+  octo-org/gears:
+    review: { internal: "off", external: "off" }
+    merge: { mode: manual }

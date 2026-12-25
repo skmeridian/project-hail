@@ -96,7 +96,9 @@ test("a wider pause is named in the form the command takes", async () => {
   ] as const) {
     const w = world();
     const manual = { reason: "manual", until: null, nextProbeAt: null, detail: {} };
-    await w.breakers.open({ scope, scopeId, ...manual });
+    // A pause of a repository is opened through a pull request of it.
+    const at = scope === "repo" ? { scope, threadKey: THREAD } : { scope, scopeId };
+    await w.breakers.open({ ...at, ...manual });
     await waits(w);
     assert.ok(w.posted()[0]?.includes(`\`hail breaker clear ${name}\``), name);
   }
@@ -128,4 +130,18 @@ test("shadow mode posts nothing, and a post that fails leaves the job waiting", 
   assert.ok(w.log.names().includes("notice.waiting-failed"));
   await waits(w);
   assert.equal(w.posted().length, 1, "tried again at the next look");
+});
+
+test("the configured people are mentioned once at a head, and nobody in shadow mode", async () => {
+  const w = world({ mentions: { people: ["carol"], teams: [] } });
+  w.harness.mode = "shadow";
+  await pause(w, "alpha");
+  await waits(w);
+  assert.deepEqual(w.posted(), []);
+
+  w.harness.mode = "live";
+  await waits(w);
+  await waits(w);
+  const mentions = w.posted().flatMap((text) => text.match(/@carol/gu) ?? []);
+  assert.deepEqual(mentions, ["@carol"]);
 });

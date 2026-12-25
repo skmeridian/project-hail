@@ -7,7 +7,7 @@ import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { externalFindingId, externalRefsAt } from "../../../src/pipeline/handlers/fixWork.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import type { Finding } from "../../../src/pipeline/types.js";
-import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
+import { THREAD, answer, followUpKinds, listReviewer, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 
 const COMMIT = "c".repeat(40);
@@ -28,6 +28,7 @@ const fix = (finding: string): JsonObject => ({
   kind: "fixed",
   sha: COMMIT,
   test: "test/widget.test.ts",
+  testName: "counts",
 });
 const decline = (finding: string): JsonObject => ({
   finding,
@@ -84,13 +85,16 @@ const refOf = (thread: ReviewThread): JsonObject => ({
   ...(thread.line === null ? {} : { line: thread.line }),
 });
 
+const READER = { login: "second-reader", id: "u-reader" };
+
 /** An internal verdict and one open thread by an external reviewer, on record as its finding. */
 async function asked(
   own: readonly Finding[],
   options: WorldOptions = {},
 ): Promise<{ readonly w: World; readonly thread: ReviewThread }> {
   const w = world(options);
-  const thread = w.host.addThread(w.pr, { author: "second-reader", body: "Leaks a handle." });
+  const thread = w.host.addThread(w.pr, { author: READER, body: "Leaks a handle." });
+  listReviewer(w, READER.id);
   await internal(w, own);
   await external(w, [refOf(thread)]);
   w.agent.instructions = { specLines: [SPEC] };
@@ -241,7 +245,7 @@ test("internal review off: the external findings are the work", async () => {
   w.agents.script(says([fix(thread.id)]));
   const outcome = await run(w);
   assert.equal(outcome.reason, "fix-pushed");
-  assert.deepEqual(followUpKinds(outcome), ["run.external-review"]);
+  assert.deepEqual(followUpKinds(outcome), ["run.measure"], "nobody has measured the new head");
 });
 
 test("comments, reviews, checks and stored text are read; an empty one stops with a notice", async (t) => {
@@ -319,4 +323,43 @@ test("only the newest row of each reviewer at the head counts; malformed entries
   assert.equal(externalFindingId({ source: "thread", id: "T2" }), "T2");
   assert.equal(externalFindingId({ source: "review", id: "55" }), "review:55");
   assert.match(externalFindingId({ source: "check", id: "deep scan" }), /^check:[0-9a-f]{16}$/u);
+});
+
+test("a failing required check is the fixer's work, and is handed out once when declined", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  w.agent.failingChecks = [{ name: "build", url: "https://ci.example/runs/1" }];
+  w.agent.instructions = { specLines: [SPEC] };
+  answersOnly(w);
+  w.agents.script(says([decline("check:build")]));
+  const first = await run(w);
+  assert.deepEqual(followUpKinds(first), ["run.merge"]);
+  const prompt = w.agents.calls[0]?.request.prompt ?? "";
+  const named = prompt.indexOf('Required check "build" failed');
+  assert.ok(named > prompt.indexOf("## Data"), "the check's name is quoted as data");
+  assert.ok(prompt.includes("https://ci.example/runs/1"));
+
+  const second = await run(w);
+  assert.equal(second.reason, "check-declined");
+  assert.equal(notices(second).length, 1);
+  assert.equal(w.agents.calls.length, 1);
+});
+
+test("a check that cannot be read stops the job, it is not taken as green", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  const { fixSettings } = w.agent;
+  assert.ok(fixSettings);
+  const failingChecks = () => Promise.reject(new Error("unreadable"));
+  w.agent.fixSettings = { ...fixSettings, failingChecks };
+  await assert.rejects(run(w), /unreadable/u);
+});
+
+test("review findings come first; the checks are not asked about in that round", async () => {
+  const { w } = await asked([F1]);
+  w.agent.failingChecks = [{ name: "build" }];
+  w.agents.script(
+    () => ({ finalMessage: "no block" }),
+    () => ({ finalMessage: "still none" }),
+  );
+  await run(w);
+  assert.doesNotMatch(w.agents.calls[0]?.request.prompt ?? "", /Required check/u);
 });

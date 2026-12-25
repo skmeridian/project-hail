@@ -6,6 +6,7 @@ import type { Command } from "../../src/cli/commands.js";
 import { COMMANDS, EXIT_FAILURE, EXIT_OK, EXIT_USAGE, runCli } from "../../src/cli/run.js";
 import type { ConnectOptions, Db, Queryable } from "../../src/core/db.js";
 import type { Migration } from "../../src/core/migrate.js";
+import { FakeClock } from "../fakes/clock.js";
 import { FakeConfigFiles } from "../fakes/configFiles.js";
 
 const MINIMAL = readFileSync(new URL("../../examples/minimal.yaml", import.meta.url), "utf8");
@@ -41,6 +42,12 @@ async function capture(
       files: new FakeConfigFiles(options.files ?? {}),
       connectDb: options.connectDb ?? (() => assert.fail("no database in this test")),
       readMigrations: () => Promise.resolve(options.migrations ?? []),
+      fetch: () => assert.fail("no network in this test"),
+      clock: new FakeClock(),
+      hostname: "host-a",
+      pid: 1,
+      platform: process.platform,
+      onStop: () => () => undefined,
       version: "1.2.3",
     },
     options.commands,

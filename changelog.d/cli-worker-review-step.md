@@ -1,0 +1,1 @@
+Added: `hail worker --capabilities agent` composes the configured agents for the review role, in shadow mode. It refuses to start, naming the agent, when an adapter file cannot be read or a setting cannot be honoured, and when `workspace.root` or `workspace.host_root` is missing.

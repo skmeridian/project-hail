@@ -19,6 +19,7 @@ import { openTicket, runTurn } from "./agentTurn.js";
 import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
 import { readPr } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
 import { announcePause } from "./pausedNotice.js";
@@ -40,6 +41,7 @@ import {
   nextStageKind,
   refusalStop,
   stopWith,
+  stopNotice,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
 
@@ -184,6 +186,19 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       };
     }
 
+    const { review } = settings;
+    if (review === null) {
+      skipped("no-review-role");
+      const why = "The internal review is switched on, but no agent is configured for it.";
+      const what = "The internal review did not run.";
+      return stopWith(
+        stopNotice("config-invalid", at, { reason: "review-not-configured", what, why }, [
+          "Ask the operator to configure the review role or to switch the stage off.",
+        ]),
+        "no agent is configured for the review",
+      );
+    }
+
     const history = await deps.verdicts.history(threadKey);
     const recorded = internalAt(history, headSha).at(-1);
     const files = await host.prs.files(pr);
@@ -212,7 +227,18 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
           storedFindings(recorded),
         );
       }
-      return { kind: "ignored", reason: needed.reason, summary: "there is nothing to review" };
+      const { reason } = needed;
+      if (settings.stages.internal === "advisory") {
+        const next = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
+        const summary = "there is nothing to review; an advisory review holds nothing up";
+        return { kind: "ignored", reason, summary, followUps: [next] };
+      }
+      const what = "The internal review did not run.";
+      const why = "The pull request changes no files, so there is nothing to review.";
+      return stopWith(
+        stopNotice("gate-blocked", at, { reason, what, why }, ["Close it if it is not needed."]),
+        "the diff is empty; a person decides",
+      );
     }
 
     const diff = await host.prs.diff(pr);
@@ -220,9 +246,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const unusable = await deps.steps.read(retryKey);
     const internal = history.filter((record) => record.source === INTERNAL_SOURCE);
     const governed = await governRound(deps, { threadKey, headSha, step: "review" }, log);
-    if (governed !== null) {
+    if (governed.stopped !== null) {
       skipped("loop-governor");
-      return governed;
+      return governed.stopped;
     }
     const advisory = settings.stages.internal === "advisory";
     const unusableStop = (reason: string, detail: string): OutcomeWithFollowUps =>
@@ -239,6 +265,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       settings.distinctFromFixer === "off" ? [] : await authorsOf(deps, threadKey, headSha);
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
+    logIgnoredSpec(log, instructions, headSha);
     const prior = [...internal].reverse().find((record) => record.verdict === "changes");
     const rendered = renderReviewPrompt({
       pull,
@@ -247,16 +274,16 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       diff,
       priorFindings: prior === undefined ? [] : storedFindings(prior),
       instructions,
-      settings: settings.review,
+      settings: review,
       nonce,
     });
     const turn: TurnInput = {
       jobId: job.id,
       threadKey,
       repo: pr.repo.slug,
-      role: settings.review.assignment.role,
+      role: review.assignment.role,
       profile: "read-only",
-      settings: settings.review,
+      settings: review,
       round: internal.length + 1,
       repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
       exclude: authors,
@@ -313,7 +340,10 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       return unusableStop(decision.reason, decision.detail);
     }
 
-    const summary = ran.parsed.ok ? ran.parsed.value.summary : "";
+    const summary = withIgnoredSpecNote(
+      ran.parsed.ok ? ran.parsed.value.summary : "",
+      instructions,
+    );
     const findings = [...decision.blocking, ...decision.minor];
     await deps.verdicts.record({
       threadKey,

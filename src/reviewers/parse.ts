@@ -85,12 +85,16 @@ const specSchema = z.discriminatedUnion("kind", [
         marker: z.enum(["hidden", "none"]).optional(),
       })
       .optional(),
-    approved: z.strictObject({
-      in: z.array(z.enum(["comment", "review"])).min(1),
-      match: text,
-      commit: text.optional(),
-      commit_from_review: z.boolean().optional(),
-    }),
+    // Leaving it out is refused, so a forgotten rule is noticed; `none` says it on purpose.
+    approved: z.union([
+      z.literal("none"),
+      z.strictObject({
+        in: z.array(z.enum(["comment", "review"])).min(1),
+        match: text,
+        commit: text.optional(),
+        commit_from_review: z.boolean().optional(),
+      }),
+    ]),
     changes: z
       .strictObject({
         unresolved_threads: z.boolean().optional(),
@@ -154,18 +158,36 @@ function compact<T extends object>(value: T): { [K in keyof T]: Exclude<T[K], un
   return out as { [K in keyof T]: Exclude<T[K], undefined> };
 }
 
+/** How a value that the operator still has to supply begins. */
+export const FILL_IN = "FILL IN";
+
+/** The paths of every string in `value` that is still a {@link FILL_IN} placeholder. */
+function unfilled(value: unknown, at: readonly string[] = []): string[] {
+  if (typeof value === "string") {
+    return value.trimStart().toUpperCase().startsWith(FILL_IN) ? [at.join(".") || "(root)"] : [];
+  }
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([key, child]) => unfilled(child, [...at, key]));
+}
+
 /**
  * Validates one reviewer definition as written in configuration (snake_case
  * keys) and returns the typed spec with policy defaults applied. Unknown keys
- * are refused, so a misspelt option cannot silently weaken a reviewer.
+ * are refused, so a misspelt option cannot silently weaken a reviewer, and so
+ * is a value that still says "FILL IN": a phrase nobody supplied must never
+ * decide what counts as an approval.
  */
 export function parseReviewerSpec(input: unknown): ReviewerSpec {
+  const id =
+    typeof input === "object" && input !== null && "id" in input && typeof input.id === "string"
+      ? input.id
+      : "(unnamed)";
+  const missing = unfilled(input);
+  if (missing.length > 0) {
+    throw new ReviewerSpecError(id, `still has to be filled in: ${missing.join(", ")}`);
+  }
   const parsed = specSchema.safeParse(input);
   if (!parsed.success) {
-    const id =
-      typeof input === "object" && input !== null && "id" in input && typeof input.id === "string"
-        ? input.id
-        : "(unnamed)";
     throw new ReviewerSpecError(id, describe(parsed.error));
   }
   const raw = parsed.data;
@@ -190,12 +212,15 @@ export function parseReviewerSpec(input: unknown): ReviewerSpec {
           requestReview: raw.summon?.request_review,
           marker: raw.summon?.marker,
         }),
-        approved: compact({
-          in: raw.approved.in,
-          match: raw.approved.match,
-          commit: raw.approved.commit,
-          commitFromReview: raw.approved.commit_from_review,
-        }),
+        approved:
+          raw.approved === "none"
+            ? undefined
+            : compact({
+                in: raw.approved.in,
+                match: raw.approved.match,
+                commit: raw.approved.commit,
+                commitFromReview: raw.approved.commit_from_review,
+              }),
         changes: compact({
           unresolvedThreads: raw.changes?.unresolved_threads ?? true,
           changesRequestedReviews: raw.changes?.changes_requested_reviews ?? true,

@@ -39,6 +39,10 @@ export interface GitHubCodeHostOptions {
   readonly readTransport?: HttpTransport;
   /** Credentials for host-side `git`. API calls get theirs from the transport. */
   readonly tokens: TokenProvider;
+  /** For fetching only; must really be read-only. See `GitHubIdentityOptions.fetchTokens`. */
+  readonly fetchTokens?: TokenProvider;
+  /** For pushing only. Defaults to `tokens`. */
+  readonly pushTokens?: TokenProvider;
   /** Webhook secrets; at least one. */
   readonly webhookSecrets: readonly string[];
   /** Web base URL. Default public GitHub. */
@@ -161,7 +165,13 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     threads: createReviewThreads(api, pacer),
     checks: createChecks(api),
     repo: { ...repoReads, deleteBranch },
-    identity: createIdentity({ api, tokens: options.tokens, selfLogins }),
+    identity: createIdentity({
+      api,
+      tokens: options.tokens,
+      ...(options.fetchTokens === undefined ? {} : { fetchTokens: options.fetchTokens }),
+      ...(options.pushTokens === undefined ? {} : { pushTokens: options.pushTokens }),
+      selfLogins,
+    }),
     webhooks: createGitHubWebhookSource({
       forgeId: options.forgeId,
       defaultForgeId: options.defaultForgeId,

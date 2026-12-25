@@ -1,4 +1,6 @@
+import type { DecisionFence } from "./decisionFence.js";
 import { splitOutcome } from "./followUps.js";
+import { OwnershipLostError } from "./ownershipFence.js";
 import { DEFAULT_RETRY_POLICY, decideAfterError, errorText } from "./retry.js";
 import type { ErrorDisposition, RetryPolicy } from "./retry.js";
 import { resolveRetryScope } from "./retryBudget.js";
@@ -9,6 +11,7 @@ import { classifyError, LeaseLostError, LONG_KINDS } from "./types.js";
 import type {
   ClaimedJob,
   Clock,
+  Handler,
   HandlerContext,
   HandlerRegistry,
   JobErrorHook,
@@ -88,6 +91,13 @@ export interface JobRunnerDeps {
    */
   readonly preflight?: (claimed: ClaimedJob) => Outcome | null | Promise<Outcome | null>;
   /**
+   * The ownership fence the stores were built with. The whole job runs as
+   * one piece of its work, so what is written after the handler (the ending
+   * with its follow-ups, the retry spend) is checked against the lease
+   * `preflight` bound, like the handler's own writes.
+   */
+  readonly decisions?: DecisionFence;
+  /**
    * Aborted when in-flight work must stop because the worker is shutting
    * down. A job interrupted this way goes back to the queue with its attempt
    * refunded; being interrupted is not the job's fault.
@@ -128,9 +138,19 @@ type Settled =
  * - An error is classified by its declared class only (`decideAfterError`).
  * - Follow-up jobs are recorded with the ending, never after it.
  * - A preflight outcome ends the job without calling the handler.
+ * - An ending that would plan the next step after the repository was lost is
+ *   not written. The job goes back to the queue, so whoever owns the
+ *   repository now runs it again and plans the thread from fresh facts.
  * - No state survives the call: everything the next job needs is in the store.
  */
-export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
+export function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
+  const { decisions } = deps;
+  return decisions === undefined
+    ? runClaimed(deps, claimed)
+    : decisions.run(() => runClaimed(deps, claimed));
+}
+
+async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
   const { job, lease } = claimed;
   const { store, clock } = deps;
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
@@ -207,48 +227,56 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
 
   log.event("job.start");
   let settled: Settled;
-  const handler = deps.registry.get(job.kind);
-  if (handler === undefined) {
-    settled = {
-      returned: true,
-      outcome: {
+  const handler: Handler =
+    deps.registry.get(job.kind) ??
+    (() =>
+      Promise.resolve({
         kind: "failed",
         summary: `no handler is registered for job kind "${job.kind}"`,
         reason: "no-handler",
-      },
-      followUps: [],
-    };
-  } else {
-    arm();
-    try {
-      const early = deps.preflight === undefined ? null : await deps.preflight(claimed);
-      const split = splitOutcome(early ?? (await handler(ctx)));
-      settled =
-        split === null
-          ? { returned: false, error: new Error("the handler returned no valid outcome") }
-          : { returned: true, ...split };
-    } catch (err) {
-      settled = { returned: false, error: err };
-    } finally {
-      finished = true;
-      timer?.cancel();
-      deps.shutdown?.removeEventListener("abort", onShutdown);
-    }
+      }));
+  arm();
+  try {
+    // First for every job, also one without a handler: its failure notice needs the lease bound.
+    const early = deps.preflight === undefined ? null : await deps.preflight(claimed);
+    const split = splitOutcome(early ?? (await handler(ctx)));
+    settled =
+      split === null
+        ? { returned: false, error: new Error("the handler returned no valid outcome") }
+        : { returned: true, ...split };
+  } catch (err) {
+    settled = { returned: false, error: err };
+  } finally {
+    finished = true;
+    timer?.cancel();
+    deps.shutdown?.removeEventListener("abort", onShutdown);
   }
 
+  /** What came of the job's one write. `requeued`: refused, and the job handed back instead. */
+  type Written = "ok" | "requeued" | "lease-lost" | "write-error";
+
   /** Performs the one write; reports a lost lease or a store error instead of throwing. */
-  const write = async (
-    attempt: () => Promise<boolean>,
-  ): Promise<"ok" | "lease-lost" | "write-error"> => {
+  const write = async (attempt: () => Promise<boolean>): Promise<Written> => {
     try {
       if (await attempt()) return "ok";
       log.event("job.lease-lost", { duration_ms: elapsed() });
       return "lease-lost";
     } catch (err) {
+      if (err instanceof OwnershipLostError) return handBack();
       // Not retried here: the job stays claimed and the reaper recovers it.
       log.event("job.write.error", { error: errorText(err), duration_ms: elapsed() });
       return "write-error";
     }
+  };
+
+  /** The repository was lost before the next step could be planned: the new owner runs this job again. */
+  const handBack = async (): Promise<Written> => {
+    const availableAt = new Date(clock.now().getTime() + policy.minNotNowDelaySeconds * 1000);
+    const requeue = { availableAt, reason: "ownership-lost" };
+    const written = await write(() => store.requeueWithoutAttempt(lease, requeue));
+    if (written !== "ok") return written;
+    log.event("job.handed-back", { reason: requeue.reason, duration_ms: elapsed() });
+    return "requeued";
   };
 
   const recordFailure = async (
@@ -334,12 +362,14 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
       }
     }
   }
-  const spend = async (written: "ok" | "lease-lost" | "write-error"): Promise<void> => {
+  const spend = async (written: Written): Promise<void> => {
     if (written !== "ok" || scope === null || counter === null) return;
     try {
       await deps.retryBudget?.spend(scope, counter);
     } catch (err) {
-      log.event("job.retry-budget.error", { error: errorText(err) });
+      // Decided under a lease that is gone: the count belongs to the new owner's attempts.
+      if (err instanceof OwnershipLostError) log.event("job.retry-budget.refused", { counter });
+      else log.event("job.retry-budget.error", { error: errorText(err) });
     }
   };
   let disposition: ErrorDisposition = decideAfterError(
@@ -435,8 +465,13 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
     }
 
     case "retry": {
-      const { delaySeconds, error } = disposition;
-      const written = await write(() => store.fail(lease, { error, retry: true, delaySeconds }));
+      const { delaySeconds, error, reason } = disposition;
+      const written = await write(() =>
+        store.fail(lease, {
+          ...{ error, retry: true, delaySeconds },
+          ...(reason === undefined ? {} : { reason }),
+        }),
+      );
       await spend(written);
       if (written !== "ok") return written;
       log.event("job.retry", { delay_s: delaySeconds, error, duration_ms: elapsed() });

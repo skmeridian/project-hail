@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
+import { hostname } from "node:os";
 
 import { nodeConfigFiles } from "../config/nodeFiles.js";
 import { connectDb } from "../core/db.js";
 import { readMigrations } from "../core/migrate.js";
+import { systemClock } from "./compose/runtime.js";
 import { runCli } from "./run.js";
 
 /** Reads the package version; works from both `src/cli` and `dist/cli`. */
@@ -27,5 +29,19 @@ process.exitCode = await runCli(process.argv.slice(2), {
   files: nodeConfigFiles,
   connectDb,
   readMigrations: () => readMigrations(),
+  fetch: (url, init) => fetch(url, init),
+  clock: systemClock,
+  hostname: hostname(),
+  pid: process.pid,
+  platform: process.platform,
+  onStop: (listener) => {
+    // SIGINT and SIGTERM exist on every platform Node runs on; Windows delivers SIGINT for Ctrl+C.
+    process.on("SIGINT", listener);
+    process.on("SIGTERM", listener);
+    return () => {
+      process.off("SIGINT", listener);
+      process.off("SIGTERM", listener);
+    };
+  },
   version: readVersion(),
 });

@@ -16,7 +16,7 @@ How to set up Project Hail (HAIL: Human AI Loop) so that it helps, for people wh
 2. Keep each pull request under about 500 changed lines, about one thing.
 3. Bound every loop. When a loop does not converge, a person looks; do not raise the limit first.
 4. Keep about half a dozen pull requests per repository being worked on at once.
-5. Require at least one review stage.
+5. Require at least one review stage wherever Hail merges.
 6. Give paused work somewhere to go, or let it wait. Never let it carry on unreviewed.
 
 ## What a working loop looks like
@@ -56,7 +56,7 @@ The bounds are settings under `limits`; [limits.md](limits.md) has every default
 | `limits.fix.max_changed_lines_per_round`                          | Keep the default. A fix of several hundred lines is a new change.                                                        |
 | `limits.fix.max_rounds_per_pr`, `limits.review.max_rounds_per_pr` | Keep the defaults to start. Lower them for small, simple changes.                                                        |
 | `limits.no_progress`                                              | Keep it strict, with the action `park`. A loop that is not converging is a question for a person.                        |
-| `limits.max_elapsed`                                              | Allow for nights and weekends if people take part. It counts all time, not only working time.                            |
+| `limits.max_elapsed`                                              | Keep the default to start. It counts only the time in which jobs run, so nights, weekends and queues do not use it up.   |
 | `review.blocking_severities`                                      | Leave `MINOR` out, as the default does. Minor findings can keep a loop going for ever.                                   |
 | `agents.<id>.idle_timeout`, `timeout`                             | Raise the idle limit to about 20 minutes for an agent that is quiet while it thinks. Keep the overall limit as well.     |
 | `checks.wait_timeout`                                             | Set it a little above your slowest normal CI run.                                                                        |
@@ -72,9 +72,22 @@ An **internal review** is done by an agent Hail runs. An **external review** is 
 - **Use `advisory` to try a reviewer out.** You see its verdicts, and it blocks nothing.
 - **Run the expensive review last,** when the branch is final. A review counts for one commit, so a later push throws it away.
 
-**Keep at least one stage `required`** (`review.internal`, `review.external`). With none, nothing checks the agent's work except your tests, and Hail refuses to merge by itself unless you set `merge.allow_unreviewed`.
+**Keep at least one stage `required` wherever Hail merges** (`review.internal`, `review.external`). With none, nothing checks the agent's work except your tests, and Hail refuses to merge by itself unless you set `merge.allow_unreviewed`.
 
-**Silence is not approval.** A reviewer that is out of quota, times out or declines has not reviewed anything. Hail never reads that as a pass. Do not work around it by asking again without limit (`max_summons_per_head`, `silence`). See [reviewers.md](reviewers.md).
+### Which stages for which repository
+
+Each repository can run a different mix ([stages.md](stages.md)):
+
+| Choose                                                                 | When                                                                                                                                     | Avoid it when                                                                                  |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| [Every stage](../examples/process-full.yaml)                           | Hail merges, or a mistake is expensive.                                                                                                  | The external reviewer is slow or often out of quota. Every pull request then waits for it.     |
+| [No external review](../examples/process-no-external-review.yaml)      | You have no outside reviewer, the code may not leave your systems, or a person merges anyway.                                            | All your agents use one model and Hail merges. They then share the same blind spots.           |
+| [Only the fixer](../examples/process-fixer-only.yaml), a person merges | People review every pull request already and want help with the repairs. It is also the cheapest mix: no agent run is spent on a review. | Your tests are weak, or nobody has time to read. Then nothing catches a wrong fix.             |
+| Reviews, but no fixer (`fix.enabled: false`)                           | You want a second pair of eyes and people write all the code.                                                                            | Nobody answers findings. A `required` review then holds every pull request until someone does. |
+
+Start a repository with more review than you think it needs. Switching a stage off later is one line.
+
+**Silence is not approval.** A reviewer that is out of quota, times out or declines has not reviewed anything. Hail never reads that as a pass. Do not work around it by asking again without limit (`max_summons_per_head`, `silence`). [reviewers.md](reviewers.md) is the setup guide: which reviewers exist, a [quick setup](reviewers.md#quick-setup) and a [full one](reviewers.md#full-setup).
 
 The [security gate](security-gate.md) is separate and needs no model. Leave the secret scan on, add a vulnerability source, and ask for a person's approval on sensitive paths (`security.risky_changes`).
 
@@ -109,7 +122,7 @@ Most conflicts come from a few shared files: lockfiles, shared configuration fil
 - **Bring in the base branch before a review, not after it.** Otherwise the review is spent on a commit that is about to change.
 - **Let one person or one agent plan the split.** Several planners at once hand out the same work twice.
 
-`sync.resolve_conflicts` lets an agent resolve a real conflict. Treat it as a safety net: each one costs a run and a new review.
+`sync.resolve_conflicts` lets an agent resolve a real conflict. Treat it as a safety net: each one costs a run and a new review. When the same file keeps conflicting, `limits.update.max_attempts_per_file` stops the loop and says so; merge the pull requests that share the file one after the other.
 
 **Use a merge queue in a busy repository** (**your side**; turn it on at the code host, then set `merge.mode: queue`). It tests a pull request together with what will merge before it, so nobody has to update every branch after every merge. Leave `sync.require_up_to_date` off with a queue, or you do that work twice. See [merging.md](merging.md).
 

@@ -1,5 +1,6 @@
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import { INFORMATIONAL_NOTICES, buildNotice } from "../notices.js";
 import { tagHint } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
@@ -8,7 +9,8 @@ import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone } from "./effect.js";
+import { isDone, markDone, recordShadow } from "./effect.js";
+import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 
@@ -30,6 +32,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "job-failed": "A step failed and will not be retried automatically.",
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
   merged: "The pull request was merged.",
+  resumed: "The pause that had stopped this pull request was ended.",
 };
 
 function isNoticeKind(value: unknown): value is NoticeKind {
@@ -74,6 +77,7 @@ export async function noticeFor(
 ): Promise<Notice | null> {
   const kind = payload["notice"];
   const reason = text(payload, "reason");
+  const step = text(payload, "failedKind");
   if (!isNoticeKind(kind) || reason === null) return null;
   const why =
     kind === "job-failed" && text(payload, "detail") === null
@@ -85,6 +89,7 @@ export async function noticeFor(
       threadKey,
       head,
       reason,
+      ...(step === null ? {} : { step }),
       what: WHAT[kind],
       why,
       actions: actionsFor(kind, tagHint(scope.settings.tags.retry)),
@@ -107,21 +112,15 @@ function invalid(ctx: HandlerContext): Outcome {
  * Posts the one notice of a stop (`run.notice`).
  *
  * Invariants:
- * - Exactly one notice per `(kind, reason, head)`: the effect ledger holds
- *   the key, so a duplicated, retried or re-enqueued job posts nothing more.
- * - A post whose outcome is unknown is settled by reading the comments back
- *   for the notice's marker in a comment written by the bot's own account
- *   id; where the forge keeps no hidden markers, for the exact text.
- * - Consent is re-read immediately before posting: nothing is posted on a
- *   pull request that is not opted in.
- * - Everything posted passes the outbound guard (`renderNotice`): secrets
- *   are redacted, mentions, markers and command tags are defanged, size is
- *   capped.
+ * - How a notice is posted at most once, on fresh consent, through the
+ *   outbound guard, and whom it mentions: see `postNotice`.
  * - A stop is about one head. When the pull request has moved on, the
  *   notice is void and is not posted.
  * - A stop that was posted is recorded as the thread's terminal notice at
  *   that head, which is what tells the router a human has the next move. An
  *   expired wait at such a head posts nothing more.
+ * - While writes are off nothing can be posted: the stop is logged once per
+ *   head and recorded as in shadow mode, so it does not count once they are on.
  */
 export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   const scope = await scopeOf(deps, ctx, "notice.skipped");
@@ -146,6 +145,19 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   if (notice.kind === "wait-expired" && (await isDone(deps, scope, terminal))) {
     ctx.log.event("notice.duplicate", { notice: notice.kind, reason: notice.reason, head });
     return { kind: "done", summary: "a notice already stands at this commit", reason: "already" };
+  }
+
+  if (writeModeOf(scope.host, scope.repo) === "off") {
+    // Nothing can be posted. The stop is recorded, flagged, so it is told once and stands only until writes are on.
+    if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
+      return ignore(ctx, "notice.skipped", "no-consent", "the pull request is not opted in");
+    }
+    if (!(await isDone(deps, scope, terminal))) {
+      ctx.log.event("notice.withheld", { notice: notice.kind, reason: notice.reason, head });
+      // Flagged whatever the mode is by now: nobody was told.
+      await recordShadow(deps, terminal, { kind: notice.kind, reason: notice.reason });
+    }
+    return { kind: "done", summary: "writes are off: the notice was logged", reason: "writes-off" };
   }
 
   const result = await postNotice(deps, ctx, scope, notice);

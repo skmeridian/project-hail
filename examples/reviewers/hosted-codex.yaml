@@ -1,0 +1,31 @@
+# ILLUSTRATION ONLY. Codex code review on GitHub, as far as OpenAI documents it.
+# Verify every value against the product before use. THIS FILE DOES NOT LOAD
+# until each "FILL IN" is replaced.
+#
+# Source, read 2026-12-25: https://developers.openai.com/codex/third-party/github
+# Documented: the request text, and that the answer is a GitHub review.
+# Not documented: what it says when it finds nothing, declines or reaches a
+# usage limit, and whether a request posted by a bot is accepted.
+kind: comment-summoned
+id: hosted-codex
+actors:
+  # Let it review one pull request by hand, then read the id of the author:
+  # gh api repos/OWNER/REPO/pulls/NUMBER/reviews --jq '.[].user | {id, login, type}'
+  - { id: "FILL IN: the account id of the reviewer", bot: true }
+summon:
+  # Always the whole command: a bare mention may start work instead of a review.
+  comment: "@codex review"
+  # It reads text after the command as an instruction, so nothing is added.
+  marker: none
+approved:
+  in: [comment, review]
+  # Copy the words of a real answer without findings. Do not guess: a wrong
+  # phrase could read a refusal as a pass.
+  match: "FILL IN: the words of an answer without findings"
+  # GitHub records the commit on every review.
+  commit_from_review: true
+changes:
+  unresolved_threads: true
+  changes_requested_reviews: true
+# Add the words of a refusal under `declined` when you have seen one. Until
+# then a refusal is an unrecognised answer, which is never a pass.
