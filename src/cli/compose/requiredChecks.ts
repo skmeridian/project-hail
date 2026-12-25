@@ -95,8 +95,9 @@ export async function failingChecksAt(
     const text = `the required checks could not be judged (${verdict.reason})`;
     throw verdict.transient === true ? new TransientError(text) : new Error(text);
   }
-  return verdict.failing.map(({ name, url }) => ({
+  return verdict.failing.map(({ name, url, pipelineId }) => ({
     name,
     ...(url === undefined ? {} : { url }),
+    ...(pipelineId === undefined ? {} : { pipelineId }),
   }));
 }

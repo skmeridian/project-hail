@@ -51,12 +51,14 @@ The manifests under `deploy/` still show the target command lines (`--loop`, `--
 
 Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`. The default is `short`. If no worker runs with `--capabilities agent`, review and fix jobs stay in the queue. `hail config check` says so when a repository has such jobs, and a `short` worker prints a warning when it starts; when you run both kinds of worker, that warning is expected.
 
-| Capability | Jobs                                                                       | Needs                                                                                 | Time                                                                                      |
-| ---------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `short`    | Routing events, the merge gate, merging, notices, reconciliation           | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
-| `agent`    | AI review, AI fix, conflict resolution, branch updates, measuring a change | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes, at most `agents.*.timeout` (2 h by default); longer than function limits         |
+| Capability | Jobs                                                                                       | Needs                                                                                 | Time                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `short`    | Routing events, the merge gate, merging, notices, reconciliation                           | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
+| `agent`    | AI review, AI fix, conflict resolution, branch updates, measuring a change, security scans | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes, at most `agents.*.timeout` (2 h by default); longer than function limits         |
 
 A repository that uses only an external review still needs one worker with `git` and a workspace: it measures each change before the reviewer is asked (`run.measure`). The request to the reviewer itself is a short job.
+
+The merge gate is a short job, but the security scans it waits for (`run.scan`) need `git`, a workspace and the configured audit programs. A repository with a scan switched on therefore needs one `agent` worker; without it the gate ends in a notice that says so. See [the security gate](security-gate.md#how-a-head-is-scanned).
 
 Where each can run:
 

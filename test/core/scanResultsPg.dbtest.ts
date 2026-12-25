@@ -57,7 +57,10 @@ describe("PgScanResultStore", () => {
       { base: "c".repeat(40) },
       { configHash: "config-2" },
     ];
-    for (const other of others) assert.equal(await store.find({ ...SUBJECT, ...other }), null);
+    for (const other of others) {
+      assert.equal(await store.find({ ...SUBJECT, ...other }), null);
+      assert.equal(await store.scannedAt({ ...SUBJECT, ...other }), null);
+    }
   });
 
   it("does not return a result older than the maximum age", async () => {
@@ -65,6 +68,11 @@ describe("PgScanResultStore", () => {
     assert.equal(await store.find(SUBJECT, 24 * HOUR), null);
     assert.deepEqual(await store.find(SUBJECT, 26 * HOUR), CLEAN);
     assert.deepEqual(await store.find(SUBJECT), CLEAN, "no maximum age was asked for");
+    const first = await store.scannedAt(SUBJECT);
+    assert.ok(first !== null, "told whatever its age");
+    assert.equal(await store.scannedAt(SUBJECT), first);
+    await store.save(KEY, SUBJECT, CLEAN, 0);
+    assert.notEqual(await store.scannedAt(SUBJECT), first, "another scan");
     for (const bad of [0, -1, Number.NaN]) assert.equal(await store.find(SUBJECT, bad), null);
   });
 

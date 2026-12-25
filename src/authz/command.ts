@@ -1,4 +1,5 @@
 import type { IsoTime } from "../forge/types.js";
+import { holdMarks } from "../util/holdTag.js";
 import { mentionsTag } from "../util/tags.js";
 
 import { authorize } from "./matrix.js";
@@ -44,6 +45,11 @@ export interface CommandRequest {
   readonly action: Action;
   /** The configured tag for the action, for example `bot:fix`. */
   readonly tag: string;
+  /**
+   * For `hold` only: tags that count in every form a hold may take, not only
+   * at the start of a line. A hold that is missed lets a pull request merge.
+   */
+  readonly holdTags?: readonly string[];
   readonly comment: CommandComment;
   /** Facts for the comment author's role, read immediately before this call. */
   readonly authorFacts: RoleFacts;
@@ -86,7 +92,11 @@ export function authorizeCommand(request: CommandRequest): Decision {
   const { action, comment, policy } = request;
   const { sources, matrix } = policy;
 
-  if (!mentionsTag(comment.body, request.tag)) return deny(action, "none", "not-a-command");
+  const holds = action === "hold" ? (request.holdTags ?? []) : [];
+  const given =
+    mentionsTag(comment.body, request.tag) ||
+    holds.some((tag) => holdMarks(comment.body, tag).length > 0);
+  if (!given) return deny(action, "none", "not-a-command");
   if (comment.minimized === true) return deny(action, "none", "not-a-command");
   if (isBotIdentity(comment.author, sources)) return deny(action, "none", "bot-actor");
 
