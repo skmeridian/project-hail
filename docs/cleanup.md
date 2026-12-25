@@ -135,4 +135,4 @@ git switch --detach <commit>
 git apply --check hail-patch-<id>.patch && git apply hail-patch-<id>.patch
 ```
 
-An agent wrote the patch and nobody has reviewed it. It can hold anything the agent wrote, also something secret. Read it before you apply it, and again before you run anything in that checkout.
+An agent wrote the patch and nobody has reviewed it. The export runs the secret scan of a push over the lines the patch adds and names what it finds, without the value; it writes the file all the same. It reads no configuration, so your allowances and your own `forbidden_files` do not count there, and a scan that finds nothing is no proof. Read it before you apply it, and again before you run anything in that checkout.

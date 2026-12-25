@@ -16,7 +16,11 @@ import { testContext } from "./support.js";
 const FIRST = "00000000-0000-4000-8000-000000000001";
 const SECOND = "00000000-0000-4000-8000-000000000002";
 // Carriage returns and a byte that is not text: a patch is bytes, not a string.
-const PATCH = new Uint8Array([...new TextEncoder().encode("diff --git a/a b/a\r\n+x\r\n"), 0xff]);
+const patchOf = (added: string): Uint8Array =>
+  new TextEncoder().encode(
+    `diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\r\n+${added}\r\n`,
+  );
+const PATCH = new Uint8Array([...patchOf("new"), 0xff]);
 
 describe("hail patch against Postgres and real files", () => {
   const temp = useTempRoot("patch-cli");
@@ -42,11 +46,17 @@ describe("hail patch against Postgres and real files", () => {
   };
   const stored = async () =>
     (await scratch.db.query("SELECT * FROM preserved_work ORDER BY id")).rows;
-  const keep = (id: string, threadKey: string, day: number, sha256 = sha256Hex(PATCH)) =>
+  const keep = (
+    id: string,
+    threadKey: string,
+    day: number,
+    patch = PATCH,
+    sha256 = sha256Hex(patch),
+  ) =>
     scratch.db.query(
       `INSERT INTO preserved_work (id, thread_key, head_sha, base_sha, run_id, bytes, sha256, patch, created_at)
        VALUES ($1, $2, $3, $3, $1, $4, $5, $6, make_date(2026, 1, $7))`,
-      [id, threadKey, "c".repeat(40), PATCH.byteLength, sha256, PATCH, day],
+      [id, threadKey, "c".repeat(40), patch.byteLength, sha256, patch, day],
     );
 
   it("lists what is stored, newest first, one pull request on request", async () => {
@@ -97,9 +107,32 @@ describe("hail patch against Postgres and real files", () => {
     await fs.rm(dir, { recursive: true });
   });
 
+  it("says what the secret scan of a push finds, never the value, and when it could not see all", async () => {
+    const dir = await temp.dir("scan");
+    // Joined here, so that this file holds nothing that looks like a key.
+    const secret = `AKIA${"Q7RT2WXY".repeat(2)}`;
+    const cases: [Uint8Array, RegExp][] = [
+      [patchOf("new"), /The secret scan found nothing/u],
+      [patchOf(`const key = "${secret}";`), /WARNING: possible secrets[^\n]*\n {4}a\.ts:1 \[/u],
+      [
+        new TextEncoder().encode("diff --git a/x.png b/x.png\nGIT binary patch\n"),
+        /WARNING: not all of it could be scanned/u,
+      ],
+    ];
+    for (const [at, [patch, expected]] of cases.entries()) {
+      await keep(`p-${String(at)}`, "octo-org/widgets#7", 1, patch);
+      const { code, out } = await hail("export", `p-${String(at)}`, "--dir", dir);
+      assert.equal(code, EXIT_OK);
+      assert.match(out, expected);
+      assert.ok(!out.includes(secret));
+      if (at > 0) assert.doesNotMatch(out, /found nothing/u);
+    }
+    await fs.rm(dir, { recursive: true });
+  });
+
   it("writes nothing for a damaged patch, an unknown id, a path as an id or a missing directory", async () => {
     const dir = await temp.dir("none");
-    await keep(FIRST, "octo-org/widgets#7", 1, "0".repeat(64));
+    await keep(FIRST, "octo-org/widgets#7", 1, PATCH, "0".repeat(64));
     await keep(SECOND, "octo-org/widgets#7", 2);
     const damaged = await hail("export", FIRST, "--dir", dir);
     assert.deepEqual([damaged.code, /is damaged/u.test(damaged.err)], [EXIT_FAILURE, true]);

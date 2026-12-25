@@ -3,6 +3,8 @@ import path from "node:path";
 import { listPreservedWork, readPreservedWork } from "../../core/artifacts.js";
 import type { PreservedWorkEntry } from "../../core/artifacts.js";
 import { looselyTyped } from "../../core/breakerClear.js";
+import { EMPTY_ALLOW_LIST } from "../../security/allowList.js";
+import { describeFinding, scanDiff } from "../../security/scan.js";
 import { quoteArg } from "../args.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "../commands.js";
@@ -11,6 +13,9 @@ import { ENV_DATABASE_URL, describeFailure } from "./migrate.js";
 
 /** Most patches one list shows. */
 export const PATCH_LIST_LIMIT = 100;
+
+/** Most findings of the secret scan that an export names. */
+const FINDINGS_SHOWN = 20;
 
 /** Text from the database, made safe for a terminal. */
 const plain = (text: string): string => text.replace(/\p{Cc}/gu, "?");
@@ -26,6 +31,30 @@ function line(entry: PreservedWorkEntry): string {
     `${String(entry.bytes)} bytes`,
     `base ${plain(entry.baseSha)}`,
   ].join("  ");
+}
+
+/**
+ * What the secret scan of a push says about the patch. No configuration is
+ * read, so no allowance applies and files that only the configuration forbids
+ * are not named. A finding holds no matched text.
+ */
+function scanLines(patch: Uint8Array): string[] {
+  const { findings, incomplete } = scanDiff(new TextDecoder().decode(patch), EMPTY_ALLOW_LIST);
+  const lines = findings
+    .slice(0, FINDINGS_SHOWN)
+    .map((one) => `    ${plain(describeFinding(one))}`);
+  if (findings.length > FINDINGS_SHOWN) {
+    lines.push(`    and ${String(findings.length - FINDINGS_SHOWN)} more`);
+  }
+  if (findings.length > 0) {
+    lines.unshift(`  WARNING: possible secrets in the lines it adds (${String(findings.length)}):`);
+  }
+  if (incomplete === true) {
+    lines.push("  WARNING: not all of it could be scanned for secrets.");
+  } else if (findings.length === 0) {
+    lines.push("  The secret scan found nothing in the lines it adds.");
+  }
+  return lines;
 }
 
 /** `hail patch list`: the stored patches of runs that ended without a push, newest first. Changes nothing. */
@@ -72,6 +101,8 @@ export const patchListCommand: Command = {
  * - It applies nothing and hands the patch to no agent. The database is only read.
  * - The file name is made from the id alone. An existing file is never touched.
  * - A patch whose digest does not match is not written.
+ * - The output says what the secret scan found, or that it could not see all. A
+ *   finding does not stop the export: it is for a person to judge.
  */
 export const patchExportCommand: Command = {
   path: ["patch", "export"],
@@ -120,6 +151,7 @@ export const patchExportCommand: Command = {
         [
           `wrote ${target}`,
           `  pull request ${plain(entry.threadKey)}, made on commit ${plain(entry.baseSha)}`,
+          ...scanLines(patch),
           "  An agent wrote it and nobody has reviewed it. Read it before you apply it.",
           "",
         ].join("\n"),
