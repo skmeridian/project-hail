@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { MAINTAINER_FLOOR } from "../schema/access.js";
-import { reviewStagesOf } from "../reviewStages.js";
+import { reviewStagesOf, unreviewedMergeRefused } from "../reviewStages.js";
 import type { repoSettings, root } from "../schema/root.js";
 
 type Root = z.output<typeof root>;
@@ -91,8 +91,8 @@ function checkExternalReview(
 
 /**
  * Which review stages run. Fails closed: a contradiction is an error, an
- * external stage needs a reviewer, and merging with no review at all needs
- * an explicit `merge.allow_unreviewed`.
+ * external stage needs a reviewer, and merging while no stage is `required`
+ * needs an explicit `merge.allow_unreviewed`.
  */
 function checkReviewStages(settings: Settings, report: RepoIssueSink): void {
   const { review, merge } = settings;
@@ -106,14 +106,12 @@ function checkReviewStages(settings: Settings, report: RepoIssueSink): void {
       "needs at least one reviewer in external_review.reviewers; name one, or set it to off",
     );
   }
-  const hostMerges = merge.mode !== "manual" && merge.mode !== "dry-run";
-  if (stages.internal === "off" && stages.external === "off" && hostMerges) {
-    if (!merge.allow_unreviewed) {
-      report(
-        ["merge", "allow_unreviewed"],
-        "must be true to merge while review.internal and review.external are both off; set it, turn a review on, or use merge.mode manual or dry-run",
-      );
-    }
+  const mergeWrites = merge.mode !== "manual" && merge.mode !== "dry-run";
+  if (unreviewedMergeRefused(stages, { allowUnreviewed: merge.allow_unreviewed, mergeWrites })) {
+    report(
+      ["merge", "allow_unreviewed"],
+      "must be true to merge while neither review.internal nor review.external is required (an advisory review blocks nothing); set it, make a review required, or use merge.mode manual or dry-run",
+    );
   }
 }
 
