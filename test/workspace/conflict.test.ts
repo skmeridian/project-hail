@@ -217,6 +217,25 @@ describe("GitHost and a conflicted merge", () => {
     ]);
   });
 
+  it("leaves the commit out when git cannot search for it", async (t) => {
+    await origin.branch("lost-base", "main");
+    await origin.commit("lost-base", { "src/a.txt": BODY }, "seed");
+    await origin.branch("lost-topic", "lost-base");
+    const ours = await origin.commit("lost-topic", { "src/a.txt": edited("us") }, "ours");
+    const theirs = await origin.commit("lost-base", { "src/a.txt": edited("them") }, "theirs");
+    const text = root.git.text.bind(root.git);
+    let searches = 0;
+    t.mock.method(root.git, "text", (...call: Parameters<typeof text>) => {
+      if (call[0][0] !== "log") return text(...call);
+      searches += 1;
+      return Promise.reject(new Error("the search ran out of time"));
+    });
+    assert.deepEqual(await origins("lost-base", "lost-topic", ours, theirs), [
+      { file: "src/a.txt", renamedFrom: undefined, broughtBy: undefined },
+    ]);
+    assert.equal(searches, 1);
+  });
+
   it("refuses a change outside the conflict, also one the agent committed", async () => {
     const seed = { "src/a.txt": "one\n", "src/other.txt": "other\n" };
     const sides = { seed, ours: { "src/a.txt": "ours\n" }, theirs: { "src/a.txt": "theirs\n" } };
