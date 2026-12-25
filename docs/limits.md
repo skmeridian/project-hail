@@ -15,7 +15,7 @@ Hail's loop of review and fix rounds always ends. This page lists every limit th
 - **Every limit has a default and a hard ceiling.** No value means "unbounded". Zero, and anything above the ceiling, is refused when the configuration loads.
 - **Past a hard ceiling the answer is always stop,** whatever limit and action are configured and whatever was granted. Not a warning, and not a wait for an extension that could never be granted. The one figure this does not apply to is a file that was already too long and that the pull request did not make longer: that is advice only.
 - **A size finding is never given to a fixer.** A fixer cannot make a pull request smaller, so a size limit stops, parks or warns; it never starts a fix round.
-- **One notice per stop.** It says what stopped, why, and what a person can do.
+- **One notice per stop.** It says what stopped, why, and what a person can do. It can also mention the people who should answer: see [`mentions`](configuration.md#mentions).
 
 ## Actions
 
