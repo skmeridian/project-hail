@@ -200,7 +200,7 @@ describe("command handler", () => {
       [[s.pr.headSha, "u-mona"]],
     );
     const actions = (await s.harness.audit.list()).map((row) => row.action).sort();
-    assert.deepEqual(actions, ["limit.extend", "retry"]);
+    assert.deepEqual(actions, ["extend", "limit.extend"]);
     assert.equal((await s.say(BOB, "bot:extend")).job.outcome?.reason, "denied");
     assert.equal(s.harness.limitGrants.grants.length, 1);
   });

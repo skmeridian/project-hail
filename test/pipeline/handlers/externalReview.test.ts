@@ -41,11 +41,12 @@ function helper(
   policy: Partial<ReviewerPolicy> = {},
   id = "helper",
   marker: "hidden" | "none" = "hidden",
+  actor = HELPER,
 ): ExternalReviewer {
   return createCommentSummonedReviewer({
     kind: "comment-summoned",
     id,
-    actors: [{ id: HELPER.id, login: HELPER.login, bot: true }],
+    actors: [{ id: actor.id, login: actor.login, bot: true }],
     summon: { comment: SUMMON_TEXT, marker },
     approved: { in: ["comment"], match: "looks good", commit: "commit ([0-9a-f]{7,40})" },
     changes: { unresolvedThreads: true, changesRequestedReviews: true },
@@ -563,6 +564,28 @@ describe("run.external-review handler", () => {
     const body = await bodyOf(agent);
     assert.ok(typeof body === "string" && body.startsWith("Off by one"));
     assert.equal(body.length, 10_000);
+  });
+
+  it("spends one round per answered request, however many reviewers answer it", async () => {
+    const other = { login: "second-helper[bot]", id: "9002", isBot: true };
+    const s = scene("advisory", [helper(), helper({}, "second", "hidden", other)]);
+    const rounds = (): Promise<number> =>
+      s.h.deps.agentStep.steps.read({
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        step: "external-run",
+      });
+    await s.run();
+    assert.equal(await rounds(), 0, "a request without an answer is no round");
+    s.h.host.addThread(s.pr.ref, { author: HELPER });
+    s.h.host.addThread(s.pr.ref, { author: other });
+    await s.run();
+    await s.run();
+    assert.equal((await s.h.verdicts.atHead(s.key, s.pr.headSha)).length, 2);
+    assert.equal(await rounds(), 1);
+    s.h.host.addThread(s.pr.ref, { author: HELPER });
+    await s.run();
+    assert.equal(await rounds(), 2, "a new answer of one reviewer is a new round");
   });
 
   it("refuses a reviewer named like one of Hail's own verdict sources", async () => {

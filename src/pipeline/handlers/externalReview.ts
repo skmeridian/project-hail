@@ -8,13 +8,13 @@ import { buildNotice, roundBrakeNotice } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
-import { readActivity, readChain, spendUnanswered } from "./externalChain.js";
+import { UNANSWERED_STEP, readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { DECLINE_SOURCE, INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";
 import { ignore, isOutcome } from "./common.js";
 import { consentStop, headSince, openStage, stopJob } from "./stageKit.js";
-import type { StageDeps, StageOutcome } from "./stageKit.js";
+import type { StageDeps, StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Wait reason of a thread parked on its external reviewers. */
 export const EXTERNAL_PENDING = "external-pending";
@@ -25,6 +25,8 @@ const EVENT = "external.skipped";
 
 /** Verdict sources Hail itself writes. A reviewer under one of these names would speak for the internal review. */
 const RESERVED_SOURCES: readonly string[] = [INTERNAL_SOURCE, DECLINE_SOURCE];
+/** The step under which a finished external round is spent; the loop governor reads its count. */
+const ROUND_STEP = "external-run";
 /** Longest stored text of an agent reviewer's finding. */
 const MAX_STORED_BODY = 10_000;
 
@@ -58,9 +60,18 @@ function findingDetail(finding: FindingRef, keepBody: boolean): JsonObject {
   };
 }
 
-/** Appends each member's settled verdict for this head to the verdict log, once. */
+/**
+ * Appends each member's settled verdict for this head to the verdict log,
+ * once, and spends the external round it ends.
+ *
+ * Invariants: the step ledger is the only count of rounds. Reviewers that
+ * answer the same request end ONE round: the n-th verdict of any reviewer at
+ * a head belongs to round n, which is spent once. It is spent before the
+ * verdict is recorded, so a crash can count a round twice, never lose one.
+ */
 async function recordVerdicts(
   deps: StageDeps,
+  target: StageTarget,
   threadKey: string,
   head: string,
   members: readonly MemberState[],
@@ -88,9 +99,13 @@ async function recordVerdicts(
         row.source === id && row.verdict === outcome && isDeepStrictEqual({ ...row.detail }, same),
     );
     if (repeat) continue;
-    // The round is this reviewer's own count of verdicts: the log the loop governor counts rounds from.
-    const earlier = await deps.verdicts.history(threadKey, id);
-    const cycle = earlier.filter((row) => row.carriedFrom === undefined).length + 1;
+    const earlier = (await deps.verdicts.history(threadKey, id)).filter(
+      (row) => row.carriedFrom === undefined,
+    );
+    const round = earlier.filter((row) => row.headSha === head).length + 1;
+    await spendOnce(deps, target, { threadKey, head, step: ROUND_STEP, key: String(round) });
+    // For the reader of the log only: this reviewer's own count. No limit reads it.
+    const cycle = earlier.length + 1;
     await deps.verdicts.record({
       threadKey,
       headSha: head,
@@ -193,16 +208,18 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     // Consent is the last read of the code host before the first write.
     const withheld = await consentStop(deps, ctx, EVENT, ref);
     if (withheld !== null) return withheld;
-    await spendUnanswered(deps, target, threadKey, head, reading.unanswered);
+    for (const key of reading.unanswered) {
+      await spendOnce(deps, target, { threadKey, head, step: UNANSWERED_STEP, key });
+    }
     if (asks) {
       const limited = await govern("external");
       if (limited !== null) {
-        await recordVerdicts(deps, threadKey, head, reading.members);
+        await recordVerdicts(deps, target, threadKey, head, reading.members);
         return limited;
       }
       reading = await readChain({ ...chain, ctx });
     }
-    await recordVerdicts(deps, threadKey, head, reading.members);
+    await recordVerdicts(deps, target, threadKey, head, reading.members);
     const { verdict } = reading;
     ctx.log.event("external.verdict", {
       head,

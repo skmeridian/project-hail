@@ -394,6 +394,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     settings: {
       review: role("review", "read-only", REVIEWER_TEMPLATE),
       advisoryFindings: options.advisoryFindings ?? "post-only",
+      fixSeverities: ["BLOCKER", "MAJOR"],
       maxAutoRetries: 1,
     },
     fixSettings: {

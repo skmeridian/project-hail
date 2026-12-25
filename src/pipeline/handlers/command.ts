@@ -52,14 +52,14 @@ export const COMMAND_ORDER: readonly CommandName[] = [
   "fix",
 ];
 
-/** The permission each command needs. `extend` raises a limit to try again, so it needs what `retry` needs. */
+/** The permission each command needs. `extend` raises a limit, so it has a permission of its own, never lower than `maintainer`. */
 export const COMMAND_ACTIONS: Readonly<Record<CommandName, Action>> = {
   off: "consent.off",
   hold: "hold",
   unhold: "unhold",
   on: "consent.on",
   approve: "approve-merge",
-  extend: "retry",
+  extend: "extend",
   retry: "retry",
   review: "command.review",
   fix: "command.fix",
