@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 import { createGitHubCodeHost, githubCapabilities } from "../../../src/forge/github/host.js";
 import { UNPACED } from "../../../src/forge/github/pacing.js";
 import { HostError, RateLimited } from "../../../src/forge/types.js";
@@ -18,8 +20,20 @@ import { API, StubTransport, data } from "./stubTransport.js";
 const R = `/repos/${CONFORMANCE.slug}`;
 const WEB = "https://forge.example";
 const { open, closed } = CONFORMANCE;
-const user = (login: string): unknown => ({ login, type: "User" });
-const actor = (login: string): unknown => ({ __typename: "User", login });
+const WEBHOOK_SECRET = "invented-webhook-secret";
+/** One stable account id per login, the same in REST, GraphQL and webhook payloads. */
+const ACCOUNT_IDS = new Map<string, number>();
+const accountId = (login: string): number => {
+  const known = ACCOUNT_IDS.get(login) ?? 1001 + ACCOUNT_IDS.size;
+  ACCOUNT_IDS.set(login, known);
+  return known;
+};
+const user = (login: string): unknown => ({ login, id: accountId(login), type: "User" });
+const actor = (login: string): unknown => ({
+  __typename: "User",
+  login,
+  databaseId: accountId(login),
+});
 const missing = (): HostError => new HostError("not_found", "not found", 404);
 
 function pullJson(pull: {
@@ -180,7 +194,9 @@ function world(state: { truncateThreads: boolean }): StubTransport {
       /\/pulls\/7\/update-branch$/u,
       new HostError("validation", "expected head mismatch", 422),
     )
-    .onGraphql("viewer", () => data({ viewer: { __typename: "User", login: "hail-bot[bot]" } }))
+    .onGraphql("viewer", () =>
+      data({ viewer: { __typename: "User", login: "hail-bot[bot]", databaseId: 4000 } }),
+    )
     .onGraphql("mergeStateStatus", (variables) =>
       pullNode(variables, {
         headRefOid: open.headSha,
@@ -205,6 +221,29 @@ function world(state: { truncateThreads: boolean }): StubTransport {
     )
     .onGraphql("mergeQueueEntry", (variables) =>
       pullNode(variables, { id: "PR_node7", headRefOid: open.headSha, mergeQueueEntry: null }),
+    )
+    // The label timeline; scripted before the comment list, which the same field name would match.
+    .onGraphql("LABELED_EVENT", (variables) =>
+      data({
+        repository: {
+          issueOrPullRequest:
+            variables["number"] === open.number
+              ? {
+                  labels: {
+                    pageInfo: { hasNextPage: false },
+                    nodes: open.labels.map((name) => ({ name })),
+                  },
+                  timelineItems: page(
+                    open.labels.map((name) => ({
+                      createdAt: "2026-01-02T00:00:00Z",
+                      actor: actor(open.labelAppliedBy),
+                      label: { name },
+                    })),
+                  ),
+                }
+              : null,
+        },
+      }),
     )
     .onGraphql("issueOrPullRequest", (variables) =>
       data({
@@ -250,7 +289,7 @@ function subject(): ConformanceSubject {
     defaultForgeId: "github",
     transport,
     tokens,
-    webhookSecrets: ["invented-webhook-secret"],
+    webhookSecrets: [WEBHOOK_SECRET],
     apiUrl: API,
     webUrl: WEB,
     pacer: UNPACED,
@@ -261,6 +300,34 @@ function subject(): ConformanceSubject {
     failNext: (next) => {
       failure = next;
     },
+    commentDelivery: (comment, pr) => {
+      const rawBody = new TextEncoder().encode(
+        JSON.stringify({
+          action: "created",
+          issue: {
+            number: pr.number,
+            pull_request: { url: `${API}${R}/pulls/${String(pr.number)}` },
+          },
+          comment: {
+            id: Number(comment.id),
+            body: comment.body,
+            user: user(comment.author.login),
+            created_at: comment.createdAt,
+            updated_at: comment.updatedAt ?? comment.createdAt,
+          },
+          repository: { id: 11, full_name: pr.repo.slug },
+          sender: user(comment.author.login),
+        }),
+      );
+      return {
+        rawBody,
+        headers: {
+          "x-github-delivery": "0a1b2c3d-0000-4000-8000-000000000001",
+          "x-github-event": "issue_comment",
+          "x-hub-signature-256": `sha256=${createHmac("sha256", WEBHOOK_SECRET).update(rawBody).digest("hex")}`,
+        },
+      };
+    },
   };
 }
 
@@ -269,4 +336,5 @@ describeCodeHostConformance({
   capabilities: githubCapabilities("app"),
   create: subject,
   statefulWrites: false,
+  labelProvenance: true,
 });

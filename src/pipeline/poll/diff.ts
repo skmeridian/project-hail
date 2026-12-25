@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { reviewEditVersion } from "../../forge/reviewVersion.js";
 import type { Actor, Comment, NormalisedEvent, PullRequest, Review } from "../../forge/types.js";
 import type { PollEventSpec } from "./events.js";
 import { pollEvent } from "./events.js";
@@ -170,6 +171,8 @@ export function diffRepo(
     let comments = seen?.comments ?? start;
     let reviews = seen?.reviews ?? start;
     if (wantActivity && activity.ok) {
+      const version = (value: string | undefined): { editVersion?: string } =>
+        value === undefined ? {} : { editVersion: value };
       const body = (text: string): { body?: string } =>
         text.length <= maxBody ? { body: text } : {};
       const timedComments = activity.value.comments.map((comment: Comment) => ({
@@ -206,7 +209,8 @@ export function diffRepo(
           pin: `${review.state}:${time}`,
           payload: {
             reviewId: id,
-            editVersion: time,
+            // The same function the webhook adapter uses, so both paths spell one version alike.
+            ...version(reviewEditVersion(review.state, time)),
             reviewState: review.state,
             ...actor(review.author),
             headSha: review.commit ?? pr.headSha,

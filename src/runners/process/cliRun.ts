@@ -13,6 +13,8 @@ import type {
 } from "../types.js";
 import { BoundedText } from "./boundedText.js";
 import { buildChildEnv, jobDirsUnder } from "./envPolicy.js";
+import type { AgentGitHooks, GitSafetyFiles } from "./gitSafety.js";
+import { prepareGitSafety } from "./gitSafetyRun.js";
 import type { ExecutorDeps, HostRunRequest, RunEnding } from "./executorTypes.js";
 import { RunObserver } from "./runObserver.js";
 import { insideScratch } from "./scratchFs.js";
@@ -163,7 +165,9 @@ function neverRan(detail: string): RunEnding {
  * tree is gone before this resolves; the child's home, temporary and cache
  * directories are inside the run's scratch directory; a stale result file is
  * removed first, so a result is only ever this run's own; a plan can touch
- * nothing outside the scratch directory.
+ * nothing outside the scratch directory; and nothing is planned or started
+ * until the git safety block's preconditions hold (`prepareGitSafety`), whose
+ * host-only files are removed again when the run ends.
  */
 export async function runCli(
   deps: ExecutorDeps,
@@ -171,6 +175,32 @@ export async function runCli(
   request: HostRunRequest,
   transcript: Transcript | null,
   onStarted: (pid: number | undefined) => void = () => undefined,
+): Promise<{ ending: RunEnding; observer: RunObserver }> {
+  const platform = deps.platform ?? process.platform;
+  const prepared = await prepareGitSafety(deps, request, platform);
+  if (!prepared.ok) {
+    return {
+      ending: {
+        ...neverRan(""),
+        failure: { class: "launch", detail: `${prepared.problem}; nothing was started` },
+      },
+      observer: new RunObserver({ transcript }),
+    };
+  }
+  try {
+    return await runPrepared(deps, runner, request, transcript, onStarted, prepared.files);
+  } finally {
+    await prepared.dispose();
+  }
+}
+
+async function runPrepared(
+  deps: ExecutorDeps,
+  runner: AgentRunner,
+  request: HostRunRequest,
+  transcript: Transcript | null,
+  onStarted: (pid: number | undefined) => void,
+  gitSafety: GitSafetyFiles,
 ): Promise<{ ending: RunEnding; observer: RunObserver }> {
   const platform = deps.platform ?? process.platform;
   const limits = deps.limits ?? {};
@@ -222,6 +252,12 @@ export async function runCli(
     };
   }
 
+  // Repository hooks are programs a pull request controls: only a sandboxed profile may run them.
+  let agentGitHooks: AgentGitHooks = "off";
+  if (runner.agentGitHooks === "repo") {
+    if (runner.profiles[request.profile] === "sandboxed") agentGitHooks = "repo";
+    else deps.log.event("agent.git-hooks-refused", { run: request.runId, runner: runner.id });
+  }
   const childEnv = buildChildEnv({
     plan: plan.env,
     auth: request.auth,
@@ -229,6 +265,8 @@ export async function runCli(
     platform,
     dirs,
     hostSet: { [RESULT_FILE_ENV]: resultPath },
+    gitSafety,
+    agentGitHooks,
   });
   if (childEnv.refused.length > 0) {
     // Names only: a refused variable's value is never logged.

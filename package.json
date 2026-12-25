@@ -40,6 +40,8 @@
     "schema:write": "node --import tsx scripts/write-config-schema.mjs",
     "changelog:check": "node --import tsx scripts/changelog-collect.ts --check",
     "changelog:collect": "node --import tsx scripts/changelog-collect.ts",
+    "status:check": "node --import tsx scripts/status.ts --check",
+    "status:write": "node --import tsx scripts/status.ts",
     "db:up": "docker compose up --detach --wait postgres",
     "db:down": "docker compose down",
     "cli": "tsx src/cli/main.ts",

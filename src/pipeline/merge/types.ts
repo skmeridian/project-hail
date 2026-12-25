@@ -82,14 +82,15 @@ export interface MergeConfig {
   /** The same bound for a parked wait on the external reviewers. */
   readonly externalWaitMs: number;
   /**
-   * Whether an external reviewer chain is configured for the repository.
+   * Whether the external review stage is `required` (`reviewStagesOf`, the
+   * one source for stage requirements; never the length of a reviewer list).
    * This comes from configuration and nowhere else: when true, the merge
    * needs an external approval of the expected head, and "no answer on
    * record" is not a pass.
    */
   readonly externalReviewRequired: boolean;
   /**
-   * `merge.allow_unreviewed`: with both review stages off, Hail may still
+   * `merge.allow_unreviewed`: with no review stage `required`, Hail may still
    * merge by itself. Default false; without it such a merge is refused.
    */
   readonly allowUnreviewed?: boolean;

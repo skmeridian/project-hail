@@ -7,6 +7,7 @@ import type {
   JobState,
   Lease,
 } from "./jobs.js";
+import type { Queryable } from "../db.js";
 import type { NewDelivery, NewJob, Outcome } from "./jobs.js";
 
 /** Options for {@link JobStore.claim}. */
@@ -82,6 +83,15 @@ export interface JobFilter {
 }
 
 /**
+ * A decision made inside the ingest transaction, on the transaction's own
+ * connection: true to enqueue, false to drop the delivery as a duplicate.
+ * What it writes through `tx` commits or rolls back together with the
+ * delivery and its jobs, which is what makes "record the key and enqueue"
+ * one step instead of two.
+ */
+export type IngestAdmission = (tx: Queryable) => Promise<boolean>;
+
+/**
  * The durable job queue. All state is in the store; any number of workers on
  * any number of hosts may call it concurrently.
  *
@@ -112,8 +122,18 @@ export interface JobStore {
   /**
    * Records a delivery and enqueues its jobs in one transaction. Idempotent on
    * `delivery.deliveryId`: a repeat returns `duplicate: true` and changes nothing.
+   *
+   * With `admit`, the store calls it exactly once per attempt, inside that
+   * same transaction and before it writes anything. When it answers false the
+   * result is `duplicate: true` and nothing is enqueued; when the transaction
+   * fails, whatever `admit` wrote is undone with it. A store that cannot run
+   * `admit` in its transaction must reject the call rather than ignore it.
    */
-  ingest(delivery: NewDelivery, jobs: readonly NewJob[]): Promise<IngestResult>;
+  ingest(
+    delivery: NewDelivery,
+    jobs: readonly NewJob[],
+    admit?: IngestAdmission,
+  ): Promise<IngestResult>;
 
   /** Enqueues one job, or merges it into the queued row with the same dedupe key. */
   enqueue(job: NewJob): Promise<EnqueueResult>;

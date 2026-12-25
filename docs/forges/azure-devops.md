@@ -213,6 +213,16 @@ Hail's trust decisions fail closed on these fields, so this section states where
 
 **No permission lookup.** Azure DevOps has no "permission level of account X on repository Y" read. Access is a set of permission bits in access control lists per security namespace, keyed by identity descriptors, with inheritance through groups; answering for another account means translating its id to a descriptor through the identity service (a different host) and evaluating the lists. That is not implemented and nothing stands in for it: the adapter exports no lookup, so the forge-permission and team sources are unreadable on this forge and grant nothing. Roles come from the explicit account id lists only.
 
+### Service-hook events: author id and edit version
+
+Checked against the service hook events page on **2026-12-24**.
+
+- **`authorId`** is the `id` of the identity the login is taken from (`comment.author`, `createdBy`, `pushedBy`), in lower case. Verified: `resource.comment.author.id` is in the "pull request commented on" sample.
+- **`editVersion`** of a comment event is `resource.comment.lastUpdatedDate`, or `publishedDate` when there is none: the fields the thread API reports, which is what polling uses. Verified: both are in the sample, next to `lastContentUpdatedDate`.
+- Vote and reviewer changes arrive as pull request updates, not as review events, so they have no version.
+- **Bot accounts.** `isBotAccount` compares account ids: an account that carries an id is the bot exactly when the id is the configured bot's. Only an account without an id is compared by login.
+  An event that lacks the field carries no version and is ingested without the once-only check, as before; a version that differs between the two paths costs one repeated job, never a lost one.
+
 ## Capability declaration
 
 | Capability        | Value                          | Why                                                                                          |
@@ -232,7 +242,7 @@ Hail's trust decisions fail closed on these fields, so this section states where
 
 ## Conformance
 
-The shared `CodeHost` conformance suite runs against the adapter over a stub transport (`test/forge/azure-devops/conformance.test.ts`). Two things in the suite do not fit this forge and are adapted in the test, not in the adapter: the suite's two-segment repository slug is translated to a three-segment one, and the suite's request for a unified diff is answered from the file list, standing in for the host-side git diff.
+The shared `CodeHost` conformance suite runs against the adapter over a stub transport (`test/forge/azure-devops/conformance.test.ts`), including its trust-field assertions: an account id on every account, a known edit state on every comment, and the commit and producer of every check result. The suite is told what differs on this forge: the repository slug has three segments, there is no server-side diff (the suite then requires `unsupported`), and nothing says who applied a label (the suite then requires `labelAppliedBy` to be absent).
 
 ## Errors and rate limits
 
