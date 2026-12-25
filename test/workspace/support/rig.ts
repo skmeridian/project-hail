@@ -21,6 +21,7 @@ import { memoryAdvisory, MemoryTracker, systemClock, TEST_IDENTITY } from "./har
 export const TEST_POLICY: PushPolicy = {
   protectedPaths: [".github/**", "hail.config.yaml"],
   testPaths: ["test/**"],
+  harnessPaths: ["vitest.config.ts"],
   lockfiles: [{ lockfile: "deps.lock", manifests: ["deps.json"] }],
   maxFiles: 50,
   maxFileBytes: 100_000,
