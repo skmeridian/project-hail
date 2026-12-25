@@ -106,7 +106,7 @@ export interface Harness {
   /** Counter increments recorded through `deps.metrics`, as `name{label=value,…}`. */
   readonly metrics: string[];
   /** What `deps.loopGovernor` answers; replace to stop or park the loop. */
-  governor: (state: LoopQuestion) => LoopVerdict;
+  governor: (state: LoopQuestion) => LoopVerdict | Promise<LoopVerdict>;
   /** What `deps.stages` answers. */
   stages: StagePolicy;
   /** The settings `deps.settingsFor` returns; null makes the repository unconfigured. */

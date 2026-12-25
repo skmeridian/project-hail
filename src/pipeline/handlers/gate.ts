@@ -8,13 +8,13 @@ import { buildNotice, gateBlockedNotice, roundBrakeNotice } from "../notices.js"
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
-import { ignore, isOutcome } from "./common.js";
+import { baseTipOf, ignore, isOutcome } from "./common.js";
 import { recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
-import { loopStepOf, stepJob } from "./stages.js";
+import { loopStepOf, stepJob, updateFacts } from "./stages.js";
 import { gateMissing, openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
@@ -157,6 +157,7 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       head,
       retryTag: target.settings.tags.retry,
       stages: deps.stages(target.repo),
+      baseTip: () => baseTipOf(target, target.pull),
       canMerge: execute !== undefined,
       scans: facts.scans,
       notice: (notice) => setup.notice?.(notice) ?? notice,
@@ -210,6 +211,8 @@ interface ActOn {
   readonly retryTag: string;
   readonly scans: ScanFacts;
   readonly stages: { readonly internal: string; readonly external: string };
+  /** Reads the tip of the base branch. Asked only before an update. */
+  baseTip(): Promise<string>;
 }
 
 /** Carries out one gate decision. Exhaustive over the stop taxonomy. */
@@ -310,7 +313,9 @@ async function act(
         );
       }
       if (step !== null) {
-        const loop = await deps.loopGovernor({ threadKey, headSha: head, step });
+        const base = step === "update" ? { baseSha: await on.baseTip(), ...updateFacts(to) } : {};
+        const planned = { threadKey, headSha: head, step, planning: true } as const;
+        const loop = await deps.loopGovernor({ ...planned, ...base });
         if (loop.action === "park" && loop.until > deps.clock.now()) {
           await park(loop.reason, loop.until);
           return done(`parked by the loop governor: ${loop.reason}`);
