@@ -79,7 +79,7 @@ The predicates are plain code. No model is asked whether to merge. Each predicat
 
 ### Hold
 
-A trusted person's instruction not to merge, placed on the pull request. The gate stays closed until it is lifted. If Hail cannot tell whether a hold is present, it behaves as if one is.
+An instruction not to merge: placed by a trusted person's command, or written as a marker in the description. The gate stays closed until it is lifted. The fixer does not start on a held pull request, and a hold placed while it runs stops its push: the work is kept as a patch, and one notice says how to lift the hold. Reviews still run. If Hail cannot tell whether a hold is present, it behaves as if one is.
 
 ## Acting on the world
 

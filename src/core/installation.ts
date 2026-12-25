@@ -2,7 +2,7 @@ import type { Queryable } from "./db.js";
 
 /**
  * The id of the installation this database belongs to. Requires
- * `migrations/101_installation.sql`, which writes it once.
+ * `migrations/180_installation.sql`, which writes it once.
  *
  * A copy of a database has the id of the original: do not point a restored
  * copy at the directories the original uses.

@@ -22,7 +22,7 @@ import type { HandlerDeps } from "./deps.js";
 import { isDone } from "./effect.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
-import { firstStage, loopStepOf, stepJob, updateFacts } from "./stages.js";
+import { firstStage, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
 
 /** The event kinds the router handles: everything ingest enqueues about one pull request except comments. */
 export const ROUTED_KINDS = [
@@ -43,6 +43,7 @@ const WORK_KINDS: readonly JobKind[] = [
   "run.internal-review",
   "run.fixer",
   "run.external-review",
+  "run.measure",
   "run.merge",
   "run.resolve-conflict",
   "run.update-branch",
@@ -141,6 +142,7 @@ export async function planStep(
   baseTip: () => Promise<string>,
 ): Promise<NewJob[]> {
   const step = loopStepOf(kind);
+  let next = kind;
   if (step !== null) {
     const baseSha = step === "update" ? await baseTip() : undefined;
     const verdict = await deps.loopGovernor({
@@ -170,9 +172,10 @@ export async function planStep(
       }
       return [notice];
     }
+    next = skipMeasured(kind, verdict.unmeasured);
   }
-  ctx.log.event("route.enqueued", { next: kind, head });
-  return [stepJob(kind, threadKey, head)];
+  ctx.log.event("route.enqueued", { next, head });
+  return [stepJob(next, threadKey, head)];
 }
 
 async function routeOpen(

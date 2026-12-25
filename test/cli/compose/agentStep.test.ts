@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { toTrustPolicy } from "../../../src/cli/compose/access.js";
-import { toAgentRepoSettings } from "../../../src/cli/compose/agentSettings.js";
+import { toAgentRepoSettings, toFixSettings } from "../../../src/cli/compose/agentSettings.js";
 import {
   commitIdentity,
   instructionsOf,
@@ -13,7 +13,7 @@ import { composeRunners } from "../../../src/cli/compose/runners.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import type { BreakerRecord, VerdictRecord } from "../../../src/core/types.js";
-import type { Actor, CodeHost, PullRequest } from "../../../src/forge/types.js";
+import type { Actor, CodeHost, PullRequest, ReviewThread } from "../../../src/forge/types.js";
 import type { ProcessHost } from "../../../src/runners/types.js";
 import { minimal, widgets } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
@@ -137,6 +137,25 @@ describe("settings and instructions", () => {
     const review = { ...repo.review, distinct_from_fixer: "prefer" } as const;
     const prefer = toAgentRepoSettings(config, { ...repo, review }, "template");
     assert.equal(prefer.distinctFromFixer, "prefer");
+  });
+
+  it("maps the fix role, and gives a repository that wants no fixer no settings", () => {
+    const config = parseConfig(minimal());
+    const repo = widgets(minimal());
+    const reads = { failingChecks: () => Promise.resolve([]) };
+    const settings = toFixSettings(config, repo, "template", reads);
+    assert.equal(settings?.fix.assignment.profile, "workspace-write");
+    const off = { ...repo, fix: { ...repo.fix, enabled: false } };
+    assert.equal(toFixSettings(config, off, "template", reads), null);
+
+    const thread = (id: string | null) =>
+      settings.mayResolveThread({
+        author: id === null ? null : { id, login: "someone", isBot: true },
+      } as ReviewThread);
+    assert.deepEqual(["4000", "5000", null].map(thread), [true, false, false]);
+
+    const env = "diff --git a/.env b/.env\n--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+A=b\n";
+    assert.equal(settings.scanPush(env).push, false);
   });
 
   it("takes Spec lines only from a body whose last editor may instruct", () => {

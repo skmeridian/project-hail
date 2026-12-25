@@ -41,7 +41,7 @@ What it is not yet:
 - **The code host must name each repository by an immutable id.** The ownership lease is keyed by that id, read at start, and never by the repository name, which can change hands. The worker refuses to start when the adapter cannot read ids or when not one served repository could be identified; a single repository that cannot be read is logged (`ownership.identity-unknown`), left alone, and tried again at the next lease renewal.
 - **GitHub only.** A served repository on another forge kind is refused at start.
 - **Few handlers.** The notice step (`run.notice`) is real. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
-- **No review or fix round starts.** The worker has no loop governor composed yet, and nothing may start without one. An event that would start a round ends as a failed job with one notice. The review agents themselves are composed, the fix role is not.
+- **No review or fix round starts.** The worker has no loop governor composed yet, and nothing may start without one. An event that would start a round ends as a failed job with one notice. The review and fix agents themselves are composed, the fixer for shadow mode only.
 - **No metrics export and no scheduled work.** Metrics are recorded in memory; `hail tick` and `hail serve` do not exist.
 - **Nothing is cleaned up automatically.** A worker removes what its own jobs made when they end. What a crashed worker leaves, and old database rows, stay until `hail gc` runs on that host. Start it from a timer, with the worker's configuration and host name ([cleanup.md](cleanup.md)). In a container that means the same container or volume; the files of a container that is gone went with it.
 - A worker started with `--capabilities agent` needs `workspace.root` and `workspace.host_root` and reads every configured agent at start. It refuses to start, naming the agent, when an adapter file cannot be read or a setting cannot be honoured. A relative `adapter` path is relative to the configuration file.
@@ -52,10 +52,12 @@ The manifests under `deploy/` still show the target command lines (`--loop`, `--
 
 Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`.
 
-| Capability | Jobs                                                                  | Needs                                                                                 | Time                                                                                      |
-| ---------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `short`    | Routing events, the merge gate, merging, notices, reconciliation      | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
-| `agent`    | AI review, AI fix, conflict resolution, branch updates in a workspace | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes, at most `agents.*.timeout` (2 h by default); longer than function limits         |
+| Capability | Jobs                                                                       | Needs                                                                                 | Time                                                                                      |
+| ---------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `short`    | Routing events, the merge gate, merging, notices, reconciliation           | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
+| `agent`    | AI review, AI fix, conflict resolution, branch updates, measuring a change | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes, at most `agents.*.timeout` (2 h by default); longer than function limits         |
+
+A repository that uses only an external review still needs one worker with `git` and a workspace: it measures each change before the reviewer is asked (`run.measure`). The request to the reviewer itself is a short job.
 
 Where each can run:
 
