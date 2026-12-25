@@ -160,6 +160,23 @@ export interface UnreadRules {
   readonly permission: string;
 }
 
+/**
+ * Rules of one source (rulesets, a branch protection) that Hail leaves to the
+ * host. Unless `mayBypass` is false a caller must not merge, because the host
+ * may let this account merge around them.
+ */
+export interface RulesLeftToHost {
+  /** The host's name of each rule or type of rule. */
+  readonly rules: readonly string[];
+  /** As in `RequiredChecks.unread`: false only when the host said so. */
+  readonly mayBypass: boolean | null;
+  /**
+   * Whether the host can say that the account is bound by them. False: it
+   * never does here, so taking the account off a bypass list changes nothing.
+   */
+  readonly confirmable: boolean;
+}
+
 /** A rule that was read and that Hail cannot evaluate, so nothing is known about whether it is met. */
 export interface UnevaluatedRule {
   /** `workflow`: a workflow that must have run. `unknown`: a type of rule this build does not know. */
@@ -191,16 +208,8 @@ export interface RequiredChecks {
    * may bypass its rules to them either.
    */
   readonly unevaluated?: readonly UnevaluatedRule[];
-  /**
-   * Rules about a merge that Hail does not check itself and leaves to the
-   * host, by the host's name for the type. Absent or null: none.
-   * `mayBypass` as in `unread`: unless it is false, a caller must not merge,
-   * because the host may let this account merge around these rules.
-   */
-  readonly leftToHost?: {
-    readonly rules: readonly string[];
-    readonly mayBypass: boolean | null;
-  } | null;
+  /** Rules about a merge that Hail does not check itself and leaves to the host. Absent or empty: none. */
+  readonly leftToHost?: readonly RulesLeftToHost[];
 }
 
 /** Check results. */

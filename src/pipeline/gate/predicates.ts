@@ -467,14 +467,19 @@ function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string
 }
 
 /** The notice about rules Hail leaves to the code host and may be able to bypass. Pure. */
-function bypassText(left: NonNullable<ChecksInput["leftToHost"]> | null): string {
-  const rules = (left?.rules ?? []).map(inlineName).join(", ");
+function bypassText(left: NonNullable<ChecksInput["leftToHost"]>): string {
+  const rules = left.flatMap((source) => source.rules.map(inlineName)).join(", ");
   return [
-    `The code host has rules for this branch that Hail does not check itself: ${rules}.`,
-    left?.mayBypass === true
-      ? "The bot account may bypass them, so nobody would stop a merge that breaks them, and Hail does not merge."
+    `The code host has rules for this branch that Hail does not check yet: ${rules}.`,
+    left.some((source) => source.mayBypass === true)
+      ? "The bot account may be able to merge against them, so Hail does not merge."
       : "The code host did not say that the bot account is bound by them, so Hail does not merge.",
-    "Take the bot account off the bypass list of the ruleset. Hail goes on when the code host confirms that the account cannot bypass it; otherwise a person can merge this pull request.",
+    ...(left.every((source) => source.confirmable)
+      ? [
+          "Take the bot account off the bypass list of the ruleset. Hail goes on when the code host confirms that the account cannot bypass it.",
+        ]
+      : ["This is a limit of Hail, not a mistake in the setup."]),
+    "A person can merge this pull request.",
   ].join(" ");
 }
 
@@ -549,7 +554,7 @@ export const checksGreen: Predicate = {
           return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
         }
         if (checks.reason === "host-rules-bypass") {
-          return block(id, checks.reason, bypassText(checks.leftToHost ?? null), "refuse");
+          return block(id, checks.reason, bypassText(checks.leftToHost ?? []), "refuse");
         }
         return block(id, "checks-missing", "A required check has not reported.", "park");
       case "red":

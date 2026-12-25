@@ -31,10 +31,26 @@ const CLASSIC = { rules: "classic branch protection", permission: "Contents: rea
 const RULESETS = { rules: "rulesets", permission: "Metadata: read" };
 const forbidden = new HostError("forbidden", "refused", 403);
 
+/** GitHub's answer about the rules of classic protection beyond the checks. */
+const details = (rule: Record<string, unknown> | null): unknown => ({
+  data: {
+    repository: {
+      ref: {
+        refUpdateRule: rule && {
+          ...{ requiredApprovingReviewCount: 0, requiresCodeOwnerReviews: false },
+          ...{ requiresConversationResolution: false, requiresLinearHistory: false },
+          ...{ requiresSignatures: false, ...rule },
+        },
+      },
+    },
+  },
+});
+
 function read(branch: StubReply | Error, rules: StubReply | Error, admin?: boolean) {
   const { transport, host } = setup();
   transport.on("GET", BRANCH, branch).on("GET", RULES, rules);
   transport.on("GET", R, { json: admin === undefined ? {} : { permissions: { admin } } });
+  transport.onGraphql("refUpdateRule", () => ({ json: details({}) }));
   return { transport, answer: host.checks.requiredFor(repo, "main") };
 }
 
@@ -61,9 +77,10 @@ describe("the checks GitHub requires for a base branch", () => {
       ],
       unread: null,
       unevaluated: [],
-      leftToHost: null,
+      leftToHost: [],
     });
-    assert.deepEqual(transport.calls, [`GET ${BRANCH}`, `GET ${RULES}`], "two reads, no write");
+    const calls = [`GET ${BRANCH}`, `GET ${RULES}`, "POST /graphql"];
+    assert.deepEqual(transport.calls, calls, "three reads, the last one a GraphQL query");
   });
 
   it("keeps a name that only the older `contexts` list carries", async () => {
@@ -87,7 +104,7 @@ describe("the checks GitHub requires for a base branch", () => {
         checks: [],
         unread: null,
         unevaluated: [],
-        leftToHost: null,
+        leftToHost: [],
       });
     }
   });
@@ -140,7 +157,7 @@ describe("the checks GitHub requires for a base branch", () => {
         { kind: "workflow", name: ".github/workflows/scan.yml in repository 77" },
         { kind: "unknown", name: "invented_rule" },
       ],
-      leftToHost: null,
+      leftToHost: [],
     });
   });
 
@@ -198,7 +215,11 @@ describe("rules about a merge that Hail leaves to GitHub", () => {
         ] as const),
       ]) {
         const answer = await left([from(11, type), from(11, type)], { 11: says(value) });
-        assert.deepEqual(answer, { rules: [type], mayBypass }, `${type}: ${String(value)}`);
+        assert.deepEqual(
+          answer,
+          [{ rules: [type], mayBypass, confirmable: true }],
+          `${type}: ${String(value)}`,
+        );
       }
     }
   });
@@ -206,7 +227,7 @@ describe("rules about a merge that Hail leaves to GitHub", () => {
   it("bind the account only when every ruleset that contributed a rule says never", async () => {
     const rules = [from(11), from(12, "deletion")];
     const bound = async (second: StubReply | Error) =>
-      (await left(rules, { 11: says("never"), 12: second }))?.mayBypass;
+      (await left(rules, { 11: says("never"), 12: second }))?.[0]?.mayBypass;
     assert.equal(await bound(says("never")), false);
     assert.equal(await bound(says("always")), true);
     for (const answer of [
@@ -215,11 +236,81 @@ describe("rules about a merge that Hail leaves to GitHub", () => {
     ]) {
       assert.equal(await bound(answer), null);
     }
-    assert.equal((await left([from(11), from(undefined)], { 11: says("never") }))?.mayBypass, null);
+    assert.equal(
+      (await left([from(11), from(undefined)], { 11: says("never") }))?.[0]?.mayBypass,
+      null,
+    );
   });
 
   it("are read again when GitHub answers with a rate limit, not judged", async () => {
     const limited = new RateLimited("later", "primary", new Date(0));
     await assert.rejects(left([from(11)], { 11: limited }), limited);
+  });
+});
+
+describe("rules of classic protection beyond the checks", () => {
+  const PROTECTED = { json: classic([{ context: "build", app_id: 1 }]) };
+  async function left(answer: StubReply | Error, admin?: boolean, branch: StubReply = PROTECTED) {
+    const { transport, host } = setup();
+    transport.on("GET", BRANCH, branch).on("GET", RULES, { json: [] });
+    transport.on("GET", R, { json: admin === undefined ? {} : { permissions: { admin } } });
+    transport.onGraphql("refUpdateRule", () => answer);
+    const { leftToHost } = await host.checks.requiredFor(repo, "main");
+    return { leftToHost, calls: transport.calls };
+  }
+
+  it("are named one by one, and the bypass is never excluded", async () => {
+    for (const [rule, name] of [
+      [{ requiredApprovingReviewCount: 1 }, "1 approving review"],
+      [{ requiredApprovingReviewCount: 2 }, "2 approving reviews"],
+      [{ requiresCodeOwnerReviews: true }, "code owner review"],
+      [{ requiresConversationResolution: true }, "resolved conversations"],
+      [{ requiresLinearHistory: true }, "linear history"],
+      [{ requiresSignatures: true }, "signed commits"],
+    ] as const) {
+      for (const [admin, mayBypass] of [
+        ...([
+          [true, true],
+          [false, null],
+          [undefined, null],
+        ] as const),
+      ]) {
+        const answer = await left({ json: details(rule) }, admin);
+        assert.deepEqual(answer.leftToHost, [{ rules: [name], mayBypass, confirmable: false }]);
+      }
+    }
+  });
+
+  it("are none when GitHub shows a protection that asks for checks only", async () => {
+    for (const count of [0, null]) {
+      const answer = await left({ json: details({ requiredApprovingReviewCount: count }) }, true);
+      assert.deepEqual(answer.leftToHost, []);
+    }
+  });
+
+  it("are one unknown rule when the branch is protected and GitHub does not show how", async () => {
+    const hidden = "classic branch protection, details not shown";
+    for (const answer of [
+      ...[forbidden, new HostError("not_found", "hidden", 404), { json: details(null) }],
+      ...[
+        { json: { data: { repository: null } } },
+        { json: { data: { repository: { ref: null } } } },
+      ],
+      { json: details({ requiresSignatures: "yes" }) },
+    ]) {
+      const { leftToHost } = await left(answer);
+      assert.deepEqual(leftToHost, [{ rules: [hidden], mayBypass: null, confirmable: false }]);
+    }
+  });
+
+  it("are not asked for where there is no classic protection, and a transient error is thrown", async () => {
+    const { leftToHost, calls } = await left(forbidden, true, { json: OPEN });
+    assert.deepEqual(leftToHost, []);
+    assert.equal(
+      calls.some((call) => call.includes("graphql")),
+      false,
+    );
+    const later = new HostError("transient", "try again");
+    await assert.rejects(left(later), later);
   });
 });

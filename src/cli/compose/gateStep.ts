@@ -25,7 +25,7 @@ import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
 import { toTrustPolicy } from "./access.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
-import { requiredChecksOf } from "./requiredChecks.js";
+import { bypassable, requiredChecksOf } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -102,7 +102,7 @@ export function checksInputOf(
     ...{ head, verdict, reason },
     ...(transient === true ? { transient } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
-    ...(reason === "host-rules-bypass" ? { leftToHost: stated?.leftToHost ?? null } : {}),
+    ...(reason === "host-rules-bypass" ? { leftToHost: bypassable(stated) } : {}),
     ...(unevaluated ? { unevaluated: stated?.unevaluated ?? [] } : {}),
   };
 }

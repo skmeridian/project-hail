@@ -1,6 +1,12 @@
 import type { RepoConfig } from "../../config/types.js";
 import { TransientError } from "../../core/types.js";
-import type { CheckRun, CodeHost, PullRequest, RequiredChecks } from "../../forge/types.js";
+import type {
+  CheckRun,
+  CodeHost,
+  PullRequest,
+  RequiredChecks,
+  RulesLeftToHost,
+} from "../../forge/types.js";
 import { currentChecks } from "../../forge/types.js";
 import { byNameOrder, checksVerdict, resolveRequired } from "../../pipeline/checks/index.js";
 import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js";
@@ -48,6 +54,13 @@ function refuseUnevaluated(result: ChecksVerdict, host: RequiredChecks | null): 
   return { ...result, verdict: "missing", reason: workflow ? "required-workflow" : "unknown-rule" };
 }
 
+/** The rules left to the host that Hail's account may be able to bypass. Pure. */
+export function bypassable(host: RequiredChecks | null): readonly RulesLeftToHost[] {
+  return (host?.leftToHost ?? []).filter(
+    (left) => left.rules.length > 0 && left.mayBypass !== false,
+  );
+}
+
 /**
  * Refuses while a rule about merges is left to the host and the host has not
  * said that Hail's account is bound by it: Hail could merge around a required
@@ -55,8 +68,7 @@ function refuseUnevaluated(result: ChecksVerdict, host: RequiredChecks | null): 
  * failed check and a read that is to be repeated stay the answer. Pure.
  */
 function refuseBypass(result: ChecksVerdict, host: RequiredChecks | null): ChecksVerdict {
-  const left = host?.leftToHost ?? null;
-  if (left === null || left.rules.length === 0 || left.mayBypass === false) return result;
+  if (bypassable(host).length === 0) return result;
   if (result.verdict !== "green" && result.verdict !== "pending") return result;
   return { ...result, verdict: "missing", reason: "host-rules-bypass" };
 }

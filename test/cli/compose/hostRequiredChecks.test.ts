@@ -222,7 +222,7 @@ describe("rules of the code host that Hail read and cannot evaluate", () => {
   it("refuse a rule left to the host unless the account is bound by it", async () => {
     const left = (type: string, mayBypass: boolean | null): RequiredChecks => ({
       ...requires({ name: "build" }),
-      leftToHost: { rules: [type], mayBypass },
+      leftToHost: [{ rules: [type], mayBypass, confirmable: true }],
     });
     for (const type of ["pull_request", "merge_queue", "required_deployments"]) {
       assert.equal(decide(await gate(left(type, false)).read(run("build"))), "pass");
@@ -233,11 +233,25 @@ describe("rules of the code host that Hail read and cannot evaluate", () => {
           assert.deepEqual(decide(input), ["host-rules-bypass", "refuse"]);
           assert.ok(notice(input).includes(`\`${type}\``));
           assert.match(notice(input), /off the bypass list of the ruleset/u);
-          assert.match(notice(input), mayBypass === true ? /may bypass them/u : /did not say/u);
+          assert.match(
+            notice(input),
+            mayBypass === true ? /may be able to merge against them/u : /did not say/u,
+          );
         }
         const red = await read(run("build", { conclusion: "failure" }));
         assert.equal(red.verdict, "red", "a failed check keeps its own way on");
       }
     }
+  });
+
+  it("say that a rule nobody can confirm is a limit of Hail, and do not advise the bypass list", async () => {
+    const classic = { rules: ["2 approving reviews"], mayBypass: null, confirmable: false };
+    const bound = { rules: ["pull_request"], mayBypass: false, confirmable: true };
+    const { read } = gate({ ...requires({ name: "build" }), leftToHost: [bound, classic] });
+    const input = await read(run("build"));
+    assert.deepEqual(decide(input), ["host-rules-bypass", "refuse"]);
+    assert.match(notice(input), /does not check yet: `2 approving reviews`\./u);
+    assert.match(notice(input), /a limit of Hail, not a mistake in the setup/u);
+    assert.doesNotMatch(notice(input), /bypass list|pull_request/u);
   });
 });

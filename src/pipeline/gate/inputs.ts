@@ -36,11 +36,13 @@ export interface ChecksInput {
     readonly kind: "workflow" | "unknown";
     readonly name: string;
   }[];
-  /** With `host-rules-bypass`: the rules Hail leaves to the code host, and whether its account may bypass them. */
-  readonly leftToHost?: {
+  /** With `host-rules-bypass`: the rules Hail leaves to the code host and may be able to bypass. */
+  readonly leftToHost?: readonly {
     readonly rules: readonly string[];
     readonly mayBypass: boolean | null;
-  } | null;
+    /** False: the code host never says that the account is bound by these. */
+    readonly confirmable: boolean;
+  }[];
 }
 
 /** The outcome of one security scan (secrets, vulnerabilities) for one head. */
