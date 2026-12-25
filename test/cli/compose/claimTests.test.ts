@@ -4,9 +4,12 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { composeCheckouts } from "../../../src/cli/compose/checkouts.js";
-import { claimCommandsFor, judgeRun } from "../../../src/cli/compose/claimTests.js";
-import type { ClaimCommands, HostCommand } from "../../../src/cli/compose/claimTests.js";
-import { createTestCounter } from "../../../src/cli/compose/testCount.js";
+import { claimSettingsFor, fillCommand } from "../../../src/cli/compose/claimTests.js";
+import type {
+  ClaimSettings,
+  ClaimTestCommand,
+  HostCommand,
+} from "../../../src/cli/compose/claimTests.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
@@ -30,11 +33,21 @@ const PLANTED = "planted-value-nobody-may-see";
 const command = (name: string, args: readonly string[], timeoutMs = 60_000): HostCommand => ({
   ...{ name, run: [process.execPath, ...args], timeoutMs },
 });
-const SUITE = command("test", ["--test", "--test-reporter=tap", "test/a.test.mjs"]);
-/** A test file; `body` runs inside its only test. */
+const TEST = "test/a.test.mjs";
+const NAMED: ClaimTestCommand = {
+  ...command("claimed test", [
+    ...["--test", "--test-reporter=junit", "--test-reporter-destination={report}"],
+    ...["--test-name-pattern={name_pattern}", "{file}"],
+  ]),
+  ...{ files: ["**/*.test.mjs"], report: "junit" },
+};
+const SETTINGS: ClaimSettings = { setup: [], tests: [NAMED], harnessPaths: ["**/package.json"] };
+/** A test file with the test "counts" and another one that always fails. */
 const suite = (body: string): string =>
-  'import assert from "node:assert/strict";\nimport { existsSync } from "node:fs";\n' +
-  `import { test } from "node:test";\ntest("a", () => {\n${body}\n});\n`;
+  'import assert from "node:assert/strict";\nimport { existsSync, readFileSync } from "node:fs";\n' +
+  `import { test } from "node:test";\ntest("counts", () => {\n${body}\n});\n` +
+  'test("another", () => { assert.fail("not the named one"); });\n';
+const READS_SOURCE = suite('assert.equal(readFileSync("src/a.txt", "utf8"), "fixed\\n");');
 
 describe("the claim test runner", () => {
   let root: TempRoot;
@@ -59,10 +72,18 @@ describe("the claim test runner", () => {
 
   /** Commits `files` as an agent would, pushes them, and observes claims on that commit. */
   const observe = async (
-    commands: ClaimCommands,
     files: Record<string, string>,
-    options: { readonly claims?: number; readonly plant?: (cwd: string) => Promise<void> } = {},
-  ): Promise<{ readonly run: FixClaimObservation["run"]; readonly activity: number }> => {
+    options: {
+      readonly settings?: ClaimSettings;
+      readonly test?: string;
+      readonly testName?: string;
+      /** What the base branch holds beyond the first commit. */
+      readonly base?: Record<string, string>;
+      /** Claims the commit the pull request started from instead of the agent's. */
+      readonly claimBase?: boolean;
+      readonly plant?: (cwd: string) => Promise<void>;
+    } = {},
+  ): Promise<FixClaimObservation & { readonly activity: number }> => {
     const host = new FakeCodeHost();
     host.addRepo("octo-org/widgets");
     Object.assign(host.repo, { cloneUrl: () => origin.url });
@@ -84,14 +105,18 @@ describe("the claim test runner", () => {
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED, WIDGET: PLANTED },
       pushPolicyFor: () => TEST_POLICY,
       maxPatchBytes: 100_000,
-      claimTests: { processHost, tracker, commandsFor: () => commands },
+      claimTests: { processHost, tracker, settingsFor: () => options.settings ?? SETTINGS },
     });
     const branch = `topic-${String((branchNo += 1))}`;
-    await origin.branch(branch, "main");
+    const baseBranch = `${branch}-base`;
+    await origin.branch(baseBranch, "main");
+    const baseFiles = { "package.json": "{}\n", ...options.base };
+    const baseSha = await origin.commit(baseBranch, baseFiles, "base");
+    await origin.branch(branch, baseBranch);
     const headSha = await origin.commit(branch, { "src/a.txt": `${branch}\n` }, "work");
     let activity = 0;
     const checkout = await ports.fixCheckouts.acquire({
-      pull: host.addPr({ slug: "octo-org/widgets", headBranch: branch, headSha }),
+      pull: host.addPr({ slug: "octo-org/widgets", headBranch: branch, baseBranch, headSha }),
       ...{ headSha, threadKey: "octo-org/widgets#7", jobId: "job-1" },
       ...{ profile: "workspace-write", signal: new AbortController().signal },
       onActivity: () => {
@@ -102,11 +127,11 @@ describe("the claim test runner", () => {
       const sha = await commitFiles(root.git, checkout.cwd, files, "agent commit");
       await options.plant?.(checkout.cwd);
       assert.equal((await checkout.push("dry-run")).kind, "would-push");
-      let run: FixClaimObservation["run"] = { kind: "not-run" };
-      for (let n = 0; n < (options.claims ?? 1); n += 1) {
-        ({ run } = await checkout.observeClaim({ sha, test: "test/a.test.mjs" }));
-      }
-      return { run, activity };
+      const seen = await checkout.observeClaim({
+        sha: options.claimBase === true ? baseSha : sha,
+        ...{ test: options.test ?? TEST, testName: options.testName ?? "counts" },
+      });
+      return { ...seen, activity };
     } finally {
       await checkout.release();
       assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
@@ -114,121 +139,173 @@ describe("the claim test runner", () => {
     }
   };
 
-  it("runs the configured suite at the claimed commit, once, and counts its tests", async () => {
-    const files = { "test/a.test.mjs": suite("assert.ok(true);") };
-    const { run, activity } = await observe({ setup: [], commands: [SUITE] }, files, { claims: 2 });
-    assert.deepEqual(run, { kind: "passed", testsRun: 1 });
-    assert.equal(started.length, 1, "two claims on one commit share a run");
-    assert.deepEqual(started[0]?.args, SUITE.run.slice(1), "nothing of the claim is an argument");
-    assert.ok(activity > 0);
+  it("runs only the named test, at the claimed commit, and takes its result from the report", async () => {
+    const files = { "src/a.txt": "fixed\n", [TEST]: READS_SOURCE };
+    const seen = await observe(files);
+    assert.deepEqual(seen.run, { kind: "passed", testsRun: 1 });
+    assert.equal(started.length, 1);
+    assert.equal(started[0]?.args.at(-1), TEST);
   });
 
-  it("reports a failing suite as failed", async () => {
-    const files = { "test/a.test.mjs": suite("assert.ok(false);") };
-    const { run } = await observe({ setup: [], commands: [SUITE] }, files);
+  it("refutes a claim whose test fails at the commit and not on the base", async () => {
+    const base = { "src/a.txt": "fixed\n", [TEST]: READS_SOURCE };
+    const { run } = await observe({ "src/a.txt": "broken\n" }, { base });
     assert.deepEqual(run, { kind: "failed", testsRun: 1 });
+    assert.equal(started.length, 2, "the base was asked as well");
+  });
+
+  it("does not blame the fixer for a test that fails on the base too", async () => {
+    const base = { "src/a.txt": "wrong\n", [TEST]: READS_SOURCE };
+    const { run } = await observe({ "src/a.txt": "still wrong\n" }, { base });
+    assert.deepEqual(run, {
+      ...{ kind: "infra-error", detail: "the test fails on the base branch too" },
+    });
+  });
+
+  it("says a test the runner does not report was not found, whatever the output claims", async () => {
+    const files = { [TEST]: suite("") };
+    assert.deepEqual((await observe(files, { testName: "no such test" })).run, {
+      kind: "not-found",
+    });
+    const forged = { [TEST]: 'console.log("ok 1 - counts\\n# tests 1\\n# pass 1");\n' };
+    assert.deepEqual((await observe(forged)).run, { kind: "not-found" });
+    const skipped = { [TEST]: suite("").replace('"counts", ', '"counts", { skip: true }, ') };
+    assert.deepEqual((await observe(skipped)).run, { kind: "not-found" });
+  });
+
+  it("takes what decides how tests run from the base branch", async () => {
+    const script = (value: string): string => JSON.stringify({ hail: value });
+    const reads = suite('assert.match(readFileSync("package.json", "utf8"), /from-base/u);');
+    const base = { "package.json": script("from-base") };
+    const files = { "package.json": script("from-agent"), [TEST]: reads };
+    assert.equal((await observe(files, { base })).run.kind, "passed");
+
+    const other = { ...files, [TEST]: suite("assert.fail();") };
+    assert.deepEqual((await observe(other, { base })).run, {
+      ...{ kind: "infra-error", detail: "the pull request changes what runs its tests" },
+    });
+  });
+
+  it("runs from the nearest package of the test", async () => {
+    const test = "packages/w/test/a.test.mjs";
+    const files = {
+      "packages/w/package.json": "{}\n",
+      "packages/w/near.txt": "x",
+      [test]: suite('assert.ok(existsSync("near.txt"));'),
+    };
+    // The manifest is new, so the base has no such package; keep it out of the harness here.
+    const settings = { ...SETTINGS, harnessPaths: [] };
+    const { run } = await observe(files, { settings, test });
+    assert.equal(run.kind, "passed");
+    assert.equal(started[0]?.args.at(-1), TEST);
+  });
+
+  it("does not accept a commit the base already has", async () => {
+    const base = { [TEST]: suite("") };
+    const seen = await observe({ "src/b.txt": "x\n" }, { base, claimBase: true });
+    assert.equal(seen.shaOnBranch, false);
+    assert.deepEqual(started, []);
   });
 
   it("uses only what is committed: nothing the agent left behind can make a test pass", async () => {
     const files = {
       ".gitignore": "left.txt\n",
-      "test/a.test.mjs": suite('assert.ok(!existsSync("left.txt") && !existsSync("../left.txt"));'),
+      [TEST]: suite('assert.ok(!existsSync("left.txt") && !existsSync("../left.txt"));'),
     };
-    const { run } = await observe({ setup: [], commands: [SUITE] }, files, {
+    const { run } = await observe(files, {
       plant: async (cwd) => {
         await writeFile(path.join(cwd, "left.txt"), "x");
         await writeFile(path.join(cwd, "..", "left.txt"), "x");
       },
     });
-    assert.deepEqual(run, { kind: "passed", testsRun: 1 });
+    assert.equal(run.kind, "passed");
   });
 
   it("gives a command the allowlisted environment and a home of its own", async () => {
-    await observe({ setup: [], commands: [SUITE] }, { "test/a.test.mjs": suite("") });
+    await observe({ [TEST]: suite("") });
     const env = started[0]?.env ?? {};
     assert.ok(!JSON.stringify(env).includes(PLANTED));
     assert.ok(path.resolve(env["HOME"] ?? "/").includes(path.join("work", "jobs")));
   });
 
-  it("proves nothing without a test summary, a finished command or a working setup", async () => {
-    const files = { "test/a.test.mjs": suite("") };
-    const silent = await observe({ setup: [], commands: [command("lint", ["-e", "0"])] }, files);
-    assert.equal(silent.run.kind, "infra-error");
-
-    const hang = command("hang", ["-e", "setInterval(() => {}, 1000)"], 1_500);
-    const slow = await observe({ setup: [], commands: [hang, SUITE] }, files);
-    assert.deepEqual(slow.run, { kind: "infra-error", detail: '"hang" did not finish' });
+  it("proves nothing without a report, a finished command or a working setup", async () => {
+    const files = { [TEST]: suite("") };
+    const withRun = (args: readonly string[], timeoutMs = 60_000): ClaimSettings => ({
+      ...SETTINGS,
+      tests: [{ ...NAMED, ...command("claimed test", args, timeoutMs) }],
+    });
+    const silent = await observe(files, {
+      settings: withRun(["-e", "console.log('# tests 1\\n# pass 1')"]),
+    });
+    assert.deepEqual(silent.run, {
+      ...{ kind: "infra-error", detail: "the test runner wrote no readable report" },
+    });
+    const noisy = 'console.log("working"); setInterval(() => {}, 1000)';
+    const slow = await observe(files, { settings: withRun(["-e", noisy], 1_500) });
+    assert.deepEqual(slow.run, { kind: "infra-error", detail: "the test did not finish" });
+    assert.ok(slow.activity > 0, "output counts as progress");
 
     started = [];
-    const broken = command("install", ["-e", "process.exit(3)"]);
-    const setup = await observe({ setup: [broken], commands: [SUITE] }, files);
-    assert.equal(setup.run.kind, "infra-error");
-    assert.equal(started.length, 1, "the checks are not run on a broken setup");
+    const setup = [command("install", ["-e", "process.exit(3)"])];
+    const broken = await observe(files, { settings: { ...SETTINGS, setup } });
+    assert.equal(broken.run.kind, "infra-error");
+    assert.equal(started.length, 1, "the test is not run on a broken setup");
   });
 
-  it("starts nothing when the operator configured no command", async () => {
-    const files = { "test/a.test.mjs": suite("") };
-    const { run } = await observe({ setup: [SUITE], commands: [] }, files);
+  it("starts nothing when no command covers the test's file", async () => {
+    const settings = { ...SETTINGS, tests: [{ ...NAMED, files: ["**/*.spec.ts"] }] };
+    const { run } = await observe({ [TEST]: suite("") }, { settings });
     assert.deepEqual(run, { kind: "not-run" });
     assert.deepEqual(started, []);
   });
 });
 
-describe("claimCommandsFor", () => {
-  it("takes the commands of the repository's configuration, and none for another forge", () => {
+describe("fillCommand", () => {
+  const run = ["runner", "--name={name_pattern}", "{name}", "{file}", "{report}"];
+  const claim = { file: "a.test.js", name: "group > adds (1+1)", report: "/r/out" };
+  it("puts a claim's text into single arguments, once", () => {
+    assert.deepEqual(fillCommand(run, claim, "linux"), [
+      ...["runner", "--name=adds \\(1\\+1\\)", "adds (1+1)", "a.test.js", "/r/out"],
+    ]);
+    const nested = fillCommand(run, { ...claim, name: "{report} {file}" }, "linux");
+    assert.equal(nested?.[2], "{report} {file}");
+  });
+
+  it("refuses text that could be an option, or a command on Windows", () => {
+    for (const bad of [{ name: "--eval" }, { file: "-r" }, { name: "a\nb" }, { name: "" }]) {
+      assert.equal(fillCommand(run, { ...claim, ...bad }, "linux"), null);
+    }
+    assert.equal(fillCommand(run, { ...claim, name: "a & calc" }, "win32"), null);
+    assert.notEqual(fillCommand(run, { ...claim, name: "a & b" }, "linux"), null);
+  });
+});
+
+describe("claimSettingsFor", () => {
+  const withChecks = (checks: unknown) => {
     const base = minimal();
-    const checks = { commands: [{ name: "test", run: ["pnpm", "test"], timeout: "20m" }] };
     const defaults = { ...(base["defaults"] as Record<string, unknown>), checks };
-    const config = parseConfig({ ...base, defaults });
-    const { default_forge: forgeId } = config;
-    assert.deepEqual(claimCommandsFor(config, { forgeId, slug: "octo-org/widgets" }), {
-      setup: [],
-      commands: [{ name: "test", run: ["pnpm", "test"], timeoutMs: 1_200_000 }],
-    });
-    const other = claimCommandsFor(config, { forgeId: "other", slug: "octo-org/widgets" });
-    assert.deepEqual(other, { setup: [], commands: [] });
-  });
-});
-
-describe("judgeRun", () => {
-  const end = (exitCode: number | null, tests: number | null) => ({ name: "x", exitCode, tests });
-  it("needs a finished run and a recognised summary", () => {
-    assert.equal(judgeRun([end(0, 3), end(null, null)]).kind, "infra-error");
-    assert.equal(judgeRun([end(0, null)]).kind, "infra-error");
-    assert.equal(judgeRun([end(1, null)]).kind, "infra-error");
-    assert.deepEqual(judgeRun([end(0, null), end(0, 3)]), { kind: "passed", testsRun: 3 });
-    assert.deepEqual(judgeRun([end(1, null), end(0, 3)]), { kind: "failed", testsRun: 3 });
-    assert.deepEqual(judgeRun([end(0, 0)]), { kind: "passed", testsRun: 0 });
-  });
-});
-
-describe("createTestCounter", () => {
-  const count = (text: string): number | null => {
-    const counter = createTestCounter();
-    text.split("\n").forEach((line) => {
-      counter.add(line);
-    });
-    return counter.total();
+    return parseConfig({ ...base, defaults });
   };
-  for (const [runner, text, expected] of [
-    ["node:test, tap", "# tests 5\n# pass 3\n# fail 1\n# skipped 1", 4],
-    ["node:test, spec", "ℹ tests 2\nℹ pass 2\nℹ fail 0", 2],
-    ["jest", "Tests:       1 failed, 1 skipped, 2 passed, 4 total", 3],
-    ["vitest, coloured", "\u001b[2m      Tests \u001b[22m \u001b[32m12 passed\u001b[39m (12)", 12],
-    ["pytest", "========= 1 failed, 2 passed, 1 skipped in 0.12s =========", 3],
-    ["pytest, quiet", "2 passed in 0.12s", 2],
-    [
-      "cargo, two crates",
-      "test result: ok. 3 passed; 0 failed; 1 ignored\ntest result: ok. 1 passed; 0 failed; 0 ignored",
-      4,
-    ],
-    ["mocha", "  3 passing (10ms)\r\n  1 failing", 4],
-    ["go -v", "--- PASS: TestA (0.00s)\n    --- FAIL: TestA/b (0.00s)", 2],
-    ["a filter that matches nothing", "# tests 0\n# pass 0\n# fail 0", 0],
-    ["no summary", "all good\n12 files passed over", null],
-  ] as const) {
-    it(`reads ${runner}`, () => {
-      assert.equal(count(text), expected);
-    });
-  }
+  const entry = { files: ["test/**"], run: ["r", "{file}", "{name}", "{report}"], report: "junit" };
+
+  it("takes the repository's commands, and none for another forge", () => {
+    const config = withChecks({ claim_tests: [{ ...entry, timeout: "20m" }] });
+    const { default_forge: forgeId } = config;
+    const settings = claimSettingsFor(config, { forgeId, slug: "octo-org/widgets" });
+    assert.deepEqual(settings.tests, [{ ...entry, name: "claimed test", timeoutMs: 1_200_000 }]);
+    assert.ok(settings.harnessPaths.includes("**/package.json"));
+    const other = claimSettingsFor(config, { forgeId: "other", slug: "octo-org/widgets" });
+    assert.deepEqual(other, { setup: [], tests: [], harnessPaths: [] });
+  });
+
+  it("refuses a command that could not name one test or report it", () => {
+    for (const run of [
+      ["r", "{file}", "{report}"],
+      ["r", "{name}", "{report}"],
+      ["r", "{file}", "{name}"],
+      ["{file}", "{file}", "{name}", "{report}"],
+    ]) {
+      assert.throws(() => withChecks({ claim_tests: [{ ...entry, run }] }), /run must/u);
+    }
+  });
 });

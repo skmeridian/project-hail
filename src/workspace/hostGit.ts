@@ -450,6 +450,17 @@ export class GitHost implements HostGit {
     return diff.stdout;
   }
 
+  async baseTip(
+    workspace: Workspace,
+    baseBranch: string,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    assertSafeBranchName(baseBranch, "the base branch");
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    return this.fetchVerified(workspace, `refs/heads/${baseBranch}`, auth, signal);
+  }
+
   async contains(
     workspace: Workspace,
     head: string,

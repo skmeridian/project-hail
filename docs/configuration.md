@@ -681,7 +681,36 @@ A required check that never reported is missing, and missing is not green. Check
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`).
 
-**Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. It runs `setup` and then every one of `commands` in a clean copy of the claimed commit (files only, without a `.git` directory). A claim counts as verified only when every command succeeds and at least one test was executed. The count is read from the summary of the test runner: node:test, Jest, Vitest, pytest, Cargo, Mocha and `go test -v` are recognised. With no `commands`, or no recognised summary, no claim is verified and no review thread is resolved. The commands run code from the pull request, with the environment an agent gets and without any credential.
+**Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven` and the finding stays open for a person.
+
+```yaml
+checks:
+  setup:
+    - { name: install, run: [pnpm, install, --frozen-lockfile] }
+  claim_tests:
+    - files: ["**/*.test.js"]
+      report: junit
+      run:
+        - node
+        - --test
+        - --test-reporter=junit
+        - "--test-reporter-destination={report}"
+        - "--test-name-pattern={name_pattern}"
+        - "{file}"
+```
+
+| Key       | Default | Meaning                                                                                                                                                                                            |
+| --------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `files`   | none    | Required. Globs of the test files this entry can run. The first entry that matches is used.                                                                                                        |
+| `run`     | none    | Required. The command as an argument list. `{file}` is the test's file, `{name}` its name, `{name_pattern}` the name escaped for a regular expression, and `{report}` the file the report goes to. |
+| `report`  | none    | Required. `junit` (JUnit XML) or `jest-json` (the JSON of Jest and Vitest).                                                                                                                        |
+| `timeout` | `10m`   | Time limit of one run.                                                                                                                                                                             |
+
+- The run happens in a clean copy of the claimed commit (files only, without a `.git` directory), after `setup`, from the nearest directory that is a package.
+- Files in `fix.harness_paths` (manifests, runner configuration, task files) are the base branch's version, not the pull request's. When the pull request changes any of them, only a pass counts; anything else is reported as "could not tell".
+- A test that fails is run on the base branch too. When it fails there as well, the result says nothing about the fix.
+- Each claim is a run of its own, `setup` included, so a slow `setup` is paid once per claim.
+- **This is evidence, not proof.** The test runs the pull request's own code with the account of the worker, without a sandbox, and that code could write a false report. The fixer may also have written the test. What Hail rules out is a claim without a test, a test that was never run, and a fixer that changes how the tests run.
 
 ### `security`
 

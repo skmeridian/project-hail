@@ -39,19 +39,27 @@ import type { ClaimTestOptions } from "./claimTests.js";
 /** The message of the commit the host makes from what an agent left in its tree. Fixed: no agent text in it. */
 const LEFTOVERS_MESSAGE = "fix: address review findings";
 
-/**
- * Runs the test a fix claim names, at the claimed commit, confined like an
- * agent and without credentials.
- */
-export type RunClaimedTest = (claim: {
+/** One claim to check by running the test it names. The test exists at `sha`. */
+export interface ClaimedTest {
   readonly workspace: Workspace;
   readonly sha: string;
-  readonly test: string | undefined;
+  /** The tip of the base branch, read from the remote. */
+  readonly base: string;
+  /** The test's file, a checked repository path. */
+  readonly test: string;
+  /** The test's name. Untrusted text. */
+  readonly testName: string;
   readonly jobId: string;
   readonly signal: AbortSignal;
   /** Called when the run shows progress. */
   readonly onActivity?: () => void;
-}) => Promise<FixClaimObservation["run"]>;
+}
+
+/**
+ * Runs the test a fix claim names, at the claimed commit, confined like an
+ * agent and without credentials.
+ */
+export type RunClaimedTest = (claim: ClaimedTest) => Promise<FixClaimObservation["run"]>;
 
 /** What {@link createCheckoutPorts} joins. */
 export interface CheckoutPortOptions {
@@ -109,6 +117,8 @@ function isRepoPath(text: string): boolean {
  *   one for pushing inside `push`, immediately before the push, every time: a
  *   long agent run can outlive a short-lived token. A dry run asks for none.
  * - `dry-run` never sends, also when the repository has gone live meanwhile.
+ * - A claimed commit counts only when it is on that head and not on the base
+ *   branch, whose tip is read from the remote once per checkout.
  * - A claim is observed only against the head the host itself pushed (or
  *   would have pushed). What cannot be determined is null, never false.
  * - No credential is part of anything handed to an agent.
@@ -148,6 +158,12 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     const hostGit = options.hostGitFor(repo);
     /** The head the host pushed or would have pushed; claims are measured against nothing else. */
     let landed: string | null = null;
+    let base: Promise<string> | undefined;
+    const readBaseTip = async (): Promise<string> => {
+      const credentials = await host.identity.gitCredentials(repo);
+      const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
+      return hostGit.baseTip(workspace, request.pull.baseBranch, auth, signal);
+    };
     return {
       ...directories(lease),
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
@@ -193,21 +209,29 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           reason,
           // Not the job's signal: an aborted job is exactly when work must be kept.
         ),
-      observeClaim: async ({ sha, test }) => {
+      observeClaim: async ({ sha, test, testName }) => {
         if (landed === null) {
           return { shaOnBranch: null, testExists: null, run: { kind: "not-run" } };
         }
-        const shaOnBranch = await hostGit.contains(workspace, landed, sha, signal);
+        base ??= readBaseTip();
+        const tip = await base;
+        // A commit the base already has is not this pull request's work.
+        const shaOnBranch =
+          (await hostGit.contains(workspace, landed, sha, signal)) &&
+          !(await hostGit.contains(workspace, tip, sha, signal));
         const testExists =
           test === undefined || !isRepoPath(test)
             ? null
             : await hostGit.hasFile(workspace, sha, test, signal);
-        // A named test that is missing, or is no repository path, is never handed to the runner.
-        const provable = shaOnBranch && (test === undefined || testExists === true);
+        const { runClaimedTest } = options;
         const run: FixClaimObservation["run"] =
-          provable && options.runClaimedTest !== undefined
-            ? await options.runClaimedTest({
-                ...{ workspace, sha, test, signal, jobId: request.jobId },
+          runClaimedTest !== undefined &&
+          shaOnBranch &&
+          testExists === true &&
+          test !== undefined &&
+          testName !== undefined
+            ? await runClaimedTest({
+                ...{ workspace, sha, base: tip, test, testName, signal, jobId: request.jobId },
                 ...(request.onActivity === undefined ? {} : { onActivity: request.onActivity }),
               })
             : { kind: "not-run" };
@@ -264,12 +288,12 @@ export interface ComposeCheckoutsInput {
     readonly policy: WorkspacePolicy;
   };
   /**
-   * Checks fix claims by running the repository's configured commands; see
+   * Checks a fix claim by running the test it names; see
    * `createClaimTestRunner`. Absent: no claim is ever verified.
    */
   readonly claimTests?: Pick<
     ClaimTestOptions,
-    "processHost" | "tracker" | "inspect" | "commandsFor"
+    "processHost" | "tracker" | "inspect" | "settingsFor"
   >;
   /** Replaces the way a claim is checked. Tests only. */
   readonly runClaimedTest?: RunClaimedTest;

@@ -165,13 +165,16 @@ describe("composeCheckouts", () => {
       assert.equal(outcome.kind, "pushed");
       assert.equal(await remoteHead(request.branch), outcome.head);
 
-      const good = await checkout.observeClaim({ sha: sha.slice(0, 10), test: "test/a.test.ts" });
+      const named = { test: "test/a.test.ts", testName: "one" };
+      const good = await checkout.observeClaim({ sha: sha.slice(0, 10), ...named });
       assert.deepEqual(good, {
         shaOnBranch: true,
         testExists: true,
         run: { kind: "passed", testsRun: 1 },
       });
-      const missing = await checkout.observeClaim({ sha, test: "test/none.test.ts" });
+      const unnamed = await checkout.observeClaim({ sha, test: named.test });
+      assert.deepEqual(unnamed.run, { kind: "not-run" }, "a file alone names no test");
+      const missing = await checkout.observeClaim({ ...named, sha, test: "test/none.test.ts" });
       assert.equal(missing.testExists, false);
       const outside = await checkout.observeClaim({ sha, test: "../outside" });
       assert.equal(outside.testExists, null, "not a repository path: nothing is looked up");
