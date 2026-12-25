@@ -4,6 +4,7 @@ import { rekeyBreaker } from "./breakerStore.js";
 import type { Db, Queryable } from "./db.js";
 import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
+import { seeRepoName } from "./repoNames.js";
 import { rekeyState } from "./stateRows.js";
 import type { PhaseGuard, Thread, ThreadFilter, ThreadPhase, ThreadStore } from "./types.js";
 import { moveRepoUsage, rekeyUsage } from "./usageStore.js";
@@ -125,6 +126,7 @@ export class PgThreadStore implements ThreadStoreExt {
              RETURNING ${COLUMNS}`,
           [threadKey, repoId, forge, pr],
         );
+        if (learned.rowCount > 0) await seeRepoName(tx, forge, repoId, repo);
         return toThread(learned.rows[0] ?? known);
       }
       const renamed = await tx.query<{ thread_key: string }>(
@@ -142,6 +144,7 @@ export class PgThreadStore implements ThreadStoreExt {
       if (row === undefined) throw new Error("thread: the new row was not returned");
       // The first thing seen after a rename may be a new pull request.
       await moveRepoUsage(tx, threadKey, repo);
+      await seeRepoName(tx, forge, repoId, repo);
       return toThread(row);
     });
   }
@@ -308,6 +311,7 @@ async function rekey(tx: Queryable, from: string, to: string, repo: string): Pro
   await rekeyBreaker(tx, from, to);
   await rekeyUsage(tx, from, to, repo);
   await moveRepoUsage(tx, to, repo);
+  if (row.repo_id !== null) await seeRepoName(tx, forgeOf(to), row.repo_id, repo);
   await tx.query(
     `UPDATE job SET thread_key = $2, updated_at = now() WHERE thread_key = $1 AND state = 'queued'`,
     [from, to],
