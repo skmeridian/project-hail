@@ -33,6 +33,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "job-failed": "A step failed and will not be retried automatically.",
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
   merged: "The pull request was merged.",
+  resumed: "The pause that had stopped this pull request was ended.",
 };
 
 function isNoticeKind(value: unknown): value is NoticeKind {
