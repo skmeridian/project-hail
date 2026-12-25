@@ -286,6 +286,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         detail: "the run did not reach a final answer",
       };
       let answer = first.result;
+      const authors = [...first.started];
       let parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
       if (!parsed.ok && answer.ok) {
         log.event("fix.repair", { why: parsed.why });
@@ -295,6 +296,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         });
         if (repair.kind === "ran") {
           answer = repair.result;
+          authors.push(...repair.started);
           parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
         }
       }
@@ -302,7 +304,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         // Before anything is judged: an answer that is refused later has cost its tokens all the same.
         await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
       }
-      ended = await finishInCheckout(deps, scene, checkout, parsed, keep);
+      ended = await finishInCheckout(deps, scene, checkout, parsed, keep, authors);
     } finally {
       if (keep.work) {
         try {
