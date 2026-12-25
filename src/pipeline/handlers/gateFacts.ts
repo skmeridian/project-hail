@@ -22,6 +22,7 @@ import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
+import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import { readScans } from "./scan.js";
 import type { ScanFacts, ScanReading } from "./scan.js";
@@ -123,6 +124,14 @@ export interface GateFactSources {
   ruleWaivers?(threadKey: string, head: string): Promise<readonly unknown[]>;
   /** True when the title's last editor is trusted; only then may it appear in a commit message. Absent: not trusted. */
   titleTrusted?(pr: PullRequest): Promise<boolean>;
+  /**
+   * The checks that failed on a commit a merge queue built, which is not the
+   * head of a pull request. Throws when they cannot be read, or none reported
+   * there. Absent: nobody can say, and the notice of an eviction says so.
+   */
+  queueChecks?(repo: RepoRef, commit: string, baseBranch: string): Promise<readonly FailingCheck[]>;
+  /** How the output of such a check is read. Absent: only the names are known. */
+  checkLog?(repo: RepoRef): CheckLogSettings;
   /** The operator's global stop for merges. */
   killSwitch(): Promise<boolean>;
 }
