@@ -9,12 +9,10 @@ import type { PushPolicy } from "../../../src/workspace/policy.js";
 import { minimal } from "../../config/fixtures.js";
 
 function policy(settings: Record<string, unknown> = {}): PushPolicy {
-  const base = minimal();
-  const repo = configFor(
-    parseConfig({ ...base, defaults: { ...base.defaults, ...settings } }),
-    "octo-org/widgets",
-  );
-  assert.ok(repo !== null);
+  const raw = minimal();
+  raw["defaults"] = { ...(raw["defaults"] as Record<string, unknown>), ...settings };
+  const repo = configFor(parseConfig(raw), "octo-org/widgets");
+  assert.ok(repo !== undefined);
   return toPushPolicy(repo);
 }
 
