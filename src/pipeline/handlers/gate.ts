@@ -59,12 +59,18 @@ function pushedBySelf({ inputs }: GateFacts): boolean {
   return id !== undefined && inputs.replyAuthors.selfIds?.includes(id) === true;
 }
 
-/** The job that carries out the merge the gate passed for `head`. */
+/**
+ * The job that carries out the merge the gate passed for `head`.
+ *
+ * Invariant: the dedupe key carries the head, unlike a stage job's. The pass
+ * is for one commit, so a queued job for an older commit never stands in for
+ * it; that one finds the head moved and merges nothing.
+ */
 export function executeJob(threadKey: string, head: string): NewJob {
   return {
     kind: "run.merge",
     threadKey,
-    dedupeKey: `${threadKey}:run.merge:execute`,
+    dedupeKey: `${threadKey}:run.merge:execute:${head}`,
     payload: { headSha: head, execute: true },
   };
 }
