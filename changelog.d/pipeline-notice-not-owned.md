@@ -1,0 +1,1 @@
+Fixed: a step that finds its repository taken over by another instance goes back to the queue and is done by the new owner. Before, a notice that was about to be posted was dropped, so nobody learned that a pull request had stopped; a merge or a request to an external reviewer could be dropped in the same way.
