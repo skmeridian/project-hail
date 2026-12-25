@@ -1,0 +1,13 @@
+{
+  "item": "Push policy and guarded push",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/workspace/policy.test.ts",
+    "test/workspace/hostGit.test.ts",
+    "test/workspace/conflict.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Pushes go to a local bare repository. No push to a real code host has ever been made."
+}

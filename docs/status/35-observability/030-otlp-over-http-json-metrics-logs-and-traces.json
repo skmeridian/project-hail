@@ -1,0 +1,14 @@
+{
+  "item": "OTLP over HTTP (JSON): metrics, logs and traces",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/observability.md", "test/observability/otlp.test.ts"],
+  "limits": "Written from OTLP specification 1.12.0. Never posted to a real collector. No gzip, no protobuf encoding, no delta temporality.",
+  "covers": [
+    "observability:otlp.ts",
+    "observability:otlpMetrics.ts",
+    "observability:otlpLogs.ts",
+    "observability:otlpTraces.ts"
+  ]
+}
