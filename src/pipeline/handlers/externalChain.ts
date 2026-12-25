@@ -19,6 +19,8 @@ import type { ExternalReviewSetup, StageDeps } from "./stageKit.js";
 export const SUMMON_EFFECT = "external-summon";
 /** Effect kind of the comment that is a marker-free summon: same key, detail `{ commentId }`. */
 export const SUMMON_COMMENT_EFFECT = "external-summon-comment";
+/** Effect kind noting that a read-back did not find that comment: same key, detail `{ at }` (null: forgotten). */
+export const SUMMON_ABSENT_EFFECT = "external-summon-absent";
 
 const summonKey = (reviewerId: string, head: string, attempt: number): string =>
   `${reviewerId}:${head}:${String(attempt)}`;
@@ -108,6 +110,10 @@ function summonRecord(
   taken: () => Promise<readonly string[]>,
   live: boolean,
 ): SummonRecord {
+  const absentSince = async (): Promise<string | null> => {
+    const at = (await effects.get(threadKey, SUMMON_ABSENT_EFFECT, key))?.detail?.["at"];
+    return typeof at === "string" ? at : null;
+  };
   return {
     async read() {
       const row = await effects.get(threadKey, SUMMON_COMMENT_EFFECT, key);
@@ -115,10 +121,24 @@ function summonRecord(
       const id = row.detail?.["commentId"];
       if (row.state === "confirmed" && typeof id === "string")
         return { state: "posted", commentId: id };
-      return { state: "attempted", since: row.updatedAt.toISOString(), taken: await taken() };
+      const absent = await absentSince();
+      return {
+        state: "attempted",
+        since: row.updatedAt.toISOString(),
+        taken: await taken(),
+        ...(absent === null ? {} : { absentSince: absent }),
+      };
     },
     async begin() {
       if (live) await effects.reserve(threadKey, SUMMON_COMMENT_EFFECT, key);
+    },
+    async noteAbsent(at) {
+      if (!live) return;
+      // The earliest failed read-back is kept; null forgets it before a new post.
+      if (at !== null && (await absentSince()) !== null) return;
+      await effects.confirm(threadKey, SUMMON_ABSENT_EFFECT, key, {
+        at: at === null ? null : at.toISOString(),
+      });
     },
     async confirm(commentId) {
       // A stand-in id from shadow mode is not the id of anything and is never stored.

@@ -248,7 +248,7 @@ export interface WaitOptions {
  * timer in memory, so it survives restarts and works with run-once workers.
  */
 export interface WaitStore {
-  /** Parks the thread. Idempotent per `(threadKey, head, reason)`; a repeat refreshes `resumeOn`. */
+  /** Parks the thread. Idempotent per `(threadKey, head, reason)`; a repeat refreshes `resumeOn` and may bring the expiry forward, never push it out. */
   wait(
     threadKey: string,
     head: string,
@@ -275,8 +275,9 @@ export interface WaitStore {
 
   /**
    * Removes and returns waits whose `expiresAt` has passed, in bounded
-   * batches. A wait with `onExpiry: "resume"` (or none) has its `followUp`
-   * enqueued in the same transaction; with `"notice"` the caller posts the notice.
+   * batches. In the same transaction a wait with `onExpiry: "resume"` (or none)
+   * has its `followUp` enqueued, and one with `"notice"` has its `run.notice`
+   * job enqueued instead; the caller posts nothing itself.
    *
    * Atomic: selecting and removing are one statement (or one transaction that
    * locks the rows and skips rows another caller has locked), so concurrent
