@@ -9,8 +9,11 @@ import {
 } from "../../../src/runners/adapters/claudeCode.js";
 import { BUNDLED_ADAPTERS, bundledAdapterNames } from "../../../src/runners/adapters/index.js";
 import { assign } from "../../../src/runners/assignment.js";
+import { buildChildEnv, jobDirsUnder } from "../../../src/runners/process/envPolicy.js";
+import { gitSafetyFilesUnder } from "../../../src/runners/process/gitSafety.js";
 import { createCliRunner } from "../../../src/runners/spec/runner.js";
 import { parseAdapterSpec } from "../../../src/runners/spec/schema.js";
+import type { RunnerAuth } from "../../../src/runners/types.js";
 import { bundled, exit, request, withKey } from "./support.js";
 
 describe("bundled adapters", () => {
@@ -270,6 +273,33 @@ const SAMPLES: Record<string, string[]> = {
   aider: ["litellm.AuthenticationError: the key was rejected"],
 };
 
+describe("bundled adapters: the sign-in token", () => {
+  const TOKEN = "CLAUDE_CODE_OAUTH_TOKEN";
+  const dirs = jobDirsUnder("scratch");
+  const identity = { name: "hail-bot", email: ["hail-bot", "noreply.hail.invalid"].join("@") };
+  const childOf = (name: string, auth: RunnerAuth): Readonly<Record<string, string>> =>
+    buildChildEnv({
+      plan: bundled(name).plan(request({ auth })).env,
+      auth,
+      hostEnv: { [TOKEN]: "invented-sign-in" },
+      platform: "linux",
+      dirs,
+      gitSafety: gitSafetyFilesUnder("host-only", identity),
+    }).env;
+
+  it("reaches claude-code in subscription mode only", () => {
+    assert.equal(childOf("claude-code", { mode: "subscription" })[TOKEN], "invented-sign-in");
+    assert.equal(childOf("claude-code", withKey("ANTHROPIC_API_KEY"))[TOKEN], undefined);
+  });
+
+  it("reaches no other adapter, not even one that is told to pass it through", () => {
+    for (const name of bundledAdapterNames().filter((other) => other !== "claude-code")) {
+      const env = childOf(name, { mode: "subscription", passthroughEnv: [TOKEN] });
+      assert.equal(env[TOKEN], undefined, name);
+    }
+  });
+});
+
 describe("bundled adapters: failure rules cannot pause a healthy runner", () => {
   const BREAKER = ["usage-exhausted", "auth", "outdated"];
   for (const name of bundledAdapterNames()) {
@@ -345,7 +375,8 @@ describe("bundled adapter launch plans", () => {
       "--disallowedTools",
       ...CLAUDE_CODE_GIT_DIR_DENY,
     ]);
-    assert.deepEqual(read.env.inherit, ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"]);
+    assert.deepEqual(read.env.inherit, ["CLAUDE_CONFIG_DIR"]);
+    assert.equal(read.env.tokenEnv, "CLAUDE_CODE_OAUTH_TOKEN");
     const write = runner.plan(
       request({ profile: "workspace-write", auth: withKey("ANTHROPIC_API_KEY") }),
     );
@@ -444,6 +475,7 @@ describe("bundled adapter launch plans", () => {
       "--ephemeral",
       "--ignore-user-config",
       "--ignore-rules",
+      "--strict-config",
       "--config",
       'approval_policy="never"',
       "--config",
@@ -481,6 +513,10 @@ describe("bundled adapter launch plans", () => {
       "workspace-write",
       "--config",
       "sandbox_workspace_write.exclude_slash_tmp=true",
+      "--config",
+      "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+      "--config",
+      "sandbox_workspace_write.network_access=false",
       "--add-dir",
       "scratch",
       "--add-dir",
