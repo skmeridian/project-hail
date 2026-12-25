@@ -29,11 +29,11 @@ import type {
 export class MemorySummonRecord implements SummonRecord {
   state: SummonRecordState | null = null;
   readonly calls: string[] = [];
-  failOn: "read" | "begin" | "confirm" | null = null;
+  failOn: "read" | "begin" | "noteAbsent" | "confirm" | null = null;
 
   constructor(private readonly taken: readonly string[] = []) {}
 
-  private step(name: "read" | "begin" | "confirm"): void {
+  private step(name: "read" | "begin" | "noteAbsent" | "confirm"): void {
     this.calls.push(name);
     if (this.failOn === name) {
       this.failOn = null;
@@ -58,6 +58,25 @@ export class MemorySummonRecord implements SummonRecord {
     }
     if (this.state === null) {
       this.state = { state: "attempted", since: at.toISOString(), taken: this.taken };
+    }
+    return Promise.resolve();
+  }
+
+  noteAbsent(at: Date | null): Promise<void> {
+    try {
+      this.step("noteAbsent");
+    } catch (err) {
+      return Promise.reject(err as Error);
+    }
+    if (this.state?.state === "attempted") {
+      const { since, taken, absentSince } = this.state;
+      const kept = at === null ? undefined : (absentSince ?? at.toISOString());
+      this.state = {
+        state: "attempted",
+        since,
+        taken,
+        ...(kept === undefined ? {} : { absentSince: kept }),
+      };
     }
     return Promise.resolve();
   }
@@ -182,6 +201,10 @@ export function receipt(minute: number, attempt = 1, head: string = HEAD): Summo
 /** What {@link recordingContext} varies besides the attempt and the own comments. */
 export interface RecordingOptions {
   readonly head?: string;
+  /** The injected time of the summon. Defaults to minute 0. */
+  readonly now?: Date;
+  /** The stored record, to summon again over the same one. Defaults to a new one. */
+  readonly record?: MemorySummonRecord;
   /** The id the forge answers a posted comment with; a function of the call number. */
   readonly postedId?: (call: number) => string;
   /** Replaces the read of Hail's own comments, to model a read that fails. */
@@ -206,7 +229,7 @@ export function recordingContext(
   record: MemorySummonRecord;
   log: MemoryLogger;
 } {
-  const record = new MemorySummonRecord();
+  const record = options.record ?? new MemorySummonRecord();
   const calls: { kind: "comment" | "request"; value: string; as?: ForgeIdentity }[] = [];
   const postedId = options.postedId ?? ((call: number): string => `posted-${String(call)}`);
   const stub = {
@@ -242,7 +265,7 @@ export function recordingContext(
     pr: { repo: { forgeId: "main", slug: "octo-org/widgets" }, number: 7 },
     head: options.head ?? HEAD,
     attempt,
-    now: new Date(at(0)),
+    now: options.now ?? new Date(at(0)),
     markerNamespace: "hail",
     listOwnComments: options.listOwnComments ?? (() => Promise.resolve(own)),
     summonRecord: record,

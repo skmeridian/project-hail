@@ -35,7 +35,9 @@ const built = new WeakSet<object>();
  *
  * Outside `live` nothing is written to the summon record either. A comment
  * shadow mode held back was never posted, so neither "a post was started"
- * nor its synthetic id may be stored as fact.
+ * nor its synthetic id may be stored as fact. The one exception is a
+ * read-back that did not find a comment: reading is real in every mode. What
+ * is dropped is forgetting that absence, because that announces a new post.
  */
 export function createSummonContext(host: CodeHost, input: SummonContextInput): SummonContext {
   const { pr } = input;
@@ -54,6 +56,7 @@ export function createSummonContext(host: CodeHost, input: SummonContextInput): 
     summonRecord: {
       read: () => record.read(),
       begin: (at) => (live() ? record.begin(at) : Promise.resolve()),
+      noteAbsent: (at) => (live() || at !== null ? record.noteAbsent(at) : Promise.resolve()),
       confirm: (commentId) =>
         live() && !isShadowId(commentId) ? record.confirm(commentId) : Promise.resolve(),
     },
