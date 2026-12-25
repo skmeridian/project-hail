@@ -249,6 +249,7 @@ describe("workspace, cleanup and retention", () => {
   it("is ephemeral with a disk budget by default", () => {
     const config = parseConfig(minimal());
     assert.deepEqual(config.workspace, {
+      accept_detection_only: false,
       mode: "ephemeral",
       ttl: "24h",
       max_disk: "20GB",
