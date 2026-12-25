@@ -16,13 +16,13 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ### Current state
 
-- Opt-ins, limit grants, command consent, the verdict log and step budgets have Postgres stores and migrations (block `150`). `createStateStores` in `src/pipeline/stores` builds them for the composition root.
+- Opt-ins, limit grants, command consent, the verdict log and step budgets have Postgres stores and migrations (block `150`), and so do agent runs (`011`). Token usage per pull request stays in `usage_ledger`, under the same run id. `createStateStores` in `src/pipeline/stores` builds them for the composition root.
 - Rows are kept apart by write mode. Consequence for `command` consent: an opt-in given while a repository was in shadow mode does not carry over; after going live a new consent refresh is needed.
 
 ### Next steps
 
 - Compose the stores into the worker and plug the ownership fence into `StateStoreOptions.fence`.
-- An agent-run store on Postgres is still missing. `PgLimitGrantStore.use` records what a grant was spent on; the loop governor does not call it yet.
+- `PgLimitGrantStore.use` records what a grant was spent on; the loop governor does not call it yet.
 
 ---
 
