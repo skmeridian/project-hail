@@ -1,0 +1,84 @@
+import type { Clock } from "../../core/types.js";
+import { prRefFromThreadKey } from "../../forge/types.js";
+import type { CodeHost, ForgeRegistry, PrRef } from "../../forge/types.js";
+import type { ChangeSource, CheckoutQuestion } from "../../pipeline/limits/changeSource.js";
+import { readChangeFacts } from "../../workspace/changeFacts.js";
+import type { GitRunner } from "../../workspace/git.js";
+import type { HostGit, WorkspaceManager } from "../../workspace/types.js";
+
+/** After this time the janitor removes a measuring checkout that a crash left behind. */
+export const MEASURE_CHECKOUT_TTL_MS = 2 * 60 * 60_000;
+
+/** What measuring needs: the configured forges, and the host's own checkout and git. */
+export interface ChangeSourceDeps {
+  readonly forges: Pick<ForgeRegistry, "get" | "defaultForgeId">;
+  readonly workspaces: Pick<WorkspaceManager, "withWorkspace">;
+  readonly hostGit: Pick<HostGit, "fetchBranch">;
+  readonly git: GitRunner;
+  readonly clock: Pick<Clock, "now">;
+}
+
+/**
+ * The {@link ChangeSource} of a running worker: reads the forge, and measures
+ * in a checkout of the host's own.
+ *
+ * Invariants:
+ * - The checkout is registered before it is created, owned by the thread
+ *   with an expiry, and released when the figures are read. No agent ever
+ *   runs in it.
+ * - The change is compared with the merge base of the head and the base
+ *   branch, as code hosts show it. Attributes and manifests are read from the
+ *   base branch's tip as the remote has it now.
+ * - Credentials are asked for per checkout and only reach host git.
+ *
+ * With per-thread workspaces the thread's checkout is locked while in use:
+ * ask before a job takes its own checkout, never while it holds one.
+ */
+export function changeSource(deps: ChangeSourceDeps): ChangeSource {
+  const at = (threadKey: string): { readonly host: CodeHost; readonly pr: PrRef } => {
+    const pr = prRefFromThreadKey(threadKey, deps.forges.defaultForgeId);
+    if (pr === null) throw new Error("the thread key names no pull request");
+    return { host: deps.forges.get(pr.repo.forgeId), pr };
+  };
+  return {
+    pull: async (threadKey) => {
+      const { host, pr } = at(threadKey);
+      return host.prs.get(pr);
+    },
+    size: async (threadKey) => {
+      const { host, pr } = at(threadKey);
+      return host.prs.size(pr);
+    },
+    files: async (threadKey) => {
+      const { host, pr } = at(threadKey);
+      return host.prs.files(pr);
+    },
+    checkout: async ({ threadKey, pull, headSha, lockfiles }: CheckoutQuestion) => {
+      const { host, pr } = at(threadKey);
+      const url = host.repo.cloneUrl(pr.repo);
+      // Null: the forge gives none for this repository now, and the remote is read anonymously.
+      const given = await host.identity.gitCredentials(pr.repo);
+      const access = given === null ? {} : { credentials: given };
+      const request = {
+        repo: pr.repo,
+        threadKey,
+        owner: { kind: "thread" as const, id: threadKey },
+        expiresAt: new Date(deps.clock.now().getTime() + MEASURE_CHECKOUT_TTL_MS),
+        remoteUrl: url,
+        ...access,
+        branch: pull.headBranch,
+        headSha,
+        headRef: host.repo.prHeadRefspec(pr),
+      };
+      return deps.workspaces.withWorkspace(request, async (workspace) => {
+        const auth = { url, ...access };
+        const baseSha = await deps.hostGit.fetchBranch(workspace, pull.baseBranch, auth);
+        const { files, ...tree } = await readChangeFacts(deps.git, workspace, {
+          baseSha,
+          lockfiles,
+        });
+        return { files, tree };
+      });
+    },
+  };
+}

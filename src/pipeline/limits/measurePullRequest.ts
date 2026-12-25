@@ -90,7 +90,8 @@ export async function measurePullRequest(
     rethrowUnlessUnreadable(error);
     return unmeasured("checkout-unreadable");
   }
-  const inCheckout = new Set(facts.files.map((file) => file.path));
+  // One side may pair a rename that the other lists as a removed and an added file.
+  const inCheckout = new Set(facts.files.flatMap((file) => [file.path, file.oldPath ?? file.path]));
   if (listed.some((file) => !inCheckout.has(file.path))) return unmeasured("sources-disagree");
   return { pr: measureChange(facts.files, exclusions, facts.tree) };
 }

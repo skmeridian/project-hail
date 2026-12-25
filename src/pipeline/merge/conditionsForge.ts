@@ -4,6 +4,7 @@
  * made or requested. Whether the pull request MAY merge is the gate's
  * decision; see `eligibility.ts`.
  */
+import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
 import type { MergePrecondition } from "./refusal.js";
 import { need, NOT_MERGED, refusal } from "./refusal.js";
 import type { MergeRefusal } from "./types.js";
@@ -47,19 +48,23 @@ export const pullRequest: MergePrecondition = {
     }),
 };
 
+/** How soon a merge looks at the kill switch again by itself. Lifting it wakes the merge at once. */
+const KILL_SWITCH_RECHECK_MS = 15 * 60_000;
+
 /** The operator has not stopped all merging. */
 export const killSwitch: MergePrecondition = {
   id: "kill-switch",
   check: (ctx) =>
     need(ctx, "kill-switch", "the global stop setting", ctx.facts.killSwitch, (on) =>
       on
-        ? refusal(ctx, "kill-switch", "kill-switch", "refuse", {
+        ? refusal(ctx, "kill-switch", KILL_SWITCH_REASON, "wait", {
+            retryAt: new Date(ctx.now.getTime() + KILL_SWITCH_RECHECK_MS),
             say: {
-              what: NOT_MERGED,
+              what: "The pull request is ready and has not been merged yet.",
               why: "An operator has stopped all merging by this Hail installation.",
               actions: [
-                "Ask the operator to lift the stop, then ask for a retry.",
-                "Or merge by hand.",
+                "Nothing is needed: Hail merges when the operator allows merging again.",
+                "Or merge by hand if it cannot wait.",
               ],
             },
           })
