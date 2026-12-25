@@ -230,7 +230,7 @@ security:
       action: finding
 ```
 
-`dependency-added` is approximated: it fires on any change to a dependency manifest and does not parse the manifest to see whether a dependency was added. `require-approval` makes `risky-changes-approved` block until a human has approved the current head; `finding` raises a review finding with the configured severity. Like the allow-list, the rules come from the base branch.
+`dependency-added` is approximated: it fires on any change to a dependency manifest and does not parse the manifest to see whether a dependency was added. `require-approval` makes `risky-changes-approved` block until [a person who may approve merges](authorization.md#whose-approval-counts) has approved the current head; `finding` raises a review finding with the configured severity. Like the allow-list, the rules come from the base branch.
 
 ## Redaction
 

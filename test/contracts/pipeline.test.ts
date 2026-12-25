@@ -59,6 +59,7 @@ function snapshot(consentReadable: boolean): PrSnapshot {
       requiredEvidence: [],
     }),
     approval: readable({ state: "none", approvers: [] }),
+    approverRoles: readable([]),
     mergeability: readable({ conflicts: "none" }),
     checks: readable([]),
     threads: readable([]),
