@@ -52,7 +52,7 @@ class Grants {
   constructor(private readonly state: LoopState) {}
 
   private matching(limit: LimitId): ExtendGrant[] {
-    const perHead = limit.endsWith("per_head");
+    const perHead = /per_(?:head|base)$/u.test(limit);
     return this.state.grants.filter(
       (grant) =>
         covers(grant, limit, this.state) && (!perHead || grant.headSha === this.state.headSha),
@@ -270,9 +270,10 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   bounded(`${state.step}.max_rounds_per_pr`, count(state.roundsForPr), rounds.perPr, {
     counter: true,
   });
-  bounded(`${state.step}.max_rounds_per_head`, count(state.roundsAtHead), rounds.perHead, {
-    counter: true,
-  });
+  const { step } = state;
+  const here =
+    step === "update" ? "update.max_rounds_per_base" : (`${step}.max_rounds_per_head` as const);
+  bounded(here, count(state.roundsAtHead), rounds.perHead, { counter: true });
   if (state.step === "external") {
     const key = "external.max_unanswered_per_head";
     bounded(key, count(state.unanswered), config.unanswered, { counter: true });

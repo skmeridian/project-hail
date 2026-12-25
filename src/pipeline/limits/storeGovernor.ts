@@ -196,7 +196,7 @@ export function storeGovernor(
       deps.measure(question, limits),
     ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
-    const resolved = roundCount(updates, headSha);
+    const resolved = roundCount(updates, question.baseSha ?? "");
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
       review: roundCount(reviews, headSha),
       fix: roundCount(fixes, headSha),

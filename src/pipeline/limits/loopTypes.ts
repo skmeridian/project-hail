@@ -68,8 +68,8 @@ export const DEFAULT_LOOP_LIMITS: LoopLimitsConfig = {
       perPr: bound("external.max_rounds_per_pr", "park"),
     },
     update: {
-      perHead: bound("update.max_rounds_per_head"),
-      perPr: bound("update.max_rounds_per_pr"),
+      perHead: bound("update.max_rounds_per_base"),
+      perPr: bound("update.max_rounds_per_pr", "park"),
     },
   },
   unanswered: bound("external.max_unanswered_per_head"),
@@ -82,7 +82,8 @@ export const DEFAULT_LOOP_LIMITS: LoopLimitsConfig = {
 /** Every limit the governor enforces, by configuration path under `limits`. */
 export type LimitId =
   | SizeLimitId
-  | `${LoopStep}.max_rounds_per_head`
+  | `${Exclude<LoopStep, "update">}.max_rounds_per_head`
+  | "update.max_rounds_per_base"
   | `${LoopStep}.max_rounds_per_pr`
   | "external.max_unanswered_per_head"
   | "max_elapsed"
@@ -144,7 +145,8 @@ export interface LoopState {
   /** The round about to run. */
   readonly step: LoopStep;
   readonly headSha: string;
-  /** Completed rounds of this step at this head, and over the pull request's life. A new head resets only the first. */
+  /** Completed rounds of this step at this head, and over the pull request's life. A new head resets only the first.
+   * For an update the first counts at the tip of the base branch instead: each update makes a new head. */
   readonly roundsAtHead: number;
   readonly roundsForPr: number;
   /**

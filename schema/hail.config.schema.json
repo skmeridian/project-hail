@@ -1226,7 +1226,7 @@
           "default": {},
           "type": "object",
           "properties": {
-            "max_rounds_per_head": {
+            "max_rounds_per_base": {
               "default": {},
               "type": "object",
               "properties": {
@@ -1240,7 +1240,7 @@
               "type": "object",
               "properties": {
                 "max": { "default": 5, "type": "integer", "minimum": 1, "maximum": 30 },
-                "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
+                "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
               },
               "additionalProperties": false
             }

@@ -923,7 +923,7 @@
             "src/pipeline/handlers/registry.ts",
             "test/pipeline/handlers/registry.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled.",
+          "limits": "Placeholder: fails as unhandled. It is the one that must spend `update-run`, so `limits.update` cannot apply.",
           "covers": ["job:run.resolve-conflict"]
         },
         {
@@ -935,7 +935,7 @@
             "src/pipeline/handlers/registry.ts",
             "test/pipeline/handlers/registry.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled.",
+          "limits": "Placeholder: fails as unhandled. It is the one that must record `update-clean`, so `limits.update` cannot apply.",
           "covers": ["job:run.update-branch"]
         },
         {

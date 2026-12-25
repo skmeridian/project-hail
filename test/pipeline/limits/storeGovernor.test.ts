@@ -101,7 +101,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
 
 describe("storeGovernor", () => {
   it("counts every step from its rows in the step ledger, at the head and for the pull request", async () => {
-    for (const step of ["review", "fix", "external", "update"] as const) {
+    for (const step of ["review", "fix", "external"] as const) {
       const s = await setup();
       const { perHead, perPr } = MAX[step];
       for (let i = 1; i < perHead.max; i += 1) await s.spend(step, "h1");
@@ -127,7 +127,22 @@ describe("storeGovernor", () => {
       assert.ok(updates <= max, "the loop did not end");
     }
     assert.equal(updates, max);
-    assert.equal(await s.may("update", `h${updates}`), "stop limit-update-max-rounds-per-pr");
+    assert.equal(await s.may("update", `h${updates}`), "park limit-update-max-rounds-per-pr");
+  });
+
+  it("bounds conflict resolutions per tip of the base branch, whatever the head is", async () => {
+    const s = await setup();
+    const { max } = MAX.update.perHead;
+    const may = async (headSha: string, baseSha: string) => {
+      const answer = await s.ask({ threadKey: THREAD, headSha, step: "update", baseSha });
+      return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
+    };
+    for (let i = 0; i < max; i += 1) {
+      assert.equal(await may(`h${i}`, "base1"), "continue");
+      await s.spend("update", "base1");
+    }
+    assert.equal(await may("h9", "base1"), "stop limit-update-max-rounds-per-base");
+    assert.equal(await may("h9", "base2"), "continue");
   });
 
   it("clean updates by the host spend nothing while they lead to no new review", async () => {
@@ -139,8 +154,8 @@ describe("storeGovernor", () => {
 
   it("two pull requests that conflict again after every merge each stop on their own", async () => {
     const s = await setup();
-    for (let i = 0; i < MAX.update.perPr.max; i += 1) await s.spend("update", `h${i}`);
-    assert.match(await s.may("update", "h9"), /^stop/u);
+    for (let i = 0; i < MAX.update.perPr.max; i += 1) await s.spend("update", `base${i}`);
+    assert.match(await s.may("update", "h9"), /^park/u);
     const other = { threadKey: "octo-org/widgets#8", headSha: "h1", step: "update" } as const;
     await s.optIns.open(other.threadKey, START.toISOString());
     assert.equal((await s.ask(other)).action, "continue");

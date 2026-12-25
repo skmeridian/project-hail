@@ -46,7 +46,7 @@ const loopBound = (key: LimitBoundKey, action: (typeof BOUND_ACTIONS)[number] = 
     })
     .prefault({});
 
-const rounds = (step: "fix" | "review" | "external" | "update") => ({
+const rounds = (step: "fix" | "review" | "external") => ({
   /** Rounds of this step at one head commit. A new commit starts a new count. */
   max_rounds_per_head: loopBound(`${step}.max_rounds_per_head`),
   /** Rounds of this step over the whole life of the pull request. A new commit does not reset it, so a person decides: `park`. */
@@ -100,7 +100,13 @@ export const limits = z
       })
       .prefault({}),
     /** Conflict resolutions by a model, and updates from the base branch that led to a new review. */
-    update: z.strictObject(rounds("update")).prefault({}),
+    update: z
+      .strictObject({
+        /** Conflict resolutions against one tip of the base branch. A base branch that has moved starts a new count. */
+        max_rounds_per_base: loopBound("update.max_rounds_per_base"),
+        max_rounds_per_pr: loopBound("update.max_rounds_per_pr", "park"),
+      })
+      .prefault({}),
     /** Time in which jobs of the pull request were running since the loop started; waiting and queueing are not counted. */
     max_elapsed: z
       .strictObject({

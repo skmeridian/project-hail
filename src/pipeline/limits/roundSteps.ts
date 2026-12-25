@@ -16,7 +16,12 @@ export const ROUND_STEPS = {
   fix: "fix-run",
   /** An external review that ended in a verdict; several reviewers answering one request are one round. */
   external: "external-run",
-  /** A conflict resolution that called a model, once it has started, at the head it started from. */
+  /**
+   * A conflict resolution that called a model, once it has started. The row
+   * is keyed by the tip of the BASE branch it merged, not by a head: each
+   * update makes a new head, so a count per head would hardly ever apply.
+   * The handler of `run.resolve-conflict` must spend it; none does yet.
+   */
   update: "update-run",
 } as const satisfies Readonly<Record<LoopStep, string>>;
 
@@ -30,7 +35,8 @@ export const UNANSWERED_STEP = "external-unanswered";
 /**
  * The step under which the host records an update from the base branch that it
  * made by itself, with no conflict and no model call, at the head the update
- * MADE. It costs nothing, so it is no round of its own: the governor counts
+ * MADE. The handler of `run.update-branch` must record it; none does yet.
+ * It costs nothing, so it is no round of its own: the governor counts
  * it as an update only when that head was reviewed.
  */
 export const CLEAN_UPDATE_STEP = "update-clean";
