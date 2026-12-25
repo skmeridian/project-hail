@@ -45,6 +45,7 @@ export class MemoryArtifacts implements ArtifactWriter {
 /** A manager, host git and fakes over one work root. */
 export interface HostRig {
   readonly host: GitHost;
+  readonly manager: GitWorkspaceManager;
   readonly tracker: MemoryTracker;
   readonly log: MemoryLogger;
   readonly workRoot: string;
@@ -85,6 +86,7 @@ export async function makeHostRig(root: TempRoot, origin: Origin, name: string):
   let job = 0;
   return {
     host,
+    manager,
     tracker,
     log,
     workRoot,
