@@ -53,7 +53,24 @@ The guard covers every way out, not only the code-host API. A `git push` runs it
 
 Credentials are held back as well, so that no code Hail runs through the guard is given a token that could push. This is a rule about what is handed out, not about what exists: the forge adapter still holds the credentials it was configured with and could mint a write token, so for a stronger guarantee give the instance credentials that cannot write. The credential for pushing is released only in `live`, and the push accepts only the credential that was released to it. The credential for cloning is handed out in shadow only when the forge minted it without write access. The GitHub adapter can ask for a token limited to reading repository contents (its `fetchTokens` option), but nothing in Hail configures that yet, so for now a private GitHub repository cannot be cloned in shadow mode either. The other forge adapters cannot do that yet, so **a private repository on GitLab, Gitea, Bitbucket or Azure DevOps cannot be cloned in shadow mode**: Hail withholds the token (logged as `credential.withheld`) and the clone is attempted anonymously.
 
-What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
+What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A request to an external reviewer is the exception: [it was not sent, so it is never late](#shadow-mode-beside-another-live-bot). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
+
+### Shadow mode beside another live bot
+
+The other bot does its work, and Hail watches the same pull requests. When both use the same external reviewer, the other bot asks and Hail reads the answer:
+
+| What happens                                                     | What Hail does                                                                        |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| The reviewer answered before Hail looked                         | Uses the answer                                                                       |
+| The reviewer answers while Hail waits                            | Uses the answer when it looks again                                                   |
+| The answer names another commit, or comes from another account   | It does not count                                                                     |
+| The reviewer refuses the other bot, for example at a usage limit | Goes on waiting. It was not Hail's request and does not use up Hail's own limits      |
+| An approval, and then findings for the same commit               | The findings count                                                                    |
+| Nobody asks, or nobody answers, for a day                        | Records one notice and goes on listening. A later answer for this commit still counts |
+
+**Problems in a comment that names no commit count** until the reviewer approves the current commit, also when the comment is about an older one. In live mode the same holds before Hail's first request for a commit.
+
+Hail cannot know who asked. Its record says that Hail did not, and that somebody else did or nobody. With several reviewers, `any` takes an answer of any of them; `all` and `quorum` need as many as they do live.
 
 ### The loop after a fix in shadow mode
 
