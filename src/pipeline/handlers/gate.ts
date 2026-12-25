@@ -40,7 +40,8 @@ const EVENT = "gate.skipped";
 /** How soon a `wait` is looked at again. */
 const WAIT_RETRY_MS = 5 * 60_000;
 /**
- * How soon a parked gate looks again by itself. Events wake it at once; this
+ * How soon a parked gate looks again by itself, and an external review that
+ * waits for an answer polling does not report. Events wake them at once; this
  * look is for events that got lost and for polling, which reports no checks.
  * An hour, because a look costs about 20 to 25 requests on GitHub: 100 parked
  * pull requests then use half of its usual limit of 5,000 an hour.

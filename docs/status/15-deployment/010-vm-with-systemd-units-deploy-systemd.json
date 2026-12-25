@@ -4,6 +4,6 @@
   "wired": "no",
   "date": "2026-12-24",
   "evidence": ["deploy/README.md", "docs/deployment.md"],
-  "limits": "The units run `hail serve`, `hail worker` and `hail tick`, which do not exist. Never installed on a host. No test reads the unit files.",
+  "limits": "`hail serve`, which one unit runs, does not exist. Never installed on a host. No test reads the unit files.",
   "covers": ["deploy:systemd"]
 }
