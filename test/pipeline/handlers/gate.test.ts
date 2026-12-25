@@ -191,7 +191,7 @@ describe("run.merge handler: the gate", () => {
       asked.push(question);
       return {
         action: "stop",
-        reason: "conflict-resolution-unbounded",
+        reason: "limit-update-max-rounds-per-pr",
         detail: "Limit reached.",
       };
     };
@@ -305,6 +305,24 @@ describe("run.merge handler: the gate", () => {
     assert.equal(notices(queued)[0]?.payload["reason"], "hold");
   });
 
+  it("refuse: the plain configured tag on a line of the description never merges", async () => {
+    for (const [tag, body] of [
+      ["bot:hold-merge", "Adds a widget.\n\nbot:hold-merge"],
+      ["loop:wait", "Adds a widget.\r\n\r\n* LOOP:WAIT \r\n"],
+      ["bot:hold-merge", "Adds a widget.\n\n**bot:hold-merge**: waiting for the release"],
+    ] as const) {
+      const s = scene();
+      assert.ok(s.h.settings !== null);
+      s.h.settings = { ...s.h.settings, holdMarker: tag };
+      s.h.host.editPr(s.pr.ref, { body }, { login: "mallory", id: "u-mallory" });
+      const { queued } = await s.run();
+      assert.deepEqual(kinds(queued), ["run.notice"]);
+      const [notice] = notices(queued);
+      assert.equal(notice?.payload["reason"], "hold");
+      assert.match(JSON.stringify(notice?.payload), new RegExp(`\`${tag}\` on line 3`, "u"));
+    }
+  });
+
   it("refuse: a hold in the hold store is exactly one notice, and an unreadable store is not a pass", async () => {
     const s = scene();
     await s.h.holds.place(s.key, "h1", "release freeze", { id: "u-mona", login: "mona" });
@@ -357,6 +375,22 @@ describe("run.merge handler: the gate", () => {
     assert.equal(job.outcome?.kind, "ignored");
     assert.deepEqual(queued, []);
     assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  const scansOf = (s: Scene) =>
+    s.h.log.events.filter((entry) => entry.name === "gate.scan").map((entry) => entry.fields);
+
+  it("scans: a scan that is off passes, and the record says not-scanned, never clean", async () => {
+    const s = scene((h) => (h.world.vulnerabilities = "not-scanned"));
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "gate-pass");
+    assert.deepEqual(
+      scansOf(s).map((fields) => [fields["head"], fields["scan"], fields["outcome"]]),
+      [
+        [s.pr.headSha, "secrets", "clean"],
+        [s.pr.headSha, "vulnerabilities", "not-scanned"],
+      ],
+    );
   });
 
   it("evaluates predicates supplied through the composition seam like its own", async () => {

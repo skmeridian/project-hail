@@ -1,0 +1,1 @@
+Added: In shadow mode, the worker's fixer is given the required checks that fail at the head, with their logs. Which checks count is decided by one evaluation, made for the merge gate as well. When the checks cannot be read, the step stops; it never reads that as "nothing fails".

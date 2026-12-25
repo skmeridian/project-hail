@@ -19,7 +19,8 @@ import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
-import type { FixCheckout, FixSettings } from "./fixPorts.js";
+import type { FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
+import { keepAnswer } from "./fixRecovery.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import type { StoredFinding } from "./reviewPrompt.js";
@@ -43,10 +44,37 @@ export const FIX_PUSH_EFFECT = "fix-push";
 /** The push rules that keep the tests out of the fixer's reach. */
 const JUDGED_BY: ReadonlySet<string> = new Set([
   "harness-changed",
+  "test-helper-changed",
   "test-deleted",
   "test-disabled",
   "test-expectation-changed",
 ]);
+
+/** A path as inline code: untrusted, so nothing in it can end the code or the line. */
+const shownPath = (path: string): string =>
+  // eslint-disable-next-line no-control-regex -- replacing control characters is the point
+  `\`${path.replace(/[`\u0000-\u001f\u007f\u2028\u2029]/gu, "?").slice(0, 200)}\``;
+
+/** Which file was taken for a helper of the tests, why, and what a person can do. */
+function helperText(
+  violations: Extract<FixPushOutcome, { kind: "refused" }>["violations"],
+): string {
+  const helpers = violations.flatMap(({ helper }) => (helper === undefined ? [] : [helper]));
+  const [first] = helpers;
+  if (first === undefined) return "";
+  const file = shownPath(first.path);
+  const by = shownPath(first.importedBy ?? "");
+  const why = {
+    "only-tests": `The test ${by} imports ${file} and no other code does, so it looks like a helper of the tests.`,
+    unclear: `An import in ${by} could not be resolved and may mean ${file}, so it may be a helper of the tests.`,
+    limit: `Whether ${file} is a helper of the tests could not be determined: the repository is too large to read every import.`,
+  }[first.basis];
+  const more = helpers.length > 1 ? ` The rule holds back ${String(helpers.length - 1)} more.` : "";
+  return (
+    ` ${why}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
+    " (`test-helper-changed`) with `fix.allow: [harness-changes]`."
+  );
+}
 
 /** What a pushed fix leaves for the outward writes that follow the checkout. */
 export interface Pushed {
@@ -61,6 +89,8 @@ export interface Pushed {
    * is a finished round.
    */
   readonly mode: "pushed" | "shadow" | "answered";
+  /** `shadow` only: whether the commit was stored, or was too large for it. */
+  readonly kept?: "kept" | "too-large";
 }
 
 /** What the fix handler knows about the job it runs for. */
@@ -73,6 +103,8 @@ export interface FixScene {
   readonly pull: PullRequest;
   readonly findings: readonly StoredFinding[];
   readonly specLines: readonly string[];
+  /** The finding ids of the internal review. */
+  readonly internalIds: readonly string[];
   /** The unresolved review threads the fixer could read: a disposition may answer one of these too. */
   readonly threadIds: readonly string[];
   /**
@@ -144,7 +176,8 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   exercised as held-back effects too.
  * - A run with a rejected decline is never "answered".
  * - Before a push is sent, the agents that worked in the checkout are
- *   recorded as the authors of the commit it sends.
+ *   recorded as the authors of the commit it sends, and the round's answer is
+ *   kept, so a crash after the push loses neither.
  * - Every push outcome is answered; none is treated as success by default.
  *
  * `keep.work` says whether the work in the tree should be preserved when
@@ -234,7 +267,13 @@ export async function finishInCheckout(
     await leaveMergeQueue(deps, scene);
     const head = await checkout.head();
     // Nothing committed: the head is still somebody else's.
-    if (head !== headSha) await recordAuthors(deps, scope, threadKey, head, authors);
+    if (head !== headSha) {
+      await recordAuthors(deps, scope, threadKey, head, authors);
+      const { unanswered } = dispositionCoverage(answerable(scene), result);
+      const { internalIds, threadIds } = scene;
+      const kept = { result, internalIds, threadIds, unanswered };
+      await keepAnswer(deps, scope, threadKey, head, kept);
+    }
   }
   const push = await checkout.push(live ? "send" : "dry-run");
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
@@ -249,9 +288,12 @@ export async function finishInCheckout(
         target: threadKey,
         detail: { startHead: headSha, files: push.files },
       });
+      // Only here: the secret scan and the push policy have both accepted this commit.
+      const kept = await checkout.keepCommit();
+      ctx.log.event("fix.shadow-commit", { outcome: kept, head: push.head });
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
-      return { newHead: push.head, result, judged: await judge(), mode: "shadow" };
+      return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept };
     }
     case "pushed": {
       keep.work = false;
@@ -296,7 +338,8 @@ export async function finishInCheckout(
         `The host's push policy refused the change (${cleanRules}).` +
           (rules.some((rule) => JUDGED_BY.has(rule))
             ? " A fixer may not change the tests that judge its work, so these findings are yours to settle."
-            : ""),
+            : "") +
+          helperText(push.violations),
       );
       return stopWith(notice, "the push policy refused the change");
     }

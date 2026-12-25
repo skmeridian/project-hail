@@ -1,4 +1,5 @@
-import { byNameOrder, checkIdentity, normaliseChecks, worstOf } from "./normalise.js";
+import { byNameOrder, normaliseChecks, worstOf } from "./normalise.js";
+import { acceptsProducer, requirementKey } from "./required.js";
 import type { RequiredSet } from "./required.js";
 import type { ChecksConfig, ChecksVerdict, NormalisedCheck, RawCheck, Read } from "./types.js";
 
@@ -55,9 +56,10 @@ function passes(read: { readonly why: "unreadable" | "rate-limited" | "transient
  * - A required check that never reported, or reported for another commit, is
  *   not success: the verdict is `missing` (or `pending` while others still run).
  * - A requirement bound to a producer id is satisfied only by a result from
- *   that producer. A requirement with no producer id is never satisfied (the
- *   verdict is `missing` with reason `required-unbound`), and a result with
- *   no producer id satisfies nothing.
+ *   that producer. A configured requirement with no producer id is never
+ *   satisfied (the verdict is `missing` with reason `required-unbound`); one
+ *   the code host states without a producer takes any producer, as the host
+ *   does. A result with no producer id satisfies nothing.
  * - A result that names no commit is not for this head.
  * - An unreadable input that should pass by itself (a rate limit, a transient
  *   error) is marked `transient`: still unreadable, but a retry, not a stop.
@@ -79,18 +81,25 @@ export function checksVerdict(
   const seen = new Set<string>();
   const checks: NormalisedCheck[] = [];
   for (const spec of required.value.entries) {
-    const key = checkIdentity(spec);
+    const key = requirementKey(spec);
     if (seen.has(key)) continue;
     seen.add(key);
     const { sourceId } = spec;
-    if (sourceId === undefined) {
+    if (sourceId === undefined && spec.byHost !== true) {
       // Nobody in particular is named, so nobody's result is accepted.
       checks.push({ name: spec.name, state: "missing", detail: "unbound" });
       continue;
     }
-    // A result with no producer id matches no requirement.
-    const candidates = reported.filter((c) => c.name === spec.name && c.sourceId === sourceId);
-    checks.push(worstOf(candidates) ?? { name: spec.name, state: "missing", sourceId });
+    const candidates = reported.filter(
+      (c) => c.name === spec.name && acceptsProducer(spec, c.sourceId),
+    );
+    const absent = {
+      ...{ name: spec.name, state: "missing" as const },
+      ...(sourceId === undefined ? {} : { sourceId }),
+    };
+    const found = worstOf(candidates) ?? absent;
+    // The host and the configuration may name one check: list its result once.
+    if (!checks.includes(found)) checks.push(found);
   }
   checks.sort(byNameOrder);
 

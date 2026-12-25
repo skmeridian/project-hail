@@ -33,6 +33,7 @@ const PATHS: Readonly<Record<Exclude<LimitBoundKey, "max_elapsed" | "park_timeou
   "external.max_rounds_per_pr": ["external", "max_rounds_per_pr", "max"],
   "external.max_unanswered_per_head": ["external", "max_unanswered_per_head", "max"],
   "external.max_unanswered_per_pr": ["external", "max_unanswered_per_pr", "max"],
+  "update.max_attempts_per_file": ["update", "max_attempts_per_file", "max"],
   "update.max_rounds_per_pr": ["update", "max_rounds_per_pr", "max"],
   "no_progress.max_repeated_findings": ["no_progress", "max_repeated_findings"],
   "no_progress.stalled_rounds": ["no_progress", "stalled_rounds"],

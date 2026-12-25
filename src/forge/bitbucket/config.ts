@@ -55,6 +55,7 @@ export const BITBUCKET_CAPABILITIES: ForgeCapabilities = Object.freeze({
   mergeHeadGuard: "emulated",
   mergeQueue: false,
   checks: true,
+  requiredChecks: false,
   approvals: "unbound",
   webhookAuth: "hmac-sha256",
   editHistory: false,

@@ -17,6 +17,7 @@ import type { HandlerContext, NewJob } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import type { Comment, PullRequest } from "../../forge/types.js";
 import { findMarker, formatMarker } from "../../util/markers.js";
+import { holdMarks } from "../../util/holdTag.js";
 import { mentionsTag } from "../../util/tags.js";
 import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
@@ -38,11 +39,13 @@ import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { askedFor } from "./fixAnswer.js";
 import { GATE_WAIT_EFFECT } from "./gate.js";
+import { SCAN_ENDED_EFFECT } from "./scan.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
+import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
 
 /** A command a human can give in a comment. */
@@ -182,6 +185,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);
+  await deps.effects.clearHead(threadKey, SCAN_ENDED_EFFECT, head);
   await retryExternal(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
@@ -237,7 +241,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     }
     case "hold":
       await deps.holds.place(threadKey, `comment:${comment.id}`, "held by command", by);
-      return [];
+      // It may sit in the merge queue already: take it out now, not at the next planned look.
+      return lookAtQueueNow(deps, threadKey, head);
     case "unhold":
       for (const hold of await deps.holds.active(threadKey)) {
         await deps.holds.lift(threadKey, hold.id, by);
@@ -319,7 +324,13 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   const comment = await host.comments.get(scope.repo, commentId, target);
   if (comment === null)
     return ignore(ctx, "command.ignored", "comment-gone", "the comment is gone");
-  const named = COMMAND_ORDER.filter((name) => mentionsTag(comment.body, settings.tags[name]));
+  // People write the tag of the description in a comment too. Both hold, in every form.
+  const holdTags = [settings.tags.hold, settings.holdMarker];
+  const named = COMMAND_ORDER.filter(
+    (name) =>
+      mentionsTag(comment.body, settings.tags[name]) ||
+      (name === "hold" && holdTags.some((tag) => holdMarks(comment.body, tag).length > 0)),
+  );
   if (named.length === 0) {
     return ignore(ctx, "command.ignored", "not-a-command", "the comment carries no command");
   }
@@ -388,6 +399,7 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     let decision: Decision = authorizeCommand({
       action,
       tag: settings.tags[name],
+      holdTags,
       comment: {
         id: comment.id,
         author: actor,

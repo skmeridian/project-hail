@@ -79,6 +79,7 @@ export function azureDevOpsCapabilities(secrets: AdoWebhookSecrets): ForgeCapabi
     mergeHeadGuard: "emulated",
     mergeQueue: false,
     checks: true,
+    requiredChecks: false,
     approvals: "unbound",
     webhookAuth: webhookAuthKindOf(secrets),
     editHistory: false,
