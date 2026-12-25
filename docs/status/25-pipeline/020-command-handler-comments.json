@@ -4,6 +4,6 @@
   "wired": "yes",
   "date": "2026-12-24",
   "evidence": ["test/pipeline/handlers/command.test.ts"],
-  "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` registers it over the Postgres stores, but no test runs it there.",
+  "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` registers it over the Postgres stores, but no test runs it there. That a command is placed by the times of the code host rests on `updated_at` of a pull request moving with a push or a comment, which was not tried on a real one. Nothing reads the approval that `approve` records yet.",
   "covers": ["job:comment"]
 }
