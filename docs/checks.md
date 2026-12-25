@@ -44,7 +44,9 @@ The required set for a head is:
 - A configured name, or a glob that matches nothing, stays in the set. That is what makes a check that never reports `missing` instead of forgotten.
 - With `checks.scope: all`, every reported check that is not ignored is required too, from the producer that reported it.
 - A read of the code host's list that failed for a passing reason (a rate limit, a timeout) is repeated; until then the whole set is unreadable.
-- **A list Hail may not read is not an empty list.** When a permission is missing or an answer is unusable, the gate refuses with `required-unread`, and the log says once what was not read (`checks.required_unread`). The reason: the code host stops a merge only for an account that is bound by its rules, and Hail may be on a bypass list it cannot see. Only when the code host says that the account cannot bypass the rules does the gate go on with what it can see. GitHub says so only per ruleset, by an id that comes with the rules, so on GitHub every lasting failure refuses. The remedy is the read permission that the notice names. Naming the checks in `checks.required` does not lift the refusal, because nobody knows whether the list is complete. `checks.use_branch_protection: false` stops asking the code host at all; then only the checks you name count.
+- **A rule Hail reads and cannot evaluate refuses too.** On GitHub that is a required workflow (`required-workflow`) or a type of rule Hail does not know (`unknown-rule`); see [GitHub](forges/github.md#required-checks).
+- **A rule Hail leaves to the code host** (a required deployment, a code scanning result) refuses with `host-rules-bypass`, unless the code host says that the bot account cannot bypass it. Approvals, signed commits, the merge method and the merge queue are checked by Hail; see [the rules of the code host](merging.md#the-rules-of-the-code-host).
+- **A list Hail may not read is not an empty list.** When a permission is missing or an answer is unusable, the gate refuses with `required-unread` (the conditions `checks-green` and `host-rules` both do, and the notice says it once), and the log says once what was not read (`checks.required_unread`). The reason: the code host stops a merge only for an account that is bound by its rules, and Hail may be on a bypass list it cannot see. Only when the code host says that the account cannot bypass the rules does the gate go on with what it can see. GitHub says so only per ruleset, by an id that comes with the rules, so on GitHub every lasting failure refuses. The remedy is the read permission that the notice names. Naming the checks in `checks.required` does not lift the refusal, because nobody knows whether the list is complete. `checks.use_branch_protection: false` leaves out the checks and workflows the code host requires; then only the checks you name count. It does not switch off anything else: Hail still reads the rules, still refuses for a part it cannot read or a rule it does not know, and still holds the merge to the [rules about approvals and the merge itself](merging.md#the-rules-of-the-code-host).
 
 ## The verdict for a head
 
@@ -81,6 +83,8 @@ The first row that applies wins. Three points deserve attention:
 - A deadline (`checks.deadline`) belongs to one head. Evaluating the same head again never moves it, so a repeated or duplicated job cannot extend a wait. A new head starts a new deadline, and a re-run asked for by Hail gets a full waiting period of its own.
 - A wait is a row in the database with an expiry, not a timer in a process. A scheduled tick sweeps expired deadlines; it is safe to run late, twice or concurrently.
 - **Stuck checks.** A code host can leave a check queued or running forever. A required check that has been unfinished for longer than `checks.stuck_after` blocks with the reason `checks-stuck`, even before the deadline. A check whose age is unknown is bounded by the deadline instead.
+
+- **A check event only wakes the gate.** Code hosts report a check for a commit, so the event goes to every pull request whose head is that commit and whose loop is under way. Many events become one look for each pull request. Nothing the event says counts: the gate reads the checks itself.
 
 ### Failures are classified by rule
 
@@ -134,7 +138,7 @@ Every block has a stable reason code and says what a person can do. The notice i
 
 ## Hail's own statuses
 
-Where the code host allows, Hail publishes two statuses on the head commit, so branch protection can require them and people can see the state at a glance:
+**Not built yet.** Hail publishes no status today, whatever `checks.publish` says, so do not require either of these on the code host: every pull request would wait for it. The design is two statuses on the head commit, so branch protection can require them and people can see the state at a glance:
 
 - `hail/review`: `pending` while a review is queued or running, `success` for a recorded pass at this head (or when a rule decided no review was needed), `failure` when changes were requested, `error` when the review produced no usable result.
 - `hail/gate`: `success` when every merge condition holds for this head, `pending` while waiting, `failure` when blocked, `error` when the conditions could not be evaluated.

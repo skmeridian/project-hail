@@ -1,0 +1,9 @@
+{
+  "item": "Example monitoring files (`deploy/observability`)",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["test/observability/examples.test.ts", "deploy/observability/README.md"],
+  "limits": "A test keeps them consistent with the metric catalogue. Never loaded into a real Grafana, Prometheus or collector. See the observability table.",
+  "covers": ["deploy:observability"]
+}

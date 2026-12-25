@@ -1,0 +1,8 @@
+{
+  "item": "Gitea and Forgejo: writes and merge",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/gitea.md", "test/forge/gitea/writePulls.test.ts"],
+  "limits": "Never sent to an instance. The merge head guard is emulated, and the behaviour of `head_commit_id` on a mismatch is not documented."
+}

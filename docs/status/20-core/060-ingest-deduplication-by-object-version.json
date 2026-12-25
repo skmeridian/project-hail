@@ -1,0 +1,13 @@
+{
+  "item": "Ingest deduplication by object version (processed events)",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/core/processedEvents.dbtest.ts",
+    "test/core/ingestOnce.dbtest.ts",
+    "test/core/processedEvents.test.ts",
+    "test/e2e/pollOnce.dbtest.ts"
+  ],
+  "limits": ""
+}

@@ -1,4 +1,5 @@
-import type { Readable } from "../types.js";
+import type { Actor, RulesLeftToHost, UnreadRules } from "../../forge/types.js";
+import type { Readable, Unread } from "../types.js";
 
 /**
  * Results that other modules compute and the gate only reads. Each is bound
@@ -12,6 +13,39 @@ export interface UnboundCheck {
   readonly reportedBy: readonly string[];
 }
 
+/**
+ * What Hail knows of the code host's rules about a merge.
+ *
+ * Invariant: there is no "nothing known". A fact that is missing is `unread`,
+ * and only a code host that cannot tell its rules at all is `not-asked`.
+ */
+export type HostRules =
+  /** This code host cannot tell its rules. It alone holds a merge to them. */
+  | { readonly state: "not-asked" }
+  | {
+      readonly state: "read";
+      /** The rules, per source. Empty: there are none about the merge. */
+      readonly sources: readonly RulesLeftToHost[];
+      /** Rules the host did not show, unless it said that the account is bound by them. Null: none. */
+      readonly hidden: readonly UnreadRules[] | null;
+      /**
+       * Who pushed the head. Null: no rule needs it, or the code host never
+       * tells. A read value of null: nobody is named, perhaps not yet.
+       */
+      readonly lastPusher: Readable<Actor | null> | null;
+      /** The commits the code host does not call verified. Null: no rule asks, or the code host never tells. */
+      readonly unsigned: Readable<readonly string[]> | null;
+      /** The commit was never pushed (shadow mode), so nobody approved it and nobody signed it. */
+      readonly unpushed?: true;
+    }
+  /** The read failed just now. */
+  | { readonly state: "unread"; readonly cause: Unread };
+
+/** Rules about the merge that were read whole and ask for nothing. */
+export const NO_HOST_RULES: HostRules = {
+  ...{ state: "read", sources: [], hidden: null, lastPusher: null, unsigned: null },
+};
+
 /** The checks module's verdict for one head. */
 export interface ChecksInput {
   /** The commit the verdict is for. */
@@ -23,12 +57,13 @@ export interface ChecksInput {
    */
   readonly verdict: "green" | "pending" | "red" | "missing" | "unreadable";
   /**
-   * The checks module's stable reason code. The gate reads three values:
+   * The checks module's stable reason code. The gate reads these values:
    * `required-unbound` on a `missing` verdict means a required check names
    * no producer, and `required-unread` that some rules of the code host could
    * not be read while the bot account may be able to bypass them; no amount
-   * of waiting can fix either. `checks-not-reported` on a `pending` one only
-   * changes the text.
+   * of waiting can fix either. `required-workflow` and `unknown-rule` mean
+   * the code host has a rule that Hail cannot evaluate.
+   * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
   /**
@@ -41,7 +76,14 @@ export interface ChecksInput {
   /** On an `unreadable` verdict: the cause passes by itself (a timeout, a server error), so retry quietly. */
   readonly transient?: boolean;
   /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
-  readonly unread?: readonly { readonly rules: string; readonly permission: string }[];
+  readonly unread?: readonly UnreadRules[];
+  /** With `required-workflow` and `unknown-rule`: the rules. The names are untrusted text. */
+  readonly unevaluated?: readonly {
+    readonly kind: "workflow" | "unknown";
+    readonly name: string;
+  }[];
+  /** What the code host's rules ask of a merge beyond the checks, for the condition `host-rules`. */
+  readonly hostRules: HostRules;
 }
 
 /** The outcome of one security scan (secrets, vulnerabilities) for one head. */
@@ -99,6 +141,8 @@ export interface GateInputs {
      * names one of these. Absent: none is verified, so no such reply counts.
      */
     readonly verifiedFixes?: readonly string[];
+    /** Every account id that is Hail itself; its approvals never count. Absent: `botId` alone. */
+    readonly selfIds?: readonly string[];
   };
   /**
    * When the current head was first seen. A park waits for an event about
@@ -137,6 +181,8 @@ export interface GateConfig {
    * so a person still decides. Default true: assume Hail merges.
    */
   readonly mergeWrites?: boolean;
+  /** How Hail plans to merge, for rules of the code host about the method and the queue. Absent: no such rule is met. */
+  readonly plannedMerge?: { readonly mode: string; readonly strategy: string };
   /** True: a head that lacks base commits is updated before merging. Default false. */
   readonly requireUpToDate: boolean;
   /**

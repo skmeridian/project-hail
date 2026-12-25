@@ -11,12 +11,21 @@ import { applyMigration, openTestDatabase } from "./resources.support.js";
 
 const NOW = new Date("2031-03-04T12:00:00Z");
 const daysAgo = (days: number): Date => new Date(NOW.getTime() - days * 86_400_000);
+const THREAD = "octo-org/widgets#7";
 
 let database: TestDatabase;
 
 before(async () => {
   database = await openTestDatabase("processed_event");
-  await applyMigration(database.pool, "140_processed_event.sql");
+  for (const file of [
+    "002_thread.sql",
+    "017_thread_former_keys.sql",
+    "140_processed_event.sql",
+    "142_event_thread.sql",
+    "158_thread_closed.sql",
+  ]) {
+    await applyMigration(database.pool, file);
+  }
 });
 after(async () => {
   await database.close();
@@ -30,8 +39,8 @@ describe("Postgres processed-event store", () => {
 
   it("keeps the first delivery and time of a version", async () => {
     const store = createProcessedEventStore(database.pool);
-    await store.record(keyOf(), "webhook-delivery", daysAgo(2));
-    await store.record(keyOf(), "poll-delivery", daysAgo(1));
+    await store.record(keyOf(), "webhook-delivery", daysAgo(2), THREAD);
+    await store.record(keyOf(), "poll-delivery", daysAgo(1), THREAD);
     const result = await database.pool.query<{ first_delivery_id: string; recorded_at: Date }>(
       "SELECT first_delivery_id, recorded_at FROM processed_event",
     );
@@ -41,16 +50,24 @@ describe("Postgres processed-event store", () => {
   });
 
   it("can be migrated twice", async () => {
-    await applyMigration(database.pool, "140_processed_event.sql");
+    for (const file of [
+      "002_thread.sql",
+      "017_thread_former_keys.sql",
+      "140_processed_event.sql",
+      "142_event_thread.sql",
+      "158_thread_closed.sql",
+    ]) {
+      await applyMigration(database.pool, file);
+    }
     const store = createProcessedEventStore(database.pool);
-    assert.equal(await store.record(keyOf(), "d", NOW), true);
+    assert.equal(await store.record(keyOf(), "d", NOW, THREAD), true);
   });
 
   it("is pruned by the janitor's retention pass, oldest rows only", async () => {
     const store = createProcessedEventStore(database.pool);
     const keep = DEFAULT_RETENTION_DAYS.processedEvent ?? 30;
-    await store.record(keyOf({ objectId: "comment:old" }), "d-old", daysAgo(keep + 1));
-    await store.record(keyOf({ objectId: "comment:new" }), "d-new", daysAgo(keep - 1));
+    await store.record(keyOf({ objectId: "comment:old" }), "d-old", daysAgo(keep + 1), THREAD);
+    await store.record(keyOf({ objectId: "comment:new" }), "d-new", daysAgo(keep - 1), THREAD);
 
     const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter(
       (rule) => rule.table === "processed_event",

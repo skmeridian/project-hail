@@ -123,6 +123,7 @@
                 "items": { "$ref": "#/$defs/__schema11" }
               },
               "approve_pattern": { "$ref": "#/$defs/__schema22" },
+              "commit_pattern": { "type": "string", "minLength": 1, "$ref": "#/$defs/__schema22" },
               "changes_pattern": { "$ref": "#/$defs/__schema22" },
               "decline_pattern": { "$ref": "#/$defs/__schema22" },
               "summon_comment": { "type": "string", "minLength": 1 },
@@ -574,7 +575,8 @@
           "type": "object",
           "properties": {
             "enabled": { "default": true, "type": "boolean" },
-            "secret": { "$ref": "#/$defs/__schema1" }
+            "secret": { "$ref": "#/$defs/__schema1" },
+            "previous_secret": { "$ref": "#/$defs/__schema1" }
           },
           "additionalProperties": false
         },

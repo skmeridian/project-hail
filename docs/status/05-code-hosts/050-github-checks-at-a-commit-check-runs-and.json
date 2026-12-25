@@ -1,0 +1,13 @@
+{
+  "item": "GitHub: checks at a commit (check runs and commit statuses)",
+  "level": "live",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/forges/github.md",
+    "scripts/verify-github.mjs",
+    "test/forge/github/checks.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Read-only run against github.com on 2026-12-24, with a user token, on a public repository. Never run with an App installation token. Re-running a check is not built."
+}

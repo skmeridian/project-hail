@@ -1,3 +1,5 @@
+import { isSendRefusal } from "../../util/sendCheck.js";
+
 /**
  * How the worker should treat a thrown error. Classification is by type, never
  * by matching message text:
@@ -95,6 +97,29 @@ export class LeaseLostError extends Error implements ClassifiedError {
     super(message, options);
     this.name = "LeaseLostError";
   }
+}
+
+/**
+ * The job's lease could not be read right before a write, so the write was
+ * not sent: not knowing is not holding. The job runs again.
+ */
+export class LeaseUnreadableError extends TransientError {
+  constructor(options?: ErrorOptions) {
+    super("the job's lease could not be read", options);
+    this.name = "LeaseUnreadableError";
+  }
+}
+
+/**
+ * True for an error of the check before a write: nothing was sent. The
+ * record of the attempt stays, because another worker may hold it by now.
+ * That is the job's lease and whatever else the work asks before it sends
+ * (`withFurtherSendCheck`), such as the ownership of the repository.
+ */
+export function isLeaseNotHeld(error: unknown): boolean {
+  return (
+    error instanceof LeaseLostError || error instanceof LeaseUnreadableError || isSendRefusal(error)
+  );
 }
 
 const RETRY_CLASSES: readonly string[] = [

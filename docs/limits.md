@@ -2,12 +2,13 @@
 
 Hail's loop of review and fix rounds always ends. This page lists every limit that ends it, what each one does when reached, and what a person can do then. Token and cost budgets are a separate mechanism, described in [budgets.md](budgets.md).
 
-> **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), `storeGovernor` answers from the stores, and the `limits` section loads from the configuration file. `composeLoopGovernor` in `src/cli/compose/` joins them to the Postgres stores and to real checkouts, and is tested that way. `hail worker` composes it, so the limits apply before every review it starts. No fix runs in this build, so the limits on fixes have not been met by a running worker. The `extend` command records a grant, and `storeGovernor` spends it.
+> **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), `storeGovernor` answers from the stores, and the `limits` section loads from the configuration file. `composeLoopGovernor` in `src/cli/compose/` joins them to the Postgres stores and to real checkouts, and is tested that way. `hail worker` composes it, so the limits apply before every review it starts. Fixes run in shadow mode only. The `extend` command records a grant, and `storeGovernor` spends it.
 >
 > What the size limits have to go on:
 >
 > - **`pr.max_changed_lines`, `pr.max_files`, `file.max_lines`:** `measurePullRequest` measures them from the code host's file list and the host's own checkout. `hail worker` calls it on a worker that takes agent jobs. Tested with real `git` and a fake code host.
-> - **`fix.max_changed_lines_per_round`, `fix.max_growth`:** the rules exist, but nothing measures a fixer's change or records the size at opt-in, so **neither limit can trip**.
+> - **`fix.max_changed_lines_per_round`:** the push policy refuses a fix with more changed lines than `max`, before it is pushed or, in shadow mode, stored. It always refuses: the configured `action` and an extension have no effect on this limit yet.
+> - **`fix.max_growth`:** the rule exists, but nothing records the size at opt-in or adds up the fixer's changes, so **this limit cannot trip**.
 
 ## Principles
 
@@ -23,7 +24,7 @@ Hail's loop of review and fix rounds always ends. This page lists every limit th
 | ------ | --------------------------------------------------------------------------------------------------------- | ---------------- |
 | `stop` | The loop ends with one notice (`limit-reached`). What can start it again depends on the limit; see below. | every limit      |
 | `park` | One notice (`limit-parked`), then the pull request waits for a command, for at most `park_timeout`.       | every limit      |
-| `warn` | The loop continues and says so once per commit.                                                           | size limits only |
+| `warn` | The loop continues, and one notice per commit (`limit-warning`) names every limit that was passed.        | size limits only |
 
 A loop bound cannot be set to `warn`: a bound that only warned would bound nothing.
 
@@ -41,7 +42,7 @@ All keys are under `limits`, per repository (`defaults.limits` or `repos.<slug>.
 | ----------------------------------- | ------- | ------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
 | `pr.max_changed_lines`              | 1000    | 20000   | `stop`         | Added plus removed lines of the pull request, excluded files left out.                                                                                                                                                                                                   | Split the change. List generated paths in `excluded_paths`. Extend once.                                                          |
 | `pr.max_files`                      | 60      | 1000    | `stop`         | Files changed by the pull request, excluded files left out.                                                                                                                                                                                                              | Split the change. Extend once.                                                                                                    |
-| `file.max_lines`                    | 1000    | 20000   | `warn`         | Length of a file the pull request touches, when the pull request took it over the limit or made it longer.                                                                                                                                                               | Split the file. A file that was already too long and did not grow is advice only.                                                 |
+| `file.max_lines`                    | 1000    | 20000   | `warn`         | Length of a file the pull request touches, when the pull request took it over the limit or made it longer.                                                                                                                                                               | Split the file. A file that was already too long and did not grow never stops the loop and posts nothing.                         |
 | `fix.max_changed_lines_per_round`   | 300     | 5000    | `stop`         | Lines one fixer round may change. Judged before the host pushes.                                                                                                                                                                                                         | Look at what the fixer wrote; fix by hand; extend once.                                                                           |
 | `fix.max_growth.percent`            | 50      | 500     | `stop`         | Lines all fixer pushes together may change, as a percentage of the pull request's size at opt-in.                                                                                                                                                                        | Review the fixes; fix by hand; extend once.                                                                                       |
 | `fix.max_growth.floor_lines`        | 200     | 5000    | (same limit)   | The growth always allowed, so a small pull request is not held to a few lines. Written beside `percent`.                                                                                                                                                                 | As above.                                                                                                                         |
@@ -59,7 +60,7 @@ All keys are under `limits`, per repository (`defaults.limits` or `repos.<slug>.
 | `no_progress.max_repeated_findings` | 3       | 5       | `park`         | Times one finding may come back after a fix round, however the fixer answered it: fixed (also when no test proves it), declined, deferred, or not at all. A fix the host could not test because of a passing fault is not counted. A plain number; `no_progress.action`. | Read the finding; fix or dismiss it by hand. Extend once for one more round.                                                      |
 | `no_progress.stalled_rounds`        | 3       | 10      | `park`         | Rounds in a row in which the number of findings did not go down, or in which the reviewer asked for changes without one finding of a severity in `review.blocking_severities`. A plain number.                                                                           | As above.                                                                                                                         |
 | `no_progress.flip_flop_rounds`      | 3       | 10      | `park`         | Rounds in a row in which a reviewer raised a new, different finding on the same lines. A plain number.                                                                                                                                                                   | As above; consider another reviewer.                                                                                              |
-| `park_timeout`                      | 7d      | 30d     | (none)         | How long a parked pull request waits for a command. A plain duration. When it passes, the wait ends with a notice.                                                                                                                                                       | Send the command, or let it end.                                                                                                  |
+| `park_timeout`                      | 7d      | 30d     | (none)         | How long a parked pull request waits for a command. A plain duration. When it passes, the wait ends. A person was told when it began, so no second notice follows.                                                                                                       | Send the command, or let it end.                                                                                                  |
 
 A **budget** can stop a pull request before a round limit does. `budgets.limits` counts agent runs, tokens or money, not rounds: eight fixes and the nine reviews around them are 17 agent runs, so a budget of 12 runs for each pull request ends the loop first. See [configuration.md](configuration.md).
 
@@ -106,13 +107,17 @@ When both limits are reached, one `extend` command allows the one attempt.
 
 A fix that a size limit stops after its run has used its tokens for nothing. So before a fix starts, Hail checks that it could change at least one more line under `pr.max_changed_lines`, and under `fix.max_growth` where the growth is known. If not, the loop stops or parks at that limit without starting the fixer, although the change itself is still within the limit. A review of the same change still runs.
 
-When there is room, the governor also says how many lines the fix may change: the smallest of `fix.max_changed_lines_per_round` and the room under those limits. A limit set to `warn` leaves room up to its ceiling. The fixer is told this number in its brief (`maxChangedLines`). The push does not refuse a larger fix by this number yet; the push policy has a size cap of its own.
+When there is room, the governor also says how many lines the fix may change: the smallest of `fix.max_changed_lines_per_round` and the room under those limits. A limit set to `warn` leaves room up to its ceiling. The fixer is told this number in its brief (`maxChangedLines`). The push does not refuse a larger fix by this number yet, only by `fix.max_changed_lines_per_round.max`.
 
 ## What counts as working time
 
 `max_elapsed` adds up the time in which a job of the pull request was running since the pull request opted in: agent runs, and also the short jobs around them. Runs that fail and are retried count.
 
 Nothing else counts: not the time in the queue, behind a limit on parallel jobs or behind another pull request, and not the time in which the pull request waits for checks, a merge queue, a reviewer, a command or a person. So a pull request is never stopped because the host was busy or because a person took a week to answer.
+
+## The wait for approvals
+
+When the code host's rules ask for approvals that the current commit does not have, the gate waits **14 days** (`approvals-missing`, counted from when it first missed them at that commit). The value is fixed; there is no setting for it. An approval, a new commit or a command wakes the gate earlier. See [the rules of the code host](merging.md#the-rules-of-the-code-host).
 
 ## When the size is measured
 

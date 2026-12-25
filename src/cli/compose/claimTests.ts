@@ -1,26 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { configFor } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
-import type { Logger, TwoPhaseResourceTracker } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
-import { buildChildEnv, jobDirsUnder } from "../../runners/process/envPolicy.js";
-import { gitSafetyFilesUnder } from "../../runners/process/gitSafety.js";
-import { withTrackedProcess } from "../../runners/process/tracked.js";
-import type { TrackedSpawnDeps } from "../../runners/process/tracked.js";
-import { killReasonOf } from "../../runners/types.js";
-import type { ProcessHost } from "../../runners/types.js";
 import { parseDuration } from "../../util/duration.js";
 import { withCleanTree } from "../../workspace/cleanTree.js";
 import type { CleanTree, TreeOverlay } from "../../workspace/cleanTree.js";
 import type { GitRunner } from "../../workspace/git.js";
 import { pathMatcher } from "../../workspace/glob.js";
 import type { WorkRootLayout } from "../../workspace/paths.js";
-import type { CommitIdentity } from "../../workspace/types.js";
 import type { ClaimedTest, RunClaimedTest } from "./checkouts.js";
+import { commandEnv, runHostCommand } from "./hostCommands.js";
+import type { HostCommand, HostCommandDeps } from "./hostCommands.js";
 import { fileFailed, parseReport, testsNamed } from "./testReport.js";
 import type { ReportFormat } from "./testReport.js";
 
@@ -31,22 +25,12 @@ type RunOutcome =
   | { readonly kind: "passed"; readonly testsRun: number }
   | { readonly kind: "not-found"; readonly fileFailed: boolean };
 
-const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const MAX_REPORT_BYTES = 16 * 1024 * 1024;
-const LEDGER_SLACK_MS = 3_600_000;
 /** A directory with one of these is a package of its own: its tests are run from there. */
 const PACKAGE_MARKERS = [
   ...["package.json", "pyproject.toml", "setup.cfg", "setup.py", "go.mod", "Cargo.toml"],
   ...["pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "composer.json", "mix.exs"],
 ];
-
-/** One command the operator configured. */
-export interface HostCommand {
-  readonly name: string;
-  /** The executable and its arguments. Never assembled from anything a pull request holds. */
-  readonly run: readonly string[];
-  readonly timeoutMs: number;
-}
 
 /** How to run one named test of the files it covers (`checks.claim_tests`). */
 export interface ClaimTestCommand extends HostCommand {
@@ -84,20 +68,10 @@ export function claimSettingsFor(config: HailConfig, repo: RepoRef): ClaimSettin
 }
 
 /** What {@link createClaimTestRunner} needs. */
-export interface ClaimTestOptions {
+export interface ClaimTestOptions extends HostCommandDeps {
   readonly git: GitRunner;
   readonly layout: Pick<WorkRootLayout, "root" | "jobs">;
-  readonly tracker: TwoPhaseResourceTracker;
-  readonly processHost: ProcessHost;
-  readonly inspect?: TrackedSpawnDeps["inspect"];
-  readonly hostname: string;
-  /** The host's environment. A command sees only what the child allowlist lets through. */
-  readonly hostEnv: Readonly<Record<string, string | undefined>>;
-  readonly identity: CommitIdentity;
-  readonly log: Logger;
   settingsFor(repo: RepoRef): ClaimSettings;
-  /** The platform the commands run on. */
-  readonly platform: NodeJS.Platform;
 }
 
 /** The test's own name, without the groups a runner prints before it. */
@@ -185,46 +159,16 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
   const { log, platform } = options;
 
   /** Runs one command to its end. True or false: it finished, with that success. Null: it did not. */
-  const runOne = (
+  const runOne = async (
     command: HostCommand,
     cwd: string,
     env: Readonly<Record<string, string>>,
-    claim: ClaimedTest,
+    { jobId, signal, onActivity }: ClaimedTest,
   ): Promise<boolean | null> => {
-    const [file, ...args] = command.run;
-    if (file === undefined) throw new TypeError(`"${command.name}" has no command`);
-    return withTrackedProcess(
-      {
-        ...{ host: options.processHost, ledger: options.tracker, hostName: options.hostname, log },
-        ...(options.inspect === undefined ? {} : { inspect: options.inspect }),
-      },
-      {
-        ...{ command: file, args, cwd, env, signal: claim.signal },
-        limits: {
-          wallClockMs: command.timeoutMs,
-          maxStdoutBytes: MAX_OUTPUT_BYTES,
-          maxStderrBytes: MAX_OUTPUT_BYTES,
-        },
-      },
-      {
-        owner: { kind: "job", id: claim.jobId },
-        expiresAt: new Date(Date.now() + command.timeoutMs + LEDGER_SLACK_MS),
-      },
-      async (child) => {
-        // Output is progress: without it a long run looks like a job that hangs. It is not a result.
-        const progress = (): void => claim.onActivity?.();
-        child.onStdoutLine(progress);
-        child.onStderrLine(progress);
-        const exit = await child.exited;
-        claim.signal.throwIfAborted();
-        const finished = exit.launchError === undefined && killReasonOf(exit) === "none";
-        log.event("claim.command", {
-          ...{ command: command.name, finished, exit_code: exit.exitCode },
-          duration_ms: exit.durationMs,
-        });
-        return finished ? exit.exitCode === 0 : null;
-      },
-    );
+    // Output is progress: without it a long run looks like a job that hangs. It is not a result.
+    const at = { cwd, env, jobId, signal, event: "claim.command", onLine: () => onActivity?.() };
+    const end = await runHostCommand(options, command, at);
+    return end === "passed" ? true : end === "failed" ? false : null;
   };
 
   const runIn = async (
@@ -234,16 +178,7 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
     command: ClaimTestCommand,
   ): Promise<RunOutcome> => {
     const broken = (detail: string): RunOutcome => ({ kind: "infra-error", detail });
-    const dirs = jobDirsUnder(tree.scratchDir);
-    for (const dir of [dirs.home, dirs.tmp, dirs.cache]) await mkdir(dir, { recursive: true });
-    const gitSafety = gitSafetyFilesUnder(tree.hostDir, options.identity);
-    await mkdir(gitSafety.hooksDir, { recursive: true });
-    await writeFile(gitSafety.globalConfig, "");
-    const { env } = buildChildEnv({
-      plan: { inherit: [], set: { CI: "true" }, strip: [] },
-      auth: { mode: "api-key" },
-      ...{ hostEnv: options.hostEnv, platform, dirs, gitSafety },
-    });
+    const env = await commandEnv(options, tree);
     for (const step of setup) {
       if ((await runOne(step, tree.repoDir, env, claim)) !== true) {
         return broken(`the setup command "${step.name}" failed`);

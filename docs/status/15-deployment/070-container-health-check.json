@@ -1,0 +1,8 @@
+{
+  "item": "Container health check",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["test/deploy/healthcheck.test.ts"],
+  "limits": "Never run against `hail serve` in a container. With no listener to probe, it only proves the runtime starts."
+}
