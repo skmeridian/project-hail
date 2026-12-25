@@ -19,6 +19,7 @@ import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
+import { keepAnswer } from "./fixRecovery.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -58,6 +59,8 @@ export interface FixScene {
   readonly pull: PullRequest;
   readonly findings: readonly StoredFinding[];
   readonly specLines: readonly string[];
+  /** The finding ids of the internal review. */
+  readonly internalIds: readonly string[];
   /** The ids of the unresolved review threads: a disposition may answer one of these too. */
   readonly threadIds: readonly string[];
 }
@@ -122,7 +125,8 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   exercised as held-back effects too.
  * - A run with a rejected decline is never "answered".
  * - Before a push is sent, the agents that worked in the checkout are
- *   recorded as the authors of the commit it sends.
+ *   recorded as the authors of the commit it sends, and the round's answer is
+ *   kept, so a crash after the push loses neither.
  * - Every push outcome is answered; none is treated as success by default.
  *
  * `keep.work` says whether the work in the tree should be preserved when
@@ -208,7 +212,12 @@ export async function finishInCheckout(
     await leaveMergeQueue(deps, scene);
     const head = await checkout.head();
     // Nothing committed: the head is still somebody else's.
-    if (head !== headSha) await recordAuthors(deps, scope, threadKey, head, authors);
+    if (head !== headSha) {
+      await recordAuthors(deps, scope, threadKey, head, authors);
+      const { unanswered } = dispositionCoverage(answerable(scene), result);
+      const { internalIds } = scene;
+      await keepAnswer(deps, scope, threadKey, head, { result, internalIds, unanswered });
+    }
   }
   const push = await checkout.push(live ? "send" : "dry-run");
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });

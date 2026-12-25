@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
+import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
+import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
+import { answer, fakeRunner, THREAD, world } from "./support.js";
+import type { World } from "./support.js";
+
+const COMMIT = "c".repeat(40);
+const review = (w: World) => createReviewHandler(w.deps)(w.context("run.internal-review"));
+const fix = (w: World) => createFixHandler(w.deps)(w.context("run.fixer"));
+const verdict = (kind: "pass" | "changes") =>
+  answer((request) => ({
+    verdict: kind,
+    head: request.headSha,
+    summary: "Read.",
+    findings:
+      kind === "pass"
+        ? []
+        : [
+            {
+              id: "F1",
+              severity: "MAJOR",
+              title: "Off by one",
+              body: "Fix it.",
+              category: "correctness",
+            },
+          ],
+  }));
+
+/** A reviewed pull request with two open threads and a scripted fix that answers both. */
+async function reviewed(): Promise<{ w: World; threads: readonly [string, string] }> {
+  const w = world({ runners: [fakeRunner("alpha"), fakeRunner("beta")] });
+  const threads = [w.host.addThread(w.pr).id, w.host.addThread(w.pr).id] as const;
+  w.agents.script(verdict("changes"));
+  await review(w);
+  w.agents.script(
+    answer((request) => ({
+      summary: "Fixed the bound.",
+      startHead: request.headSha,
+      commits: [COMMIT],
+      dispositions: ["F1", ...threads].map((finding) => ({
+        ...{ finding, kind: "fixed", sha: COMMIT, test: "test/widget.test.ts", testName: "counts" },
+      })),
+      evidence: [],
+      threadReplies: threads.map((threadId) => ({
+        ...{ threadId, body: `Done in ${threadId}.`, resolves: true },
+      })),
+    })),
+  );
+  return { w, threads };
+}
+
+/** The same, with the worker killed right after the push arrived. */
+async function crashed(): Promise<Awaited<ReturnType<typeof reviewed>>> {
+  const made = await reviewed();
+  const { w } = made;
+  w.fixCheckouts.onPushed = (head) => {
+    w.host.pushHead(w.pr, head);
+    throw new Error("the worker was killed");
+  };
+  await assert.rejects(fix(w), /killed/u);
+  assert.deepEqual(replies(w), [0, 0]);
+  return made;
+}
+const replies = (w: World): number[] =>
+  w.host.peekThreads(w.pr).map((thread) => thread.replies.length);
+const summaries = (w: World): string[] =>
+  w.posted().filter((body) => body.includes("Fix pushed as"));
+
+for (const [name, job] of [
+  ["the retried fix job", fix],
+  ["the review of the pushed head", review],
+] as const) {
+  test(`${name} posts the replies and the summary a crash lost, once`, async () => {
+    const { w } = await crashed();
+    w.agents.script(verdict("pass"));
+    await job(w);
+    assert.deepEqual(replies(w), [1, 1]);
+    assert.equal(summaries(w).length, 1);
+    assert.match(summaries(w)[0] ?? "", /F1: claimed fixed, infra-error/u);
+    const [thread] = w.host.peekThreads(w.pr);
+    assert.match(thread?.replies[0]?.body ?? "", /^\*\*Hail:\*\*/u, "not a canonical answer");
+    assert.equal(thread?.resolved, false, "nothing was measured, so nothing is resolved");
+
+    await fix(w);
+    await review(w);
+    assert.deepEqual(replies(w), [1, 1]);
+    assert.equal(summaries(w).length, 1);
+  });
+}
+
+test("a reply that arrived before the crash is found by its marker and not repeated", async () => {
+  const { w, threads } = await crashed();
+  const [first] = threads;
+  const head = w.head();
+  const settings = w.agent.settings;
+  assert.ok(settings !== null);
+  const marks = { markerNamespace: "hail", commandTags: [] };
+  const body = renderThreadReply({ threadId: first, body: "Done." }, null, head, marks);
+  await w.host.threads.reply(w.pr, first, body);
+  w.effects.seed(THREAD, "thread-reply", `${head}:${first}`, "attempted", head);
+  await fix(w);
+  assert.deepEqual(replies(w), [1, 1]);
+});
+
+test("nothing is posted without consent", async () => {
+  const { w } = await crashed();
+  w.host.editPr(w.pr, { labels: [] });
+  await fix(w);
+  assert.deepEqual(replies(w), [0, 0]);
+  assert.deepEqual(summaries(w), []);
+});
+
+test("a finished round is not posted again, and its resolved threads stay resolved", async () => {
+  const { w } = await reviewed();
+  await fix(w);
+  assert.equal(summaries(w).length, 1);
+  w.agents.script(verdict("pass"));
+  await review(w);
+  assert.deepEqual(replies(w), [1, 1]);
+  assert.equal(summaries(w).length, 1);
+  assert.ok(w.host.peekThreads(w.pr).every((thread) => thread.resolved));
+});
+
+test("a record that cannot be read holds back the replies, not the review", async () => {
+  const w = world();
+  await w.effects.reserve(THREAD, FIX_ANSWER_EFFECT, w.head());
+  await w.effects.confirm(THREAD, FIX_ANSWER_EFFECT, w.head(), { summary: 7 });
+  w.agents.script(verdict("pass"));
+  assert.equal((await review(w)).reason, "review-pass");
+  assert.deepEqual(summaries(w), []);
+});

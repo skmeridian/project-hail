@@ -1,0 +1,1 @@
+Fixed: when a worker dies after pushing a fix, the fixer's thread replies and summary are posted by the next job at that head, each once. Claims of such a round are reported as unmeasured, so no thread is resolved on them.

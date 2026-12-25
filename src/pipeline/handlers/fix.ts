@@ -20,6 +20,7 @@ import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
 import type { FixCheckout } from "./fixPorts.js";
 import { renderFixPrompt } from "./fixPrompt.js";
+import { finishLostRound } from "./fixRecovery.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
@@ -115,6 +116,11 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       if (event !== null) log.event(event.name, event.fields);
     };
 
+    // A round that pushed this head and died before it posted its answer is finished first.
+    await finishLostRound(deps, {
+      ...{ ctx, scope, threadKey, head: headSha, settings },
+      specLines: async () => (await deps.instructionsFor(pull)).specLines,
+    });
     const history = await deps.verdicts.history(threadKey);
     const recorded = internalAt(history, headSha).at(-1);
     if (recorded === undefined && settings.stages.internal !== "off") {
@@ -312,6 +318,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const scene: FixScene = {
       ...{ ctx, scope, threadKey, settings, fix, pull, findings },
       specLines: instructions.specLines,
+      internalIds: work.internalIds,
       threadIds: threads.map((thread) => thread.id),
     };
     const keep = { work: true };
