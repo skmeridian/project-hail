@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { Actor, Review, ReviewDismissal } from "../../../src/forge/types.js";
 import {
   describeChangeRequests,
+  describeUncounted,
   requestCounts,
   standingReviews,
 } from "../../../src/pipeline/gate/changeRequests.js";
@@ -78,23 +79,28 @@ test("reviews by bots and by Hail are not judged here", () => {
   );
 });
 
-test("whose request counts is decided by the role, and one that could not be read always counts", () => {
-  const stranger = { unread: false, trusted: false, noWriteAccess: true };
-  assert.ok(requestCounts(stranger), "every person's request blocks today");
-  const trustedOnly = (role: { readonly trusted: boolean }): boolean => role.trusted;
-  assert.ok(!requestCounts(stranger, trustedOnly));
-  assert.ok(requestCounts({ ...stranger, trusted: true }, trustedOnly));
-  assert.ok(requestCounts({ ...stranger, unread: true }, trustedOnly));
+test("a request counts unless its author is known to have no write access and no role", () => {
+  const stranger = { unread: false, trusted: false, listed: false, writes: "no" } as const;
+  assert.ok(!requestCounts(stranger, "writers"));
+  assert.ok(requestCounts(stranger, "everyone"));
+  for (const more of [
+    { writes: "yes" },
+    { writes: "unread" },
+    { listed: true },
+    { unread: true },
+  ] as const) {
+    assert.ok(requestCounts({ ...stranger, ...more }, "writers"), JSON.stringify(more));
+  }
 });
 
 test("the notice names accounts and commands, and nothing a reviewer can choose", () => {
-  const role = { unread: false, trusted: true, noWriteAccess: false };
+  const role = { unread: false, trusted: true, listed: true, writes: "yes" } as const;
   const request = { reviewId: "7", accountId: "42", submittedAt: "2026-01-01T12:00:00Z", ...role };
   const text = describeChangeRequests({
     clearTag: "bot:clear-review",
     standing: [
       request,
-      { ...request, reviewId: "8", accountId: "`@x`", trusted: false, noWriteAccess: true },
+      { ...request, reviewId: "8", accountId: "`@x`", trusted: false, writes: "no" },
       ...Array.from({ length: 4 }, () => request),
     ],
   });
@@ -103,5 +109,26 @@ test("the notice names accounts and commands, and nothing a reviewer can choose"
   assert.match(text, /not on the list of trusted accounts and cannot write to this repository/u);
   assert.match(text, /1 more stand\./u);
   assert.match(text, /To clear all by 42 so far: `bot:clear-review account:42`/u);
+  assert.doesNotMatch(text, /@x/u);
+});
+
+test("the notice says when a request blocks only because an access could not be read", () => {
+  const request = {
+    ...{ reviewId: "7", accountId: "42", submittedAt: "2026-01-01T12:00:00Z" },
+    ...{ unread: false, trusted: false, listed: false, writes: "unread" as const },
+  };
+  const text = describeChangeRequests({ clearTag: "bot:clear-review", standing: [request] });
+  assert.match(text, /id 42, whose role or access Hail could not read, so its request counts,/u);
+  assert.doesNotMatch(text, /cannot write/u);
+});
+
+test("what people are told about a request that does not block holds ids and commands only", () => {
+  const text = describeUncounted({
+    ...{ accountId: "42", reviewIds: ["7", "`@x`"], holdTag: "bot:hold" },
+  });
+  assert.match(text, /does NOT block the merge/u);
+  assert.match(text, /account with id 42 .*Review: 7, /u);
+  assert.match(text, /comment `bot:hold`/u);
+  assert.match(text, /`approval\.change_requests` to `everyone`/u);
   assert.doesNotMatch(text, /@x/u);
 });

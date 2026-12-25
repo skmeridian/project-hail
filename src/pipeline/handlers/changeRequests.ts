@@ -2,7 +2,7 @@
 import { isBotIdentity } from "../../authz/roles.js";
 import type { ReviewDismissal } from "../../forge/types.js";
 import { isPersonsReview, requestCounts, standingReviews } from "../gate/changeRequests.js";
-import type { ChangeRequest } from "../gate/changeRequests.js";
+import type { ChangeRequest, StandingRequests } from "../gate/changeRequests.js";
 import { accountRole } from "./accountRole.js";
 import type { KeptRoles } from "./accountRole.js";
 import { accountOf } from "./common.js";
@@ -20,7 +20,7 @@ export const REVIEW_CLEARED_EFFECT = "review-cleared";
  * Invariants: every review is judged by account id. Who dismissed one is asked
  * of the code host, and where that cannot be told the request stands. A read
  * that fails throws; it is never "no request". Whose request counts is decided
- * in one place, `requestCounts`.
+ * in one place, `requestCounts`; the others are returned apart, as `uncounted`.
  *
  * @param kept For a regular look at the merge queue: which entry it is about.
  */
@@ -29,7 +29,7 @@ export async function readChangeRequests(
   scope: Scope,
   threadKey: string,
   kept?: KeptRoles,
-): Promise<ChangeRequest[]> {
+): Promise<StandingRequests> {
   const { host, pr } = scope;
   const selfIds = deps.self(scope.repo.forgeId).accountIds;
   const { sources } = scope.settings.authz;
@@ -40,7 +40,7 @@ export async function readChangeRequests(
   const asked = reviews.filter(
     ({ state }) => state === "dismissed" || state === "changes_requested",
   );
-  if (asked.length === 0) return [];
+  if (asked.length === 0) return { standing: [], uncounted: [] };
 
   const dismissals = asked.some(({ state }) => state === "dismissed")
     ? ((await host.reviews.dismissals?.(pr)) ?? [])
@@ -57,12 +57,15 @@ export async function readChangeRequests(
     if (await isDone(deps, scope, { threadKey, kind: REVIEW_CLEARED_EFFECT, key: id }))
       cleared.add(id);
   }
-  const standing = standingReviews({ reviews, dismissals, cleared, selfIds, authorised });
-  const out: ChangeRequest[] = [];
-  for (const { id: reviewId, author, submittedAt } of standing) {
+  const made = standingReviews({ reviews, dismissals, cleared, selfIds, authorised });
+  const standing: ChangeRequest[] = [];
+  const uncounted: ChangeRequest[] = [];
+  for (const { id: reviewId, author, submittedAt } of made) {
     const accountId = author.id ?? null;
-    const role = await accountRole(deps, scope, { actor: author, reviewId, kept });
-    if (requestCounts(role)) out.push({ reviewId, accountId, submittedAt, ...role });
+    const read = await accountRole(deps, scope, { actor: author, reviewId, kept });
+    const role = { ...read, writes: read.writes ?? "unread" };
+    const counts = requestCounts(role, scope.settings.requestsFrom);
+    (counts ? standing : uncounted).push({ reviewId, accountId, submittedAt, ...role });
   }
-  return out;
+  return { standing, uncounted };
 }

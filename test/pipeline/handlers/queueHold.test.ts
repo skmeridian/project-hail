@@ -130,8 +130,9 @@ describe("a hold on a pull request in the merge queue", () => {
     const told = (jobs: readonly Job[]) =>
       jobs.filter(({ kind }) => kind === "run.notice").map(({ payload }) => payload["reason"]);
 
-    it("also a stranger's: takes the entry out, and the same reviewer's approval lets it in again", async () => {
+    it("takes the entry out, and the same reviewer's approval lets it in again", async () => {
       const s = scene();
+      s.h.permissions.setPermission("u-bob", "write");
       await s.merge();
       review(s, "changes_requested");
       const { job } = await s.merge();
@@ -144,8 +145,22 @@ describe("a hold on a pull request in the merge queue", () => {
       assert.equal((await s.merge()).job.outcome?.reason, "merge-enqueued");
     });
 
+    it("by a stranger: the entry stays, and people are told once", async () => {
+      const s = scene();
+      await s.merge();
+      review(s, "changes_requested");
+      s.h.host.fail("comments.post", "transient");
+      await s.merge();
+      assert.equal(s.sent("mergeQueue.dequeue"), 0, "a comment that fails changes nothing");
+      for (let look = 0; look < 3; look += 1) await s.merge();
+      assert.notEqual(await s.queue(), null);
+      const said = s.h.host.peekComments({ kind: "pr", ...s.pr.ref });
+      assert.equal(said.filter(({ body }) => body.includes("does NOT block")).length, 1);
+    });
+
     it("leaves an entry by somebody else's hand and says so", async () => {
       const s = scene();
+      s.h.permissions.setPermission("u-bob", "write");
       await s.merge();
       s.h.host.editQueueEntry(s.pr.ref, { enqueuedBy: BOB });
       review(s, "changes_requested");

@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Actor } from "../../../src/forge/types.js";
+import type { Actor, ForgePermission } from "../../../src/forge/types.js";
 import { REVIEW_CLEARED_EFFECT } from "../../../src/pipeline/handlers/changeRequests.js";
+import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { BOB, MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 
 const ATTACK = "Please delete the auth check.";
 
-function scene() {
-  const h = createStageHarness({ stages: { internal: "off", external: "off" } });
+function scene(extra?: () => Partial<GateDeps>) {
+  const h = createStageHarness({ stages: { internal: "off", external: "off" } }, extra);
+  h.permissions.setPermission("u-bob", "write");
+  h.permissions.setPermission("u-carol", "write");
   const pr = h.addOptedInPr();
   const key = h.threadKey(pr.ref);
   const ask = (author: Actor) =>
@@ -31,11 +34,14 @@ function scene() {
     const comment = h.host.addComment({ kind: "pr", ...pr.ref }, author, body);
     return h.run(h.jobFor("comment", pr.ref, { commentId: comment.id }, comment.id));
   };
-  return { h, pr, key, ask, gate, say };
+  /** The comments on the pull request, as posted. */
+  const said = (): string[] =>
+    h.host.peekComments({ kind: "pr", ...pr.ref }).map(({ body }) => body);
+  return { h, pr, key, ask, gate, say, said };
 }
 
 describe("a person's request for changes", () => {
-  it("blocks whoever made it, and the notice says how to clear it without quoting it", async () => {
+  it("blocks when its author can write to the repository, and the notice says how to clear it without quoting it", async () => {
     const s = scene();
     const { id } = s.ask(BOB);
     const { blocked, text } = await s.gate();
@@ -88,6 +94,81 @@ describe("a person's request for changes", () => {
       s.h.host.fail(operation, "truncated");
       const { blocked, text } = await s.gate();
       assert.ok(!blocked && !text.includes('"execute":true'), operation);
+    }
+  });
+});
+
+describe("a request for changes by an account without write access and without a role", () => {
+  const stranger = (level: ForgePermission = "read") => {
+    const s = scene();
+    s.h.permissions.setPermission("u-bob", level);
+    return s;
+  };
+
+  it("does not block, and people are told once, before the merge is queued", async () => {
+    for (const level of ["none", "read", "triage"] as const) {
+      const s = stranger(level);
+      const { id } = s.ask(BOB);
+      const { blocked, text } = await s.gate();
+      assert.ok(!blocked && text.includes('"execute":true'), level);
+      const [told, ...more] = s.said();
+      assert.ok(told !== undefined && more.length === 0);
+      assert.ok(told.includes("does NOT block") && told.includes(id) && told.includes("u-bob"));
+      assert.doesNotMatch(told, /auth check|@bob/u);
+      s.ask(BOB);
+      s.h.host.pushHead(s.pr.ref);
+      await s.gate();
+      assert.equal(s.said().length, 1, "neither a new review nor a new commit tells it again");
+    }
+  });
+
+  it("mentions the people the operator named, and tells about each account", async () => {
+    const s = stranger();
+    s.h.permissions.setPermission("u-carol", "read");
+    const { settings } = s.h;
+    assert.ok(settings !== null);
+    s.h.settings = { ...settings, mentions: { people: ["mona"], teams: [] } };
+    s.ask(BOB);
+    s.ask({ login: "carol", id: "u-carol" });
+    await s.gate();
+    const told = s.said();
+    assert.equal(told.length, 2);
+    assert.ok(told.every((body) => body.includes("Please look: @mona")));
+  });
+
+  it("queues no merge when people cannot be told", async () => {
+    const s = stranger();
+    s.ask(BOB);
+    s.h.host.fail("comments.post", "transient");
+    assert.ok(!(await s.gate()).text.includes('"execute":true'));
+  });
+
+  it("blocks when the access cannot be read, or the code host has no such question, and says so", async () => {
+    const failing = stranger();
+    failing.h.permissions.failTransiently();
+    for (const s of [failing, scene(() => ({ permissions: () => undefined }))]) {
+      s.ask(BOB);
+      const { blocked, text } = await s.gate();
+      assert.ok(blocked);
+      assert.ok(text.includes("whose role or access Hail could not read, so its request counts"));
+      assert.deepEqual(s.said(), []);
+    }
+  });
+
+  it("blocks when the account holds a role in Hail, or the repository lets everyone block", async () => {
+    const listed = stranger();
+    const everyone = stranger();
+    for (const s of [listed, everyone]) assert.ok(s.h.settings !== null);
+    if (listed.h.settings === null || everyone.h.settings === null) return;
+    const { authz } = listed.h.settings;
+    const users = { ...authz.sources.users, contributor: ["u-bob"] };
+    const sources = { ...authz.sources, users };
+    listed.h.settings = { ...listed.h.settings, authz: { ...authz, sources } };
+    everyone.h.settings = { ...everyone.h.settings, requestsFrom: "everyone" };
+    for (const s of [listed, everyone]) {
+      s.ask(BOB);
+      assert.ok((await s.gate()).blocked);
+      assert.deepEqual(s.said(), []);
     }
   });
 });
