@@ -232,27 +232,27 @@ Keys for `type: direct`:
 
 A map from a reviewer id to one external reviewer: a second opinion outside the agent loop. Repositories choose reviewers in `external_review`. A reviewer has a `type`:
 
-| `type`            | Keys                                                                                                   | What it is                                              |
-| ----------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
-| `comment-pattern` | `accounts`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment`, `summon_marker` | An account whose comments follow recognisable patterns. |
-| `native-review`   | `accounts`                                                                                             | An account that leaves the forge's own reviews.         |
-| `status-check`    | `check`, `source`                                                                                      | A status check whose result is the verdict.             |
+| `type`            | Keys                                                                                                                     | What it is                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `comment-pattern` | `accounts`, `approve_pattern`, `commit_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment`, `summon_marker` | An account whose comments follow recognisable patterns. |
+| `native-review`   | `accounts`                                                                                                               | An account that leaves the forge's own reviews.         |
+| `status-check`    | `check`, `source`                                                                                                        | A status check whose result is the verdict.             |
 
 `accounts` lists the reviewer's accounts by stable id (see [Accounts](#accounts)): each entry is an id, or a mapping with `id` and an optional `login` that is display only. A reviewer's verdict is trusted by account identity, so a bare login is refused.
 
-Patterns are regular expressions. Without `approve_pattern` a reviewer can raise findings but never approve; `hail config check` warns when a required review could then never pass. In `summon_comment`, `{head}` is replaced by the commit id. A comment that only mentions an account and names no command is refused, because some services take a bare mention as a request to change code. `summon_marker` is `hidden` (default) or `none`. Hail recognises its own request by a hidden marker at the end of the comment; `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction.
+Patterns are regular expressions. Without `approve_pattern` a reviewer can raise findings but never approve; `hail config check` warns when a required review could then never pass. `commit_pattern` is the reviewer's own wording around the commit it reviewed, with exactly one capture group: without it, an approval in a comment does not count and every finding stands ([reviewers.md](reviewers.md#2-describe-the-reviewer)). In `summon_comment`, `{head}` (or `{head_sha}`) is replaced by the commit id. A comment that only mentions an account and names no command is refused, because some services take a bare mention as a request to change code. `summon_marker` is `hidden` (default) or `none`. Hail recognises its own request by a hidden marker at the end of the comment; `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction.
 
 `source` is required and says who must have reported the check, because anyone who can report a check can choose its name. It is a stable id, never a name: `app:<id>`, `app:<id>:workflow:<path>` for a check that a GitHub Actions workflow reports, or `user:<id>` for a status that an account posted. A check with the right name from anyone else is ignored. [reviewers.md](reviewers.md#1-find-the-account-id) shows how to look it up.
 
 Keys for every type:
 
-| Key                         | Default | Meaning                                                                                                  |
-| --------------------------- | ------- | -------------------------------------------------------------------------------------------------------- |
-| `max_summons_per_head`      | `3`     | Requests per commit before Hail stops and posts one notice.                                              |
-| `silence`                   | never   | Time without any answer before the reviewer counts as silent.                                            |
-| `summon_identity`           | `bot`   | `bot` or `operator`: who posts the request. `operator` needs `operator_token` on the repository's forge. |
-| `auto_reviews_on_push`      | `false` | The reviewer reviews every push by itself; no request is posted.                                         |
-| `allow_time_bound_approval` | `false` | Accept an approval that names no commit when it came after the head was pushed. Weaker, so it is opt-in. |
+| Key                         | Default | Meaning                                                                                                                    |
+| --------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `max_summons_per_head`      | `3`     | Requests per commit before Hail stops and posts one notice.                                                                |
+| `silence`                   | never   | Time without any answer before the reviewer counts as silent. Without it, Hail asks once and posts one notice after a day. |
+| `summon_identity`           | `bot`   | `bot` or `operator`: who posts the request. `operator` needs `operator_token` on the repository's forge.                   |
+| `auto_reviews_on_push`      | `false` | The reviewer reviews every push by itself; no request is posted.                                                           |
+| `allow_time_bound_approval` | `false` | No effect yet: Hail cannot tell when a pull request last came to a commit, so it counts no approval by time alone.         |
 
 ## `budgets`
 
@@ -439,11 +439,11 @@ An event for a repository that is not listed under `repos`, or is listed but not
 
 A map from a repository's path on its forge (`owner/name`, a nested `group/sub/project`, `org/project/repo`) to its entry. At least one is required. **Hail acts only on repositories listed here.**
 
-| Key       | Default         | Meaning                                                                                                                                                                       |
-| --------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `forge`   | `default_forge` | The id of the forge the repository lives on.                                                                                                                                  |
-| `enabled` | `true`          | Shorthand: `false` is `mode: off`.                                                                                                                                            |
-| `mode`    | `live`          | `live`: act. `shadow`: take in events, decide, and log every effect Hail would take, but write nothing to the forge. `off`: ignore the repository without deleting the entry. |
+| Key       | Default         | Meaning                                                                                                                                                                                                                                                                                                                                 |
+| --------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forge`   | `default_forge` | The id of the forge the repository lives on.                                                                                                                                                                                                                                                                                            |
+| `enabled` | `true`          | Shorthand: `false` is `mode: off`.                                                                                                                                                                                                                                                                                                      |
+| `mode`    | `live`          | `live`: act. `shadow`: take in events, decide, and log every effect Hail would take, but write nothing to the forge, except to take its own entry out of a merge queue. `off`: ignore the repository without deleting the entry. In `queue` mode set `shadow` first and `off` later, see [the merge queue](merging.md#the-merge-queue). |
 
 Every section listed under `defaults` below may also appear in a repository entry, where it overrides the default for that repository:
 
@@ -739,7 +739,7 @@ rules:
 | ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                      |
 | `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                  |
-| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                                                                    |
+| `use_branch_protection` | `true`        | Also wait for the checks the forge requires for the base branch, reported or not. See [Checks](checks.md).                                   |
 | `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                       |
 | `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                            |
 | `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                         |
@@ -760,6 +760,7 @@ Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `
 
 - **A failed command:** nothing is pushed. The fixer gets the command's name and the end of its output (at most `failure_log_limit`) and corrects its commits. That is one more fix round, so the limits of the fix loop decide how often it happens (`limits.fix.max_rounds_per_head`, by default 2 rounds at one commit, so one correction). At the limit Hail stops with one notice.
 - **A command that cannot start or runs into its `timeout`, or a failed `setup` command,** says nothing about the fix. Hail does not push, keeps the work and posts one notice.
+- In shadow mode the same checks run on a fix that is stored in place of a push. One that fails is corrected in the same way and is not stored.
 - **No `commands`:** nothing runs before the push. The worker prints a warning when it starts, and `hail config check` prints a note. Set `fix.verify_checks` to `false` to accept this without the warning.
 - The commands run in a clean copy of the commit (files only, without a `.git` directory), from its top directory, with the environment allowlist of the agents and no credentials. A command that needs the git history cannot be used here. The code they run is the pull request's, with the account of the worker and without a sandbox.
 - A check that already failed before the fix fails here too, and the fixer is asked to repair it. Configure commands that pass on the base branch.

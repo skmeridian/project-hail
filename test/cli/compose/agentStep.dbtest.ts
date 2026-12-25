@@ -313,6 +313,49 @@ describe("composeAgentStep", () => {
     await assertNothingLeft();
   });
 
+  it("reviews the fix it made in shadow mode, from the stored commit", async () => {
+    const w = await realWorld();
+    const job = (await fix(w, "fix")).followUps?.[0];
+    assert.ok(job);
+    const [kept] = await rows("SELECT head_sha FROM shadow_commit");
+    const ports = await compose(w, ["review"], { fix: true, mode: "shadow" });
+    const handler = createReviewHandler({ ...w.deps, agentStep: ports });
+    const outcome = await handler(w.context(job.kind, job.payload));
+    assert.equal(outcome.reason, "shadow-review-changes", JSON.stringify(outcome));
+    const at = "SELECT head_sha, shadow FROM verdict WHERE source = 'internal-unpushed'";
+    assert.deepEqual(await rows(at), [{ head_sha: kept?.["head_sha"], shadow: true }]);
+    assert.deepEqual(w.posted(), []);
+
+    // The next fix starts from that commit, is stored in turn, and is reviewed in turn.
+    const again = outcome.followUps?.[0];
+    assert.ok(again?.kind === "run.fixer");
+    const fixer = await compose(w, ["fix"], { fix: true, mode: "shadow" });
+    const second = await createFixHandler({ ...w.deps, agentStep: fixer })(
+      w.context(again.kind, again.payload),
+    );
+    assert.equal(second.reason, "fix-shadowed", JSON.stringify(second));
+    assert.equal(
+      (await seen()).at(-1)?.file,
+      "const widget = 2;\n",
+      "the first fix is in the tree",
+    );
+    const chain = await rows(
+      "SELECT parent_sha, remote_sha FROM shadow_commit ORDER BY created_at",
+    );
+    assert.deepEqual(chain, [
+      { parent_sha: w.head(), remote_sha: w.head() },
+      { parent_sha: kept?.["head_sha"], remote_sha: w.head() },
+    ]);
+    const last = second.followUps?.[0];
+    assert.ok(last);
+    const end = await handler(w.context(last.kind, last.payload));
+    assert.equal(end.reason, "shadow-review-changes");
+    assert.equal((await seen()).at(-1)?.file, "const widget = 3;\n");
+    assert.equal(await remoteHead(w), w.head(), "the remote branch did not move");
+    assert.equal(w.host.callsTo("identity.pushCredentials").length, 0);
+    await assertNothingLeft();
+  });
+
   it("verifies a claim by running its test when `checks.claim_tests` is set, and only then", async () => {
     for (const [configured, verified] of [
       [true, 1],
