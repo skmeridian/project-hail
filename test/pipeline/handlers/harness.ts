@@ -16,6 +16,7 @@ import type {
   LoopVerdict,
 } from "../../../src/pipeline/handlers/deps.js";
 import type { RepoSettings, StagePolicy } from "../../../src/pipeline/handlers/deps.js";
+import type { GateFactSources } from "../../../src/pipeline/handlers/gateFacts.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import { MemoryAuditStore, MemoryCommandSpendStore } from "../../fakes/authzStores.js";
@@ -37,6 +38,19 @@ export const ALICE: Actor = { login: "alice", id: "u-alice" };
 /** A maintainer: may opt pull requests in and command the bot. */
 export const MONA: Actor = { login: "mona", id: "u-mona" };
 /** An outsider with no role. */
+/** Fact sources of a harness without a gate: whatever is asked cannot be read. */
+const UNREAD_FACTS: GateFactSources = {
+  checks: (pr) => Promise.resolve({ head: pr.headSha, verdict: "unreadable" }),
+  scans: (pr) => {
+    const scan = { head: pr.headSha, outcome: "unreadable" } as const;
+    return Promise.resolve({ secrets: scan, vulnerabilities: scan });
+  },
+  budget: () => Promise.resolve({ stopped: false, statuses: [] }),
+  body: () => Promise.reject(new Error("no body source")),
+  trustedIds: () => [],
+  killSwitch: () => Promise.resolve(true),
+};
+
 export const BOB: Actor = { login: "bob", id: "u-bob" };
 /** The bot's own account. */
 export const BOT: Actor = { login: "hail-bot[bot]", id: "u-bot", isBot: true };
@@ -251,6 +265,8 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       clock,
       log,
       agentStep: agent.ports,
+      // No chain and no gate: `createStageHarness` supplies both.
+      mergeStep: { externalReview: () => null, gateFor: () => null, facts: UNREAD_FACTS },
       metrics: {
         inc: (name, labels = {}) => {
           const pairs = Object.entries(labels).map(([key, value]) => `${key}=${value}`);

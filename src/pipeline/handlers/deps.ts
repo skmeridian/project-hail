@@ -7,6 +7,7 @@ import type { SelfIdentity } from "../../core/selfEvents.js";
 import type { Clock, EffectLedger, HoldActor, HoldStore, JobStore } from "../../core/types.js";
 import type { Logger, ThreadStore, WaitStore } from "../../core/types.js";
 import type { ConsentPolicy, ForgeRegistry, IsoTime, RepoRef } from "../../forge/types.js";
+import type { MergeStepPorts } from "./gateFacts.js";
 import type { AgentStepPorts } from "./ports.js";
 import type { CommandConsentStore, ConsentContext, ConsentReader } from "../consent/index.js";
 
@@ -213,4 +214,6 @@ export interface HandlerDeps {
   // ---- agent-step dependencies (review and fix handlers) are added below this line ----
   /** What the review and fix handlers need to run an agent: runners, budgets, checkouts, the verdict log. */
   readonly agentStep: AgentStepPorts;
+  /** What the external review, the gate and the merge decide from: reviewer chains, the composed gate, its fact sources. */
+  readonly mergeStep: MergeStepPorts;
 }

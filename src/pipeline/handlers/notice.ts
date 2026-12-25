@@ -1,5 +1,6 @@
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import { INFORMATIONAL_NOTICES, buildNotice } from "../notices.js";
 import { tagHint } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
@@ -8,7 +9,8 @@ import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone } from "./effect.js";
+import { isDone, markDone, recordShadow } from "./effect.js";
+import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 
@@ -115,6 +117,8 @@ function invalid(ctx: HandlerContext): Outcome {
  * - A stop that was posted is recorded as the thread's terminal notice at
  *   that head, which is what tells the router a human has the next move. An
  *   expired wait at such a head posts nothing more.
+ * - While writes are off nothing can be posted: the stop is logged once per
+ *   head and recorded as in shadow mode, so it does not count once they are on.
  */
 export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   const scope = await scopeOf(deps, ctx, "notice.skipped");
@@ -139,6 +143,19 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   if (notice.kind === "wait-expired" && (await isDone(deps, scope, terminal))) {
     ctx.log.event("notice.duplicate", { notice: notice.kind, reason: notice.reason, head });
     return { kind: "done", summary: "a notice already stands at this commit", reason: "already" };
+  }
+
+  if (writeModeOf(scope.host, scope.repo) === "off") {
+    // Nothing can be posted. The stop is recorded, flagged, so it is told once and stands only until writes are on.
+    if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
+      return ignore(ctx, "notice.skipped", "no-consent", "the pull request is not opted in");
+    }
+    if (!(await isDone(deps, scope, terminal))) {
+      ctx.log.event("notice.withheld", { notice: notice.kind, reason: notice.reason, head });
+      // Flagged whatever the mode is by now: nobody was told.
+      await recordShadow(deps, terminal, { kind: notice.kind, reason: notice.reason });
+    }
+    return { kind: "done", summary: "writes are off: the notice was logged", reason: "writes-off" };
   }
 
   const result = await postNotice(deps, ctx, scope, notice);

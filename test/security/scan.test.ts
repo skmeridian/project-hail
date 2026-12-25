@@ -4,7 +4,13 @@ import { describe, it } from "node:test";
 import type { AllowList } from "../../src/security/allowList.js";
 import { EMPTY_ALLOW_LIST } from "../../src/security/allowList.js";
 import { SECRET_RULES } from "../../src/security/rules.js";
-import { describeFinding, matchRules, scanDiff, scanFile } from "../../src/security/scan.js";
+import {
+  describeFinding,
+  matchRules,
+  mergeScanResults,
+  scanDiff,
+  scanFile,
+} from "../../src/security/scan.js";
 import { diffAdding, filler, SAMPLES } from "./samples.js";
 
 describe("secret rules", () => {
@@ -101,7 +107,7 @@ describe("scanDiff", () => {
     ]);
   });
 
-  it("ignores deleted files and binary changes", () => {
+  it("ignores deleted files, and says that a binary file it could not see is missing", () => {
     const diff = [
       "diff --git a/old.txt b/old.txt",
       "deleted file mode 100644",
@@ -113,7 +119,10 @@ describe("scanDiff", () => {
       "Binary files a/logo.png and b/logo.png differ",
       "",
     ].join("\n");
-    assert.deepEqual(scanDiff(diff, EMPTY_ALLOW_LIST), { findings: [], suppressed: 0 });
+    const deletion = diff.split("\n").slice(0, 6).join("\n");
+    assert.deepEqual(scanDiff(deletion, EMPTY_ALLOW_LIST), { findings: [], suppressed: 0 });
+    const incomplete = { findings: [], suppressed: 0, incomplete: true };
+    assert.deepEqual(scanDiff(diff, EMPTY_ALLOW_LIST), incomplete);
   });
 });
 
@@ -172,5 +181,50 @@ describe("findings never carry the value", () => {
       }
       assert.equal(fromFile.findings[0]?.line, 2);
     }
+  });
+});
+
+describe("a history", () => {
+  const first = "a".repeat(40);
+  const second = "b".repeat(40);
+  const secret = SAMPLES[1]?.line ?? "";
+
+  it("names the commit of each finding, and a line in a file cannot forge one", () => {
+    const history = [
+      `commit ${first}\n\n${diffAdding("src/a.ts", [`commit ${second}`, secret])}`,
+      `commit ${second}\n\n${diffAdding("src/a.ts", ["clean"])}`,
+    ].join("\n");
+    for (const text of [history, history.replaceAll("\n", "\r\n")]) {
+      const { findings, incomplete } = scanDiff(text, EMPTY_ALLOW_LIST);
+      assert.deepEqual(findings, [
+        { ruleId: "github-token", path: "src/a.ts", line: 2, origin: "added", commit: first },
+      ]);
+      assert.equal(incomplete, undefined);
+      assert.match(findings.map(describeFinding).join(), /\(commit a{12}\)$/u);
+    }
+  });
+
+  it("is incomplete when it is cut off or git left a file's content out", () => {
+    const whole = diffAdding("src/a.ts", ["one", "two", "three"]);
+    assert.equal(scanDiff(whole, EMPTY_ALLOW_LIST).incomplete, undefined);
+    const cut = whole.split("\n").slice(0, -2).join("\n");
+    const binary = "diff --git a/x.bin b/x.bin\nBinary files /dev/null and b/x.bin differ\n";
+    const patch = "diff --git a/x.bin b/x.bin\nGIT binary patch\nliteral 3\n";
+    const combined = "diff --cc a.ts\n--- a/a.ts\n+++ b/a.ts\n@@@ -1,1 -1,1 +1,1 @@@\n";
+    const header = whole.slice(0, whole.indexOf(" @@"));
+    for (const text of [cut, header, combined, whole + binary, whole + patch]) {
+      assert.equal(scanDiff(text, EMPTY_ALLOW_LIST).incomplete, true);
+    }
+  });
+
+  it("does not take the words of a binary notice inside a file for the notice", () => {
+    const text = diffAdding("notes.md", ["Binary files a and b differ"]);
+    assert.equal(scanDiff(text, EMPTY_ALLOW_LIST).incomplete, undefined);
+  });
+
+  it("stays incomplete when results are merged", () => {
+    const clean = scanDiff("", EMPTY_ALLOW_LIST);
+    assert.equal(mergeScanResults([clean, { ...clean, incomplete: true }]).incomplete, true);
+    assert.equal(mergeScanResults([clean, clean]).incomplete, undefined);
   });
 });

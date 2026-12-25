@@ -27,6 +27,7 @@ it("hands each repository's own mentions to the handlers", () => {
     metrics: deps.metrics,
     loopGovernor: (state) => deps.loopGovernor(state),
     agentStep: deps.agentStep,
+    mergeStep: deps.mergeStep,
   });
   const of = (slug: string) => composed.settingsFor({ forgeId: "main", slug })?.mentions;
   assert.deepEqual(of("octo-org/widgets"), { people: ["alice"], teams: [] });

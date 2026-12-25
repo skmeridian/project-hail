@@ -21,6 +21,7 @@ import {
 } from "./agentRepo.js";
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
+import { readHistory } from "./history.js";
 import { readPushFacts } from "./inspect.js";
 import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
@@ -442,12 +443,7 @@ export class GitHost implements HostGit {
 
   async pendingDiff(workspace: Workspace, signal?: AbortSignal): Promise<string> {
     const head = await this.head(workspace, signal);
-    const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text"];
-    const diff = await this.options.git.run(
-      ["diff", ...flags, "--src-prefix=a/", "--dst-prefix=b/", workspace.headSha, head],
-      at(workspace, signal),
-    );
-    return diff.stdout;
+    return readHistory(this.options.git, at(workspace, signal), workspace.headSha, head);
   }
 
   async contains(
