@@ -207,6 +207,11 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
     return result.rows.map((row) => row.id);
   }
 
+  /** Ends one run as `lost`, unless it has ended. For a caller that has proof that its worker is gone. */
+  async endLost(runId: string): Promise<void> {
+    await this.finish(runId, { state: "lost", exitCode: null, failure: "host-gone" });
+  }
+
   async get(runId: string): Promise<AgentRunRecord | null> {
     const result = await this.db.retry("replay-safe", () =>
       this.db.query<AgentRunRow>(`SELECT ${COLUMNS} FROM agent_run WHERE id = $1`, [runId]),

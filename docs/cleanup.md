@@ -63,6 +63,21 @@ The decision is one pure function, `planJanitor` in `src/core/janitor.ts`. Given
 
 Processes and containers are always stopped before any file is removed, whatever the dependencies between rows say; credential files are removed next, then everything else. A path is not removed at all while a process or container that could be writing to it (same owner, the owner holding the path, or linked by a dependency, on the same host) has not been confirmed stopped: if the janitor is not stopping that process in this run, or tried and failed, the path waits for a later run and the plan carries a `writer-alive` warning. A process kind therefore needs a working remover; without one its paths are never deleted.
 
+## An agent that outlives its worker
+
+An agent is a process of its own. When its worker is killed hard, it runs on: it spends tokens for an answer nobody reads, and it can still write into its checkout. Workers with the `workspace` capability therefore look for such processes when they start (loop mode, `cleanup.on_worker_start`) and then about once a minute, apart from the slower cleaning of the disk (`src/core/orphanProcesses.ts`). A run-once or drain worker looks after its last job.
+
+A process is ended only when both of these are proven:
+
+1. **It is Hail's.** Its row in the ledger was written on this host, and the live process with that id has the start time that was recorded, or carries the random marker it was started with. A process that was given the same id later has another start time and is left alone.
+2. **Nobody waits for it.** Its run or job is over by the database's rules: the claim and the run were silent for `jobs.lease` (5 minutes by default), or the job was taken back. Or, sooner, its worker is gone: the worker id of the claim names this host and a process id that no process has, while the agent itself was found here with its recorded start time.
+
+The second way ends the agent as soon as a worker starts again. It is not used when anything is in doubt; then the lease decides. In doubt is a worker that is process 1 of a container, a process id that another program has by now, and a process list that cannot be read. After a restart in a container the agents are usually gone with the old container anyway.
+
+The run is recorded as `lost` (`host-gone`), and its job is taken back when its lease is over. The log line is `process.orphan`, with the reason `worker-gone` or `owner-gone`. A process that would not end stays in the ledger and is tried again by the cleaning pass.
+
+The time limits of an agent (`timeout`, `idle_timeout`) are kept by its worker. **On a host where no worker starts again, nobody ends a left-over agent.** Run `hail gc` there once the lease is over.
+
 ## What the janitor never does
 
 - **It never removes something a live lease protects**, even past its expiry, and never removes anything a protected resource depends on. A job also counts as alive while an agent run it started has not ended: the checkout belongs to the job, and the process that writes in it to the run. If leases cannot be read, every leased owner counts as alive.
@@ -160,7 +175,7 @@ hail gc --host-gone <name>
 
 ## Log events
 
-`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.lock.lost`, `gc.host-forgotten`, `gc.done`, `cleanup.root-unmanaged`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
+`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.lock.lost`, `gc.host-forgotten`, `gc.done`, `process.orphan`, `cleanup.root-unmanaged`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
 
 ## Adding a new kind of resource
 
