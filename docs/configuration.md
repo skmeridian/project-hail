@@ -347,16 +347,17 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 
 How long finished rows are kept in the database. All are durations.
 
-| Key              | Default | Rows                                                                                                          |
-| ---------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
-| `deliveries`     | `14d`   | Received webhook deliveries.                                                                                  |
-| `jobs`           | `30d`   | Finished jobs, and the generations of supervised workers.                                                     |
-| `agent_runs`     | `30d`   | Finished agent runs.                                                                                          |
-| `effects`        | `90d`   | Records of side effects already performed; running times and conflict attempts, which stay as sums.           |
-| `audit`          | `365d`  | Audit rows.                                                                                                   |
-| `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
-| `usage`          | `400d`  | The usage ledger. A value shorter than the window of a budget (31 days for `per_month`) is refused.           |
-| `preserved_work` | `30d`   | Patches of interrupted agent runs ([cleanup.md](cleanup.md#patches-of-interrupted-runs)).                     |
+| Key                    | Default | Rows                                                                                                                         |
+| ---------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `deliveries`           | `14d`   | Received webhook deliveries.                                                                                                 |
+| `jobs`                 | `30d`   | Finished jobs, and the generations of supervised workers.                                                                    |
+| `agent_runs`           | `30d`   | Finished agent runs.                                                                                                         |
+| `effects`              | `90d`   | Records of side effects already performed; running times and conflict attempts, which stay as sums.                          |
+| `audit`                | `365d`  | Audit rows.                                                                                                                  |
+| `shadow_commits`       | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository.                |
+| `usage`                | `400d`  | The usage ledger. A value shorter than the window of a budget (31 days for `per_month`) is refused.                          |
+| `preserved_work`       | `30d`   | Patches of interrupted agent runs ([cleanup.md](cleanup.md#patches-of-interrupted-runs)).                                    |
+| `closed_pull_requests` | `180d`  | What Hail knows about a pull request, counted from its closing. See [Closed pull requests](cleanup.md#closed-pull-requests). |
 
 ## `jobs`
 

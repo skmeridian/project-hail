@@ -67,6 +67,8 @@ export interface RetentionDays {
   readonly usage: number | null;
   /** Patches of interrupted agent runs (`preserved_work`), taken over or not. */
   readonly preservedWork: number | null;
+  /** What Hail knows about a pull request, counted from its closing. */
+  readonly closedPullRequest: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -82,6 +84,7 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   shadowCommit: 7,
   usage: 400,
   preservedWork: 30,
+  closedPullRequest: 180,
 };
 
 /** The `kind` of a row of `work_log` that stands for many. */
@@ -113,6 +116,80 @@ const BARE_ATTEMPT = `UPDATE conflict_try
   SET head = '', base = '', files = '[{"path": ""}]',
       made_head = CASE WHEN made_head IS NOT NULL THEN '' END
   WHERE ctid IN (SELECT ctid FROM doomed)`;
+
+/** The push of a complete round that was bought with an extension: the reviews after it are not charged. */
+const BOUGHT_PUSH = `effect.kind = 'fix-push' AND EXISTS (
+  SELECT 1 FROM limit_grant g
+  WHERE g.thread_key = effect.thread_key AND g.used_limit = 'fix.max_rounds_per_pr'
+    AND g.head = effect.detail->>'startHead')`;
+
+/**
+ * The rows that go when a pull request is forgotten: the table and which of
+ * its rows. What stays is what the limits count over the life of the pull
+ * request (`step_budget`, `loop_start`, spent extensions without the person,
+ * the sums in `work_log` and `conflict_try`) and every hold in force.
+ */
+const FORGOTTEN: readonly (readonly [table: string, rows: string])[] = [
+  ["thread_wait", "true"],
+  ["hold", "hold.lifted_at IS NOT NULL"],
+  ["effect", `NOT (${BOUGHT_PUSH})`],
+  ["retry_budget", "true"],
+  ["opt_in", "true"],
+  ["limit_grant", "limit_grant.used_limit IS NULL"],
+  ["command_consent", "true"],
+  ["verdict", "true"],
+  ["shadow_commit", "true"],
+  ["shadow_decision", "true"],
+];
+const NAMED_GRANT = "limit_grant.used_limit IS NOT NULL AND limit_grant.granted_by_id <> ''";
+const OWN_BREAKER = "breaker.scope = 'thread' AND breaker.scope_id";
+
+/**
+ * A closed pull request that nothing touches: no job waits, runs or ended
+ * within a day (its event may be about to open it again), no agent runs, and
+ * no directory is still to be removed. And one that still has something to
+ * forget, so that nobody empties it at every pass.
+ */
+const TO_FORGET = `
+  NOT EXISTS (SELECT 1 FROM job j WHERE j.thread_key = thread.thread_key
+              AND (j.state IN ('queued', 'claimed') OR j.finished_at > now() - interval '1 day'))
+  AND NOT EXISTS (SELECT 1 FROM agent_run a WHERE a.thread_key = thread.thread_key
+                  AND a.finished_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM resource r WHERE r.owner_kind = 'thread'
+                  AND r.owner_id = thread.thread_key AND r.state <> 'released')
+  AND (cycle <> 0 OR phase <> 'idle' OR head_sha IS NOT NULL OR cycle_op IS NOT NULL
+       OR EXISTS (SELECT 1 FROM breaker WHERE ${OWN_BREAKER} = thread.thread_key)
+       ${[...FORGOTTEN, ["limit_grant", NAMED_GRANT] as const]
+         .map(
+           ([table, rows]) =>
+             `OR EXISTS (SELECT 1 FROM ${table} WHERE ${table}.thread_key = thread.thread_key AND ${rows})`,
+         )
+         .join("\n       ")})`;
+
+/**
+ * Empties the thread and takes its rows away in one statement, so nobody ever
+ * sees one without the other. The thread itself stays: a rename finds the
+ * holds and the counts of a pull request through it.
+ */
+const FORGET = `, closed AS (
+  SELECT thread_key FROM thread WHERE ctid IN (SELECT ctid FROM doomed)
+)${FORGOTTEN.map(
+  ([table, rows]) => `, gone_${table} AS (
+  DELETE FROM ${table} WHERE thread_key IN (SELECT thread_key FROM closed) AND ${rows}
+)`,
+).join("")}, gone_breaker AS (
+  DELETE FROM breaker WHERE ${OWN_BREAKER} IN (SELECT thread_key FROM closed)
+), nameless AS (
+  UPDATE limit_grant SET granted_by_id = '', granted_by_login = ''
+  WHERE thread_key IN (SELECT thread_key FROM closed) AND ${NAMED_GRANT}
+) UPDATE thread SET cycle = 0, phase = 'idle', head_sha = NULL, cycle_op = NULL
+  WHERE ctid IN (SELECT ctid FROM doomed)`;
+
+/** The shorter of two limits; `null` keeps everything. */
+function sooner(a: number | null, b: number | null): number | null {
+  if (a === null || b === null) return a ?? b;
+  return Math.min(a, b);
+}
 
 /**
  * The per-table rules. Agent runs come before jobs so that a run row never
@@ -150,6 +227,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
     {
       table: "effect",
       timeColumn: "created_at",
+      where: `NOT (${BOUGHT_PUSH})`,
       pullRequest: "must-be-closed",
       keepDays: days.effect,
     },
@@ -159,7 +237,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       where: `kind <> '${WORK_SUM}'`,
       instead: SUM_OF_WORK,
       pullRequest: "must-be-closed",
-      keepDays: days.effect,
+      keepDays: sooner(days.effect, days.closedPullRequest),
     },
     // An equal decision does not move `decided_at`, so the newest one of a pull request stays until
     // that has been closed that long ($1). One at an earlier head goes by its age.
@@ -185,7 +263,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       where: "head <> ''",
       instead: BARE_ATTEMPT,
       pullRequest: "must-be-closed",
-      keepDays: days.effect,
+      keepDays: sooner(days.effect, days.closedPullRequest),
     },
     {
       table: "usage_ledger",
@@ -216,6 +294,21 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       timeColumn: "completed_at",
       where: "completed_at IS NOT NULL",
       keepDays: days.job,
+    },
+    // The state of commands is also kept for a pull request nobody ever opted in.
+    {
+      table: "command_consent",
+      timeColumn: "updated_at",
+      pullRequest: "not-open",
+      keepDays: days.closedPullRequest,
+    },
+    // After the rules above. A dry run also counts one whose last rows those rules would take.
+    {
+      table: "thread",
+      timeColumn: "closed_at",
+      where: TO_FORGET,
+      instead: FORGET,
+      keepDays: days.closedPullRequest,
     },
     // One row for each kind of work; an old one belongs to an instance that is gone.
     { table: "scheduled_task", timeColumn: "started_at", keepDays: days.resource },
