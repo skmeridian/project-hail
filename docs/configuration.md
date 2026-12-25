@@ -50,9 +50,10 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 
 ## Checking a configuration
 
-`hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and 1 when it does not load or cannot be read; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
+`hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and nothing in it keeps `hail worker` from starting, else 1; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
+- **`hail worker` does not start with it**: settings that load and that a worker refuses, all at once: no `routing.instance_id`, no `workspace.root` or `workspace.host_root`, agents that write without a sandbox while `workspace.accept_detection_only` is `false`, a repository that is live while this build runs shadow mode only, or no repository to serve. The worker asks the same function (`src/config/checks/workerStart.ts`), so the two cannot disagree. A worker without `--capabilities agent` needs no directories. What depends on the machine (whether a directory, a variable or a program exists) is not looked at; the worker says that when it starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
 - **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
 - **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
@@ -94,6 +95,7 @@ repo octo-org/gadgets:
 | `secrets`       | no       | Where each secret lives; the one place secrets are declared. |
 | `forges`        | yes      | The code hosts Hail connects to.                             |
 | `agents`        | yes      | The AI agents Hail may run.                                  |
+| `accounts`      | no       | How many runs may share one vendor sign-in.                  |
 | `reviewers`     | no       | External reviewers.                                          |
 | `budgets`       | no       | Limits on tokens, cost, runs, rounds and time.               |
 | `exhaustion`    | no       | What happens when a budget or a provider runs out.           |
@@ -213,11 +215,12 @@ A `cli` agent must state `auth` explicitly, because it decides who is billed. A 
 
 Keys for `type: cli`:
 
-| Key          | Default | Meaning                                                     |
-| ------------ | ------- | ----------------------------------------------------------- |
-| `adapter`    | none    | Required. The id of an agent CLI adapter, or a path to one. |
-| `command`    | adapter | The executable, when it is not the adapter's default.       |
-| `extra_args` | `[]`    | Extra arguments appended to the adapter's own.              |
+| Key          | Default | Meaning                                                                                         |
+| ------------ | ------- | ----------------------------------------------------------------------------------------------- |
+| `adapter`    | none    | Required. The id of an agent CLI adapter, or a path to one.                                     |
+| `command`    | adapter | The executable, when it is not the adapter's default.                                           |
+| `extra_args` | `[]`    | Extra arguments appended to the adapter's own.                                                  |
+| `account`    | none    | The entry of [`accounts`](#accounts) this agent's sign-in belongs to. Only with `subscription`. |
 
 Keys for `type: direct`:
 
@@ -230,6 +233,28 @@ Keys for `type: direct`:
 | `tools.max_turns`   | `20`          | For `tool-loop`: the most tool turns in one run.                                                                                    |
 | `structured_output` | `false`       | Also use the provider's structured-output feature, when it has one. **No effect yet.**                                              |
 | `repair_turns`      | `1`           | Extra turns (0 to 2) to repair a missing or invalid result.                                                                         |
+
+## `accounts`
+
+A map from a name of your choosing to one vendor account that agents use through their sign-in (`auth.mode: subscription`). An agent joins it with `account: <name>`.
+
+| Key         | Default  | Meaning                                                                                                                                                            |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `max_runs`  | see text | Agent runs of this account at the same time, over all hosts. Omitted: `1` when the CLI of one of its agents renews its sign-in file (`codex`), otherwise no limit. |
+| `when_busy` | `wait`   | `wait`: a job waits until a place is free. `failover`: the role's failover agent takes the run, and the job waits only when none can.                              |
+
+```yaml
+agents:
+  codex-fast: { type: cli, adapter: codex, auth: { mode: subscription }, account: team-codex }
+  codex-deep: { type: cli, adapter: codex, auth: { mode: subscription }, account: team-codex }
+accounts:
+  team-codex: { max_runs: 1 }
+```
+
+- **Without an `account`,** the subscription agents of one host that use the same sign-in directory variable (`CODEX_HOME`, for example) count together, with the default limit, and wait.
+- **A sign-in used on more than one host needs a name.** Hail cannot see that two hosts share it, so without a name each host counts only its own runs.
+- **Hail counts its own runs only.** A session you start yourself with the same sign-in is not seen. Give Hail a sign-in directory of its own (see [runners.md](runners.md#runs-that-share-a-sign-in)).
+- A waiting job spends no attempt. It looks again after 30 seconds, and less often the longer it waits, up to every 10 minutes. It counts against `jobs.max_deferrals`.
 
 ## `reviewers`
 
@@ -319,7 +344,7 @@ A list must end with `pause` or `stop`. `failover` and `downgrade` may have nowh
 
 | Key                     | Default     | Meaning                                                                                                                                                                  |
 | ----------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `root`                  | system temp | The work root. Omitted: a `hail` directory under the operating system's temporary directory.                                                                             |
+| `root`                  | none        | The work root: an existing directory for checkouts. Needed by a worker with `--capabilities agent`.                                                                      |
 | `mode`                  | `ephemeral` | `ephemeral`: one checkout per job, removed when the job ends. `per-thread`: kept per pull request for `ttl`.                                                             |
 | `ttl`                   | `24h`       | How long a `per-thread` checkout is kept.                                                                                                                                |
 | `host_root`             | none        | Where Hail keeps what agents must never write (the git object cache, seals, transcripts). It must not be the work root, inside it or around it. Checked at worker start. |
