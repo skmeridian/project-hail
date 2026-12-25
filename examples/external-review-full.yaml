@@ -45,6 +45,9 @@ reviewers:
     accounts:
       - { id: "5150", login: "review-service[bot]" }
     summon_comment: "/review-service review {head}"
+    # Post exactly that text, for a service that reads anything after its
+    # command as an instruction. Leave it out otherwise.
+    summon_marker: none
     approve_pattern: "^No issues found at [0-9a-f]{40}"
     changes_pattern: "^Found [0-9]+ issues?"
     decline_pattern: "^Review skipped"
@@ -56,6 +59,8 @@ reviewers:
   hosted-by-check:
     type: status-check
     check: "Review Service"
+    # The app that reports the check, by id. See docs/reviewers.md for how to find it.
+    source: "app:4242"
     auto_reviews_on_push: true
     silence: 45m
   # A person. Without `silence` a person is never counted as silent.
