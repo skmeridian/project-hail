@@ -124,6 +124,9 @@ describe("run.merge handler: a call with an unknown outcome", () => {
     assert.equal(s.sent(), 1);
     assert.equal((await s.row())?.detail?.[SHADOW_FLAG], true);
     assert.equal((await s.row(":live"))?.state, "attempted");
+    s.h.mode = "shadow";
+    const read = await s.merge();
+    assert.equal(read.job.outcome?.reason, "merge-unconfirmed", "shadow settles it by reading");
     await insist(s);
 
     for (const mode of ["live", "shadow"] as const) {
