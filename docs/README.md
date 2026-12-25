@@ -24,7 +24,7 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 - [consent.md](consent.md): the consent policy and its modes (label, reviewer, command, branch).
 - [checks.md](checks.md): how check results are read, required and reacted to.
 - [merging.md](merging.md): merge preconditions, strategies, modes and base drift.
-- [reviewers.md](reviewers.md): external reviewers and how a chain combines them.
+- [reviewers.md](reviewers.md): external reviewers: whether you want one, which exist, a quick and a full setup, and the reference for how they work inside.
 - [runners.md](runners.md) and [open-models.md](open-models.md): agent runners, and running roles on self-hosted or open-weight models.
 - [protocol.md](protocol.md): the structured result every agent role returns.
 - [limits.md](limits.md): size limits and loop bounds: every limit, its default, its hard ceiling, what it does when reached and what a person can do.
