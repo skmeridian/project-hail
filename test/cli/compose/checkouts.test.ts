@@ -1,0 +1,282 @@
+import assert from "node:assert/strict";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { after, before, beforeEach, describe, it } from "node:test";
+
+import type { NewPreservedWork, PreservedWorkEntry } from "../../../src/core/artifacts.js";
+import type { ForgeRegistry, PullRequest } from "../../../src/forge/types.js";
+import { guardWrites } from "../../../src/forge/writeGuard.js";
+import type { WriteMode } from "../../../src/forge/writeGuard.js";
+import { composeCheckouts } from "../../../src/cli/compose/checkouts.js";
+import type { CheckoutPorts, RunClaimedTest } from "../../../src/cli/compose/checkouts.js";
+import type { FixCheckout } from "../../../src/pipeline/handlers/fixPorts.js";
+import type { CheckoutRequest } from "../../../src/pipeline/handlers/ports.js";
+import { HeadMovedError } from "../../../src/workspace/types.js";
+import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
+import { MemoryLogger } from "../../fakes/logger.js";
+import type { Origin, TempRoot } from "../../workspace/support/harness.js";
+import {
+  commitFiles,
+  makeOrigin,
+  makeTempRoot,
+  MemoryTracker,
+  RecordingExec,
+  systemClock,
+  TEST_IDENTITY,
+} from "../../workspace/support/harness.js";
+import { TEST_POLICY } from "../../workspace/support/rig.js";
+
+describe("composeCheckouts", () => {
+  let root: TempRoot;
+  let origin: Origin;
+  let roots: { readonly workRoot: string; readonly hostRoot: string };
+  let mode: WriteMode;
+  let host: FakeCodeHost;
+  let tracker: MemoryTracker;
+  let saved: NewPreservedWork[];
+  let exec: RecordingExec;
+  let branchNo = 0;
+
+  before(async () => {
+    root = await makeTempRoot();
+    origin = await makeOrigin(root);
+    roots = { workRoot: path.join(root.dir, "work"), hostRoot: path.join(root.dir, "host") };
+    await mkdir(roots.workRoot);
+    await mkdir(roots.hostRoot);
+  });
+  beforeEach(() => {
+    mode = "live";
+    host = new FakeCodeHost();
+    host.addRepo("octo-org/widgets");
+    // The fake forge has no git server: its clone URL is the origin of the test.
+    Object.assign(host.repo, { cloneUrl: () => origin.url });
+    tracker = new MemoryTracker();
+    saved = [];
+    exec = new RecordingExec();
+  });
+  after(async () => {
+    assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
+    await root.dispose();
+  });
+
+  const compose = async (runClaimedTest?: RunClaimedTest): Promise<CheckoutPorts> => {
+    const guarded = guardWrites(host, () => mode, { log: new MemoryLogger() });
+    const forges: Pick<ForgeRegistry, "get"> = { get: () => guarded };
+    return composeCheckouts({
+      ...roots,
+      forges,
+      tracker,
+      artifacts: {
+        save: (work): Promise<PreservedWorkEntry> => {
+          saved.push(work);
+          const { patch, ...rest } = work;
+          const taken = { takenAt: null, takenBy: null };
+          return Promise.resolve({ ...rest, ...taken, bytes: patch.length, sha256: "" });
+        },
+      },
+      clock: systemClock,
+      log: new MemoryLogger(),
+      hostname: "host-a",
+      hostEnv: process.env,
+      identity: TEST_IDENTITY,
+      pushPolicyFor: () => TEST_POLICY,
+      maxPatchBytes: 100_000,
+      exec,
+      ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
+    });
+  };
+
+  /** A pull request on a branch of its own, and the request for a checkout of its head. */
+  const requestFor = async (): Promise<CheckoutRequest & { readonly branch: string }> => {
+    const branch = `topic-${String((branchNo += 1))}`;
+    await origin.branch(branch, "main");
+    const headSha = await origin.commit(branch, { "src/a.txt": `${branch}\n` }, "work");
+    const pull: PullRequest = host.addPr({
+      slug: "octo-org/widgets",
+      headBranch: branch,
+      headSha,
+    });
+    return {
+      ...{ pull, headSha, branch, threadKey: "octo-org/widgets#7", jobId: "job-1" },
+      ...{ profile: "workspace-write", signal: new AbortController().signal },
+    };
+  };
+  const remoteHead = (branch: string): Promise<string> =>
+    root.git.text(["rev-parse", `refs/heads/${branch}`], { cwd: origin.url });
+  const pushCredentialCalls = (): number => host.callsTo("identity.pushCredentials").length;
+
+  const withFix = async (
+    ports: CheckoutPorts,
+    request: CheckoutRequest,
+    use: (checkout: FixCheckout) => Promise<void>,
+  ): Promise<void> => {
+    const checkout = await ports.fixCheckouts.acquire(request);
+    try {
+      await use(checkout);
+    } finally {
+      await checkout.release();
+    }
+    assert.deepEqual(tracker.active(), [], "both directories are gone from the ledger");
+  };
+
+  it("gives a review checkout at the exact head and refuses one that moved", async () => {
+    const ports = await compose();
+    const request = await requestFor();
+    const checkout = await ports.checkouts.acquire({ ...request, profile: "read-only" });
+    assert.equal(
+      await root.git.text(["rev-parse", "HEAD"], { cwd: checkout.cwd }),
+      request.headSha,
+    );
+    assert.equal(tracker.active()[0]?.owner.id, "job-1");
+    await checkout.release();
+    await checkout.release();
+    assert.deepEqual(tracker.active(), []);
+
+    await origin.commit(request.branch, { "src/a.txt": "moved\n" }, "moved");
+    await assert.rejects(ports.checkouts.acquire(request), HeadMovedError);
+    assert.deepEqual(tracker.active(), []);
+    assert.equal(pushCredentialCalls(), 0);
+  });
+
+  it("commits what the agent left, shows the diff, pushes, and measures claims at the pushed head", async () => {
+    const ran: string[] = [];
+    const ports = await compose((claim) => {
+      ran.push(claim.test ?? "");
+      return Promise.resolve({ kind: "passed", testsRun: 1 });
+    });
+    const request = await requestFor();
+    await withFix(ports, request, async (checkout) => {
+      const sha = await commitFiles(
+        root.git,
+        checkout.cwd,
+        { "test/a.test.ts": "one\n" },
+        "agent commit",
+      );
+      const before = await checkout.observeClaim({ sha, test: "test/a.test.ts" });
+      assert.equal(before.shaOnBranch, null, "nothing was pushed, so nothing can be said");
+      await writeFile(path.join(checkout.cwd, "src", "left.txt"), "left behind\n");
+      assert.equal(await checkout.commitLeftovers(), true);
+      assert.equal(await checkout.commitLeftovers(), false, "nothing is left the second time");
+      const diff = await checkout.pendingDiff();
+      assert.match(diff, /\+left behind/u);
+      assert.match(diff, /diff --git a\/test\/a\.test\.ts b\/test\/a\.test\.ts/u);
+
+      const outcome = await checkout.push("send");
+      assert.equal(outcome.kind, "pushed");
+      assert.equal(await remoteHead(request.branch), outcome.head);
+
+      const good = await checkout.observeClaim({ sha: sha.slice(0, 10), test: "test/a.test.ts" });
+      assert.deepEqual(good, {
+        shaOnBranch: true,
+        testExists: true,
+        run: { kind: "passed", testsRun: 1 },
+      });
+      const missing = await checkout.observeClaim({ sha, test: "test/none.test.ts" });
+      assert.equal(missing.testExists, false);
+      const outside = await checkout.observeClaim({ sha, test: "../outside" });
+      assert.equal(outside.testExists, null, "not a repository path: nothing is looked up");
+      assert.equal((await checkout.observeClaim({ sha: "d".repeat(40) })).shaOnBranch, false);
+      assert.deepEqual(ran, ["test/a.test.ts"], "only a test that exists is run");
+    });
+  });
+
+  it("asks for a push credential inside push, every time, and never before", async () => {
+    const ports = await compose();
+    await withFix(ports, await requestFor(), async (checkout) => {
+      await commitFiles(root.git, checkout.cwd, { "src/b.txt": "b\n" }, "agent commit");
+      await checkout.commitLeftovers();
+      await checkout.pendingDiff();
+      assert.equal(pushCredentialCalls(), 0);
+      await checkout.push("send");
+      assert.equal(pushCredentialCalls(), 1);
+      await checkout.push("send");
+      assert.equal(pushCredentialCalls(), 2);
+    });
+  });
+
+  it("never sends a dry run, even when the repository is live, and asks for no credential", async () => {
+    for (const at of ["shadow", "live"] as const) {
+      mode = at;
+      const ports = await compose();
+      const request = await requestFor();
+      await withFix(ports, request, async (checkout) => {
+        const sha = await commitFiles(root.git, checkout.cwd, { "src/c.txt": "c\n" }, "commit");
+        assert.deepEqual(await checkout.push("dry-run"), {
+          kind: "would-push",
+          head: sha,
+          files: 1,
+        });
+        assert.equal((await checkout.observeClaim({ sha })).shaOnBranch, true);
+      });
+      assert.equal(await remoteHead(request.branch), request.headSha);
+      assert.equal(pushCredentialCalls(), 0);
+      assert.ok(!exec.calls.some((call) => call.args.includes("push")), "git push is never run");
+    }
+  });
+
+  it("answers a mode that left live before the push as would-push", async () => {
+    const ports = await compose();
+    const request = await requestFor();
+    await withFix(ports, request, async (checkout) => {
+      await commitFiles(root.git, checkout.cwd, { "src/d.txt": "d\n" }, "commit");
+      mode = "shadow";
+      assert.equal((await checkout.push("send")).kind, "would-push");
+    });
+    assert.equal(await remoteHead(request.branch), request.headSha);
+  });
+
+  it("says why nothing was pushed: no commit, a refused path, a moved head", async () => {
+    const ports = await compose();
+    await withFix(ports, await requestFor(), async (checkout) => {
+      assert.equal((await checkout.push("send")).kind, "nothing-to-push");
+      await commitFiles(root.git, checkout.cwd, { ".github/x.yml": "x\n" }, "commit");
+      const refused = await checkout.push("dry-run");
+      assert.deepEqual(refused, {
+        kind: "refused",
+        violations: [{ rule: "protected-path", action: "needs-human" }],
+      });
+    });
+    const request = await requestFor();
+    await withFix(ports, request, async (checkout) => {
+      await commitFiles(root.git, checkout.cwd, { "src/e.txt": "e\n" }, "commit");
+      const moved = await origin.commit(request.branch, { "src/a.txt": "theirs\n" }, "theirs");
+      assert.deepEqual(await checkout.push("send"), { kind: "head-moved", remoteHead: moved });
+    });
+  });
+
+  it("reports a changed host git directory as tampered", async () => {
+    const ports = await compose();
+    await withFix(ports, await requestFor(), async (checkout) => {
+      const [job = ""] = await readdir(path.join(roots.hostRoot, "jobs"));
+      const config = path.join(roots.hostRoot, "jobs", job, "git", "config");
+      await rm(config);
+      await writeFile(config, "[core]\n\tbare = false\n");
+      assert.deepEqual(await checkout.push("send"), { kind: "tampered" });
+    });
+  });
+
+  it("keeps the work of an aborted job, bound to the head it was made on", async () => {
+    const ports = await compose();
+    const controller = new AbortController();
+    const request = { ...(await requestFor()), signal: controller.signal };
+    await withFix(ports, request, async (checkout) => {
+      assert.deepEqual(await checkout.preserve("no-push"), { kind: "nothing-to-save" });
+      await writeFile(path.join(checkout.cwd, "src", "a.txt"), "half done\n");
+      controller.abort();
+      assert.equal((await checkout.preserve("no-push")).kind, "saved");
+    });
+    assert.equal(saved[0]?.headSha, request.headSha);
+    assert.equal(saved[0]?.baseSha, request.headSha);
+    assert.match(saved[0]?.runId ?? "", /^job-1:/u);
+    assert.match(Buffer.from(saved[0]?.patch ?? []).toString("utf8"), /half done/u);
+  });
+
+  it("without a test runner a claim is never run, so it cannot be verified", async () => {
+    const ports = await compose();
+    await withFix(ports, await requestFor(), async (checkout) => {
+      const sha = await commitFiles(root.git, checkout.cwd, { "src/f.txt": "f\n" }, "commit");
+      await checkout.push("send");
+      assert.deepEqual((await checkout.observeClaim({ sha })).run, { kind: "not-run" });
+    });
+  });
+});
