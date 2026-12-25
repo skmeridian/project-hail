@@ -61,6 +61,7 @@ describe("the checks GitHub requires for a base branch", () => {
       ],
       unread: null,
       unevaluated: [],
+      leftToHost: null,
     });
     assert.deepEqual(transport.calls, [`GET ${BRANCH}`, `GET ${RULES}`], "two reads, no write");
   });
@@ -82,7 +83,12 @@ describe("the checks GitHub requires for a base branch", () => {
       { protected: true, protection: { enabled: true } },
     ]) {
       const { answer } = read({ json }, { json: [] });
-      assert.deepEqual(await answer, { checks: [], unread: null, unevaluated: [] });
+      assert.deepEqual(await answer, {
+        checks: [],
+        unread: null,
+        unevaluated: [],
+        leftToHost: null,
+      });
     }
   });
 
@@ -124,7 +130,7 @@ describe("the checks GitHub requires for a base branch", () => {
     const json = [
       { type: "workflows", parameters: { workflows: [file] } },
       { type: "invented_rule" },
-      ...[{ type: "pull_request" }, { type: "code_scanning" }, { type: "repository_transfer" }],
+      ...[{ type: "deletion" }, { type: "copilot_code_review" }, { type: "repository_transfer" }],
       rule({ context: "audit" }),
     ];
     assert.deepEqual(await read({ json: OPEN }, { json }).answer, {
@@ -134,6 +140,7 @@ describe("the checks GitHub requires for a base branch", () => {
         { kind: "workflow", name: ".github/workflows/scan.yml in repository 77" },
         { kind: "unknown", name: "invented_rule" },
       ],
+      leftToHost: null,
     });
   });
 
@@ -151,5 +158,68 @@ describe("the checks GitHub requires for a base branch", () => {
       .on("GET", `${R}/branches/release%2F1`, { json: OPEN })
       .on("GET", `${R}/rules/branches/release%2F1?per_page=100`, { json: [] });
     assert.equal((await host.checks.requiredFor(repo, "release/1")).unread, null);
+  });
+});
+
+describe("rules about a merge that Hail leaves to GitHub", () => {
+  const SET = (id: number) => `${R}/rulesets/${String(id)}`;
+  const from = (id: number | undefined, type = "pull_request") => ({ type, ruleset_id: id });
+  /** `leftToHost` when each ruleset in `sets` answers as given. */
+  async function left(rules: unknown[], sets: Record<number, StubReply | Error>, admin = false) {
+    const { transport, host } = setup();
+    transport.on("GET", BRANCH, { json: OPEN }).on("GET", RULES, { json: rules });
+    transport.on("GET", R, { json: { permissions: { admin } } });
+    for (const [id, answer] of Object.entries(sets)) transport.on("GET", SET(Number(id)), answer);
+    return (await host.checks.requiredFor(repo, "main")).leftToHost;
+  }
+  const says = (value?: unknown): StubReply => ({ json: { current_user_can_bypass: value } });
+
+  it("are named for every type that holds back a merge, with what GitHub says of the account", async () => {
+    for (const type of [
+      ...["pull_request", "merge_queue", "required_linear_history", "required_signatures"],
+      ...["required_deployments", "code_scanning", "code_quality", "code_coverage"],
+      ...["license_compliance_scanning", "update", "commit_message_pattern"],
+      ...["commit_author_email_pattern", "committer_email_pattern", "file_path_restriction"],
+      ...["max_file_path_length", "file_extension_restriction", "max_file_size"],
+    ]) {
+      for (const [value, mayBypass] of [
+        ...([
+          ["never", false],
+          ["always", true],
+        ] as const),
+        ...([
+          ["exempt", true],
+          ["pull_requests_only", true],
+        ] as const),
+        ...([
+          ["invented", null],
+          [undefined, null],
+          [null, null],
+        ] as const),
+      ]) {
+        const answer = await left([from(11, type), from(11, type)], { 11: says(value) });
+        assert.deepEqual(answer, { rules: [type], mayBypass }, `${type}: ${String(value)}`);
+      }
+    }
+  });
+
+  it("bind the account only when every ruleset that contributed a rule says never", async () => {
+    const rules = [from(11), from(12, "deletion")];
+    const bound = async (second: StubReply | Error) =>
+      (await left(rules, { 11: says("never"), 12: second }))?.mayBypass;
+    assert.equal(await bound(says("never")), false);
+    assert.equal(await bound(says("always")), true);
+    for (const answer of [
+      ...[says(), forbidden, new HostError("not_found", "hidden", 404)],
+      { json: { current_user_can_bypass: 7 } },
+    ]) {
+      assert.equal(await bound(answer), null);
+    }
+    assert.equal((await left([from(11), from(undefined)], { 11: says("never") }))?.mayBypass, null);
+  });
+
+  it("are read again when GitHub answers with a rate limit, not judged", async () => {
+    const limited = new RateLimited("later", "primary", new Date(0));
+    await assert.rejects(left([from(11)], { 11: limited }), limited);
   });
 });

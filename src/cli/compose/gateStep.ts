@@ -100,6 +100,7 @@ export function checksInputOf(
     ...{ head, verdict, reason },
     ...(transient === true ? { transient } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
+    ...(reason === "host-rules-bypass" ? { leftToHost: stated?.leftToHost ?? null } : {}),
     ...(unevaluated ? { unevaluated: stated?.unevaluated ?? [] } : {}),
   };
 }

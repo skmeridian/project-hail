@@ -216,4 +216,26 @@ describe("rules of the code host that Hail read and cannot evaluate", () => {
     assert.doesNotMatch(text, /[@<>\n]/u);
     assert.ok(text.length < 400);
   });
+
+  it("refuse a rule left to the host unless the account is bound by it", async () => {
+    const left = (type: string, mayBypass: boolean | null): RequiredChecks => ({
+      ...requires({ name: "build" }),
+      leftToHost: { rules: [type], mayBypass },
+    });
+    for (const type of ["pull_request", "merge_queue", "required_deployments"]) {
+      assert.equal(decide(await gate(left(type, false)).read(run("build"))), "pass");
+      for (const mayBypass of [true, null]) {
+        const { read } = gate(left(type, mayBypass));
+        for (const runs of [[run("build")], []]) {
+          const input = await read(...runs);
+          assert.deepEqual(decide(input), ["host-rules-bypass", "refuse"]);
+          assert.ok(notice(input).includes(`\`${type}\``));
+          assert.match(notice(input), /off the bypass list of the ruleset/u);
+          assert.match(notice(input), mayBypass === true ? /may bypass them/u : /did not say/u);
+        }
+        const red = await read(run("build", { conclusion: "failure" }));
+        assert.equal(red.verdict, "red", "a failed check keeps its own way on");
+      }
+    }
+  });
 });

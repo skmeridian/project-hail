@@ -464,6 +464,18 @@ function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string
   ].join(" ");
 }
 
+/** The notice about rules Hail leaves to the code host and may be able to bypass. Pure. */
+function bypassText(left: NonNullable<ChecksInput["leftToHost"]> | null): string {
+  const rules = (left?.rules ?? []).map(inlineName).join(", ");
+  return [
+    `The code host has rules for this branch that Hail does not check itself: ${rules}.`,
+    left?.mayBypass === true
+      ? "The bot account may bypass them, so nobody would stop a merge that breaks them, and Hail does not merge."
+      : "The code host did not say that the bot account is bound by them, so Hail does not merge.",
+    "Take the bot account off the bypass list of the ruleset. Hail goes on when the code host confirms that the account cannot bypass it; otherwise a person can merge this pull request.",
+  ].join(" ");
+}
+
 /** The notice about rules of the code host that could not be read. Pure. */
 function unreadRulesText(parts: NonNullable<ChecksInput["unread"]>): string {
   const which = parts.map(({ rules, permission }) => `${rules} (needs ${permission})`).join(", ");
@@ -533,6 +545,9 @@ export const checksGreen: Predicate = {
         }
         if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
           return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
+        }
+        if (checks.reason === "host-rules-bypass") {
+          return block(id, checks.reason, bypassText(checks.leftToHost ?? null), "refuse");
         }
         return block(id, "checks-missing", "A required check has not reported.", "park");
       case "red":

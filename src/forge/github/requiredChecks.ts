@@ -12,33 +12,49 @@ const CLASSIC: UnreadRules = { rules: "classic branch protection", permission: "
 const RULESETS: UnreadRules = { rules: "rulesets", permission: "Metadata: read" };
 
 /**
- * The rule types Hail neither evaluates nor refuses for: GitHub enforces them
- * for an account that cannot bypass the ruleset. `docs/forges/github.md` says
- * of each what a bypass would lose. A type that is in no list is unknown.
+ * Rule types that hold back a merge and that Hail does not check. GitHub
+ * enforces them only for an account that cannot bypass the ruleset, so they
+ * are reported in `leftToHost`. A type that is in neither list is unknown.
  */
 const LEFT_TO_GITHUB: ReadonlySet<string> = new Set([
-  // About refs and pushes: a merge of a pull request does not raise them, or GitHub checks them on push.
-  ...["creation", "update", "deletion", "non_fast_forward", "tag_name_pattern"],
-  ...["branch_name_pattern", "file_path_restriction", "max_file_path_length"],
-  ...["file_extension_restriction", "max_file_size"],
-  // About how a pull request is merged and what it must have.
   ...["pull_request", "merge_queue", "required_linear_history", "required_signatures"],
   ...["required_deployments", "code_scanning", "code_quality", "code_coverage"],
-  ...["license_compliance_scanning", "copilot_code_review"],
+  ...["license_compliance_scanning", "update"],
   ...["commit_message_pattern", "commit_author_email_pattern", "committer_email_pattern"],
+  ...["file_path_restriction", "max_file_path_length"],
+  ...["file_extension_restriction", "max_file_size"],
+]);
+
+/** Rule types that a merge of a pull request cannot break, whoever merges. */
+const NOT_ABOUT_A_MERGE: ReadonlySet<string> = new Set([
+  // Creating, deleting, renaming or force-pushing a ref; Hail does none of these to a base branch.
+  ...["creation", "deletion", "non_fast_forward", "branch_name_pattern", "tag_name_pattern"],
+  // Asks for a review and names no condition.
+  "copilot_code_review",
   // Repository policies. Not in the reference of this call, but seen in its answers.
   ...["repository_create", "repository_delete", "repository_transfer", "repository_visibility"],
 ]);
+
+/** The documented values of `current_user_can_bypass` that let the account past a ruleset. */
+const PASSES: ReadonlySet<string> = new Set(["always", "pull_requests_only", "exempt"]);
 
 /** What the active rules ask for, as far as Hail can tell. Pure. */
 function readRules(rules: readonly unknown[]): {
   checks: RequiredCheck[];
   unevaluated: UnevaluatedRule[];
+  /** The types in `LEFT_TO_GITHUB` that are active, once each. */
+  left: string[];
+  /** Every ruleset that contributed a rule; null stands for one without a usable id. */
+  rulesets: (number | null)[];
 } {
   const checks: RequiredCheck[] = [];
   const unevaluated: UnevaluatedRule[] = [];
+  const left = new Set<string>();
+  const rulesets = new Set<number | null>();
   for (const rule of rules) {
     const type = reqString(rule, "type", WHAT);
+    const id = at(rule, "ruleset_id");
+    rulesets.add(typeof id === "number" && Number.isSafeInteger(id) ? id : null);
     if (type === "required_status_checks") {
       for (const check of reqArray(rule, "parameters.required_status_checks", WHAT)) {
         const app = optInt(check, "integration_id", WHAT);
@@ -50,11 +66,13 @@ function readRules(rules: readonly unknown[]): {
         const name = `${reqString(workflow, "path", WHAT)} in repository ${repository}`;
         unevaluated.push({ kind: "workflow", name });
       }
-    } else if (!LEFT_TO_GITHUB.has(type)) {
+    } else if (LEFT_TO_GITHUB.has(type)) {
+      left.add(type);
+    } else if (!NOT_ABOUT_A_MERGE.has(type)) {
       unevaluated.push({ kind: "unknown", name: type });
     }
   }
-  return { checks, unevaluated };
+  return { checks, unevaluated, left: [...left], rulesets: [...rulesets] };
 }
 
 /**
@@ -88,7 +106,8 @@ async function readOrNull<T>(read: () => Promise<T>): Promise<T | null> {
  *
  * Invariant: "nothing is required" is returned only when GitHub said so. A
  * part that was refused, is missing or has a surprising shape is named in
- * `unread`, and a rule Hail read and cannot evaluate in `unevaluated`; a rate limit or a transient error is thrown.
+ * `unread`, a rule Hail read and cannot evaluate in `unevaluated`, and one it
+ * leaves to GitHub in `leftToHost`; a rate limit or a transient error is thrown.
  */
 export function createRequiredChecks(
   api: GitHubApi,
@@ -142,6 +161,36 @@ export function createRequiredChecks(
     return answer === true ? true : null;
   }
 
+  /**
+   * False only when GitHub answers `never` for every one of `rulesets`: this
+   * account cannot bypass any of them. True for a documented value that lets
+   * it past, null for everything else (refused, no such field, a new value).
+   *
+   * "Get a repository ruleset" needs Metadata (read), as the rules do, and
+   * answers rulesets of the organization too. Read anew every time: a bypass
+   * list can change between two merges.
+   */
+  async function mayBypassRulesets(
+    repo: RepoRef,
+    rulesets: readonly (number | null)[],
+  ): Promise<boolean | null> {
+    const stated: (string | null | undefined)[] = [];
+    for (const id of rulesets) {
+      if (id === null) return null;
+      const path = `${repoPath(repo)}/rulesets/${String(id)}`;
+      const field = "current_user_can_bypass";
+      stated.push(
+        await readOrNull(async () =>
+          optString(await api.json({ method: "GET", path, repo }), field, WHAT),
+        ),
+      );
+    }
+    if (stated.some((value) => value !== undefined && value !== null && PASSES.has(value))) {
+      return true;
+    }
+    return stated.length > 0 && stated.every((value) => value === "never") ? false : null;
+  }
+
   return async (repo, branch) => {
     const [classic, rulesets] = await Promise.all([
       readOrNull(() => fromClassic(repo, branch)),
@@ -151,10 +200,15 @@ export function createRequiredChecks(
       ...(classic === null ? [CLASSIC] : []),
       ...(rulesets === null ? [RULESETS] : []),
     ];
+    const left = rulesets?.left ?? [];
     return {
       checks: [...(classic ?? []), ...(rulesets?.checks ?? [])],
       unread: parts.length === 0 ? null : { parts, mayBypass: await mayBypass(repo) },
       unevaluated: rulesets?.unevaluated ?? [],
+      leftToHost:
+        left.length === 0
+          ? null
+          : { rules: left, mayBypass: await mayBypassRulesets(repo, rulesets?.rulesets ?? []) },
     };
   };
 }

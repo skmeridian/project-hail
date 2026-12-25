@@ -49,6 +49,19 @@ function refuseUnevaluated(result: ChecksVerdict, host: RequiredChecks | null): 
 }
 
 /**
+ * Refuses while a rule about merges is left to the host and the host has not
+ * said that Hail's account is bound by it: Hail could merge around a required
+ * approval or a merge queue, and nobody would stop it. An earlier refusal, a
+ * failed check and a read that is to be repeated stay the answer. Pure.
+ */
+function refuseBypass(result: ChecksVerdict, host: RequiredChecks | null): ChecksVerdict {
+  const left = host?.leftToHost ?? null;
+  if (left === null || left.rules.length === 0 || left.mayBypass === false) return result;
+  if (result.verdict !== "green" && result.verdict !== "pending") return result;
+  return { ...result, verdict: "missing", reason: "host-rules-bypass" };
+}
+
+/**
  * The verdict on the required checks of a commit, from results read just now. Pure.
  *
  * Invariant: the only evaluation of required checks. Whoever needs to know
@@ -61,7 +74,8 @@ function refuseUnevaluated(result: ChecksVerdict, host: RequiredChecks | null): 
  * refusal, whatever the configuration names, because nobody knows what they
  * ask for; only an account the forge says is bound by them may go on, since
  * the forge then refuses the merge itself. A rule Hail read and cannot
- * evaluate refuses too. A required check that has not reported at this commit
+ * evaluate refuses too, and so does one that is left to the forge unless the
+ * account is bound by it. A required check that has not reported at this commit
  * is `pending` and listed under `waiting`: it may still start, and
  * `allow_no_checks` is about a repository that names no check. Only a check
  * that waiting cannot bring (it names no producer) stays `missing`.
@@ -83,7 +97,7 @@ export function requiredChecksOf(
     host?.ok === false ? host : ({ ok: true, value: [...marked, ...listed] } as const);
   const required = resolveRequired({ forgeRequired, reported, config: settings });
   const verdict = awaitUnreported(checksVerdict(runs, required, headSha, settings));
-  return refuseUnevaluated(refuseUnread(verdict, stated), stated);
+  return refuseBypass(refuseUnevaluated(refuseUnread(verdict, stated), stated), stated);
 }
 
 /**

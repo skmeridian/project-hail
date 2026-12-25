@@ -191,6 +191,16 @@ export interface RequiredChecks {
    * may bypass its rules to them either.
    */
   readonly unevaluated?: readonly UnevaluatedRule[];
+  /**
+   * Rules about a merge that Hail does not check itself and leaves to the
+   * host, by the host's name for the type. Absent or null: none.
+   * `mayBypass` as in `unread`: unless it is false, a caller must not merge,
+   * because the host may let this account merge around these rules.
+   */
+  readonly leftToHost?: {
+    readonly rules: readonly string[];
+    readonly mayBypass: boolean | null;
+  } | null;
 }
 
 /** Check results. */
