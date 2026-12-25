@@ -10,6 +10,7 @@ import type { PollDeps, PollOptions, PollSource } from "../../../src/pipeline/po
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { MemoryPollCursorStore } from "../../fakes/pollCursorStore.js";
+import { MemoryProcessedEventStore } from "../../fakes/processedEventStore.js";
 import { DEFAULT_FORGE, IngestRecorder, SHA_B, at, comment, pull, widgets } from "./support.js";
 
 const gadgets: RepoRef = { forgeId: DEFAULT_FORGE, slug: "octo-org/gadgets" };
@@ -48,7 +49,8 @@ function setup(repos: RepoRef[] = [widgets], options?: PollOptions) {
   const cursors = new MemoryPollCursorStore();
   const log = new MemoryLogger();
   const clock = new FakeClock(new Date(at(30)));
-  const base = { repos: () => repos, sourceFor: () => source, cursors, jobs };
+  const processedEvents = new MemoryProcessedEventStore();
+  const base = { repos: () => repos, sourceFor: () => source, cursors, jobs, processedEvents };
   const deps: PollDeps = {
     ...base,
     defaultForgeId: DEFAULT_FORGE,
