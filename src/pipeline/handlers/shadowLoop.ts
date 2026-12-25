@@ -22,7 +22,10 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
 /** The record that the loop of shadow mode ended at a commit, keyed by that commit. */
 export const SHADOW_END_EFFECT = "shadow-loop-ended";
 
-/** A job about a commit of shadow mode. Its key is its own, so it never merges with an ordinary job. */
+/**
+ * A job about a commit of shadow mode. Its key names the commit, so it never
+ * merges with an ordinary job or with one about another commit.
+ */
 function unpushedJob(
   kind: "run.internal-review" | "run.fixer",
   threadKey: string,
@@ -32,7 +35,7 @@ function unpushedJob(
   return {
     kind,
     threadKey,
-    dedupeKey: `${threadKey}:${kind}:unpushed`,
+    dedupeKey: `${threadKey}:${kind}:unpushed:${commit}`,
     payload: { headSha: remoteSha, unpushedSha: commit },
   };
 }

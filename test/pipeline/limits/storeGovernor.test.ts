@@ -267,6 +267,14 @@ describe("storeGovernor", () => {
     assert.equal((await s.ask({ ...at, unpushedSha: "c1" })).action, "stop");
     assert.deepEqual(asked, ["h1", "h1"], "only the head on the code host can be measured");
 
+    const u = await setup();
+    for (let i = 0; i < DEFAULT_LOOP_LIMITS.unanswered.perHead.max; i += 1) {
+      await u.steps.spend({ threadKey: THREAD, headSha: "c1", step: UNANSWERED_STEP });
+    }
+    const external = { threadKey: THREAD, headSha: "h1", step: "external" as const };
+    assert.equal((await u.ask(external)).action, "continue");
+    assert.equal((await u.ask({ ...external, unpushedSha: "c1" })).action, "stop");
+
     const t = await setup();
     await t.review("h1", found("a"));
     for (const name of ["b", "c", "d"]) {

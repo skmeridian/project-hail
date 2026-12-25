@@ -262,7 +262,7 @@ export function storeGovernor(
         review: stages.internal === "off" ? null : rounds.review.forPr,
         external: stages.external === "required" ? rounds.external.forPr : null,
       },
-      unanswered: roundCount(unanswered, headSha),
+      unanswered: roundCount(unanswered, spentAt),
       conflict: counts === null ? null : { files: counts, extensions },
       fixedHeads: fixed,
       history: reviewHistory(log, answers, blockingSeverities, checksConfigured),

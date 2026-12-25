@@ -282,6 +282,13 @@ test("a review stage that is switched off meanwhile ends the loop in its recorde
   assert.equal(ends(w).length, 1);
 });
 
+test("jobs about two commits do not replace each other, and one commit has one job of a kind", () => {
+  const key = (n: number) => unpushedReviewJob(THREAD, "h1", commit(n)).dedupeKey;
+  assert.notEqual(key(1), key(2));
+  assert.equal(key(1), key(1));
+  assert.notEqual(key(1), unpushedFixJob(THREAD, "h1", commit(1)).dedupeKey);
+});
+
 test("the agent that made a stored commit does not review it", async () => {
   const w = await shadowWorld();
   assert.ok(w.agent.settings);
