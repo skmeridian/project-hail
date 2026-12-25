@@ -108,7 +108,7 @@ It is kept longer while a job for it waits, runs or ended within the last day, w
 Two things stay, because a pull request can be opened again after years:
 
 - **A hold in force.** Its row keeps who placed it and why, until somebody lifts it. It is also found when the repository was renamed meanwhile.
-- **What the limits count over the life of a pull request:** the rounds of each step and the commits they ran at, the working time as a sum, the number of conflict attempts, the time of the first opt-in, and the extensions that were used, without the name of who gave them. So a pull request does not get its limits anew by being closed for long.
+- **What the limits count over the life of a pull request:** the rounds of each step and the commits they ran at, the working time as a sum, the number of conflict attempts, the time of the first opt-in, and the extensions that were used, without the name of who gave them. So a pull request that is opened again after years is still the same one to the limits: it goes on with the rounds and the working time it had, and the notice about a reached limit counts them as well.
 
 **A pull request that is opened again after that needs an opt-in like a new one.** Hail reads it from the code host:
 
