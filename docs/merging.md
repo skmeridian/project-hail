@@ -140,20 +140,21 @@ The merge is idempotent and verified.
 
 1. **One effect per thread and head.** The effect key is `(thread, head, merge)`. The record moves from reserved to attempted (immediately before the call) to confirmed.
 2. **The call names the expected head.** Where the code host has no such guard, the adapter re-reads the head immediately before merging.
-3. **The pull request is read again after the call,** and that read decides what happened (`interpretMergeResult`):
+3. **The last look.** After the merge is planned and before the call, the head, checks, review threads, people's reviews and the external verdict are read again and judged by the same predicate list. Then come the repository's owner, consent, and the holds in force, in that order. Whatever cannot be read there means no merge: the job is retried, or the gate decides again.
+4. **The pull request is read again after the call,** and that read decides what happened (`interpretMergeResult`):
 
-| The call said               | The re-read shows              | Result                                                                                                 |
-| --------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| anything                    | merged at the expected head    | Merged. Confirm the effect.                                                                            |
-| anything                    | merged at another head         | Not a success. A person is told.                                                                       |
-| success                     | still open                     | Unconfirmed: read again later; after the last read, a person is told.                                  |
-| no usable answer            | still open                     | Unconfirmed: read again later, **do not call again**.                                                  |
-| no usable answer            | still open after the last read | Still unknown: keep the attempt on record, **never call again** for this head, and tell a person once. |
-| success or no usable answer | unreadable                     | Unconfirmed.                                                                                           |
-| rejected: head mismatch     | open                           | The head moved; stop silently.                                                                         |
-| rejected: conflict          | open                           | Route to conflict resolution.                                                                          |
-| rejected: other             | open                           | A person is told.                                                                                      |
-| rate limited                | any                            | Retry later without spending an attempt.                                                               |
+| The call said               | The re-read shows              | Result                                                                                                                                                                    |
+| --------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| anything                    | merged at the expected head    | Merged. Confirm the effect.                                                                                                                                               |
+| anything                    | merged at another head         | Not a success. A person is told.                                                                                                                                          |
+| success                     | still open                     | Unconfirmed: read again later; after the last read, a person is told.                                                                                                     |
+| no usable answer            | still open                     | Unconfirmed: read again later, **do not call again**.                                                                                                                     |
+| no usable answer            | still open after the last read | Still unknown: keep the attempt on record, **never call again** for this head, and tell a person once. A retry command is answered with exactly that and changes nothing. |
+| success or no usable answer | unreadable                     | Unconfirmed.                                                                                                                                                              |
+| rejected: head mismatch     | open                           | The head moved; stop silently.                                                                                                                                            |
+| rejected: conflict          | open                           | Route to conflict resolution.                                                                                                                                             |
+| rejected: other             | open                           | A person is told.                                                                                                                                                         |
+| rate limited                | any                            | Retry later without spending an attempt.                                                                                                                                  |
 
 A call that errored after the request was sent has an **unknown** outcome, not a failed one. It is settled by reading. A job that finds the effect in the attempted state (after a crash, a retry or a duplicate) confirms by reading and never sends a second call for the same head.
 

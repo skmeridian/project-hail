@@ -191,11 +191,15 @@ export interface GateFacts {
  * - Verdicts are the ones recorded for exactly the head read here.
  * - Holds are the holds in force in the hold store; an unreadable store
  *   makes the body trust unreadable, which the gate treats as held.
+ * - With `earlier`, facts read before in the same job, only what cannot
+ *   change for one commit (its files, commits, scans) and the rule waivers are
+ *   taken over, and only while the head is the same. All else is read again.
  */
 export async function readGateFacts(
   deps: GateDeps,
   scope: Scope,
   threadKey: string,
+  earlier?: GateFacts,
 ): Promise<GateFacts> {
   const { host, pr: ref, repo } = scope;
   const takenAt = deps.clock.now();
@@ -248,6 +252,7 @@ export async function readGateFacts(
 
   const pull = pr.value;
   const head = pull.headSha;
+  const kept = earlier?.rules.head === head ? earlier : undefined;
   const stages = deps.stages(repo);
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
   const since = await headSince(deps, scope, threadKey, head);
@@ -288,17 +293,22 @@ export async function readGateFacts(
   const wired = async <T>(read: (() => Promise<T>) | undefined): Promise<Readable<T>> =>
     read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
   const sources = deps.facts;
-  const [files, commits, waivers] = await Promise.all([
-    attempt(() => host.prs.files(ref)),
-    wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
-    wired(
-      sources.ruleWaivers && (() => sources.ruleWaivers?.(threadKey, head) ?? Promise.resolve([])),
-    ),
-  ]);
+  const readRules = async (): Promise<GateRuleFacts> => {
+    const [files, commits, waivers] = await Promise.all([
+      attempt(() => host.prs.files(ref)),
+      wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
+      wired(
+        sources.ruleWaivers &&
+          (() => sources.ruleWaivers?.(threadKey, head) ?? Promise.resolve([])),
+      ),
+    ]);
+    return { head, files, commits, waivers };
+  };
+  const rules = kept?.rules ?? (await readRules());
 
   const [checksInput, scans, pendingInstruction, verifiedFixes] = await Promise.all([
     deps.facts.checks(pull, checks),
-    deps.facts.scans(pull),
+    kept?.inputs ?? deps.facts.scans(pull),
     attempt(async () => {
       const fixing = await deps.jobs.list({
         threadKey,
@@ -339,6 +349,6 @@ export async function readGateFacts(
       replyAuthors: { ...replyAuthors, ...(verifiedFixes === undefined ? {} : { verifiedFixes }) },
       headSince: since,
     },
-    rules: { head, files, commits, waivers },
+    rules,
   };
 }

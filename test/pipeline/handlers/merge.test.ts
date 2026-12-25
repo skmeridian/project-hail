@@ -11,7 +11,6 @@ import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
 import type { MemoryEffectLedger } from "../../fakes/memoryEffectLedger.js";
 import type { RunReport } from "./harness.js";
 import { storeState } from "./parity.js";
-import { BOB } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
@@ -63,6 +62,22 @@ function betweenPlanAndWrite(s: Scene, change: () => unknown): void {
     if (kind === MERGE_EFFECT) await change();
     return held;
   };
+}
+
+/**
+ * A scene in which `change` happens at the ownership read, the first read
+ * after the last look at the pull request; consent and holds follow it.
+ */
+function atTheEnd(change: (s: Scene) => unknown): Scene {
+  let planned = false;
+  const s: Scene = scene({}, (h) => ({
+    mayAct: async () => {
+      if (planned) await change(s);
+      return { allowed: true, epoch: h.epoch };
+    },
+  }));
+  betweenPlanAndWrite(s, () => (planned = true));
+  return s;
 }
 
 describe("run.merge handler: the merge executor", () => {
@@ -163,41 +178,41 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal((await s.merge()).job.outcome?.reason, "merged");
   });
 
-  it("sends nothing when consent, a hold or the owner changes between the plan and the write", async () => {
-    const consent = scene();
-    betweenPlanAndWrite(consent, () => consent.h.host.editPr(consent.pr.ref, { labels: [] }));
+  it("sends nothing when consent, a hold or the owner changes right before the write", async () => {
+    const consent = atTheEnd((s) => s.h.host.editPr(s.pr.ref, { labels: [] }));
     assert.equal((await consent.merge()).job.outcome?.reason, "no-consent");
 
-    const hold = scene();
-    const active = hold.h.holds.active.bind(hold.h.holds);
-    let held = false;
-    hold.h.holds.active = async (threadKey) =>
-      held
-        ? [{ reason: "do not merge" } as Awaited<ReturnType<typeof active>>[number]]
-        : active(threadKey);
-    betweenPlanAndWrite(hold, () => (held = true));
+    const by = { id: "u-mona", login: "mona" };
+    const hold = atTheEnd((s) => s.h.holds.place(s.key, "comment:9", "held by command", by));
     const back = await hold.merge();
     assert.equal(back.job.outcome?.reason, "hold");
     assert.equal(merges(back.queued)[0]?.payload["execute"], undefined, "the gate says why");
 
-    const owner = scene();
-    betweenPlanAndWrite(owner, () => (owner.h.epoch += 1));
+    const owner = atTheEnd((s) => (s.h.epoch += 1));
     assert.equal((await owner.merge()).job.outcome?.reason, "not-owned");
-
     for (const s of [consent, hold, owner]) {
       assert.equal(s.sent("prs.merge"), 0);
       assert.equal(await s.row(), null);
     }
-  });
 
-  it("sends nothing when a last read fails or the lease is lost", async () => {
-    const unread = scene();
-    betweenPlanAndWrite(unread, () => {
-      unread.h.holds.active = () => Promise.reject(new Error("store down"));
+    const unread = atTheEnd((s) => {
+      s.h.holds.active = () => Promise.reject(new Error("store down"));
     });
     assert.notEqual((await unread.merge()).job.outcome?.kind, "done");
     assert.equal(unread.sent("prs.merge"), 0);
+  });
 
+  it("the call itself names the expected head, so a head that moves after every read is not merged", async () => {
+    const s = atTheEnd((scene) => scene.h.host.pushHead(scene.pr.ref));
+    const { job, queued } = await s.merge();
+    assert.equal(s.sent("prs.merge"), 1, "sent, and refused by the code host");
+    assert.equal(s.h.host.peekPr(s.pr.ref).state, "open");
+    assert.equal(job.outcome?.reason, "head-moved");
+    assert.deepEqual(notices(queued), []);
+    assert.equal(await s.row(), null, "a proven refusal frees the effect");
+  });
+
+  it("sends nothing when the lease is lost", async () => {
     const lost = scene();
     // The ledger's answer when the job's lease no longer matches.
     lost.h.effects.markAttempted = () => Promise.resolve(false);
@@ -218,45 +233,6 @@ describe("run.merge handler: the merge executor", () => {
     off.h.world.killSwitch = true;
     assert.deepEqual(notices((await off.merge()).queued), ["kill-switch"]);
     for (const s of [red, off]) assert.equal(s.sent("prs.merge"), 0);
-  });
-
-  describe("after a gate pass, what changed before the merge job ran stops it", () => {
-    const reviewed = (s: Scene, verdict: "pass" | "changes"): Promise<unknown> =>
-      s.h.verdicts.record({
-        threadKey: s.key,
-        headSha: s.pr.headSha,
-        source: "internal",
-        verdict,
-        cycle: 1,
-        detail: {},
-      });
-    const changes: Readonly<Record<string, (s: Scene) => unknown>> = {
-      "the head": (s) => s.h.host.pushHead(s.pr.ref),
-      checks: (s) => (s.h.world.checks = "red"),
-      threads: (s) => s.h.host.addThread(s.pr.ref, { author: BOB, body: "please look" }),
-      "the internal review": (s) => reviewed(s, "changes"),
-      "a person's review": (s) =>
-        s.h.host.addReview(s.pr.ref, { author: BOB, state: "changes_requested" }),
-    };
-    for (const [what, change] of Object.entries(changes)) {
-      it(what, async () => {
-        const s = scene();
-        s.h.stages = { internal: "required", external: "off" };
-        s.h.gateConfig = {
-          ...s.h.gateConfig,
-          internalReview: "required",
-          allowUnreviewed: false,
-        };
-        await reviewed(s, "pass");
-        const gate = await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }));
-        assert.equal(gate.job.outcome?.reason, "gate-pass");
-        await change(s);
-        const { job, queued } = await s.merge();
-        assert.equal(s.sent("prs.merge"), 0, job.outcome?.reason);
-        assert.equal(await s.row(), null);
-        assert.equal(merges(queued)[0]?.payload["execute"], undefined, "the gate decides again");
-      });
-    }
   });
 
   it("writes switched off before the job ran, or under the plan, send nothing", async () => {

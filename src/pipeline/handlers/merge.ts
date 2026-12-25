@@ -1,8 +1,4 @@
-import {
-  LeaseLostError,
-  RateLimitedError,
-  TransientError,
-} from "../../core/types.js";
+import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
 import type { Handler } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { planMerge } from "../merge/plan.js";
@@ -13,7 +9,7 @@ import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import { ignore, isOutcome, ownership, scopeOf } from "./common.js";
 import { describeEffect, liveKeyOf, markDone } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
-import type { GateDeps } from "./gateFacts.js";
+import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { finishMerged, trackQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
@@ -39,8 +35,10 @@ const MAX_READS = 3;
  *
  * Invariants:
  * - The merge is planned on facts read in this job, and the SAME predicate
- *   list the gate evaluated is asked again. Ownership, consent and the holds
- *   in force are read once more right before the write.
+ *   list the gate evaluated is asked again. Right before the write it is
+ *   asked a second time, on the head, checks, threads, reviews and external
+ *   verdict read again; then ownership, consent and the holds in force are
+ *   read, in that order. A read that fails there means no merge.
  * - One merge call per (thread, head): the effect is reserved, marked
  *   attempted under the job's lease, and an attempt whose outcome is unknown
  *   is settled by reading the pull request. It is never sent again: when the
@@ -92,56 +90,70 @@ export function mergeHandler(deps: GateDeps): Handler {
         break;
     }
 
-    const facts = await readMergeFacts(deps, scope, setup, threadKey, head, fresh);
-    if (facts.pr.ok && facts.pr.value.state === "open" && facts.pr.value.headSha !== head) {
-      return replan(run, facts.pr.value.headSha, "head-moved");
-    }
-    const plan = planMerge(facts, setup.merge, setup.capabilities, deps.clock.now());
-    if (plan.kind === "refusal") {
-      return refused(run, plan, facts.eligibility.result.kind === "blocked");
-    }
+    const plan = await decide(run, fresh);
+    if (plan.kind !== "plan") return plan;
     if (plan.mode === "dry-run") {
       ctx.log.event("effect.would", { effect: MERGE_EFFECT, head, strategy: plan.strategy });
       return ended("merge-dry-run", "dry run: the merge was planned and not sent");
     }
     if (plan.mode === "manual") return markReady(run);
-    if (writes === "shadow") return (await lastLook(run)) ?? shadowMerge(run, plan);
+    if (writes === "shadow") {
+      const last = await lastLook(run, fresh);
+      return last.kind === "plan" ? shadowMerge(run, last) : last;
+    }
 
     const held = await deps.effects.reserve(threadKey, MERGE_EFFECT, rowKey, head);
     if (!held.reserved && held.existing.state !== "reserved") {
       throw new TransientError("the merge of this head is being settled by another job");
     }
-    const stopped = await lastLook(run);
-    if (stopped !== null) {
+    const last = await lastLook(run, fresh);
+    if (last.kind !== "plan") {
       await deps.effects.release(threadKey, MERGE_EFFECT, rowKey);
-      return stopped;
+      return last;
     }
     // Fenced by the lease. A row left `reserved` was never sent, so the next holder plans again.
     if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease))) {
       throw new LeaseLostError();
     }
-    return settle(run, plan.mode, await sendMerge(scope, plan));
+    return settle(run, last.mode, await sendMerge(scope, last));
   };
 }
 
+/** Plans the merge on `gateFacts`, or returns the outcome that ends the job because it may not be made. */
+async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | StageOutcome> {
+  const { deps, scope, setup, threadKey, head } = run;
+  const facts = await readMergeFacts(deps, scope, setup, threadKey, head, gateFacts);
+  if (facts.pr.ok && facts.pr.value.state === "open" && facts.pr.value.headSha !== head) {
+    return replan(run, facts.pr.value.headSha, "head-moved");
+  }
+  const plan = planMerge(facts, setup.merge, setup.capabilities, deps.clock.now());
+  if (plan.kind === "plan") return plan;
+  return refused(run, plan, facts.eligibility.result.kind === "blocked");
+}
+
 /**
- * The last reads before the write: consent, the holds in force, and that this
- * installation still owns the repository under the epoch the job started with.
+ * The last reads before the write. The pull request's facts are read again
+ * and judged by the gate's own predicate list; then that this installation
+ * still owns the repository under the epoch the job started with; then, last
+ * of all, consent and the holds in force.
  *
- * Invariant: fails closed. A store that cannot be read throws, and the job is
- * retried with nothing sent. Null: the write may go out.
+ * Invariant: fails closed. What cannot be read is refused or waited for as
+ * the gate would, or throws and the job is retried; nothing is sent. The
+ * write may go out only for a returned plan.
  */
-async function lastLook(run: MergeRun): Promise<StageOutcome | null> {
+async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | StageOutcome> {
   const { deps, ctx, scope, threadKey, head } = run;
-  const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
-  if (withheld !== null) return withheld;
-  // The gate owns the notice of a hold, so the head goes back to it.
-  if ((await deps.holds.active(threadKey)).length > 0) return replan(run, head, "hold");
+  const plan = await decide(run, await readGateFacts(deps, scope, threadKey, earlier));
+  if (plan.kind !== "plan") return plan;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
     return ignore(ctx, EVENT, "not-owned", "the repository changed owner");
   }
-  return null;
+  const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
+  if (withheld !== null) return withheld;
+  // The gate owns the notice of a hold, so the head goes back to it.
+  if ((await deps.holds.active(threadKey)).length > 0) return replan(run, head, "hold");
+  return plan;
 }
 
 /** Shadow mode: the guard logs what would be sent, and the state moves as if it had been. */

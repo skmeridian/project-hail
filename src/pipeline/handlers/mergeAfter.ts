@@ -150,6 +150,7 @@ export async function trackQueue(
       return ended(reason, "the merge queue rejected the pull request", [
         tell(run, reason, "The merge queue removed or rejected the pull request.", [
           "Fix what the queue rejected and push a new commit, or merge by hand.",
+          `Comment \`${scope.settings.tags.retry}\` to queue this commit once more.`,
         ]),
       ]);
     }
