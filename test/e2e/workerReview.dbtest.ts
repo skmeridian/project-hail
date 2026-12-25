@@ -205,7 +205,7 @@ describe("hail worker with an agent, in shadow mode", () => {
   });
   beforeEach(async () => {
     await scratch.db.query(
-      "TRUNCATE job, delivery, processed_event, poll_cursor, scan_result, verdict, step_budget, effect, thread_wait, thread CASCADE",
+      "TRUNCATE job, delivery, processed_event, poll_cursor, scan_result, verdict, step_budget, effect, thread_wait, shadow_decision, thread CASCADE",
     );
     await writeFile(record, "");
     github.seen.splice(0);
@@ -657,6 +657,24 @@ describe("hail worker with an agent, in shadow mode", () => {
       ((await jobs()) as { kind: string; reason: string | null }[])
         .filter(({ kind, reason }) => kind.startsWith("run.") && reason !== null)
         .map(({ reason }) => String(reason));
+    /** The row an operator compares with what really happened: at most one, about the head. */
+    const decided = async (): Promise<unknown> => {
+      const { rows } = await scratch.db.query(
+        `SELECT head_sha, outcome, detail->'external' AS external, detail->'notice'->>'reason' AS notice
+         FROM shadow_decision`,
+      );
+      assert.ok(rows.length <= 1);
+      const [row] = rows;
+      if (row === undefined) return null;
+      assert.equal(row["head_sha"], head);
+      const { outcome, external, notice } = row;
+      return { outcome, external, notice };
+    };
+    const wouldMerge = () => ({
+      outcome: "would-merge",
+      external: { source: "second-opinion", commit: head, verdict: "approved" },
+      notice: null,
+    });
     /** From an approval on: the gate asks for a scan, passes, and only says what it would merge. */
     const toTheMerge = ["secrets-clean-pending", "scanned", "gate-pass", "merge-shadowed"];
     /** What Hail would have sent, by operation. */
@@ -737,6 +755,7 @@ describe("hail worker with an agent, in shadow mode", () => {
           // Hail's own review and the merge. It asked nobody, and would not have had to.
           assert.deepEqual(wouldDo(text), ["comments.post", "prs.merge"]);
           assert.match(text, /Hail did not ask second-opinion about commit [0-9a-f]{12}/u);
+          assert.deepEqual(await decided(), wouldMerge());
           assertNothingWritten(text);
         },
         () => {
@@ -757,6 +776,9 @@ describe("hail worker with an agent, in shadow mode", () => {
           );
           assert.deepEqual(wouldDo(text), ["comments.post", "comments.post"]);
           assert.match(wouldPost(text)[1] ?? "", /Changes were asked for by: second-opinion\./u);
+          assert.deepEqual(await decided(), {
+            ...{ outcome: "would-not-merge", external: null, notice: "no-fixer" },
+          });
           assertNothingWritten(text);
         },
         () => {
@@ -776,6 +798,7 @@ describe("hail worker with an agent, in shadow mode", () => {
           const spent = await scratch.db.query("SELECT step FROM step_budget");
           assert.deepEqual(spent.rows, [{ step: "review-run" }], "no external round is used up");
           assert.match(text, /would have asked second-opinion about commit [0-9a-f]{12}/u);
+          assert.equal(await decided(), null, "nothing is decided while it waits");
           assertNothingWritten(text);
         },
         () => {
@@ -822,6 +845,7 @@ describe("hail worker with an agent, in shadow mode", () => {
           [...waiting, "external-waiting", "external-approved", ...toTheMerge],
           text,
         );
+        assert.deepEqual(await decided(), wouldMerge());
         assertNothingWritten(text);
       });
     });
@@ -840,6 +864,7 @@ describe("hail worker with an agent, in shadow mode", () => {
         assert.equal(await lookIsDue(), 2);
         text += await drainAgent();
         assert.deepEqual(await steps(), [...waiting, "external-approved", ...toTheMerge], text);
+        assert.deepEqual(await decided(), wouldMerge());
         assertNothingWritten(text);
       });
     });
@@ -851,6 +876,9 @@ describe("hail worker with an agent, in shadow mode", () => {
         await dayPasses();
         text += await drainAgent();
         assert.equal((await steps()).at(-1), "shadowed", text);
+        assert.deepEqual(await decided(), {
+          ...{ outcome: "would-not-merge", external: null, notice: "external-pending-expired" },
+        });
         asked();
         says(HELPER, approval(head));
         await dayPasses();
@@ -863,6 +891,7 @@ describe("hail worker with an agent, in shadow mode", () => {
           ],
           text,
         );
+        assert.deepEqual(await decided(), wouldMerge());
         assertNothingWritten(text);
       });
     });
