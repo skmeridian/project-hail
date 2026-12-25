@@ -70,7 +70,8 @@ describe("where workers run on a schedule", () => {
     assert.equal(limit(nightly), 48 * 60);
     const tonight = [process("drain", 24 * HOUR, 23 * HOUR), process("drain", MINUTE, 0)];
     assert.equal(told(20 * HOUR, tonight), false, "it was waiting for tonight");
-    assert.equal(limit(tonight), 48 * 60 - 1);
+    // The two runs started a minute less than a day apart, and the limit is twice that.
+    assert.equal(limit(tonight), 2 * (24 * 60 - 1));
   });
 
   it("waits 26 hours when only one run is known", () => {
