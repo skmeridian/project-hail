@@ -529,7 +529,7 @@ Each stage is `required`, `advisory` or `off`:
 - `advisory`: the stage runs and its verdict is posted, but it does not block a merge.
 - `off`: the stage never runs. No model and no reviewer is called.
 
-Any combination is allowed. The gate decides which verdicts it needs from these settings, never from a verdict being absent. With both stages `off`, Hail merges on checks and the other gate conditions alone, so the configuration loads only when `merge.allow_unreviewed` is `true` or `merge.mode` is `manual` or `dry-run`. `hail config check` warns about every stage that is `advisory` or `off`.
+Any combination is allowed. The gate decides which verdicts it needs from these settings, never from a verdict being absent. With both stages `off`, Hail merges on checks and the other gate conditions alone, so the configuration loads only when `merge.allow_unreviewed` is `true` or `merge.mode` is `manual` or `dry-run`. `hail config check` warns about every stage that is `advisory` or `off`, except an external stage that is off only because no reviewer is configured.
 
 | Key                     | Default                                       | Meaning                                                                                                                                                                                       |
 | ----------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
