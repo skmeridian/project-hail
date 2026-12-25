@@ -71,12 +71,12 @@ Any row works with `merge.mode: manual` or `dry-run`. The fourth column says whe
 | `advisory` | `advisory` | off   | only with `allow_unreviewed` | no review                           | a person                  |
 | `advisory` | `off`      | on    | only with `allow_unreviewed` | no review                           | the fixer                 |
 | `advisory` | `off`      | off   | only with `allow_unreviewed` | no review                           | a person                  |
-| `off`      | `advisory` | on    | only with `allow_unreviewed` | no review                           | the fixer                 |
+| `off`      | `advisory` | on    | only with `allow_unreviewed` | no review                           | a person                  |
 | `off`      | `advisory` | off   | only with `allow_unreviewed` | no review                           | a person                  |
 | `off`      | `off`      | on    | only with `allow_unreviewed` | no review                           | no review, so no findings |
 | `off`      | `off`      | off   | only with `allow_unreviewed` | no review                           | no review, so no findings |
 
-An `advisory` review is still a review: its findings go to the fixer when there is one, and they never block.
+An `advisory` review is still a review: its findings never block. The fixer is offered those of the internal review once.
 
 ## When no review is required
 
