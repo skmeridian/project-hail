@@ -37,7 +37,7 @@ The steps, in order:
 6. `parse`: `400` when it throws, `200` (`ignored`) when it returns null.
 7. `store.ingest(deliveryOf(event), [jobOf(event)])`: `202` when recorded, `200` (`duplicate`) when the delivery id was already recorded or when the comment or review version the event reports was already taken in (by an earlier delivery or by polling; `ingestOnce` in `src/core/processedEvents.ts` over `deps.processedEvents`), `503` with `retry-after` when the store fails.
 
-A `503` is safe for the sender to retry: ingest is idempotent on the delivery id, so a write whose outcome is unknown is settled by the retry, not guessed.
+A `503` is safe to send again (GitHub does so only when somebody asks it to): ingest is idempotent on the delivery id, so a write whose outcome is unknown is settled by the retry, not guessed.
 
 The handler also answers `GET /health` with a plain `200`, so a serverless host can route a liveness check to the same function. It has no database state to report there.
 
@@ -49,8 +49,8 @@ Log events: `webhook.received`, then exactly one of `webhook.accepted`, `webhook
 
 - It stops reading a body as soon as it is known to exceed `maxBodyBytes` (from the declared length, or from the bytes counted so far) and answers `413` without calling the handler.
 - `GET /health` is liveness: always `200`, with the last known database state for humans. `GET /ready` is readiness: `200` only when the last probe reached the database and the server is not shutting down. Both are answered from memory. The probe is one cheap round trip supplied by the caller; it never measures queue depth.
-- `close(graceMs)` stops accepting connections, reports not-ready, lets requests in flight finish and cuts whatever is still open after the grace period. A delivery cut off there was never acknowledged, so the sender retries it.
+- `close(graceMs)` stops accepting connections, reports not-ready, lets requests in flight finish and cuts whatever is still open after the grace period. A delivery cut off there was never acknowledged, so the sender knows that it failed.
 
 The health monitor's remembered state is a cache for a load balancer. It is never an input to ingest, which always calls the store and reports what happened.
 
-Signal handling and wiring (the real store, the source registry built from configuration, the database probe) belong to the CLI, not to this module.
+Signal handling and wiring (the real store, the source registry built from configuration, the database probe) belong to `hail serve` (`src/cli/compose/serve.ts`), not to this module.
