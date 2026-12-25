@@ -14,7 +14,7 @@ import {
   readInstructions,
 } from "../../../src/cli/compose/agentStep.js";
 import { breakerToOpen, failedReturns } from "../../../src/cli/compose/exhaustion.js";
-import { composeRunners } from "../../../src/cli/compose/runners.js";
+import { agentKeyValues, composeRunners } from "../../../src/cli/compose/runners.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import type { BreakerRecord, VerdictRecord } from "../../../src/core/types.js";
@@ -128,6 +128,22 @@ describe("composeRunners", () => {
       await compose(withAgent({}, rest));
     });
   }
+
+  it("puts the sign-in token an adapter declares into redaction, and refuses a forge's as one", async () => {
+    const auth = { mode: "subscription" };
+    const claude = withAgent({ adapter: "claude-code", auth });
+    const { tokenEnv } = await compose(claude);
+    const env = { CLAUDE_CODE_OAUTH_TOKEN: "invented-sign-in", OTHER_TOKEN: "invented-other" };
+    assert.deepEqual(agentKeyValues(claude, env, tokenEnv), ["invented-sign-in"]);
+    assert.deepEqual((await compose(withAgent({ adapter: "codex", auth }))).tokenEnv, []);
+
+    const token = "${env:WIDGET_FORGE_SECRET}";
+    const main = { kind: "github", bot_id: "4000", auth: { type: "token", token } };
+    const forges = { main: { ...main, webhook: { secret: "${env:WIDGET_HOOK_SECRET}" } } };
+    const greedy = { ...SPEC.auth, subscription: { token_env: "WIDGET_FORGE_SECRET" } };
+    const spec = JSON.stringify({ ...SPEC, auth: greedy });
+    await assert.rejects(compose(withAgent({ auth }, { forges }), spec), /WIDGET_FORGE_SECRET/u);
+  });
 
   it("refuses an adapter file that is not a specification", async () => {
     await assert.rejects(compose(withAgent(), "[]"), /adapter specification/u);
