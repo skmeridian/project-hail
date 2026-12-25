@@ -1,0 +1,1 @@
+Fixed: Switching a repository between live and shadow while a write is in flight can no longer send that write twice or lose it. An attempt whose outcome is unknown is settled by reading the code host before anything is recorded; it is never marked as a shadow record.
