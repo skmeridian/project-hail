@@ -1,0 +1,1 @@
+Security: quotes and code blocks behind a list mark, indented code, `<blockquote>`, `<pre>` and `<details>` no longer count when Hail reads the approving words or the reviewed commit in an external reviewer's answer. A `commit_pattern` has to go on with the reviewer's own words directly after `^`, with only spaces or formatting marks in between; `^\s*.*` is refused.
