@@ -4,7 +4,7 @@ import { HostError, repoKeyFor, threadKeyFor } from "../types.js";
 import type { NormalisedEvent, NormalisedPayload, RepoRef } from "../types.js";
 import { canonicalLogin } from "./types.js";
 import type { GitHubEventPayload } from "./types.js";
-import { at, optBool, optString, reqInt, reqSha, reqString } from "./json.js";
+import { at, optBool, optInt, optString, reqInt, reqSha, reqString } from "./json.js";
 
 /**
  * Pure mapping from a verified GitHub webhook delivery to a forge-neutral
@@ -32,6 +32,11 @@ export interface GitHubEventInput {
    * event whose sender is one of them is flagged `selfAuthored`.
    */
   readonly selfLogins?: ReadonlySet<string>;
+  /**
+   * Stable account ids of the bot's own identities. An id match flags the
+   * event whatever the login says, so a renamed bot account is still itself.
+   */
+  readonly selfAccountIds?: ReadonlySet<string>;
 }
 
 const WHAT = "github webhook";
@@ -275,7 +280,11 @@ export function normaliseGitHubEvent(input: GitHubEventInput): NormalisedEvent |
   // `sender` is the account that performed the action, which is what decides
   // whether the bot is looking at its own write.
   const sender = optString(input.body, "sender.login", WHAT);
-  if (sender === undefined || input.selfLogins?.has(canonicalLogin(sender)) !== true) return event;
+  const senderId = optInt(input.body, "sender.id", WHAT);
+  const self =
+    (senderId !== undefined && input.selfAccountIds?.has(String(senderId)) === true) ||
+    (sender !== undefined && input.selfLogins?.has(canonicalLogin(sender)) === true);
+  if (!self) return event;
   const payload: GitHubEventPayload = { ...event.payload, selfAuthored: true };
   return { ...event, payload };
 }

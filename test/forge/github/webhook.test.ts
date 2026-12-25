@@ -225,6 +225,20 @@ describe("GitHub webhook source: repository-level events", () => {
   });
 });
 
+describe("GitHub webhook source: duplicated headers", () => {
+  it("refuses a signature, event or delivery header that was sent twice", () => {
+    const raw = encode(pullRequestBody("opened"));
+    const head = headers("pull_request", raw);
+    const signature = head["x-hub-signature-256"] ?? "";
+    assert.equal(source.verify(raw, head), true);
+    assert.equal(
+      source.verify(raw, { ...head, "x-hub-signature-256": `${signature}, ${signature}` }),
+      false,
+    );
+    assert.throws(() => source.parse(raw, { ...head, "x-github-event": "pull_request, push" }));
+  });
+});
+
 describe("GitHub webhook source: parse validation", () => {
   it("rejects a body that is not JSON, including a form-encoded one", () => {
     rejects(() => parse("pull_request", "payload=%7B%22action%22%3A%22opened%22%7D"));
@@ -296,6 +310,18 @@ describe("GitHub webhook source: forge identity", () => {
     const push = pushBody("refs/heads/feature/widget", HEAD) as { sender: { login: string } };
     push.sender.login = "hail-bot[bot]";
     assert.equal(jobOf(parsed("push", push, own)).payload["selfAuthored"], true);
+
+    // A renamed bot account is still recognised by its stable id.
+    const byId = createGitHubWebhookSource({
+      forgeId: "github",
+      defaultForgeId: "github",
+      secrets: [SECRET],
+      selfAccountIds: ["900"],
+    });
+    const renamed = pullRequestBody("labeled", { sender: { login: "renamed-bot[bot]", id: 900 } });
+    assert.equal(jobOf(parsed("pull_request", renamed, byId)).payload["selfAuthored"], true);
+    const other = pullRequestBody("labeled", { sender: { login: "hail-bot[bot]", id: 901 } });
+    assert.equal("selfAuthored" in jobOf(parsed("pull_request", other, byId)).payload, false);
 
     const foreign = parsed("pull_request", pullRequestBody("labeled"), own);
     assert.equal("selfAuthored" in jobOf(foreign).payload, false);

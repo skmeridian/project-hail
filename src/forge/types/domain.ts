@@ -91,6 +91,15 @@ export interface Actor {
   readonly isBot?: boolean;
 }
 
+/**
+ * True when two actors are the same account: by stable id when both carry
+ * one, otherwise by login. Never true on a login match that the ids contradict.
+ */
+export function sameAccount(a: Actor, b: Actor): boolean {
+  if (a.id !== undefined && b.id !== undefined) return a.id === b.id;
+  return a.login === b.login;
+}
+
 /** Pull request lifecycle state. */
 export type PrState = "open" | "closed" | "merged";
 
@@ -197,9 +206,19 @@ export interface Comment {
   readonly createdAt: IsoTime;
   readonly updatedAt?: IsoTime;
   /**
-   * Who last edited the comment; null when it was never edited. Undefined:
-   * the forge does not report it, and an edited comment (`updatedAt` differs
-   * from `createdAt`) is then not a command. See {@link commandAuthors}.
+   * Whether the text was changed after it was posted. This is the edit state;
+   * `lastEditor` only names who. Undefined: the forge does not report it, and
+   * the state is then inferred from the timestamps (`updatedAt` equal to
+   * `createdAt` means unedited). With neither, the state is unknown and the
+   * comment is never a command.
+   */
+  readonly edited?: boolean;
+  /**
+   * The account that last edited the comment, when the forge names one. Null
+   * or undefined: no editor is named. That alone NEVER means "not edited": an
+   * edit by an account that has since been deleted has no named editor
+   * either. An edited comment without a named editor is not a command. See
+   * {@link commandAuthors}.
    */
   readonly lastEditor?: Actor | null;
   /** Hidden or collapsed on the forge (spam, outdated, resolved). A minimized comment is never a command. */
@@ -209,20 +228,30 @@ export interface Comment {
 /**
  * The accounts that must ALL be trusted for a comment to count as a command:
  * its author and, when it was edited, its last editor. Returns null when the
- * comment cannot be a command at all (minimized, or edited by an editor the
- * forge does not name). Fail closed: a trusted author's comment edited by
- * anyone else is data, not instruction.
+ * comment cannot be a command at all: it is minimized, it was edited and the
+ * forge names no editor (the editor's account was deleted, or the forge does
+ * not report editors), or the forge reports neither `edited` nor `updatedAt`
+ * so nobody can tell whether it was edited.
+ *
+ * Fail closed: the edit state comes from `edited` when the forge reports it
+ * and from the timestamps otherwise, never from the absence of an editor. A
+ * trusted author's comment edited by anyone else, or by nobody the forge can
+ * name, is data, not instruction.
  */
 export function commandAuthors(comment: Comment): readonly Actor[] | null {
   if (comment.minimized === true) return null;
-  if (comment.lastEditor === null) return [comment.author];
-  if (comment.lastEditor !== undefined) {
-    return comment.lastEditor.login === comment.author.login
-      ? [comment.author]
-      : [comment.author, comment.lastEditor];
+  const editor = comment.lastEditor;
+  if (editor !== undefined && editor !== null) {
+    return sameAccount(editor, comment.author) ? [comment.author] : [comment.author, editor];
   }
-  const edited = comment.updatedAt !== undefined && comment.updatedAt !== comment.createdAt;
-  return edited ? null : [comment.author];
+  // No editor is named. Only a comment KNOWN to be unedited can be a command:
+  // the forge says so, or it reports both timestamps and they agree. When it
+  // reports neither, the edit state is unknown and unknown is not "unedited".
+  const unedited =
+    comment.edited === undefined
+      ? comment.updatedAt !== undefined && comment.updatedAt === comment.createdAt
+      : !comment.edited;
+  return unedited ? [comment.author] : null;
 }
 
 /** A submitted review. */
