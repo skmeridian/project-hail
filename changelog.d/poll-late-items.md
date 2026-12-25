@@ -1,0 +1,1 @@
+Fixed: Polling ingest (`src/pipeline/poll`) finds a comment that becomes visible late with an earlier time (up to 5 minutes), no longer drops one stamped exactly at the time a mark starts, reports new entries in review threads, names the account that added a label where the forge reports it, and keeps the end of a rate limit in the cursor so later ticks obey it.

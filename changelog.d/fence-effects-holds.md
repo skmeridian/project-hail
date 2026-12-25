@@ -1,0 +1,1 @@
+Changed: The Postgres effect ledger and hold store write only while the instance still holds the repository under the lease epoch the work was decided under, so an instance that lost a repository can no longer reserve or mark an outward write, or place or lift a hold.
