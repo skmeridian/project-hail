@@ -397,15 +397,15 @@ Everything Hail posts also passes through its secret redactor.
 
 Structured JSON lines on stdout always work and are the default. Everything else is optional and uses no vendor library.
 
-| Key                   | Default              | Meaning                                                                                                                                   |
-| --------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `logs.level`          | `info`               | `debug`, `info`, `warn` or `error`. **No effect yet.**                                                                                    |
-| `logs.sinks`          | `[{ type: stdout }]` | Where log lines go; at least one. Each has a `type`: `stdout`, `file` or `otlp`. **No effect yet.**                                       |
-| `metrics.exporter`    | `none`               | `none`, `prometheus`, `otlp` or `statsd`. Each exporter accepts only its own options. See [observability.md](observability.md#exporters). |
-| `traces.enabled`      | `false`              | Record one trace per job and export it over OTLP/HTTP. **No effect yet.**                                                                 |
-| `traces.endpoint`     | none                 | Required while traces are enabled. **No effect yet.**                                                                                     |
-| `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference. **No effect yet.**                                                              |
-| `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1. **No effect yet.**                                                                |
+| Key                   | Default              | Meaning                                                                                                             |
+| --------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `logs.level`          | `info`               | `debug`, `info`, `warn` or `error`. **No effect yet.**                                                              |
+| `logs.sinks`          | `[{ type: stdout }]` | Where log lines go; at least one. Each has a `type`: `stdout`, `file` or `otlp`. **No effect yet.**                 |
+| `metrics.exporter`    | `none`               | `none`, `prometheus`, `otlp` or `statsd`. Each exporter accepts only its own options. See [metrics.md](metrics.md). |
+| `traces.enabled`      | `false`              | Record one trace per job and export it over OTLP/HTTP. **No effect yet.**                                           |
+| `traces.endpoint`     | none                 | Required while traces are enabled. **No effect yet.**                                                               |
+| `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference. **No effect yet.**                                        |
+| `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1. **No effect yet.**                                          |
 
 A header whose name says that it carries a credential (`authorization`, `x-api-key` and the like) must be a secret reference. Text in its place stops loading.
 
