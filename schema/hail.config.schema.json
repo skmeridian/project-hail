@@ -1443,7 +1443,12 @@
       "type": "object",
       "properties": {
         "human_approvals": { "default": 0, "$ref": "#/$defs/__schema12" },
-        "carry_on_base_merge": { "default": true, "type": "boolean" }
+        "carry_on_base_merge": { "default": true, "type": "boolean" },
+        "change_requests": {
+          "default": "writers",
+          "type": "string",
+          "enum": ["writers", "everyone"]
+        }
       },
       "additionalProperties": false
     },
