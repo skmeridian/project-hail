@@ -21,8 +21,9 @@ spec:
         app.kubernetes.io/component: worker-agent
     spec:
       automountServiceAccountToken: false
-      # Let a running job finish before the pod is removed.
-      terminationGracePeriodSeconds: 900
+      # Let a running job finish before the pod is removed: longer than the longest
+      # agent run (agents.*.timeout, 2h by default). Lower both together.
+      terminationGracePeriodSeconds: 7800
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000

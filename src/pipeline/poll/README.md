@@ -18,15 +18,31 @@
 | Open pull request seen for first time | `pr.opened`                   | `<threadKey>:pr.opened`                     | its update time         |
 | Open before, closed or merged now     | `pr.closed`                   | `<threadKey>:pr.closed`                     | its update time         |
 | Closed before, open now               | `pr.reopened`                 | `<threadKey>:pr.reopened`                   | its update time         |
-| Head commit changed                   | `pr.synchronize`              | `<threadKey>:pr.synchronize`                | the new head commit     |
+| Head commit changed                   | `pr.synchronize`              | `<threadKey>:pr.synchronize`                | head and update time    |
 | Title, body, base or draft changed    | `pr.edited`                   | `<threadKey>:pr.edited`                     | its update time         |
 | Label added / removed                 | `pr.labeled` / `pr.unlabeled` | `<threadKey>:pr.labeled` / `…:pr.unlabeled` | label and update time   |
 | Comment created or edited             | `comment`                     | `<threadKey>:comment:<commentId>`           | the comment's edit time |
 | Review submitted, edited or dismissed | `review`                      | `<threadKey>:review:<reviewId>`             | the review's version    |
 
-The delivery id is `poll:<dedupeKey>:<pin>`, prefixed with `<forgeId>:` on a non-default forge. The same change observed twice has the same delivery id and is recorded once.
+The delivery id is `poll:<dedupeKey>:<pin>`, prefixed with `<forgeId>:` on a non-default forge. The same change observed twice has the same delivery id and is recorded once. When a pull request changed although its update time did not, a count kept in the cursor is added to that time, so two such changes have two ids.
 
 Webhook adapters must use the same dedupe keys for the same changes. While a job with that key is queued, a webhook and a poll that both saw the change collapse into it. If the first job has already run, a state-shaped repeat (a head change, a label) is made harmless by handlers that re-read the facts and act idempotently. A comment or a review is not enqueued a second time at all; see the next section.
+
+## Completeness
+
+Nothing relies on the order of a listing or on when a forge says a pull request was updated.
+
+| What changed                                                                   | Found at the latest                                                                           |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| State, head, labels, title, body, base or draft of an open pull request        | The next poll that completes. Every poll lists every open pull request, without a time bound. |
+| A known open pull request the listing lacks (closed, or skipped by the paging) | The same poll, which reads it on its own.                                                     |
+| A new pull request skipped because rows moved while the listing was paged      | The next poll. Comments made in between are taken in too.                                     |
+| A comment or review, when the update time moved                                | The next poll.                                                                                |
+| A comment or review, when the update time did not move                         | The first poll after `rereadActivityMs` (1 hour) since its activity was last read.            |
+
+The times hold while a poll has reads left: at most `maxActivityReads` (50) activity reads, and as many for pull requests missing from the listing, per repository per poll. Changed pull requests go first, then the longest unread. What is left over waits for the next poll. With `optIns` set, the hourly read covers opted-in pull requests only. A listing the adapter cannot complete fails the poll with `poll.repo.failed`; it is never taken as complete.
+
+The cost is one listing of the open pull requests per poll (one request per page), plus up to one activity read per opted-in pull request per hour.
 
 ## Rules
 
@@ -40,7 +56,8 @@ Webhook adapters must use the same dedupe keys for the same changes. While a job
 ## Not covered
 
 - Pushes to branches, check results and workflow runs are not synthesised. Waits on checks are swept by their own deadline tick.
-- A pull request is noticed only when the forge moves its update time. An adapter whose forge does not do that for labels, comments, reviews (submitted, edited, dismissed) or new commits must say so in its documentation.
+- A pull request opened and closed between two polls is never seen.
+- Something changed and changed back between two polls is not seen.
 - The Postgres implementation of `PollCursorStore` is not written yet; `test/fakes/pollCursorStore.ts` is the in-memory fake.
 
 ## Who caused an event

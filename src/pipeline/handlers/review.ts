@@ -7,6 +7,7 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { PullRequest } from "../../forge/types.js";
 import type { RunResult } from "../../runners/types.js";
+import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { aiSkippedEvent, shouldReview } from "../aiSkip.js";
 import { reviewUnusableNotice } from "../notices.js";
 import { parseReviewResult } from "../protocol/parse.js";
@@ -42,8 +43,6 @@ import { stepJob } from "./stages.js";
 
 /** The step name under which unusable review results are counted per head. */
 export const REVIEW_STEP = "review";
-/** The step name under which fixer runs that handed back a result are counted per head. */
-export const FIX_RUN_STEP = "fix-run";
 
 const REVIEW_KIND = "run.internal-review";
 
@@ -100,6 +99,11 @@ async function runReview(
       detail: "the run did not reach a final answer",
     };
     let { result } = first;
+    if (result.ok) {
+      // Counted before the answer is judged: a run that cannot be used was paid for all the same.
+      const round = { threadKey: scene.threadKey, headSha: pull.headSha, step: ROUND_STEPS.review };
+      await deps.steps.spend(round);
+    }
     let used = first.ticket;
     let parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
     if (!parsed.ok && result.ok) {
@@ -134,6 +138,9 @@ async function runReview(
  * - No model is called when a rule decides: the stage is off, the diff is
  *   empty, this head already has a verdict, the loop governor says stop, the
  *   retry brake is spent, no runner may run, or a budget would be exceeded.
+ * - Every run that handed back an answer is one round in the step ledger,
+ *   whatever the answer was worth. A run without one (a crash, a timeout)
+ *   spends only the retry brake.
  * - The verdict comes only from one valid result block carrying this run's
  *   nonce, and binds to the head the run started on. When the head moved
  *   during the run the result is discarded and the thread planned again.
