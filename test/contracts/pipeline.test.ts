@@ -209,6 +209,7 @@ describe("reviewer contracts", () => {
       summonRecord: {
         read: () => Promise.resolve(null),
         begin: () => Promise.resolve(),
+        noteAbsent: () => Promise.resolve(),
         confirm: () => Promise.resolve(),
       },
       requestReview: () => Promise.resolve(),
