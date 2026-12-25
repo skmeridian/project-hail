@@ -1,0 +1,1 @@
+Changed: when the base branch moves, the scan job keeps a clean result where the scan would be given nothing new, instead of scanning again. The secret scan needs a base that only moved forward. The vulnerability check also needs the same branch point and unchanged scanner settings. A kept result keeps its age. Tested on temporary git repositories only.

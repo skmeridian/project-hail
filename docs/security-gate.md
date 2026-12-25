@@ -162,7 +162,12 @@ When a tool's output does not fit its mapping, the scan fails closed; it does no
 
 A scan that does not complete is tried again after 5 and after 15 minutes. If the third try fails too, the gate stops with one notice (`secrets-clean-failed` or `vulns-within-policy-failed`). If there is no result when the gate's wait ends (one hour), the gate stops with one notice (`secrets-clean-pending-expired` or `vulns-within-policy-pending-expired`), which says that no worker with a workspace has completed the scan and how to start one. A scan that finishes later still wakes the gate. A trusted retry or a new commit scans again.
 
-**A moved base branch always scans again.** So does a vulnerability result older than `max_age`. Hail does not try to tell whether the new base could change the outcome.
+**When the base branch moves,** the gate waits for a new `run.scan`. That job checks the head out and keeps a clean result, with its age, only where the scan would be given nothing new:
+
+- the secret scan: the base only moved forward, so the commits to scan are the same or fewer;
+- the vulnerability check: the base only moved forward, the head still branches off at the same commit, and no `package.json` and no scanner setting (the files listed below) differs between the old and the new base.
+
+Everything else is scanned again: a result that blocks, a base that was rewritten, any doubt, and a vulnerability result older than `max_age`.
 
 What an audit command gets:
 
