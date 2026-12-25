@@ -16,8 +16,9 @@ import { LIMIT_BOUNDS } from "../../../src/util/limitBounds.js";
 const T0 = new Date("2026-03-01T00:00:00Z");
 const after = (minutes: number): Date => new Date(T0.getTime() + minutes * 60_000);
 const NONE = { lockfiles: [], excludedPaths: [] };
+const TREE = { baseGeneratedPaths: [], manifestPaths: [] };
 const lines = (count: number) =>
-  measureChange([{ path: "src/a.ts", addedLines: count, deletedLines: 0 }], NONE, []);
+  measureChange([{ path: "src/a.ts", addedLines: count, deletedLines: 0 }], NONE, TREE);
 
 const state = (over: Partial<LoopState> = {}): LoopState => ({
   step: "fix",
@@ -111,7 +112,7 @@ describe("decideLoop", () => {
     const big = measureChange(
       [{ path: "src/a.ts", addedLines: 5, deletedLines: 0, linesBefore: 900, linesAfter: 1001 }],
       NONE,
-      [],
+      TREE,
     );
     const warned = decideLoop(state({ size: { pr: big } }), CONFIG);
     assert.equal(warned.kind, "continue");
