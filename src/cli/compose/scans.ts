@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { platform } from "node:os";
 import path from "node:path";
 
 import type { ConfigEnv } from "../../config/load.js";
@@ -145,7 +146,7 @@ async function composeScanCheckouts(
     log,
     now: () => clock.now().getTime(),
     hostEnv: env,
-    platform: process.platform,
+    platform: platform(),
   };
 
   const treesOf = async (
