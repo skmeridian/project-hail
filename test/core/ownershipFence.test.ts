@@ -33,7 +33,8 @@ describe("ownershipWriteFence", () => {
       tx,
       "octo-org/widgets#1",
     );
-    assert.deepEqual(tx.asked, [[HELD.repoId, "hail-a", 3]]);
+    // Then whether the thread still has the key.
+    assert.deepEqual(tx.asked, [[HELD.repoId, "hail-a", 3], ["octo-org/widgets#1"]]);
   });
 
   it("refuses without a lease, and when the database does not confirm it", async () => {
