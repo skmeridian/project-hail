@@ -1,0 +1,12 @@
+{
+  "item": "Azure DevOps: webhooks (verification and event mapping)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/forges/azure-devops.md",
+    "test/forge/azure-devops/webhook.test.ts",
+    "test/forge/azure-devops/webhookAuth.test.ts"
+  ],
+  "limits": "Service hooks are not signed: authenticity rests on a basic-auth or header credential and TLS, so an event is only a hint. There is no hook for label or thread-status changes, so polling is required as well."
+}

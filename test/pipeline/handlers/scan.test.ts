@@ -3,7 +3,14 @@ import { describe, it } from "node:test";
 
 import type { Job, JobKind } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
-import { readScans, SCAN_ENDED_EFFECT } from "../../../src/pipeline/handlers/scan.js";
+import { exhaustedNotice } from "../../../src/cli/compose/exhaustedNotice.js";
+import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "../../../src/pipeline/handlers/gate.js";
+import {
+  readScans,
+  SCAN_ENDED_EFFECT,
+  SCAN_TRY_EFFECT,
+} from "../../../src/pipeline/handlers/scan.js";
+import { NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -45,6 +52,21 @@ function scene(): Scene {
       return h.run({ kind, threadKey, payload, dedupeKey: dedupeKey ?? "" });
     },
   };
+}
+
+/** What the retry command clears for the gate and the scans (`command.test.ts` shows that it does). */
+async function retry(s: Scene): Promise<void> {
+  const kinds = [GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT, SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT];
+  for (const kind of [...kinds, NOTICE_EFFECT]) {
+    await s.h.effects.clearHead(s.h.threadKey(s.pr.ref), kind, s.pr.headSha);
+  }
+}
+
+/** The base branch moves: no stored result counts for the new tip. */
+function moveBase(s: Scene, tip: string): void {
+  s.h.scanRequest = tip;
+  s.h.world.secrets = "pending";
+  s.h.world.vulnerabilities = "pending";
 }
 
 const kinds = (jobs: readonly Job[]): JobKind[] => jobs.map((job) => job.kind).sort();
@@ -151,24 +173,84 @@ describe("run.scan: the scans as a job of their own", () => {
     assert.deepEqual(await s.queued("run.scan"), []);
   });
 
-  it("scans again after a trusted retry, for another base and for a new head", async () => {
+  /** Ends the queued scan for good, as the store does, with what is stored in the same write. */
+  const useUp = async (s: Scene): Promise<void> => {
+    const job = (await s.queued("run.scan")).at(-1);
+    assert.ok(job);
+    await s.h.store.supersedeQueued(job.threadKey, "test", ["run.scan"]);
+    for (const next of exhaustedNotice(job, "attempts-exhausted")) await s.h.store.enqueue(next);
+  };
+  /** Runs what a used-up scan left for the gate. */
+  const wake = async (s: Scene): Promise<RunReport> => {
+    const job = (await s.queued("run.merge")).find((next) => next.payload["scanFailed"] === true);
+    assert.ok(job, "the gate is woken");
+    const { kind, threadKey, payload, dedupeKey } = job;
+    await s.h.store.supersedeQueued(threadKey, "test", ["run.merge"]);
+    return s.h.run({ kind, threadKey, payload, dedupeKey: dedupeKey ?? "" });
+  };
+
+  it("a scan job that is used up ends in one notice, from the gate, until a trusted retry", async () => {
     const s = scene();
-    const key = s.h.threadKey(s.pr.ref);
+    await s.gate();
+    await useUp(s);
+    assert.deepEqual(await s.queued("run.notice"), [], "none from the job itself");
+    const woken = await wake(s);
+    assert.deepEqual(reasons(woken.queued), ["secrets-clean-failed"]);
+    s.h.clock.advance(120 * MINUTE);
+    await s.gate();
+    assert.equal((await s.queued("run.notice")).length, 1, "nor one at the end of the wait");
+    assert.deepEqual(await s.queued("run.scan"), []);
+    await retry(s);
+    await s.gate();
+    assert.equal((await s.queued("run.scan")).length, 1);
+  });
+
+  it("a scan that fails after the gate stopped waiting for it adds no second notice", async () => {
+    const s = scene();
+    await s.gate();
+    s.h.clock.advance(60 * MINUTE);
+    const notice = (await s.gate()).queued.find((job) => job.kind === "run.notice");
+    assert.equal(notice?.payload["reason"], "secrets-clean-pending-expired");
+    const { kind, threadKey, payload, dedupeKey } = notice;
+    await s.h.run({ kind, threadKey, payload, dedupeKey: dedupeKey ?? "" });
+    const posted = s.h.host.writes().length;
+    assert.ok(posted > 0);
+    await useUp(s);
+    const woken = await wake(s);
+    assert.equal(woken.job.outcome?.reason, "secrets-clean-failed");
+    assert.deepEqual(await s.queued("run.notice"), []);
+    assert.equal(s.h.host.writes().length, posted);
+  });
+
+  it("a used-up scan says nothing about a newer head, or while another scan is queued", async () => {
+    const s = scene();
+    await s.gate();
+    const [scan] = await s.queued("run.scan");
+    assert.ok(scan);
+    const [left] = exhaustedNotice(scan, "claims-abandoned");
+    assert.ok(left);
+    await s.h.store.enqueue(left);
+    assert.equal((await wake(s)).job.outcome?.reason, "secrets-clean-pending");
+    assert.equal((await s.queued("run.scan")).length, 1);
+    s.h.host.pushHead(s.pr.ref);
+    await s.h.store.enqueue(left);
+    assert.equal((await wake(s)).job.outcome?.reason, "secrets-clean-pending");
+    assert.deepEqual(await s.queued("run.notice"), []);
+  });
+
+  it("scans again after a trusted retry and for a new head, not for another base", async () => {
+    const s = scene();
     s.h.scanFinds = { secrets: "unreadable", vulnerabilities: "clean" };
     await s.gate();
     for (let tries = 0; tries < 3; tries += 1) await s.scan();
     await s.gate();
+    moveBase(s, "base-2");
+    assert.equal((await s.gate()).job.outcome?.reason, "secrets-clean-failed");
     assert.deepEqual(await s.queued("run.scan"), []);
 
-    await s.h.effects.clearHead(key, SCAN_ENDED_EFFECT, s.pr.headSha);
+    await retry(s);
     await s.gate();
     assert.equal((await s.queued("run.scan")).length, 1, "after a retry");
-    for (let tries = 0; tries < 3; tries += 1) await s.scan();
-    s.h.scanRequest = "base-2";
-    s.h.clock.advance(120 * MINUTE);
-    const moved = await s.gate();
-    assert.equal(moved.job.outcome?.reason, "secrets-clean-pending", "its wait begins now");
-    assert.equal((await s.queued("run.scan")).length, 1, "for the moved base");
 
     const head = s.h.host.pushHead(s.pr.ref);
     await s.gate();
@@ -176,6 +258,82 @@ describe("run.scan: the scans as a job of their own", () => {
     assert.deepEqual(asked, [head, s.pr.headSha], "not merged into the job of the old head");
     const { job } = await s.scan();
     assert.equal(job.outcome?.reason, "head-moved", "the old one scans nothing");
+  });
+
+  it("a base that moves before each scan ends does not restart the wait: a result, or one notice", async () => {
+    const s = scene();
+    const start = s.h.clock.now().getTime();
+    const outran = async (tip: string): Promise<RunReport> => {
+      s.h.clock.advance(12 * MINUTE);
+      await s.scan();
+      moveBase(s, tip);
+      return s.gate();
+    };
+    await s.gate();
+    for (const tip of ["base-2", "base-3", "base-4", "base-5"]) {
+      assert.equal((await outran(tip)).job.outcome?.reason, "secrets-clean-pending");
+    }
+    const look = (await s.queued("run.merge")).map((job) => job.availableAt.getTime());
+    assert.deepEqual(look, [start + 60 * MINUTE], "the end of the first wait");
+    const over = await outran("base-6");
+    assert.equal(over.job.outcome?.reason, "secrets-clean-pending-expired");
+    const [notice, ...others] = await s.queued("run.notice");
+    assert.ok(notice);
+    assert.deepEqual(others, []);
+    assert.match(JSON.stringify(notice.payload), /secret scan.*base branch moves faster.*retry/su);
+    const { kind, threadKey, payload, dedupeKey } = notice;
+    await s.h.run({ kind, threadKey, payload, dedupeKey: dedupeKey ?? "" });
+    const posted = s.h.host.writes().length;
+    // Later moves tell nothing more, also when the other scan is the one without a result.
+    for (const tip of ["base-7", "base-8"]) {
+      moveBase(s, tip);
+      if (tip === "base-8") s.h.world.secrets = "clean";
+      const later = await s.gate();
+      assert.match(later.job.outcome?.reason ?? "", /-pending-expired$/u);
+      assert.deepEqual(await s.queued("run.notice"), []);
+    }
+    assert.equal(s.h.host.writes().length, posted);
+    await retry(s);
+    assert.equal((await s.gate()).job.outcome?.reason, "vulns-within-policy-pending");
+    await s.scan();
+    assert.equal((await s.gate()).job.outcome?.reason, "gate-pass");
+  });
+
+  it("ends in the result when the base stops moving in time, and a later wait has its own time", async () => {
+    const s = scene();
+    await s.gate();
+    for (const tip of ["base-2", "base-3", "base-4"]) {
+      s.h.clock.advance(12 * MINUTE);
+      await s.scan();
+      moveBase(s, tip);
+      await s.gate();
+    }
+    await s.scan();
+    assert.equal((await s.gate()).job.outcome?.reason, "gate-pass");
+    s.h.clock.advance(24 * 60 * MINUTE);
+    s.h.world.vulnerabilities = "pending";
+    s.h.scanRequest = "base-4, aged";
+    assert.equal((await s.gate()).job.outcome?.reason, "vulns-within-policy-pending");
+  });
+
+  it("counts failed tries over all jobs of a head, until a scan completes", async () => {
+    const s = scene();
+    s.h.scanFinds = { secrets: "clean", vulnerabilities: "unreadable" };
+    await s.gate();
+    assert.equal((await s.scan()).job.outcome?.reason, "scan-again");
+    // The later try is lost and the base moved: the job that is asked for next is the second try.
+    await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test", ["run.scan"]);
+    moveBase(s, "base-2");
+    await s.gate();
+    assert.equal((await s.scan()).job.outcome?.reason, "scan-again");
+    s.h.scanFinds = { secrets: "clean", vulnerabilities: "clean" };
+    assert.equal((await s.scan()).job.outcome?.reason, "scanned");
+    s.h.scanFinds = { secrets: "clean", vulnerabilities: "unreadable" };
+    moveBase(s, "base-3");
+    await s.gate();
+    for (const reason of ["scan-again", "scan-again", "scan-failed"]) {
+      assert.equal((await s.scan()).job.outcome?.reason, reason);
+    }
   });
 
   it("scans nothing without consent", async () => {

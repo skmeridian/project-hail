@@ -1,0 +1,9 @@
+{
+  "item": "`hail poll`, once or at an interval",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": ["test/e2e/pollOnce.dbtest.ts", "test/cli/poll.test.ts"],
+  "limits": "One polling pass over served GitHub repositories, for an external timer, or passes repeated at `polling.interval` until stopped. Tested against Postgres 17 with an in-memory network; never run against github.com.",
+  "covers": ["command:poll"]
+}

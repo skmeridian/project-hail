@@ -1,4 +1,9 @@
-import { formatThreadKey, parseThreadKey } from "../../util/threadKey.js";
+import {
+  formatThreadKey,
+  isValidForgeId,
+  isValidRepoSlug,
+  parseThreadKey,
+} from "../../util/threadKey.js";
 
 /** The code-host products Hail has (or plans) an adapter for. */
 export type ForgeKind = "github" | "gitlab" | "azure-devops" | "bitbucket" | "gitea";
@@ -405,6 +410,14 @@ export function threadKeyFor(ref: PrRef | IssueRef, defaultForgeId: string): str
  */
 export function repoKeyFor(repo: RepoRef, defaultForgeId: string): string {
   return repo.forgeId === defaultForgeId ? repo.slug : `${repo.slug}@${repo.forgeId}`;
+}
+
+/** Parses the key {@link repoKeyFor} builds, or null when it is not a valid one (a thread key is not). */
+export function repoRefFromKey(repoKey: string, defaultForgeId: string): RepoRef | null {
+  const at = repoKey.indexOf("@");
+  const slug = at < 0 ? repoKey : repoKey.slice(0, at);
+  const forgeId = at < 0 ? defaultForgeId : repoKey.slice(at + 1);
+  return isValidRepoSlug(slug) && isValidForgeId(forgeId) ? { forgeId, slug } : null;
 }
 
 /** Parses a thread key back to a pull request reference, or null when it is not a valid key. */

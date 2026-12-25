@@ -1,0 +1,12 @@
+{
+  "item": "Store for the commits of shadow mode",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/core/shadowCommits.dbtest.ts",
+    "test/workspace/commitBundle.test.ts",
+    "test/cli/compose/agentStep.dbtest.ts"
+  ],
+  "limits": "`composeAgentStep` stores the commit of a shadow fix, tested with Postgres and real git. The internal review and a further fix start from it, tested the same way. No command runs the retention that removes old ones."
+}
