@@ -58,12 +58,18 @@ export function queueTasksOf(config: HailConfig, { db }: Pick<ProcessBase, "db">
  * Invariant: it only reads the forge, and only records deliveries and
  * enqueues jobs. It decides nothing, so it needs no ownership lease: two
  * hosts polling at once record each delivery once.
+ *
+ * @param isDue Which forges to poll in this pass. Default: every one.
  */
-export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): TickTask {
+export function pollTaskOf(
+  config: HailConfig,
+  { forges, db }: ProcessBase,
+  isDue: (forgeId: string) => boolean = () => true,
+): TickTask {
   // Polling only ingests, which needs no lease; any other write from here is refused.
   const readOnly = ownershipWriteFence(() => null);
   return createPollTask({
-    repos: () => polledRepos(config),
+    repos: () => polledRepos(config).filter((repo) => isDue(repo.forgeId)),
     sourceFor: (forgeId) => {
       const host = forges.get(forgeId);
       const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
@@ -103,33 +109,79 @@ export async function runPollOnce(
   runtime: HostRuntime,
   options: { readonly schema?: string } = {},
 ): Promise<TickReport> {
+  requirePolled(config);
+  const base = await composeBase(config, runtime, options);
+  return untilStopped(base, runtime, (signal) =>
+    runTick([pollTaskOf(config, base), ...queueTasksOf(config, base)], {
+      ...{ capabilities: new Set(), clock: runtime.clock, log: base.log, signal },
+    }),
+  );
+}
+
+/** @throws {ComposeError} when nothing is served or nothing is polled. */
+function requirePolled(config: HailConfig): string[] {
   requireServed(config);
-  if (polledRepos(config).length === 0) {
+  const forgeIds = [...new Set(polledRepos(config).map((repo) => repo.forgeId))];
+  if (forgeIds.length === 0) {
     throw new ComposeError(
       "no served repository is on a forge with polling enabled (forges.*.polling.enabled)",
     );
   }
-  const base = await composeBase(config, runtime, options);
-  return runTasks(base, runtime, [pollTaskOf(config, base), ...queueTasksOf(config, base)]);
+  return forgeIds;
 }
 
-/** Runs tasks once in order and closes the database. A stop request ends the run before the next task or repository. */
-async function runTasks(
+/**
+ * `hail poll`: polls each forge, waits `forges.*.polling.interval` after the
+ * pass has ended, and polls it again, until a stop request.
+ *
+ * Invariants:
+ * - Each pass is the pass of `hail poll --once`. What was seen is in
+ *   Postgres; in memory is only when a forge is next due, so a process that
+ *   dies loses nothing, and one that starts polls at once.
+ * - A pass that fails is logged and ends nothing: the next one tries again.
+ *
+ * @throws {ComposeError} when there is nothing to poll or the process cannot be composed.
+ */
+export async function runPollLoop(
+  config: HailConfig,
+  runtime: HostRuntime,
+  options: { readonly schema?: string } = {},
+): Promise<void> {
+  const nextAt = new Map(requirePolled(config).map((forgeId) => [forgeId, 0]));
+  const { clock } = runtime;
+  const base = await composeBase(config, runtime, options);
+  await untilStopped(base, runtime, async (signal) => {
+    while (!signal.aborted) {
+      const now = clock.now().getTime();
+      const due = new Set([...nextAt].filter(([, at]) => at <= now).map(([forgeId]) => forgeId));
+      const poll = pollTaskOf(config, base, (forgeId) => due.has(forgeId));
+      await runTick([poll, ...queueTasksOf(config, base)], {
+        ...{ capabilities: new Set(), clock, log: base.log, signal },
+      });
+      const ended = clock.now().getTime();
+      for (const forgeId of due) {
+        const interval = config.forges[forgeId]?.polling.interval;
+        if (interval !== undefined) nextAt.set(forgeId, ended + parseDuration(interval));
+      }
+      // Only a stop request ends the wait early, and the loop looks at that itself.
+      const wait = Math.max(0, Math.min(...nextAt.values()) - ended);
+      await clock.sleep(wait, signal).catch(() => undefined);
+    }
+  });
+}
+
+/** Runs `work`, then closes the database. A stop request aborts the signal: work ends before the next task or repository. */
+async function untilStopped<T>(
   base: ProcessBase,
   runtime: HostRuntime,
-  tasks: readonly TickTask[],
-): Promise<TickReport> {
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const stop = new AbortController();
   const removeStop = runtime.onStop(() => {
     stop.abort();
   });
   try {
-    return await runTick(tasks, {
-      capabilities: new Set(),
-      clock: runtime.clock,
-      log: base.log,
-      signal: stop.signal,
-    });
+    return await work(stop.signal);
   } finally {
     removeStop();
     await base.db.close().catch(() => undefined);

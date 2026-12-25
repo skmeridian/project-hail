@@ -87,15 +87,17 @@ describe("hail poll --once, end to end", () => {
     await scratch.close();
   });
 
-  const poll = async (): Promise<{ code: number; text: string }> => {
-    const { context, out, err } = testContext({
+  const contextOf = (yaml = CONFIG) =>
+    testContext({
       env: { HAIL_BOT_CREDENTIAL: CREDENTIAL, HAIL_DATABASE_URL: testDatabaseUrl() },
-      files: new FakeConfigFiles({ "hail.yaml": CONFIG }),
+      files: new FakeConfigFiles({ "hail.yaml": yaml }),
       clock: systemClock,
       connectDb,
       readMigrations: () => readMigrations(),
       fetch,
     });
+  const poll = async (): Promise<{ code: number; text: string }> => {
+    const { context, out, err } = contextOf();
     const code = await runCli(
       ["poll", "--once", "--config", "hail.yaml", "--schema", scratch.schema],
       context,
@@ -195,6 +197,49 @@ describe("hail poll --once, end to end", () => {
       { thread_key: "octo-org/widgets#30", state: "queued" },
       { thread_key: "octo-org/widgets#31", state: "claimed" },
     ]);
+  });
+
+  it("without --once it polls each forge at its own interval, past a failure, until stopped", async () => {
+    // A second forge on the same network, with an interval that does not pass in this test.
+    const yaml = CONFIG.replace(
+      /( {2}main:\n)([\s\S]*?)(default_forge)/u,
+      (_all, _key, body: string, next: string) =>
+        `  main:\n${body.replace("enabled: true", 'enabled: true, interval: "50ms"')}` +
+        `  slow:\n${body}${next}`,
+    ).replace(/$/u, "  octo-org/gadgets: { mode: shadow, forge: slow }\n");
+    let stop = (): void => undefined;
+    const { context, out, err } = contextOf(yaml);
+    const waits: number[] = [];
+    const listings = (repo: string) =>
+      requests.filter((request) => request.line === `GET /repos/octo-org/${repo}/pulls`).length;
+    requests.length = 0;
+    status = 404;
+    const running = runCli(["poll", "--config", "hail.yaml", "--schema", scratch.schema], {
+      ...context,
+      clock: {
+        ...systemClock,
+        sleep: (ms, signal) => {
+          waits.push(ms);
+          // The first pass fails; the later ones find the code host well again.
+          status = 200;
+          if (waits.length === 3) stop();
+          return systemClock.sleep(ms, signal);
+        },
+      },
+      onStop: (listener) => {
+        stop = listener;
+        return () => undefined;
+      },
+    });
+    assert.equal(await running, 0, err());
+    assert.match(out(), /poll\.repo\.failed/u);
+    assert.ok(
+      waits.every((ms) => ms <= 50),
+      waits.join(),
+    );
+    assert.equal(waits.length, 3, "a stop request ends the wait and starts no further pass");
+    assert.ok(listings("widgets") >= 2, String(listings("widgets")));
+    assert.ok(listings("gadgets") <= 1, "the slow forge is asked once");
   });
 
   it("exits 1 when a repository could not be read", async () => {
