@@ -217,9 +217,10 @@ describe("startWorker", () => {
       handled += 1;
       return Promise.resolve({ kind: "done", summary: "ok" });
     });
-    await r.store.enqueue(newJob("comment", 1, { author: "hail-bot[bot]" }));
-    await r.store.enqueue(newJob("comment", 2, { author: "alice" }));
-    const worker = await r.start({}, { preflight: selfEventPreflight(() => ["hail-bot[bot]"]) });
+    await r.store.enqueue(newJob("comment", 1, { author: "hail-bot[bot]", authorId: "4100" }));
+    await r.store.enqueue(newJob("comment", 2, { author: "alice", authorId: "101" }));
+    const self = { accountIds: ["4100"] };
+    const worker = await r.start({}, { preflight: selfEventPreflight(() => self) });
     await worker.done;
     assert.equal(handled, 1);
     const jobs = await r.store.list({ threadKey: "octo-org/widgets#1" });

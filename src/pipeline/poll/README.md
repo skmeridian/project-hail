@@ -44,7 +44,7 @@ Webhook adapters must use the same dedupe keys for the same changes. While a job
 
 ## Who caused an event
 
-A comment, a review and the opening of a pull request carry the login and, when the forge reports one, the stable account id of their author (`author`, `authorId`), exactly as a webhook event does. The self-event guard in `src/core` compares account ids first and logins without the `[bot]` suffix otherwise, so the bot's own polled comments and reviews are dropped like its webhook ones.
+A comment, a review and the opening of a pull request carry the login and, when the forge reports one, the stable account id of their author (`author`, `authorId`), exactly as a webhook event does. The self-event guard in `src/core` compares stable account ids only, never logins, so the bot's own polled comments and reviews are dropped like its webhook ones. An event that names a login without an account id cannot be judged and starts no work.
 
 A listing does not say who moved a head, changed a label or edited the description. Polled `pr.synchronize`, `pr.labeled`, `pr.unlabeled`, `pr.edited`, `pr.closed` and `pr.reopened` events therefore carry no author and the self-event guard cannot drop them. Their handlers must be safe to run after the bot's own write: they re-read the pull request and find nothing to do.
 
