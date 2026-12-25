@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { after, before, describe, it } from "node:test";
+
+import { EXIT_OK, runCli } from "../../src/cli/run.js";
+import { connectDb } from "../../src/core/db.js";
+import type { Db } from "../../src/core/db.js";
+import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
+import type { TestDb } from "../core/support/testDb.js";
+import { testContext } from "./support.js";
+
+const HEAD = "2b".repeat(20);
+const KEY = "octo-org/widgets#12";
+const HIDDEN = "Text that nobody may read. alice@example.test /home/runner/hail";
+
+/** The file as shipped, with names of this test run: roles and schemas are shared by the whole server. */
+async function readerSql(role: string, schema: string): Promise<string> {
+  const file = await readFile(new URL("../../deploy/postgres/reader.sql", import.meta.url), "utf8");
+  return file
+    .replaceAll("hail_reader", role)
+    .replaceAll("hail_read.", `${schema}.`)
+    .replaceAll(/\bhail_read\b/gu, schema);
+}
+
+describe("the reader account", () => {
+  const id = randomBytes(5).toString("hex");
+  const [role, views, login] = [`hail_reader_${id}`, `hail_read_${id}`, `status_${id}`];
+  let scratch: TestDb;
+  let reader: Db;
+  let url: string;
+  before(async () => {
+    scratch = await openTestDb();
+    const sql = await readerSql(role, views);
+    await scratch.db.query(sql);
+    await scratch.db.query(sql);
+    await scratch.db.query(`CREATE ROLE ${login} LOGIN PASSWORD '${id}' IN ROLE ${role}`);
+    const own = new URL(testDatabaseUrl());
+    [own.username, own.password] = [login, id];
+    url = own.href;
+    reader = connectDb({ connectionString: url, schema: views, maxConnections: 1 });
+  });
+  after(async () => {
+    await reader.close();
+    await scratch.db.query(`DROP SCHEMA ${views} CASCADE; DROP ROLE ${login}; DROP ROLE ${role}`);
+    await scratch.close();
+  });
+
+  const names = async (schema: string, kind: string): Promise<string[]> => {
+    const { rows } = await scratch.db.query<{ name: string }>(
+      "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = $1 AND table_type = $2",
+      [schema, kind],
+    );
+    return rows.map(({ name }) => name).sort();
+  };
+
+  it("can read no table of Hail, and change nothing", async () => {
+    const tables = await names(scratch.schema, "BASE TABLE");
+    assert.ok(tables.length > 20);
+    for (const table of tables) {
+      const target = `${scratch.schema}.${table}`;
+      for (const statement of [
+        `SELECT 1 FROM ${target}`,
+        `DELETE FROM ${target}`,
+        `TRUNCATE ${target}`,
+      ]) {
+        await assert.rejects(reader.query(statement), { code: "42501" }, statement);
+      }
+    }
+    for (const view of await names(views, "VIEW")) {
+      await reader.query(`SELECT * FROM ${view}`);
+      await assert.rejects(reader.query(`DELETE FROM ${view}`), { code: /42501|55000/u }, view);
+    }
+    await assert.rejects(reader.query(`CREATE TABLE ${views}.mine (a int)`), { code: "42501" });
+  });
+
+  it("holds no hidden text in any view, and hail status answers the same with it", async () => {
+    const bad = JSON.stringify({
+      why: HIDDEN,
+      detail: HIDDEN,
+      reason: "size-limit",
+      kind: HIDDEN,
+      state: HIDDEN,
+    });
+    const conditions = JSON.stringify({
+      because: [{ condition: HIDDEN, reason: "threads-unresolved" }, { reason: HIDDEN }],
+      ...{ onlyIf: [], notice: { why: HIDDEN } },
+    });
+    const outcome = JSON.stringify({
+      ...{ kind: "done", reason: "conflict", summary: HIDDEN },
+      blockers: [{ id: "conflict", detail: HIDDEN }],
+    });
+    const cursor = JSON.stringify({
+      prs: { 12: { state: "open", labels: [HIDDEN], textDigest: HIDDEN } },
+    });
+    const run = (sql: string, ...params: string[]) => scratch.db.query(sql, params);
+    await run(
+      "INSERT INTO thread (thread_key, repo, pr, head_sha) VALUES ($1, 'octo-org/widgets', 12, $2)",
+      KEY,
+      HEAD,
+    );
+    await run(
+      "INSERT INTO opt_in (thread_key, shadow, opted_in_at, opted_in_by) VALUES ($1, false, now(), $2)",
+      KEY,
+      HIDDEN,
+    );
+    await run(
+      `INSERT INTO job (kind, dedupe_key, thread_key, state, payload, outcome, error, finished_at, claimed_by)
+       VALUES ('run.merge', 'a', $1, 'done', jsonb_build_object('headSha', $2::text, 'detail', $3::text), $4::jsonb, $3, now(), $3)`,
+      ...[KEY, HEAD, HIDDEN, outcome],
+    );
+    await run(
+      `INSERT INTO effect (thread_key, kind, key, state, head, detail)
+       VALUES ($1, 'notice.terminal', $2, 'confirmed', $2, $3::jsonb), ($1, 'review-post', 'x', 'confirmed', $2, $3::jsonb)`,
+      ...[KEY, HEAD, bad],
+    );
+    await run(
+      "INSERT INTO thread_wait (thread_key, head, reason, follow_up) VALUES ($1, $2, $3, $4::jsonb)",
+      KEY,
+      HEAD,
+      HIDDEN,
+      bad,
+    );
+    await run(
+      "INSERT INTO hold (thread_key, id, reason, placed_by_id, placed_by_login) VALUES ($1, 'h', $2, $2, $2)",
+      KEY,
+      HIDDEN,
+    );
+    await run(
+      `INSERT INTO verdict (id, thread_key, shadow, seq, head_sha, source, verdict, cycle, detail, runner)
+       VALUES (gen_random_uuid(), $1, false, 1, $2, 'internal', 'pass', 1, $3::jsonb, $4)`,
+      ...[KEY, HEAD, bad, HIDDEN],
+    );
+    await run(
+      `INSERT INTO shadow_decision (thread_key, head_sha, commit_sha, outcome, detail, first_at, decided_at)
+       VALUES ($1, $2, $2, 'would-not-merge', $3::jsonb, now(), now())`,
+      ...[KEY, HEAD, conditions],
+    );
+    await run(
+      "INSERT INTO poll_cursor (repo_key, cursor, revision) VALUES ('octo-org/widgets', $1::jsonb, 1)",
+      cursor,
+    );
+    await run(
+      `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, host, state, transcript_path)
+       VALUES ($2, '1', $1, false, $2, $2, $2, 'running', $2)`,
+      ...[KEY, HIDDEN],
+    );
+    for (const view of await names(views, "VIEW")) {
+      const text = JSON.stringify((await reader.query(`SELECT * FROM ${view}`)).rows);
+      assert.notEqual(text, "[]", view);
+      for (const part of HIDDEN.split(" ").slice(-2))
+        assert.ok(!text.includes(part), `${view}: ${text}`);
+      assert.ok(!text.includes("nobody may read"), `${view}: ${text}`);
+    }
+
+    const ask = async (env: Record<string, string>, schema: string) => {
+      const { context, out, err } = testContext({ env, connectDb });
+      assert.equal(
+        await runCli(["status", KEY, "--json", "--schema", schema], context),
+        EXIT_OK,
+        err(),
+      );
+      const { access, pullRequests } = JSON.parse(out()) as Record<string, unknown>;
+      return { access, pullRequests, err: err() };
+    };
+    const full = await ask({ HAIL_DATABASE_URL: testDatabaseUrl() }, scratch.schema);
+    const asReader = {
+      HAIL_DATABASE_URL: "postgres://unused.invalid/x",
+      HAIL_READ_DATABASE_URL: url,
+    };
+    const limited = await ask(asReader, views);
+    assert.deepEqual(limited.pullRequests, full.pullRequests);
+    assert.deepEqual([full.access, limited.access, limited.err], ["full", "read-only", ""]);
+    assert.match(full.err, /can change everything.*HAIL_READ_DATABASE_URL/u);
+  });
+});

@@ -18,6 +18,7 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most
 These pages describe behaviour as designed. Each says which parts are on `main` and which are not.
 
 - [recommendations.md](recommendations.md): how to set Hail up well, for people who have never run an agent loop, with starting configurations. Advice from experience.
+- [ask-hail.md](ask-hail.md): `hail status`, the account that can only read, and the skill for your own AI assistant.
 - [deployment.md](deployment.md): topologies (a VM, containers, serverless ingest with container workers), the container image and the example manifests under [`../deploy/`](../deploy/README.md).
 - [configuration.md](configuration.md): the configuration file, key by key.
 - [stages.md](stages.md): which stages a repository runs (internal review, external review, fixer, merge), and every combination of them.

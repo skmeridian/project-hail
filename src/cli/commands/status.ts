@@ -1,3 +1,4 @@
+import type { Db } from "../../core/db.js";
 import { SILENT_WORKER_MS } from "../../core/status.js";
 import { readStatus } from "../../core/statusRead.js";
 import type { StatusEntry, StatusList } from "../../core/statusRead.js";
@@ -11,6 +12,12 @@ import { EXIT_OK, EXIT_USAGE } from "../commands.js";
 import { SCHEMA, withDb } from "./breaker.js";
 import { plain, safeJson, short, time } from "./decisions.js";
 import { ENV_DATABASE_URL } from "./migrate.js";
+
+/** The connection string of an account that can read answers and nothing else (`deploy/postgres/reader.sql`). */
+export const ENV_READ_DATABASE_URL = "HAIL_READ_DATABASE_URL";
+/** The schema with the views of that account. */
+const READER_SCHEMA = "hail_read";
+const FULL_ACCESS = `this used ${ENV_DATABASE_URL}, which can change everything. For an AI assistant set ${ENV_READ_DATABASE_URL} instead (deploy/postgres/reader.sql)`;
 
 const ACTS: Readonly<Record<WhoActs, string>> = {
   nobody: "nobody has to act",
@@ -153,12 +160,13 @@ export function threadKeyOf(pr: string | undefined, repo: unknown): string | nul
  * Exit codes: 0 whatever the answer is, 1 when the database could not be
  * read, 2 when the pull request is not named so that it can be found.
  *
- * Invariants: it changes nothing and asks no code host (`readStatus`); and
- * it prints no text of a pull request, a person, a log or an agent.
+ * Invariants: it changes nothing and asks no code host (`readStatus`); it
+ * says so whenever it used the full database URL; and it prints no text of a
+ * pull request, a person, a log or an agent.
  */
 export const statusCommand: Command = {
   path: ["status"],
-  summary: `Say how the pull requests stand: who must act, why and since when (reads ${ENV_DATABASE_URL})`,
+  summary: `Say how the pull requests stand: who must act, why and since when (reads ${ENV_READ_DATABASE_URL}, else ${ENV_DATABASE_URL})`,
   positionals: [
     {
       name: "pr",
@@ -178,7 +186,10 @@ export const statusCommand: Command = {
       context.stderr("hail: name the pull request as <owner>/<name>#<number>, or add --repo\n");
       return EXIT_USAGE;
     }
-    return withDb(context, args, "status", async (db) => {
+    const url = context.env[ENV_READ_DATABASE_URL]?.trim() ?? "";
+    const reader = url === "" ? undefined : { connectionString: url, schema: READER_SCHEMA };
+    const work = async (db: Db): Promise<number> => {
+      if (reader === undefined) context.stderr(`hail: ${FULL_ACCESS}\n`);
       const list = await readStatus(
         db,
         {
@@ -196,6 +207,7 @@ export const statusCommand: Command = {
         const shown = entries.slice(0, MAX_LINES);
         const answer = {
           ...{ schema: 1, readAt, total, shown: shown.length },
+          access: reader === undefined ? "full" : "read-only",
           ...(threadKey === null
             ? { counts: Object.fromEntries(list.counts), worker: workerOf(list) }
             : { asked: threadKey, found: shown.length > 0 }),
@@ -209,7 +221,8 @@ export const statusCommand: Command = {
       else if (one !== undefined) context.stdout(safeLines(textOf(one, readAt)));
       else context.stdout(`Hail has no record of ${plain(threadKey)}.\n`);
       return EXIT_OK;
-    });
+    };
+    return withDb(context, args, "status", work, reader);
   },
 };
 
