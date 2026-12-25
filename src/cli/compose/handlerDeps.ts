@@ -46,6 +46,7 @@ export interface HandlerDepsInput {
   readonly loopGovernor: HandlerDeps["loopGovernor"];
   /** What the review and fix handlers run agents with; see `unavailableAgentStep`. */
   readonly agentStep: HandlerDeps["agentStep"];
+  readonly mergeStep: HandlerDeps["mergeStep"];
 }
 
 function listed(config: HailConfig, repo: RepoRef): RepoConfig | undefined {
@@ -169,6 +170,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     },
     loopGovernor: input.loopGovernor,
     agentStep: input.agentStep,
+    mergeStep: input.mergeStep,
     self: (forgeId) => ({ accountIds: ownAccountIds(config.forges[forgeId]) }),
     clock,
     log,

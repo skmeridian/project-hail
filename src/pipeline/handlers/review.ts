@@ -40,6 +40,7 @@ import {
   nextStageKind,
   refusalStop,
   stopWith,
+  stopNotice,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
 
@@ -184,6 +185,19 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       };
     }
 
+    const { review } = settings;
+    if (review === null) {
+      skipped("no-review-role");
+      const why = "The internal review is switched on, but no agent is configured for it.";
+      const what = "The internal review did not run.";
+      return stopWith(
+        stopNotice("config-invalid", at, { reason: "review-not-configured", what, why }, [
+          "Ask the operator to configure the review role or to switch the stage off.",
+        ]),
+        "no agent is configured for the review",
+      );
+    }
+
     const history = await deps.verdicts.history(threadKey);
     const recorded = internalAt(history, headSha).at(-1);
     const files = await host.prs.files(pr);
@@ -248,16 +262,16 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       diff,
       priorFindings: prior === undefined ? [] : storedFindings(prior),
       instructions,
-      settings: settings.review,
+      settings: review,
       nonce,
     });
     const turn: TurnInput = {
       jobId: job.id,
       threadKey,
       repo: pr.repo.slug,
-      role: settings.review.assignment.role,
+      role: review.assignment.role,
       profile: "read-only",
-      settings: settings.review,
+      settings: review,
       round: internal.length + 1,
       repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
       exclude: authors,
