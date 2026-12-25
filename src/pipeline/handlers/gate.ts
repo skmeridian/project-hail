@@ -13,7 +13,7 @@ import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import { postOnce } from "./post.js";
 import { loopStepOf, stepJob, updateFacts } from "./stages.js";
-import { openStage, stopJob } from "./stageKit.js";
+import { gateMissing, openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
@@ -124,8 +124,8 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
     const facts = await readGateFacts(deps, target, threadKey);
     // Built for this decision from the facts just read: the optional rules judge this head.
     const setup = deps.gateFor(target.repo, facts.rules);
-    if (setup === null) return ignore(ctx, EVENT, "gate-not-configured", "no gate is configured");
     const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;
+    if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
     let decision = decideStop(setup.gate.evaluate(facts.snapshot, facts.inputs));
     if (
       (decision.kind === "park" || decision.kind === "wait") &&
