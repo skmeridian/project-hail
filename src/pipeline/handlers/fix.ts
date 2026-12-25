@@ -21,6 +21,7 @@ import type { FixCheckout } from "./fixPorts.js";
 import { renderFixPrompt } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
+import { logIgnoredSpec } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -261,6 +262,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
 
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
+    logIgnoredSpec(log, instructions, headSha);
     const threads = (await host.threads.list(pr)).filter((thread) => !thread.resolved);
     const prompt = renderFixPrompt({
       pull,
@@ -332,6 +334,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         detail: "the run did not reach a final answer",
       };
       let answer = first.result;
+      const authors = [...first.started];
       let parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
       if (!parsed.ok && answer.ok) {
         log.event("fix.repair", { why: parsed.why });
@@ -341,6 +344,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         });
         if (repair.kind === "ran") {
           answer = repair.result;
+          authors.push(...repair.started);
           parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
         }
       }
@@ -349,7 +353,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         assertSameMode(scope);
         await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
       }
-      ended = await finishInCheckout(deps, scene, checkout, parsed, keep);
+      ended = await finishInCheckout(deps, scene, checkout, parsed, keep, authors);
     } finally {
       if (keep.work) {
         try {

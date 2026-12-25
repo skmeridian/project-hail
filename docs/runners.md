@@ -313,6 +313,17 @@ Known limits:
 
 A runner uses a bundled adapter by name, or carries a whole spec of its own. To correct one flag, copy the bundled spec from `src/runners/adapters/`, change it, and use it as the runner's inline spec. Several runners can share one adapter with different models, commands or enforcement overrides. `createRunnerRegistry` validates every spec at start-up, so a broken adapter stops the process before any job is claimed.
 
+### An example for a CLI that is not bundled: Grok
+
+A new CLI needs no code: name a spec file as the agent's `adapter`, by its path relative to the configuration file. [`examples/adapters/grok.yaml`](../examples/adapters/grok.yaml) does this for the Grok command line. It is an example, not a bundled adapter.
+
+It is **written from documentation** (2026-12-25): the flags were compared with `grok --help` (version 1.0.116), the output format was taken from Grok's [documentation](https://docs.grok.com/build/cli/headless-scripting) and the user guide installed with the command, and no session was started. What that leaves open:
+
+- Both profiles are declared `prompt-only`, although the arguments ask for read tools only and the CLI's own sandbox. Nobody has watched them hold.
+- The wording of a used-up allowance is not documented. Such a run counts as an ordinary failure, and the agent is not paused.
+- The CLI reads `.grok/config.toml` from the checkout, so both auth modes are marked `requires_trusted_repo_config`.
+- It keeps a record of each session in its configuration home. In `subscription` mode that is the operator's own.
+
 ## What a spec cannot express
 
 | Need                                          | What to do                                                                   |
@@ -328,7 +339,7 @@ A runner uses a bundled adapter by name, or carries a whole spec of its own. To 
 
 1. **First choice.** The pinned runner if there is one. Otherwise the role's ordered list, rotated every N rounds: rounds 1 to N use the first runner, the next N the second, and so on, wrapping.
 2. **Enforcement.** A runner that does not offer the role's profile, or enforces it below the role's minimum, is never used, as first choice or as failover. The next runner in the list that satisfies the minimum takes its place.
-3. **Exclusion.** The caller can exclude one runner, for example the one that wrote the change under review.
+3. **Exclusion.** The caller can exclude runners, as first choice and as failover. The review step excludes every runner that worked on the change when Hail's own fixer pushed the head (`review.distinct_from_fixer`). When only excluded runners could serve the role, the outcome is `halt`.
 4. **Repository trust.** A runner that reads configuration from the repository checkout in its configured auth mode (`requiresTrustedRepoConfig`; `trustedRepoConfigTable` builds the table) is never used unless the caller states that the pull request's content is trusted: not a fork, and an author on the allowlist. Leaving that out counts as untrusted. If no other runner can serve the role, the outcome is `halt`.
 5. **Pauses.** If the chosen runner has an open breaker, the role's failover list is tried in order. A breaker on a wider scope (the pull request, the repository, or everything) pauses every runner.
 6. **Outcome.** `run` with a runner; `paused` when every candidate is paused, with the earliest time one may resume, so the job is re-queued without spending an attempt; or `halt` when no configured runner can ever serve the role, which stops with one notice.

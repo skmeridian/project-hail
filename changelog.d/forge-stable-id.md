@@ -1,0 +1,1 @@
+Added: The GitLab, Gitea/Forgejo, Bitbucket and Azure DevOps adapters read the immutable id of a repository (`repo.stableId`), which an instance needs to own it. The conformance suite makes every host supply one or declare that it cannot.

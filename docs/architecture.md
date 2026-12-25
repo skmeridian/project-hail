@@ -149,7 +149,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 16. **A fix claim is verified by running it,** with "at least one test ran" as part of a pass and an infrastructure error as a third outcome.
 17. **The host applies a diff policy before every push:** ancestry from the run's starting head, no rewrite, and a list of changes that are refused or routed to a human (`PushRefusal`).
 18. **Budgets for retries and rounds are per (thread, head, step).** Rounds are derived from the verdict log and the fixer runs that handed back at each head (`fixRounds`), so a failed or hung run is not a round and a fixer that never moves the head still uses rounds up.
-19. **An opted-in open pull request is always in a job, a wait with an expiry, or a terminal notice** (`ThreadStanding`). Follow-up jobs are enqueued in the same transaction as the finish, resume or expiry.
+19. **An opted-in open pull request is always in a job, a wait with an expiry, or a terminal notice** (`ThreadStanding`), or its current commit is finished: the gate passed and a person or the code host merges. Follow-up jobs are enqueued in the same transaction as the finish, resume or expiry.
 20. **Trust follows provenance, not login.** Bot-authored text is never a command; a command needs a trusted author and a trusted last editor (`commandAuthors`).
 21. **Hail's own writes never trigger work by themselves.**
 22. **A branch another open pull request targets is never deleted.**
@@ -170,6 +170,8 @@ The contracts encode several of these directly: `Readable<T>` has no default val
 | Pull request titles, bodies, comments, diffs, file contents, branch names   | Untrusted data. Quoted in delimited blocks wherever they enter a prompt.                          |
 | Agent output and external reviewer output                                   | Untrusted data. Validated against a schema; passed through an outbound guard before it is posted. |
 | Webhook requests                                                            | Untrusted until verified over the raw bytes. Payload fields are hints; facts are re-read.         |
+
+A `Spec:` line in a pull request description instructs the reviewer and the fixer only when the description's last editor is known for certain and trusted. If nobody edited it, that is its author. When Hail itself edited the description last, the lines recorded with the last verdict stay in force and none are added. The lines do not count when the last editor is another app, when that account is deleted or hidden, when the edit history could not be read, or when the code host does not report the last editor at all: today only GitHub does. They count again when a trusted person edits the description. When Hail leaves such lines out it says so: the log has `instructions.ignored` with the number of lines and the reason, and the review summary has one sentence.
 
 Agents start with an environment built from an allowlist. In `subscription` mode the agent CLI uses its own signed-in session and API-key variables are stripped; in `api-key` mode only the named variables are passed. In neither mode does an agent receive a code-host credential. An agent's profile (`read-only` or `workspace-write`) never includes pushing; a role can require a minimum enforcement level (`sandboxed`, `tool-policy`, `prompt-only`) and a runner that cannot meet it is not used.
 
