@@ -106,6 +106,31 @@ export function repoOwnershipContract(name: string, make: () => Promise<Ownershi
       assert.ok(again.ownership.claimedAt.getTime() > first.ownership.claimedAt.getTime());
     });
 
+    it("raises the epoch on every newly taken lease and on nothing else", async () => {
+      const epoch = async (): Promise<number | undefined> => (await store.owner(REPO))?.epoch;
+      const first = await store.claim(REPO, "hail-a", LONG);
+      assert.ok(first.held);
+      const start = first.ownership.epoch;
+      assert.ok(Number.isSafeInteger(start) && start > 0);
+      // Extending, and being asked in vain, change nothing.
+      await store.claim(REPO, "hail-a", LONG);
+      await store.renew(REPO, "hail-a", LONG);
+      await store.claim(REPO, "hail-b", LONG);
+      await store.release(REPO, "hail-b");
+      assert.equal(await epoch(), start);
+      // A release does not reset it, not even for the same instance.
+      await store.release(REPO, "hail-a");
+      await store.claim(REPO, "hail-a", SHORT);
+      assert.equal(await epoch(), start + 1);
+      // Takeover after expiry, by another instance and back again.
+      await advance(SHORT + 50);
+      await store.claim(REPO, "hail-b", SHORT);
+      assert.equal(await epoch(), start + 2);
+      await advance(SHORT + 50);
+      const back = await store.claim(REPO, "hail-a", LONG);
+      assert.ok(back.held && back.ownership.epoch === start + 3);
+    });
+
     it("refuses a lease length that is not a positive whole number, and empty ids", async () => {
       for (const ttl of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
         await assert.rejects(store.claim(REPO, "hail-a", ttl), RangeError);
