@@ -1,0 +1,13 @@
+{
+  "item": "Process host (spawn, process-tree kill, Windows job objects, `.cmd` shims)",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/runners/process/nodeProcessHost.test.ts",
+    "test/runners/process/processControl.test.ts",
+    "test/runners/process/windowsJob.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Real child processes on Linux and Windows. The Windows-only cases run only on the Windows job. macOS is not run."
+}

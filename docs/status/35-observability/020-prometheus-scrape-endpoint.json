@@ -1,0 +1,13 @@
+{
+  "item": "Prometheus scrape endpoint",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/observability.md",
+    "test/observability/prometheus.test.ts",
+    "test/observability/metricsHandler.test.ts"
+  ],
+  "limits": "Text format 0.0.4 written from the specification. Never scraped by a real Prometheus.",
+  "covers": ["observability:prometheus.ts", "observability:metricsHandler.ts"]
+}
