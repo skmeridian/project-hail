@@ -13,8 +13,9 @@
  *    the random marker its creator stamped on it (`processRemover`). An id
  *    that the system gave to another process since has another start time.
  * 2. **Nobody waits for it any more.** Its run or job is over by the
- *    database's own rules (a lease that ran out, a job that was taken back),
- *    or the worker that holds the claim is gone from this host.
+ *    database's own rules (a lease that ran out, a job that was taken back)
+ *    and the worker that started it is not seen running on this host, or the
+ *    worker that holds the claim is gone from this host.
  *
  * "The worker is gone" is what makes a restart end the agent at once and not
  * a lease later. It counts only when the agent itself was found on this host
@@ -25,7 +26,7 @@
  */
 import type { LostRunMarker, LeaseReader } from "./janitorRun.js";
 import type { ProcessControl } from "./processRemover.js";
-import { processRemover } from "./processRemover.js";
+import { processRemover, starterLives } from "./processRemover.js";
 import { releaseResource } from "./resourceTracking.js";
 import type { OwnerRef, ResourceRecord, ResourceStore } from "./resources.js";
 import { LEASED_OWNER_KINDS, ownerKey } from "./resources.js";
@@ -119,8 +120,10 @@ export async function endOrphanProcesses(deps: OrphanDeps): Promise<OrphanReport
       if (!(await workerIsGone(deps, row, workers.get(key)))) continue;
       reason = "worker-gone";
       if (row.owner.kind === "run") await runs.endLost(row.owner.id);
-    } else if (deps.now().getTime() - row.createdAt.getTime() < deps.graceMs) {
-      continue;
+    } else {
+      if (deps.now().getTime() - row.createdAt.getTime() < deps.graceMs) continue;
+      // A process list that cannot be read proves nothing, and nothing could be ended by it.
+      if (await starterLives(control, row, deps.now()).catch(() => true)) continue;
     }
     const result = await releaseResource(
       { store, removers: { process: processRemover(control) }, ...(log ? { log } : {}) },

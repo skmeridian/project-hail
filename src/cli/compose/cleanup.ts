@@ -14,7 +14,7 @@ import type { ManagedRoot, RootState } from "../../core/janitorScan.js";
 import { PgLeaseReader } from "../../core/leasesPg.js";
 import { endOrphanProcesses } from "../../core/orphanProcesses.js";
 import { ownershipWriteFence } from "../../core/ownershipFence.js";
-import { processRemover } from "../../core/processRemover.js";
+import { processRemover, starterLives } from "../../core/processRemover.js";
 import { PgResourceStore } from "../../core/resourcesPg.js";
 import type { Queryable } from "../../core/resourcesPg.js";
 import { retentionRules, runRetention } from "../../core/retention.js";
@@ -184,6 +184,7 @@ async function cleanHost(input: CleanupInput): Promise<JanitorReport | null> {
   const roots = await rootsOf(config);
   const { root, host_root: hostRoot } = config.workspace;
   if (roots === null || root === undefined || hostRoot === undefined) return null;
+  const control = createProcessControl({ killer: createTreeKiller() });
   try {
     return await runJanitor(
       {
@@ -193,9 +194,8 @@ async function cleanHost(input: CleanupInput): Promise<JanitorReport | null> {
         runs: runsOf(db),
         policy: toJanitorPolicy(config),
         readHostDisk: () => fullerDisk([root, hostRoot]),
-        removers: {
-          process: processRemover(createProcessControl({ killer: createTreeKiller() })),
-        },
+        removers: { process: processRemover(control) },
+        starterLives: (row) => starterLives(control, row, now()),
         // The lock workers hold while they use the object cache (`MirrorCache`): same key, the path.
         lockStore: createTryAdvisoryLock(db),
       },

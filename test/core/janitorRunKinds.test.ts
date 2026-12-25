@@ -101,6 +101,40 @@ describe("runJanitor: processes, branches and other non-path kinds", () => {
     await world.destroy();
   });
 
+  it("leaves a process whose worker still runs, and the files of ended jobs with it", async () => {
+    const world = await makeWorld(temp);
+    const ws = await world.workspace("ws", job("41"));
+    const owner: OwnerRef = { kind: "run", id: "run-1" };
+    await world.store.register({ kind: "process", locator: "4242", host: HOST, owner });
+    world.advance(HOUR);
+    const killed: string[] = [];
+    const pass = (starterLives: () => Promise<boolean>) =>
+      runJanitor(
+        world.deps({
+          starterLives,
+          removers: {
+            process: ({ locator }) => {
+              killed.push(locator);
+              return Promise.resolve({ removed: true });
+            },
+          },
+        }),
+      );
+
+    for (const lives of [() => Promise.resolve(true), () => Promise.reject(new Error("no list"))]) {
+      assert.deepEqual(outcome(await pass(lives)), [
+        "skipped owner-gone 4242",
+        "skipped owner-gone ws",
+      ]);
+    }
+    assert.deepEqual([killed, await exists(ws.locator)], [[], true]);
+
+    const last = await pass(() => Promise.resolve(false));
+    assert.deepEqual(outcome(last), ["done owner-gone 4242", "done owner-gone ws"]);
+    assert.deepEqual([killed, await exists(ws.locator)], [["4242"], false]);
+    await world.destroy();
+  });
+
   it("does not delete a path whose process could not be stopped, and does the rest", async () => {
     const world = await makeWorld(temp);
     const ws = await world.workspace("ws", job("41"));
