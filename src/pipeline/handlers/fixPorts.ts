@@ -4,6 +4,7 @@
  * that decide what may leave the host.
  */
 import type { PullRequest, ReviewThread } from "../../forge/types.js";
+import type { SecretLocator } from "../checks/failureText.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
 import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
 
@@ -98,6 +99,16 @@ export interface FixCheckoutPort {
 export interface FailingCheck {
   readonly name: string;
   readonly url?: string;
+  /** `CheckRun.pipelineId`: names the run whose log is read. Absent: the log is not available. */
+  readonly pipelineId?: string;
+}
+
+/** How the log of a failing check may be handed to the fixer. */
+export interface CheckLogSettings {
+  /** `checks.failure_log_limit`, in bytes, for all failing checks of a round together. */
+  readonly maxBytes: number;
+  /** Finds credentials this installation knows by value (`SecretValueRegistry.spans`). */
+  readonly locateSecrets: SecretLocator;
 }
 
 /** The per-repository settings of the fix step. Read from configuration or the base branch only. */
@@ -119,6 +130,7 @@ export interface FixSettings {
    * it is never "nothing fails".
    */
   failingChecks(pull: PullRequest): Promise<readonly FailingCheck[]>;
+  readonly checkLog: CheckLogSettings;
   /** False for a thread the host must not resolve, such as one an external reviewer opened. */
   mayResolveThread(thread: ReviewThread): boolean;
 }

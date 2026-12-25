@@ -19,12 +19,19 @@ export interface FixPromptInput {
   readonly findings: readonly Finding[];
   /** The unresolved review threads the fixer may ask the host to answer. */
   readonly threads: readonly ReviewThread[];
+  /** The redacted output of the failing checks (`readCheckLogs`); empty when no check is handed on. */
+  readonly checkOutput: string;
   readonly instructions: TrustedInstructions;
   readonly settings: Pick<RoleSettings, "template" | "maxDataChars">;
   readonly nonce: string;
 }
 
 const MAX_THREADS = 30;
+
+/** The most of a prompt's data that the output of failing checks may take, in characters. */
+export function checkOutputRoom(maxDataChars: number): number {
+  return Math.floor(maxDataChars / 4);
+}
 
 function findingText(finding: Finding): string {
   const where = finding.file === undefined ? "" : ` ${finding.file}:${String(finding.line ?? 0)}`;
@@ -41,8 +48,9 @@ function threadText(thread: ReviewThread, findings: readonly Finding[]): string 
 /**
  * Renders the fixer's prompt.
  *
- * Invariants: the findings, threads, diff and title are untrusted (findings
- * are model output, threads are anyone's comments) and appear only as data
+ * Invariants: the findings, check output, threads, diff and title are
+ * untrusted (findings are model output, threads are anyone's comments, and
+ * whatever runs in a check can print anything) and appear only as data
  * blocks; the findings come first so a tight budget cuts the diff, which the
  * fixer can read in its checkout, before it cuts what must be answered; the
  * starting commit is a host value; and the result nonce is always present.
@@ -55,6 +63,7 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
     { kind: "findings", text: input.findings.map(findingText).join("\n\n") },
     { kind: "pr-title", text: pull.title, maxChars: 300 },
   ];
+  if (input.checkOutput !== "") data.push({ kind: "check-output", text: input.checkOutput });
   if (input.threads.length > 0) {
     data.push({
       kind: "threads",

@@ -1,7 +1,9 @@
 import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
 import { estimateTokensFromChars } from "../../core/usage.js";
+import type { CheckLogSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentRepoSettings, RoleSettings } from "../../pipeline/handlers/ports.js";
 import type { CapabilityProfile, RoleAssignment } from "../../runners/types.js";
+import type { SecretValueRegistry } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { bytes } from "./host.js";
 
@@ -53,6 +55,17 @@ export function toRoleSettings(
       outputTokens: ESTIMATED_OUTPUT_TOKENS,
       estimated: true,
     },
+  };
+}
+
+/** How much of a failing check's log the fixer gets, and which known credentials are taken out of it. */
+export function toCheckLogSettings(
+  repo: RepoConfig,
+  registry: Pick<SecretValueRegistry, "spans">,
+): CheckLogSettings {
+  return {
+    maxBytes: bytes(repo.checks.failure_log_limit),
+    locateSecrets: (text) => registry.spans(text),
   };
 }
 

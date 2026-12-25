@@ -918,8 +918,11 @@
           "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/fix.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores, a fake agent, a fake checkout and the fake code host. The adapter to the workspace module (`src/cli/compose/checkouts.ts`) is tested on its own with real `git` against a local repository; the two have never run together, and no command runs either.",
+          "evidence": [
+            "test/pipeline/handlers/fix.test.ts",
+            "test/pipeline/handlers/checkLogs.test.ts"
+          ],
+          "limits": "Tested through the real job runner over in-memory stores, a fake agent, a fake checkout and the fake code host. The adapter to the workspace module (`src/cli/compose/checkouts.ts`) is tested on its own with real `git` against a local repository; the two have never run together, and no command runs either. Logs of failing checks came from the fake code host only.",
           "covers": ["job:run.fixer"]
         },
         {

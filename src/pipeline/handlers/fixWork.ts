@@ -163,6 +163,8 @@ export interface FixWork {
   readonly declined: number;
   /** Failing required checks a fixer already declined at this head on a trusted instruction. */
   readonly declinedChecks: number;
+  /** The failing required checks among `findings`, whose logs the fixer is given. */
+  readonly checks: readonly FailingCheck[];
   /** Blocking external findings whose text cannot be read, so no fixer can answer them. */
   readonly unreadable: number;
 }
@@ -263,6 +265,7 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
     }
   }
   let declinedChecks = 0;
+  const checks: FailingCheck[] = [];
   if (findings.length + internalBlockingIds.length + declined + unreadable === 0) {
     for (const check of await input.failingChecks()) {
       const id = externalFindingId({ source: "check", id: check.name });
@@ -280,11 +283,12 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
         body: `${title}. Find the cause in this change and repair it. Do not weaken the check.${where}`,
         fingerprint: fingerprintFinding({ title }, "external"),
       });
+      checks.push(check);
       blockingIds.push(id);
     }
   }
   return {
     ...{ findings, internalIds, blockingIds, internalBlockingIds },
-    ...{ declined, declinedChecks, unreadable },
+    ...{ declined, declinedChecks, unreadable, checks },
   };
 }

@@ -14,13 +14,14 @@ import type { CheckedFixResult } from "../protocol/parse.js";
 import type { ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
+import { readCheckLogs } from "./checkLogs.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
 import { answerFixCommand } from "./fixAnswer.js";
 import type { FixCheckout } from "./fixPorts.js";
-import { renderFixPrompt } from "./fixPrompt.js";
+import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
@@ -68,7 +69,8 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   head, from the internal review and the external reviewers
  *   (`readFixWork`). None, or only size findings: no model call. A size
  *   finding is never handed to the fixer.
- * - A failing required check is work too, when no review finding is open.
+ * - A failing required check is work too, when no review finding is open. Its
+ *   log is redacted and quoted as data; without a log the prompt says so.
  * - Without a fixer, open blocking findings end in one notice to a person;
  *   advisory ones move on.
  * - A gate that keeps sending a head the fixer finds nothing at is stopped
@@ -281,7 +283,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
     const threads = (await host.threads.list(pr)).filter((thread) => !thread.resolved);
+    const { checkLog } = fix;
+    const checkOutput = await readCheckLogs({
+      ...{ host, repo: pr.repo, clock, log, checks: work.checks, settings: checkLog },
+      signal: ctx.signal,
+      maxBytes: Math.min(checkLog.maxBytes, checkOutputRoom(fix.fix.maxDataChars)),
+    });
     const prompt = renderFixPrompt({
+      checkOutput,
       pull,
       headSha,
       files,
