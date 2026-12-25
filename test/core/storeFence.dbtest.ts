@@ -481,6 +481,76 @@ describe("a job that runs while its repository is renamed", () => {
   });
 });
 
+describe("a repository takes the name of a renamed one", () => {
+  const db = (): Stores => stores(seeding);
+  const see = (key: string, id: string) =>
+    db().threads.ensure(key, key.slice(0, key.indexOf("#")), 1, id);
+  const ledger = async (key: string, repo: string): Promise<void> => {
+    await testDb.db.query(
+      `INSERT INTO usage_ledger (run_id, thread_key, repo, role, runner, state, estimated, started_at, expires_at)
+       VALUES ('run-1', $1, $2, 'fixer', 'r1', 'reserved', true, now(), now())`,
+      [key, repo],
+    );
+  };
+  const charged = async (): Promise<unknown[]> =>
+    (await testDb.db.query("SELECT thread_key, repo FROM usage_ledger")).rows;
+
+  it("gets a thread of its own, and the renamed one finds everything again", async () => {
+    await reset();
+    await testDb.db.query("TRUNCATE usage_ledger, repo_name");
+    await see(KEY, "101");
+    await db().threads.beginCycle(KEY, 0);
+    await held(db());
+    await optedIn(db());
+    await ledger(KEY, "octo-org/widgets");
+
+    const other = await see(KEY, "202");
+    assert.deepEqual([other.threadKey, other.repoId, other.cycle], [KEY, "202", 0]);
+    assert.deepEqual(await db().holds.active(KEY), []);
+    assert.equal(await db().optIns.get(KEY), null, "consent is not inherited");
+    assert.deepEqual(await charged(), [{ thread_key: "id:101#1", repo: "id:101" }]);
+
+    const back = await see(RENAMED, "101");
+    assert.deepEqual([back.threadKey, back.repoId, back.cycle], [RENAMED, "101", 1]);
+    assert.equal((await db().holds.active(RENAMED)).length, 1);
+    assert.deepEqual(await charged(), [{ thread_key: RENAMED, repo: "octo-org/sprockets" }]);
+    assert.equal((await db().threads.get(KEY))?.repoId, "202");
+  });
+
+  it("leaves the job that says so, and what is queued under the name, where they are", async () => {
+    await reset();
+    await see(KEY, "101");
+    await claimedJob(db());
+    await db().jobs.enqueue(NEXT);
+    await see(KEY, "202");
+    const rows = await testDb.db.query("SELECT thread_key, state FROM job ORDER BY id");
+    assert.deepEqual(rows.rows, [
+      { thread_key: KEY, state: "claimed" },
+      { thread_key: KEY, state: "queued" },
+    ]);
+    assert.equal(await db().jobs.finish(claimed(), { kind: "done", summary: "ok" }), true);
+  });
+
+  it("does not have its next job merged into one of the renamed repository", async () => {
+    await reset();
+    await see(KEY, "101");
+    await queued(db());
+    // Already queued under the new name before the thread was seen there.
+    await db().jobs.enqueue({ ...NEXT, dedupeKey: `${KEY}:fix` });
+    await db().jobs.enqueue({ ...NEXT, threadKey: RENAMED, dedupeKey: `${RENAMED}:fix` });
+    await see(RENAMED, "101");
+    await queued(db());
+    const rows = await testDb.db.query(
+      "SELECT thread_key, dedupe_key FROM job WHERE state = 'queued' ORDER BY dedupe_key",
+    );
+    assert.deepEqual(rows.rows, [
+      { thread_key: RENAMED, dedupe_key: `${RENAMED}:fix` },
+      { thread_key: RENAMED, dedupe_key: `${RENAMED}:merge` },
+      { thread_key: KEY, dedupe_key: `${KEY}:merge` },
+    ]);
+  });
+});
+
 describe("ownership fence: the expiry sweep", () => {
   const overdue = async (keys: readonly string[]): Promise<void> => {
     const { waits } = stores(seeding);

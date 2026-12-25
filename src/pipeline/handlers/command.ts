@@ -296,9 +296,11 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   }
 
   // The first event after a rename may be a command. The thread takes its new key first, or
-  // what it already did, this comment included, would not be found.
-  if (pr.ref.repo.id !== undefined && (await deps.threads.get(threadKey)) === null) {
-    await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
+  // what it already did, this comment included, would not be found. Nor may a thread that
+  // another repository left under this name be taken for this one.
+  const { id } = pr.ref.repo;
+  if (id !== undefined && (await deps.threads.get(threadKey))?.repoId !== id) {
+    await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, id);
   }
 
   // Recorded BEFORE acting. A second job for the same comment finds the key and stops;

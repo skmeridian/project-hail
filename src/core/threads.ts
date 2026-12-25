@@ -5,7 +5,7 @@ import type { Db, Queryable } from "./db.js";
 import { moveJobs } from "./jobRename.js";
 import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
-import { seeRepoName } from "./repoNames.js";
+import { idScope, seeRepoName } from "./repoNames.js";
 import { rekeyState } from "./stateRows.js";
 import type { PhaseGuard, Thread, ThreadFilter, ThreadPhase, ThreadStore } from "./types.js";
 import { moveRepoUsage, rekeyUsage } from "./usageStore.js";
@@ -98,7 +98,8 @@ export class PgThreadStore implements ThreadStoreExt {
    * thread after a rename or transfer: it is re-keyed, together with its
    * waits, holds, effects, budgets, usage, pauses, preserved work, consent,
    * verdicts and jobs, in one transaction; a job running under the old key is
-   * stopped and queued again.
+   * stopped and queued again. A row under `threadKey` that is another
+   * repository's gives the key up first ({@link stepAside}).
    * The fence is asked for `threadKey`: both keys name one repository, and the
    * old name may no longer resolve to it.
    */
@@ -118,7 +119,11 @@ export class PgThreadStore implements ThreadStoreExt {
       );
       const known = byKey.rows[0];
       if (known !== undefined) {
-        if (known.repo_id !== null) return toThread(known);
+        if (known.repo_id === repoId) return toThread(known);
+        if (known.repo_id !== null) {
+          await stepAside(tx, known, known.repo_id);
+          return this.moveOrCreate(tx, threadKey, repo, pr, repoId);
+        }
         // A row from before the adapter reported ids learns its identity,
         // unless another row already holds it.
         const learned = await tx.query<ThreadRow>(
@@ -131,24 +136,36 @@ export class PgThreadStore implements ThreadStoreExt {
         if (learned.rowCount > 0) await seeRepoName(tx, forge, repoId, repo);
         return toThread(learned.rows[0] ?? known);
       }
-      const renamed = await tx.query<{ thread_key: string }>(
-        `SELECT thread_key FROM thread WHERE forge = $1 AND repo_id = $2 AND pr = $3 FOR UPDATE`,
-        [forge, repoId, pr],
-      );
-      const old = renamed.rows[0]?.thread_key;
-      if (old !== undefined) return toThread(await rekey(tx, old, threadKey, repo));
-      const created = await tx.query<ThreadRow>(
-        `INSERT INTO thread (thread_key, repo, pr, forge, repo_id) VALUES ($1, $2, $3, $4, $5)
-           RETURNING ${COLUMNS}`,
-        [threadKey, repo, pr, forge, repoId],
-      );
-      const row = created.rows[0];
-      if (row === undefined) throw new Error("thread: the new row was not returned");
-      // The first thing seen after a rename may be a new pull request.
-      await moveRepoUsage(tx, threadKey, repo);
-      await seeRepoName(tx, forge, repoId, repo);
-      return toThread(row);
+      return this.moveOrCreate(tx, threadKey, repo, pr, repoId);
     });
+  }
+
+  /** The thread of this identity under a key that no other thread has: re-keyed, or new. */
+  private async moveOrCreate(
+    tx: Queryable,
+    threadKey: string,
+    repo: string,
+    pr: number,
+    repoId: string,
+  ): Promise<Thread> {
+    const forge = forgeOf(threadKey);
+    const renamed = await tx.query<{ thread_key: string }>(
+      `SELECT thread_key FROM thread WHERE forge = $1 AND repo_id = $2 AND pr = $3 FOR UPDATE`,
+      [forge, repoId, pr],
+    );
+    const old = renamed.rows[0]?.thread_key;
+    if (old !== undefined) return toThread(await rekey(tx, old, threadKey, repo));
+    const created = await tx.query<ThreadRow>(
+      `INSERT INTO thread (thread_key, repo, pr, forge, repo_id) VALUES ($1, $2, $3, $4, $5)
+         RETURNING ${COLUMNS}`,
+      [threadKey, repo, pr, forge, repoId],
+    );
+    const row = created.rows[0];
+    if (row === undefined) throw new Error("thread: the new row was not returned");
+    // The first thing seen after a rename may be a new pull request.
+    await moveRepoUsage(tx, threadKey, repo);
+    await seeRepoName(tx, forge, repoId, repo);
+    return toThread(row);
   }
 
   private write<T>(
@@ -293,12 +310,46 @@ export function forgeOf(threadKey: string): string {
 const KEYED_TABLES = ["thread_wait", "hold", "effect", "retry_budget", "preserved_work"] as const;
 
 /**
- * Moves a thread and everything parked under its key to a new key, with its
- * queued and running jobs ({@link moveJobs}). An effect that a running job had
+ * Takes a thread off a key that another repository has now: its own was
+ * renamed and has not been seen under its new name for this pull request. It
+ * waits under its immutable id, a key no handler can act on, with everything
+ * parked under it, and `ensure` finds it by the id when it is seen again.
+ *
+ * Jobs stay: one under this key names the pull request that has it now, and
+ * reads everything else from the code host. The event that shows the old
+ * repository under its new name plans its work again.
+ */
+async function stepAside(tx: Queryable, thread: ThreadRow, repoId: string): Promise<void> {
+  const from = thread.thread_key;
+  const forge = forgeOf(from);
+  const named = await tx.query<{ repo: string }>(
+    `SELECT repo FROM repo_name WHERE forge = $1 AND repo_id = $2 AND held AND repo <> $3`,
+    [forge, repoId, thread.repo],
+  );
+  const key = `id:${repoId}#${String(thread.pr)}${forge === "" ? "" : `@${forge}`}`;
+  await moveThread(tx, from, key, named.rows[0]?.repo ?? idScope({ forge, repoId }));
+}
+
+/** Moves a renamed thread to its new key, with its jobs, and notes who has the name. */
+async function rekey(tx: Queryable, from: string, to: string, repo: string): Promise<ThreadRow> {
+  const row = await moveThread(tx, from, to, repo);
+  if (row.repo_id !== null) await seeRepoName(tx, forgeOf(to), row.repo_id, repo);
+  await moveJobs(tx, from, to);
+  return row;
+}
+
+/**
+ * Moves a thread and everything parked under its key to a new key, without its
+ * jobs ({@link moveJobs}). An effect that a running job had
  * only reserved is dropped: nothing was sent, and that job can no longer send
  * it. One that may have been sent moves, and is settled by its probe.
  */
-async function rekey(tx: Queryable, from: string, to: string, repo: string): Promise<ThreadRow> {
+async function moveThread(
+  tx: Queryable,
+  from: string,
+  to: string,
+  repo: string,
+): Promise<ThreadRow> {
   const moved = await tx.query<ThreadRow>(
     `UPDATE thread SET thread_key = $2, repo = $3, updated_at = now(),
             former_keys = array_append(array_remove(array_remove(former_keys, $1), $2), $1)
@@ -316,7 +367,5 @@ async function rekey(tx: Queryable, from: string, to: string, repo: string): Pro
   await rekeyBreaker(tx, from, to);
   await rekeyUsage(tx, from, to, repo);
   await moveRepoUsage(tx, to, repo);
-  if (row.repo_id !== null) await seeRepoName(tx, forgeOf(to), row.repo_id, repo);
-  await moveJobs(tx, from, to);
   return row;
 }
