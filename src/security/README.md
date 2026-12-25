@@ -8,7 +8,7 @@
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `rules.ts`              | The rule table: stable rule ids, patterns, entropy and placeholder tests                                                   |
 | `entropy.ts`            | Shannon entropy and placeholder detection                                                                                  |
-| `diff.ts`               | Unified-diff parser that yields added lines with file and line                                                             |
+| `diff.ts`               | Unified-diff and `git log -p` parser: added lines with file, line and commit, and whether all was shown                    |
 | `pathMatch.ts`          | Glob matching for paths                                                                                                    |
 | `allowList.ts`          | Allow-list schema, lookup and the inline pragma                                                                            |
 | `scan.ts`               | `scanDiff`, `scanFile`, findings                                                                                           |

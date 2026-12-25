@@ -6,11 +6,11 @@ Project Hail (HAIL: Human AI Loop) keeps secrets and known vulnerabilities out o
 
 ## What it does
 
-| Part                | What it checks                                                 | What a hit leads to                                                         |
-| ------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Secret scan         | The diff an agent wants pushed, and the head of a pull request | Push refused with one notice; or a BLOCKER finding and a blocked merge gate |
-| Vulnerability check | Dependencies at the base and at the head                       | The merge gate blocks on vulnerabilities the pull request introduces        |
-| Risky-change rules  | The paths a pull request changes                               | A human approval is required, or a finding is raised                        |
+| Part                | What it checks                                                    | What a hit leads to                                                         |
+| ------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Secret scan         | The commits an agent wants pushed, and the head of a pull request | Push refused with one notice; or a BLOCKER finding and a blocked merge gate |
+| Vulnerability check | Dependencies at the base and at the head                          | The merge gate blocks on vulnerabilities the pull request introduces        |
+| Risky-change rules  | The paths a pull request changes                                  | A human approval is required, or a finding is raised                        |
 
 Three gate predicates carry the result to the merge gate: `secrets-clean`, `vulns-within-policy` and `risky-changes-approved`. Each one:
 
@@ -46,6 +46,10 @@ The scanner reads unified diffs (added lines only) or whole files and applies a 
 The generic rules skip placeholders (`${NAME}`, `<password>`, `changeme` and similar) and use Shannon entropy to tell a random value from a word. Detection is by shape, so both false positives and misses are possible; the scanner is a guard, not proof that a repository holds no secret.
 
 **A finding never carries the matched text.** It has a rule id, a path, a line and an origin, and nothing else: no value, no excerpt, no hash. Notices and review findings are built from findings, and file names are sanitised before they are posted.
+
+**A change is read commit by commit.** `readHistory` prints what each commit adds, so a secret that a later commit removes is found too: it stays readable in the history. Every file is read as text, whatever an attribute in the repository says about it. A merge commit shows what its author added beyond the automatic merge, so the base's content is not blamed on the change. A finding then names its commit.
+
+**A scan that did not see everything is never clean.** A text that is cut off, or in which git left content out, gives an `incomplete` result. It refuses the push (reason `scan-incomplete`) and blocks `secrets-clean`. A merge of more than two parents cannot be shown this way and is an error.
 
 **When an agent's commit contains a hit,** `decidePush` refuses the push. Nothing leaves the host, and the refusal carries the text of one notice listing file, line and rule id.
 

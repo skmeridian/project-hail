@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
+import type { SqlParam } from "../../src/core/db.js";
 import { unfenced } from "../../src/core/ownershipFence.js";
 import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
 import type { ScanResult, ScanSubject } from "../../src/core/scanResultsPg.js";
@@ -94,7 +95,10 @@ describe("PgScanResultStore", () => {
     const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter(
       (rule) => rule.table === "scan_result",
     );
-    const [result] = await runRetention(testDb.db, rules);
+    const [result] = await runRetention(
+      { query: (text, values) => testDb.db.query(text, values as SqlParam[] | undefined) },
+      rules,
+    );
     assert.equal(result?.rows, 1);
     assert.equal(await rows(), 1);
   });
