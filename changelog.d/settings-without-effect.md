@@ -1,0 +1,3 @@
+Security: `approval.human_approvals` above 0, and a `gate.on_unreadable` condition set to `refuse`, block the merge with a notice that names the setting (`condition-not-composed`). `trust.body_trust: none` now holds: no pull request description is trusted, and a hold in one still counts. Before, all three were accepted and ignored. **Behaviour change:** a repository that sets one of the first two gets no merge by Hail until they are built.
+
+Added: `hail config check` warns about every setting that was changed and has no effect yet, and about options of secret stores, which are not part of this build. `docs/configuration.md` marks these settings, and the examples no longer use them.
