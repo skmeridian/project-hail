@@ -5,6 +5,7 @@ import { DEFAULT_RETRY_POLICY, decideAfterError, errorText } from "./retry.js";
 import type { ErrorDisposition, RetryPolicy } from "./retry.js";
 import { resolveRetryScope } from "./retryBudget.js";
 import type { HeadReader, RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
+import { REASON_REQUEUE_LIMIT } from "./jobRow.js";
 import { defaultFailureNotice, defaultReplanJob, fallbackFailureNotice } from "./jobEndings.js";
 import type { FailureNoticeOf, ReplanJobOf } from "./jobEndings.js";
 import { classifyError, LeaseLostError, LONG_KINDS } from "./types.js";
@@ -19,6 +20,8 @@ import type {
   Logger,
   NewJob,
   Outcome,
+  RequeueOptions,
+  RequeueResult,
   TimerHandle,
 } from "./types.js";
 
@@ -252,8 +255,11 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     deps.shutdown?.removeEventListener("abort", onShutdown);
   }
 
-  /** What came of the job's one write. `requeued`: refused, and the job handed back instead. */
-  type Written = "ok" | "requeued" | "lease-lost" | "write-error";
+  /**
+   * What came of the job's one write. `requeued`, `failed` and `superseded`: it was refused
+   * because the repository was lost, and this is how handing the job back ended instead.
+   */
+  type Written = "ok" | "requeued" | "failed" | "superseded" | "lease-lost" | "write-error";
 
   /** Performs the one write; reports a lost lease or a store error instead of throwing. */
   const write = async (attempt: () => Promise<boolean>): Promise<Written> => {
@@ -273,10 +279,60 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
   const handBack = async (): Promise<Written> => {
     const availableAt = new Date(clock.now().getTime() + policy.minNotNowDelaySeconds * 1000);
     const requeue = { availableAt, reason: "ownership-lost" };
-    const written = await write(() => store.requeueWithoutAttempt(lease, requeue));
+    const { written, ended } = await deferJob(requeue, undefined);
     if (written !== "ok") return written;
+    if (ended !== "requeued") return ended;
     log.event("job.handed-back", { reason: requeue.reason, duration_ms: elapsed() });
     return "requeued";
+  };
+
+  const tellHook = async (outcome: Outcome, cause: unknown): Promise<void> => {
+    if (deps.onJobError === undefined) return;
+    try {
+      await deps.onJobError(claimed, outcome, cause);
+    } catch (err) {
+      log.event("job.error-hook.failed", { error: errorText(err) });
+    }
+  };
+
+  /**
+   * Defers the job, and reports how that ended. The store ends a job that was deferred too
+   * often, together with its notice job: that is a failure here too, never a re-queue.
+   */
+  const deferJob = async (
+    options: RequeueOptions,
+    cause: unknown,
+  ): Promise<{ written: Written; ended: "requeued" | "failed" | "superseded" }> => {
+    let result: RequeueResult = "requeued";
+    const written = await write(async () => {
+      result = await store.requeueWithoutAttempt(lease, options);
+      return result !== "lease-lost";
+    });
+    if (written !== "ok") return { written, ended: "requeued" };
+    return { written, ended: await reportDeferral(result, options.reason, cause) };
+  };
+
+  const reportDeferral = async (
+    result: RequeueResult,
+    lastReason: string,
+    cause: unknown,
+  ): Promise<"requeued" | "failed" | "superseded"> => {
+    if (result === "superseded") {
+      log.event("job.superseded", {
+        summary: "a queued job with the same dedupe key carries this work",
+        duration_ms: elapsed(),
+      });
+      return "superseded";
+    }
+    if (result !== "exhausted") return "requeued";
+    const summary = `stopped: deferred too many times (last reason: ${lastReason})`;
+    log.event("job.failed", {
+      reason: REASON_REQUEUE_LIMIT,
+      summary,
+      duration_ms: elapsed(),
+    });
+    await tellHook({ kind: "failed", summary, reason: REASON_REQUEUE_LIMIT }, cause);
+    return "failed";
   };
 
   const recordFailure = async (
@@ -304,13 +360,7 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
       notice_queued: notice?.kind === "run.notice",
       duration_ms: elapsed(),
     });
-    if (deps.onJobError !== undefined) {
-      try {
-        await deps.onJobError(claimed, outcome, cause);
-      } catch (err) {
-        log.event("job.error-hook.failed", { error: errorText(err) });
-      }
-    }
+    await tellHook(outcome, cause);
     return "failed";
   };
 
@@ -480,12 +530,11 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
 
     case "requeue": {
       const { availableAt, reason, error } = disposition;
-      const written = await write(() =>
-        store.requeueWithoutAttempt(lease, { availableAt, reason }),
-      );
+      const { written, ended } = await deferJob({ availableAt, reason }, settled.error);
       // A shutdown re-queue is nobody's "not now": it spends nothing.
       if (reason !== "worker-shutdown") await spend(written);
       if (written !== "ok") return written;
+      if (ended !== "requeued") return ended;
       log.event("job.requeued", {
         reason,
         available_at: availableAt,
