@@ -268,14 +268,18 @@ describe("polling tick task", () => {
     id = "202";
     heldFor = "202";
     source.prs.set(widgets.slug, [pull(7, { updatedAt: at(31) })]);
-    assert.equal((await tick(32))?.enqueued, 1, "the first pass gives the new repository a cursor");
+    assert.equal(
+      (await tick(32))?.["enqueued"],
+      1,
+      "the first pass gives the new repository a cursor",
+    );
     source.prs.set(widgets.slug, [
       pull(7, { updatedAt: at(33), headSha: SHA_B, labels: ["bot"] }),
       pull(8, { updatedAt: at(34) }),
     ]);
-    source.comments.set(7, [comment(1, 33)]);
+    source.comments.set(7, [comment("1", at(33))]);
     const before = [...jobs.queued.keys()];
-    for (const minute of [35, 45, 58]) assert.equal((await tick(minute))?.repos, 0);
+    for (const minute of [35, 45, 58]) assert.equal((await tick(minute))?.["repos"], 0);
     assert.deepEqual([...jobs.queued.keys()], before, "nothing piles up while it is held");
     assert.equal(log.names().filter((name) => name === "poll.repo.held").length, 3);
 
