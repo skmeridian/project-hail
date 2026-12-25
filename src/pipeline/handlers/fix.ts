@@ -9,6 +9,7 @@ import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
 import { buildNotice, fixRejectedNotice } from "../notices.js";
 import { openTicket } from "./agentTurn.js";
+import type { TurnInput } from "./agentTurn.js";
 import { readCheckLogs } from "./checkLogs.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
@@ -24,6 +25,7 @@ import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { finishLostRound } from "./fixRecovery.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
+import { announcePause } from "./pausedNotice.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -345,7 +347,10 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       nonce,
       lineAllowance: governed.lineAllowance,
     };
-    const turn = fixTurn(scoped, fix, fixRuns, consent.authorTrusted);
+    const turn: TurnInput = {
+      ...fixTurn(scoped, fix, fixRuns, consent.authorTrusted),
+      onHeld: (held) => announcePause(kit, ctx, scope, at, held),
+    };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
       skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
