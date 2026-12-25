@@ -287,6 +287,8 @@ export type TurnOutcome =
  *   pause. The loop is bounded by the number of configured runners.
  * - Overload and launch failures are transient: retried with backoff by the
  *   worker, never treated as exhaustion and never as a verdict.
+ * - A run that was interrupted because the worker stops throws the reason. The
+ *   worker gives the job back and its attempt does not count.
  */
 export async function runTurn(
   deps: TurnDeps,
@@ -301,6 +303,8 @@ export async function runTurn(
     if ("kind" in ticket) return ticket;
     started.push(ticket.runner.id);
     const result = await runTicket(deps, input, ticket, run);
+    // Cut short from outside: the worker stops, or lost the job. The agent gave no answer to judge.
+    if (!result.ok) run.signal.throwIfAborted();
     const failure = result.failure;
     const event = result.ok
       ? null
