@@ -35,6 +35,19 @@ export interface AssignmentInput {
   readonly enforcement: Readonly<Record<string, Enforcement | undefined>>;
   /** A runner that must not be chosen (for example the one that wrote the change under review). */
   readonly exclude?: string;
+  /**
+   * Runners that, with the auth mode they are configured with, read
+   * configuration from the repository checkout (see
+   * `RunnerInfo.requiresTrustedRepoConfig`). Such a runner is chosen only
+   * when `repoConfigTrusted` is true.
+   */
+  readonly requiresTrustedRepoConfig?: Readonly<Record<string, boolean | undefined>>;
+  /**
+   * True only when the pull request's content is trusted: it does not come
+   * from a fork and its author is on the allowlist. Anything else, including
+   * leaving it out, counts as untrusted.
+   */
+  readonly repoConfigTrusted?: boolean;
 }
 
 /**

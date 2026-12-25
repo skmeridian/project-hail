@@ -58,8 +58,12 @@ export function replay(
   const lines = events.map((event) => (typeof event === "string" ? event : JSON.stringify(event)));
   const seen = lines.flatMap((line) => parser.onStdout(`${line}\r`));
   const stdout = lines.join("\r\n");
-  const { finalMessage } = parser.finish(exit({ exitCode: 0, stdout }, files));
-  return { events: seen, finalMessage, stdout };
+  const finished = parser.finish(exit({ exitCode: 0, stdout }, files));
+  return {
+    events: [...seen, ...(finished.events ?? [])],
+    finalMessage: finished.finalMessage,
+    stdout,
+  };
 }
 
 /** The structured result block an agent ends its answer with (invented content). */

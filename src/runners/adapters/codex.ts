@@ -1,4 +1,5 @@
 import type { AdapterSpecInput } from "../spec/schema.js";
+import { afterStatus, atLineStart } from "./anchor.js";
 
 /**
  * Codex CLI (`codex exec`), non-interactive mode with JSONL events.
@@ -88,23 +89,44 @@ export const codex: AdapterSpecInput = {
   failures: [
     {
       class: "usage-exhausted",
-      pattern:
-        "hit your usage limit|usage limit (?:reached|exceeded)|insufficient_quota|exceeded your current quota",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "you(?:'ve| have) hit your usage limit",
+        "usage limit (?:reached|exceeded)",
+        "you exceeded your current quota",
+        afterStatus("insufficient_quota"),
+      ),
     },
     {
       class: "auth",
-      pattern:
-        "401 unauthorized|not logged in|(?:invalid|incorrect) api key|token (?:is |has )?expired|codex login",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "(?:unexpected )?status:? 401\\b",
+        "not logged in",
+        "(?:invalid|incorrect) api key",
+        "(?:your )?(?:access |auth |oauth )?token (?:is |has )?expired",
+        "(?:please )?run codex login",
+      ),
     },
     {
       class: "outdated",
-      pattern:
-        "(?:requires|needs) a newer version|please (?:update|upgrade) codex|unsupported (?:cli )?version",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "this (?:model|feature|version)[^\\n]{0,30}(?:requires|needs) a newer version",
+        "please (?:update|upgrade) codex",
+        "unsupported (?:cli )?version",
+      ),
     },
     {
       class: "capacity",
-      pattern:
-        "too many requests|rate limit|overloaded|at capacity|server_error|stream disconnected",
+      pattern: atLineStart(
+        "exceeded retry limit, last status: (?:429|5\\d\\d)",
+        "too many requests",
+        "rate limit (?:reached|exceeded)",
+        "(?:the )?(?:server|model|service) is (?:overloaded|at capacity)",
+        "stream disconnected",
+        afterStatus("server_error|rate_limit_exceeded"),
+      ),
     },
   ],
 };

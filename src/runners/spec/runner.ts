@@ -55,6 +55,9 @@ export function createCliRunner(specInput: unknown, options: CliRunnerOptions): 
   const authModes = (["subscription", "api-key"] as const).filter(
     (mode): mode is AuthMode => spec.auth[mode] !== undefined,
   );
+  const needsTrustedRepo = authModes.filter(
+    (mode) => spec.auth[mode]?.requires_trusted_repo_config === true,
+  );
   const probe = options.probe;
   const versionArgs = spec.version_args;
 
@@ -65,6 +68,7 @@ export function createCliRunner(specInput: unknown, options: CliRunnerOptions): 
     authModes,
     defaults: { ...options.defaults },
     local: spec.local,
+    ...(needsTrustedRepo.length === 0 ? {} : { requiresTrustedRepoConfig: needsTrustedRepo }),
     plan: (request) =>
       planLaunch(spec, command, {
         ...request,
