@@ -8,7 +8,7 @@ import type { HeadReader, RetryBudgetStore, RetryCounter, RetryScope } from "./r
 import { defaultFailureNotice, defaultReplanJob, fallbackFailureNotice } from "./jobEndings.js";
 import type { FailureNoticeOf, ReplanJobOf } from "./jobEndings.js";
 import { withSendCheck } from "../util/sendCheck.js";
-import { classifyError, LeaseLostError, LONG_KINDS, TransientError } from "./types.js";
+import { classifyError, LeaseLostError, LeaseUnreadableError, LONG_KINDS } from "./types.js";
 import type {
   ClaimedJob,
   Clock,
@@ -238,8 +238,7 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
       await ctx.heartbeat();
     } catch (error) {
       if (error instanceof LeaseLostError) throw error;
-      // Not knowing is not holding.
-      throw new TransientError("the job's lease could not be read", { cause: error });
+      throw new LeaseUnreadableError({ cause: error });
     }
   };
 

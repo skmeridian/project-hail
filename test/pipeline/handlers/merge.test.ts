@@ -464,6 +464,23 @@ describe("run.merge handler: the merge executor", () => {
       assert.ok(!s.h.events().some((name) => name.startsWith("merge.")), s.h.events().join(" "));
     });
 
+    it("live: an unreadable lease at the merge sends nothing and settles nothing in this run", async () => {
+      const s = scene();
+      const { store, effects } = s.h;
+      const mark = effects.markAttempted.bind(effects);
+      effects.markAttempted = async (...args) => {
+        const marked = await mark(...args);
+        if (args[1] === MERGE_EFFECT) {
+          store.heartbeat = () => Promise.reject(new Error("the database is away"));
+        }
+        return marked;
+      };
+      const { job } = await s.merge();
+      assert.equal(job.state, "queued");
+      assert.equal(s.sent("prs.merge"), 0);
+      assert.equal((await s.row())?.state, "attempted");
+    });
+
     it("shadow: a lost lease sends nothing", async () => {
       const s = scene();
       s.h.mode = "shadow";
