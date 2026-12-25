@@ -1,6 +1,7 @@
 import type { SpawnedProcess } from "../runners/types.js";
 import type { GenerationEvent } from "./generation.js";
-import type { SupervisorDeps, SupervisorOptions } from "./launch.js";
+import type { OperatorNotice, SupervisorDeps, SupervisorOptions } from "./launch.js";
+import { drainOverdue, isSilent, silentForMs } from "./liveness.js";
 import { adoptGenerations, applyEvent, errorName, exitPatch, hasEnded, manage } from "./managed.js";
 import type { Managed } from "./managed.js";
 import type { GenerationPatch, ReloadCompletion } from "./store.js";
@@ -24,6 +25,11 @@ export interface SupervisorSnapshot {
  * finishes its jobs and its agents and exits by itself. A generation that
  * fails its probe is stopped and the old one keeps working.
  *
+ * The probe is not the last word on health. A live generation that stops
+ * heartbeating is replaced the same way a reload replaces it, and a
+ * generation that drains past the drain deadline ends in one operator
+ * notice (and is killed only if that is configured).
+ *
  * The object is a thin shell: what a generation may do next is decided by the
  * pure state machine, and everything durable is in the generation store, so a
  * restarted supervisor picks up from the rows (see {@link Supervisor.start}).
@@ -33,6 +39,8 @@ export class Supervisor {
   private draining: Managed[] = [];
   private failures = 0;
   private nextStartAt = 0;
+  private silentFailures = 0;
+  private silentRetryAt = 0;
   private wake: (() => void) | null = null;
 
   constructor(
@@ -87,6 +95,7 @@ export class Supervisor {
     for (const old of this.draining) {
       if (old.state === "live") await this.move(old, "drain-requested");
     }
+    await this.overdue();
     if (this.live === null) {
       if (this.deps.clock.now().getTime() >= this.nextStartAt) {
         await this.rollOut(await this.ask(), signal);
@@ -95,6 +104,82 @@ export class Supervisor {
     }
     const asked = await this.ask();
     if (asked.length > 0) await this.rollOut(asked, signal);
+    else await this.replaceSilent(signal);
+  }
+
+  /**
+   * Replaces a live generation that stopped heartbeating. The replacement is
+   * an ordinary roll-out: the silent worker stays live until the new one is
+   * healthy and is then told to drain, never killed here. If the new one is
+   * rejected, the next attempt waits for the restart delay.
+   */
+  private async replaceSilent(signal?: AbortSignal): Promise<void> {
+    const live = this.live;
+    if (live === null || this.deps.clock.now().getTime() < this.silentRetryAt) return;
+    const row = await this.deps.generations.get(live.id);
+    const now = this.deps.clock.now();
+    if (row === null || !isSilent(row, now, this.options.heartbeatTimeoutMs)) return;
+    this.deps.log.event("supervisor.generation.unresponsive", {
+      generation: live.id,
+      silent_ms: silentForMs(row, now),
+    });
+    await this.rollOut([], signal);
+    if (this.live !== live) {
+      this.silentFailures = 0;
+      return;
+    }
+    this.silentFailures += 1;
+    const { restartBaseMs, restartMaxMs } = this.options;
+    this.silentRetryAt =
+      this.deps.clock.now().getTime() +
+      restartDelay(this.silentFailures, restartBaseMs, restartMaxMs);
+  }
+
+  /**
+   * Acts on generations that drained past the drain deadline: one log event
+   * and one operator notice each. Only with `killAfterDrainDeadline`, and
+   * only for a worker this supervisor started, is the worker also killed.
+   */
+  private async overdue(): Promise<void> {
+    for (const old of [...this.draining]) {
+      if (old.overdue || old.state !== "draining" || this.ended(old)) continue;
+      const row = await this.deps.generations.get(old.id);
+      const now = this.deps.clock.now();
+      if (row === null || !drainOverdue(row, now, this.options.drainDeadlineMs)) continue;
+      // Set first: a failed notice or kill must not produce a second notice.
+      old.overdue = true;
+      const kill = this.options.killAfterDrainDeadline === true && old.process !== null;
+      this.deps.log.event("supervisor.generation.drain-overdue", {
+        generation: old.id,
+        draining_ms: now.getTime() - row.stateChangedAt.getTime(),
+        killed: kill,
+      });
+      await this.notify({
+        kind: "drain-overdue",
+        supervisor: this.options.supervisor,
+        generationId: old.id,
+        version: old.version,
+        reason: kill
+          ? "the worker was still draining when the drain deadline passed and was stopped"
+          : "the worker is still draining after the drain deadline; it was left running",
+        liveGenerationId: this.live?.id ?? null,
+      });
+      if (!kill || old.process === null) continue;
+      await old.process.kill();
+      old.exit = await old.process.exited;
+      this.draining = this.draining.filter((m) => m !== old);
+      await this.move(old, "process-exited", {
+        ...exitPatch(old.exit),
+        reason: "killed: the drain deadline passed",
+      });
+      this.deps.log.event("supervisor.generation.killed", { generation: old.id });
+    }
+  }
+
+  private async notify(notice: OperatorNotice): Promise<void> {
+    await this.deps.notifier.notify(notice).catch((err: unknown) => {
+      this.deps.log.event("supervisor.notice.failed", { error: errorName(err) });
+    });
   }
 
   /**
@@ -114,6 +199,7 @@ export class Supervisor {
     const deadline = limit === undefined ? null : this.deps.clock.now().getTime() + limit;
     for (;;) {
       await this.reap();
+      await this.overdue();
       if (this.draining.length === 0) break;
       if (deadline !== null && this.deps.clock.now().getTime() >= deadline) {
         await this.abandon();
@@ -246,18 +332,14 @@ export class Supervisor {
       live: liveGenerationId,
     });
     if (notify) {
-      await this.deps.notifier
-        .notify({
-          kind: "generation-rejected",
-          supervisor: this.options.supervisor,
-          generationId: candidate.id,
-          version: candidate.version,
-          reason,
-          liveGenerationId,
-        })
-        .catch((err: unknown) => {
-          this.deps.log.event("supervisor.notice.failed", { error: errorName(err) });
-        });
+      await this.notify({
+        kind: "generation-rejected",
+        supervisor: this.options.supervisor,
+        generationId: candidate.id,
+        version: candidate.version,
+        reason,
+        liveGenerationId,
+      });
     }
     await this.settle(asked, { outcome: "rejected", generationId: candidate.id, detail: reason });
     this.noteFailure();
