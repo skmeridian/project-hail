@@ -49,6 +49,26 @@ export type PushScan =
       readonly actions: readonly string[];
     };
 
+/**
+ * What running the repository's own checks on the commits about to be pushed
+ * said.
+ *
+ * - `none`: no command is configured, or nothing was committed; nothing ran.
+ * - `failed`: a command ran to its end and reported a failure. `output` is
+ *   the end of what it printed, which is untrusted text.
+ * - `unknown`: the checks could not be carried out, which is no failure of
+ *   the fix: a command did not start or was stopped, or a setup command failed.
+ */
+export type CheckRun =
+  | { readonly kind: "none" }
+  | { readonly kind: "passed" }
+  | { readonly kind: "failed"; readonly name: string; readonly output: string }
+  | {
+      readonly kind: "unknown";
+      readonly name: string;
+      readonly why: "not-started" | "stopped" | "setup-failed";
+    };
+
 /** What saving an interrupted run's work did. */
 export type PreserveOutcome =
   | { readonly kind: "nothing-to-save" }
@@ -72,6 +92,12 @@ export interface FixCheckout extends Checkout {
   pendingDiff(): Promise<string>;
   /** The local head: the commit id a push would send. The starting head when nothing was committed. */
   head(): Promise<string>;
+  /**
+   * Runs the operator's checks on exactly the commit a push would send. It
+   * changes nothing in the checkout. Can take minutes: facts that guard the
+   * push are read again afterwards.
+   */
+  runChecks(): Promise<CheckRun>;
   /**
    * Applies the host's diff policy and, with `send`, pushes without force,
    * guarded by the starting head. With `dry-run` the policy runs and nothing

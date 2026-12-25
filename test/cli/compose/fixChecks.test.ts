@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { after, before, beforeEach, describe, it } from "node:test";
+
+import { composeCheckouts } from "../../../src/cli/compose/checkouts.js";
+import { fixChecksFor } from "../../../src/cli/compose/fixChecks.js";
+import type { FixCheckSettings } from "../../../src/cli/compose/fixChecks.js";
+import type { HostCommand } from "../../../src/cli/compose/hostCommands.js";
+import { parseConfig } from "../../../src/config/parse.js";
+import { guardWrites } from "../../../src/forge/writeGuard.js";
+import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
+import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
+import type { ProcessHost, SpawnSpec } from "../../../src/runners/types.js";
+import { minimal } from "../../config/fixtures.js";
+import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
+import { MemoryLogger } from "../../fakes/logger.js";
+import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
+import type { Origin, TempRoot } from "../../workspace/support/harness.js";
+import {
+  commitFiles,
+  makeOrigin,
+  makeTempRoot,
+  systemClock,
+  TEST_IDENTITY,
+} from "../../workspace/support/harness.js";
+import { TEST_POLICY } from "../../workspace/support/rig.js";
+
+const PLANTED = "planted-value-nobody-may-see";
+/** A command that runs a line of JavaScript. */
+const js = (name: string, code: string, timeoutMs = 60_000): HostCommand => ({
+  ...{ name, run: [process.execPath, "-e", code], timeoutMs },
+});
+/** Fails unless `src/a.txt` holds the fix. */
+const READS = js(
+  "reads",
+  'const t = require("fs").readFileSync("src/a.txt", "utf8"); console.log("saw " + t.trim()); if (t !== "fixed\\n") process.exit(3);',
+);
+
+describe("the checks before a push", () => {
+  let root: TempRoot;
+  let origin: Origin;
+  let roots: { readonly workRoot: string; readonly hostRoot: string };
+  let started: SpawnSpec[];
+  let branchNo = 0;
+
+  before(async () => {
+    root = await makeTempRoot();
+    origin = await makeOrigin(root);
+    roots = { workRoot: path.join(root.dir, "work"), hostRoot: path.join(root.dir, "host") };
+    await mkdir(roots.workRoot);
+    await mkdir(roots.hostRoot);
+  });
+  beforeEach(() => {
+    started = [];
+  });
+  after(async () => {
+    await root.dispose();
+  });
+
+  /** Commits `files` as an agent would and runs the checks on them. Asserts that nothing is left behind. */
+  const check = async (
+    settings: Partial<FixCheckSettings>,
+    files: Record<string, string> | null = { "src/a.txt": "fixed\n" },
+    plant: (cwd: string) => Promise<void> = () => Promise.resolve(),
+    signal = new AbortController().signal,
+  ): Promise<CheckRun> => {
+    const host = new FakeCodeHost();
+    host.addRepo("octo-org/widgets");
+    Object.assign(host.repo, { cloneUrl: () => origin.url });
+    const guarded = guardWrites(host, () => "shadow", { log: new MemoryLogger() });
+    const real = createNodeProcessHost();
+    const processHost: ProcessHost = {
+      spawn: (spec) => {
+        started.push(spec);
+        return real.spawn(spec);
+      },
+      killTree: (pid) => real.killTree(pid),
+      isAlive: (pid) => real.isAlive(pid),
+    };
+    const tracker = new MemoryResourceTracker();
+    const ports = await composeCheckouts({
+      ...{ ...roots, forges: { get: () => guarded }, tracker, clock: systemClock },
+      artifacts: { save: () => Promise.reject(new Error("no work is preserved here")) },
+      ...{ log: new MemoryLogger(), hostname: "host-a", identity: TEST_IDENTITY },
+      hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED },
+      ...{ pushPolicyFor: () => TEST_POLICY, maxPatchBytes: 100_000 },
+      fixChecks: {
+        ...{ processHost, tracker, platform: process.platform },
+        settingsFor: () => ({ setup: [], commands: [], maxOutputChars: 1_000, ...settings }),
+      },
+    });
+    const branch = `topic-${String((branchNo += 1))}`;
+    await origin.branch(branch, "main");
+    const headSha = await origin.commit(branch, { "src/a.txt": `${branch}\n` }, "work");
+    const checkout = await ports.fixCheckouts.acquire({
+      pull: host.addPr({ slug: "octo-org/widgets", headBranch: branch, headSha }),
+      ...{ headSha, threadKey: "octo-org/widgets#7", jobId: "job-1" },
+      ...{ profile: "workspace-write", signal },
+    });
+    try {
+      if (files !== null) await commitFiles(root.git, checkout.cwd, files, "agent commit");
+      await plant(checkout.cwd);
+      const head = await checkout.head();
+      const run = await checkout.runChecks();
+      assert.equal(await checkout.head(), head);
+      return run;
+    } finally {
+      await checkout.release();
+      assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
+      assert.deepEqual(tracker.active(), []);
+    }
+  };
+
+  it("passes when every command succeeds, after the setup, on the committed files only", async () => {
+    const setup = [js("install", 'require("fs").writeFileSync("installed", "")')];
+    const wants = js("wants", 'require("fs").statSync("installed")');
+    assert.deepEqual(await check({ setup, commands: [READS, wants] }), { kind: "passed" });
+    // What the agent only left in the tree, ignored or not, would not be pushed and does not count.
+    const run = await check({ commands: [READS] }, { "src/a.txt": "broken\n" }, (cwd) =>
+      writeFile(path.join(cwd, "src", "a.txt"), "fixed\n"),
+    );
+    assert.deepEqual(run, { kind: "failed", name: "reads", output: "saw broken\n" });
+  });
+
+  it("stops at the first command that fails and keeps the end of its output", async () => {
+    const noisy = js(
+      "noisy",
+      'console.log("x".repeat(5000)); console.error("the end"); process.exitCode = 1;',
+    );
+    const run = await check({ commands: [noisy, READS], maxOutputChars: 20 });
+    assert.equal(run.kind, "failed");
+    assert.equal(started.length, 1);
+    assert.equal(run.kind === "failed" && run.output.length, 20);
+  });
+
+  it("cannot tell when a command does not start, runs too long, or the setup fails", async () => {
+    const missing = { name: "missing", run: ["no-such-program-anywhere"], timeoutMs: 60_000 };
+    const slow = js("slow", "setInterval(() => {}, 1000)", 1_500);
+    const broken = js("install", "process.exit(1)");
+    const unknown = (name: string, why: string) => ({ kind: "unknown", name, why });
+    assert.deepEqual(await check({ commands: [missing] }), unknown("missing", "not-started"));
+    assert.deepEqual(await check({ commands: [slow] }), unknown("slow", "stopped"));
+    const failed = await check({ setup: [broken], commands: [READS] });
+    assert.deepEqual(failed, unknown("install", "setup-failed"));
+  });
+
+  it("runs nothing without commands or without a commit", async () => {
+    assert.deepEqual(await check({ setup: [READS] }), { kind: "none" });
+    assert.deepEqual(await check({ commands: [READS] }, null), { kind: "none" });
+    assert.deepEqual(started, []);
+  });
+
+  it("hands a command no credential of the host", async () => {
+    const dump = js("dump", "console.log(JSON.stringify(process.env)); process.exit(1)");
+    const run = await check({ commands: [dump], maxOutputChars: 100_000 });
+    assert.equal(run.kind, "failed");
+    assert.ok(run.kind === "failed" && run.output.includes("PATH"));
+    assert.ok(run.kind === "failed" && !run.output.includes(PLANTED));
+  });
+
+  it("has no result when the job is stopped", async () => {
+    const stop = new AbortController();
+    const slow = js("slow", "setInterval(() => {}, 1000)");
+    const waiting = check({ commands: [slow] }, undefined, undefined, stop.signal);
+    const poll = setInterval(() => {
+      if (started.length > 0) stop.abort();
+    }, 50);
+    await assert.rejects(waiting);
+    clearInterval(poll);
+  });
+});
+
+it("reads the commands from the configuration, and none when verify_checks is off", () => {
+  const settings = (fix: Record<string, unknown>) => {
+    const commands = [{ name: "lint", run: ["pnpm", "lint"], timeout: "2m" }];
+    const setup = [{ name: "install", run: ["pnpm", "install"] }];
+    const base = minimal();
+    const defaults = {
+      ...(base["defaults"] as Record<string, unknown>),
+      checks: { commands, setup, failure_log_limit: "4KB" },
+      fix,
+    };
+    const config = parseConfig({ ...base, defaults });
+    const [repo] = Object.values(config.repos);
+    assert.ok(repo !== undefined);
+    const ref = { forgeId: repo.forge, slug: repo.slug, id: "1" };
+    return [fixChecksFor(config, ref), fixChecksFor(config, { ...ref, forgeId: "other" })];
+  };
+  const [on, foreign] = settings({});
+  assert.deepEqual(on?.commands, [{ name: "lint", run: ["pnpm", "lint"], timeoutMs: 120_000 }]);
+  assert.deepEqual(
+    on.setup.map(({ name }) => name),
+    ["install"],
+  );
+  assert.equal(on.maxOutputChars, 4_096);
+  assert.deepEqual(foreign?.commands, []);
+  assert.deepEqual(settings({ verify_checks: false })[0]?.commands, []);
+});

@@ -19,7 +19,8 @@ import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
-import type { FixCheckout, FixSettings } from "./fixPorts.js";
+import type { CheckRun, FixCheckout, FixSettings } from "./fixPorts.js";
+import type { FailedCheck } from "./fixPrompt.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import type { StoredFinding } from "./reviewPrompt.js";
@@ -48,6 +49,13 @@ const JUDGED_BY: ReadonlySet<string> = new Set([
   "test-expectation-changed",
 ]);
 
+/** Why the checks could not be carried out, for the notice. */
+const NOT_CHECKED: Readonly<Record<Extract<CheckRun, { kind: "unknown" }>["why"], string>> = {
+  "not-started": "could not be started",
+  stopped: "did not finish within its limits",
+  "setup-failed": "is a setup command and failed",
+};
+
 /** What a pushed fix leaves for the outward writes that follow the checkout. */
 export interface Pushed {
   /** The head the round ended at: the pushed head, the local head of a dry run, or the unchanged head. */
@@ -61,6 +69,11 @@ export interface Pushed {
    * is a finished round.
    */
   readonly mode: "pushed" | "shadow" | "answered";
+}
+
+/** A configured check failed on the fixer's commits: nothing was pushed, and the fixer may correct them. */
+export interface ChecksFailed {
+  readonly failedCheck: FailedCheck;
 }
 
 /** What the fix handler knows about the job it runs for. */
@@ -132,6 +145,9 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  * - Consent, ownership and the head are read again before the push. Without
  *   consent, under another ownership epoch or on a moved head, nothing
  *   leaves the host.
+ * - The operator's checks run on the commits about to be pushed, and only a
+ *   pass (or nothing configured) goes on to the push. They take time, so
+ *   consent, ownership, the head and the holds are read again after them.
  * - Before every push the diff that would leave is scanned for secrets, and
  *   the host's diff policy runs inside `push`. A hit refuses the push.
  * - The holds are read again before the push. A hold, or holds that cannot
@@ -157,7 +173,7 @@ export async function finishInCheckout(
   parsed: ParsedResult<CheckedFixResult>,
   keep: { work: boolean },
   authors: readonly string[],
-): Promise<OutcomeWithFollowUps | Pushed> {
+): Promise<OutcomeWithFollowUps | Pushed | ChecksFailed> {
   const { ctx, scope, threadKey, settings, fix, pull } = scene;
   const { host, pr } = scope;
   const headSha = pull.headSha;
@@ -193,14 +209,6 @@ export async function finishInCheckout(
   // An agent may be unable to commit in its sandbox: the host commits what it left in the tree.
   await checkout.commitLeftovers();
 
-  const consent = await readConsentOrRetry(deps.kit, pr);
-  if (!consent.granted) return withoutConsent(consent);
-  // A push is a write: it is sent only under the ownership epoch the job started with.
-  const grant = await ownership(deps.kit, scope.repo);
-  if (!grant.allowed || grant.epoch !== scope.epoch) {
-    throw ownershipLost();
-  }
-  const fresh = await host.prs.get(pr);
   const replan = (head: string | null): OutcomeWithFollowUps => ({
     kind: "superseded",
     reason: "head-moved",
@@ -208,8 +216,19 @@ export async function finishInCheckout(
     followUps:
       head === null ? [] : [stepJob(nextStageKind("fix", settings.stages), threadKey, head)],
   });
-  if (fresh.state !== "open") return replan(null);
-  if (fresh.headSha !== headSha) return replan(fresh.headSha);
+  /** The outcome that ends the job here, or null while the push is still wanted. */
+  const noLongerWanted = async (): Promise<OutcomeWithFollowUps | null> => {
+    const consent = await readConsentOrRetry(deps.kit, pr);
+    if (!consent.granted) return withoutConsent(consent);
+    // A push is a write: it is sent only under the ownership epoch the job started with.
+    const grant = await ownership(deps.kit, scope.repo);
+    if (!grant.allowed || grant.epoch !== scope.epoch) throw ownershipLost();
+    const fresh = await host.prs.get(pr);
+    if (fresh.state !== "open") return replan(null);
+    return fresh.headSha === headSha ? null : replan(fresh.headSha);
+  };
+  const unwanted = await noLongerWanted();
+  if (unwanted !== null) return unwanted;
 
   const secrets = fix.scanPush(await checkout.pendingDiff());
   if (!secrets.push) {
@@ -224,7 +243,31 @@ export async function finishInCheckout(
     return stopWith(notice, "the secret scan refused the push");
   }
 
-  // Last, because the scan takes time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
+  const checks = await checkout.runChecks();
+  if (checks.kind !== "none") {
+    ctx.log.event("fix.checks", {
+      ...{ outcome: checks.kind, head: headSha },
+      ...("name" in checks ? { command: checks.name } : {}),
+    });
+    const since = await noLongerWanted();
+    if (since !== null) return since;
+  }
+  if (checks.kind === "failed") return { failedCheck: checks };
+  if (checks.kind === "unknown") {
+    const notice = stopNotice(
+      "fix-rejected",
+      at,
+      {
+        reason: "checks-not-run",
+        what: "The fix could not be checked, so it was not pushed.",
+        why: `The configured command "${checks.name}" ${NOT_CHECKED[checks.why]}. The fix could not be checked, so it was not pushed; this says nothing about the fix itself.`,
+      },
+      ["Repair the command (checks.setup, checks.commands) or the host it runs on."],
+    );
+    return stopWith(notice, "the checks could not be run; nothing was pushed");
+  }
+
+  // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
   const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
   if (held !== null) return held;
 

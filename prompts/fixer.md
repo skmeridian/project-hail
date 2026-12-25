@@ -14,6 +14,7 @@ You answer review findings on one pull request by changing the code in this work
 - Each `BLOCKER` and `MAJOR` finding needs one disposition: `fixed` (with the commit, and the test that proves it: `test` is its file, `testName` its name as the runner prints it), `declined` (only by citing a maintainer instruction id), or `deferred` (with where it is tracked).
 - Each review thread you act on is its own finding: give it its own disposition, with the thread id as `finding`. A reply counts only with one, and a fixed thread needs a `test` and a `testName`, or it stays open for a person. A finding listed under a thread's id is that thread: one disposition answers both, and it needs a reply.
 - Run the relevant tests and report what you ran. The host runs the checks again; a claim that does not hold is rejected.
+- If "Failing check output" is given, the host ran that command on commits you already made on top of the starting commit, and it failed. Keep those commits, repair the cause in new ones, and give the full result block again.
 - If "Preserved patch" is given, earlier unfinished work exists; apply it only if it still fits.
 
 ## Result

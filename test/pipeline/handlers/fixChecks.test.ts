@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
+import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
+import type { ScriptedStep, World, WorldOptions } from "./support.js";
+
+const COMMIT = "c".repeat(40);
+const FAILED: CheckRun = { kind: "failed", name: "unit-tests", output: "expected 2, got 3" };
+const PASSED: CheckRun = { kind: "passed" };
+
+const fixed: ScriptedStep = answer((request) => ({
+  summary: "Fixed the loop bound.",
+  startHead: request.headSha,
+  commits: [COMMIT],
+  dispositions: [
+    { finding: "F1", kind: "fixed", sha: COMMIT, test: "test/a.test.ts", testName: "counts" },
+  ],
+  evidence: [],
+  threadReplies: [],
+}));
+
+/** Runs the fixer on one finding, with scripted answers of the checks. */
+async function fix(
+  checkRuns: CheckRun[],
+  options: WorldOptions = {},
+  prepare: (w: World) => void = () => undefined,
+) {
+  const w = world(options);
+  await w.verdicts.record({
+    ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
+    detail: verdictDetail(
+      "Problems found.",
+      [{ id: "F1", severity: "MAJOR", title: "Off by one", body: "The loop stops early." }],
+      false,
+    ),
+  });
+  w.fixCheckouts.checkRuns = checkRuns;
+  w.agents.script(fixed, fixed, fixed, fixed);
+  prepare(w);
+  const outcome = await createFixHandler(w.deps)(w.context("run.fixer"));
+  const pushes = w.fixCheckouts.calls.filter((call) => call.startsWith("push:"));
+  return { w, outcome, pushes };
+}
+
+test("the checks run after the secret scan and before the push", async () => {
+  const { w, outcome } = await fix([PASSED]);
+  assert.equal(outcome.reason, "fix-pushed");
+  assert.deepEqual(w.fixCheckouts.calls, [
+    ...["commitLeftovers", "pendingDiff", "runChecks", "push:send", "observeClaim"],
+  ]);
+});
+
+test("a failed check is not pushed; the fixer corrects it in the same checkout, as a counted round", async () => {
+  const { w, outcome, pushes } = await fix([FAILED, PASSED]);
+  assert.equal(outcome.reason, "fix-pushed");
+  assert.deepEqual(pushes, ["push:send"], "only the corrected commits");
+  assert.equal(w.fixCheckouts.acquired.length, 1);
+  assert.equal(w.agents.calls.length, 2);
+  const [first, second] = w.agents.calls.map((call) => call.request.prompt);
+  assert.doesNotMatch(first ?? "", /unit-tests/u);
+  assert.match(second ?? "", /^#+ Failing check output/mu);
+  assert.match(second ?? "", /unit-tests[\s\S]*expected 2, got 3/u);
+  assert.match(second ?? "", /Off by one/u, "it still has the findings to answer");
+  assert.equal(w.budget.settled.length, 2);
+});
+
+test("the round limit ends the corrections with one notice that names the check", async () => {
+  const { w, outcome, pushes } = await fix([FAILED], {}, (w) => {
+    w.harness.governor = (question) => {
+      w.governor.questions.push(question);
+      return w.agents.calls.length < 2
+        ? { action: "continue" }
+        : { action: "stop", reason: "max-fix-rounds", detail: "2 of 2 rounds." };
+    };
+  });
+  assert.equal(w.governor.questions.length, 3, "asked before every round");
+  assert.equal(w.agents.calls.length, 2);
+  assert.deepEqual(pushes, []);
+  const [notice, ...more] = notices(outcome);
+  assert.deepEqual(more, []);
+  assert.match(JSON.stringify(notice), /unit-tests.*2 of 2 rounds/u);
+  assert.doesNotMatch(JSON.stringify(notice), /expected 2/u, "no output in public text");
+  assert.ok(w.fixCheckouts.calls.includes("preserve"));
+  assert.equal(w.fixCheckouts.released, 1);
+});
+
+for (const why of ["not-started", "stopped", "setup-failed"] as const) {
+  test(`checks that could not run (${why}) stop with one notice and are no failed fix`, async () => {
+    const { w, outcome, pushes } = await fix([{ kind: "unknown", name: "install", why }]);
+    assert.deepEqual(pushes, []);
+    assert.equal(w.agents.calls.length, 1, "the fixer is not asked to repair the host");
+    const [notice, ...more] = notices(outcome);
+    assert.deepEqual(more, []);
+    assert.match(
+      JSON.stringify(notice),
+      /fix-rejected.*checks-not-run.*install.*could not be checked/u,
+    );
+    assert.ok(w.fixCheckouts.calls.includes("preserve"));
+  });
+}
+
+test("a head that moved while the checks ran is not pushed over", async () => {
+  for (const checks of [PASSED, FAILED]) {
+    const { w, outcome, pushes } = await fix([checks], {}, (w) => {
+      w.fixCheckouts.duringChecks = () => {
+        w.host.pushHead(w.pr, "d".repeat(40));
+      };
+    });
+    assert.equal(outcome.kind, "superseded");
+    assert.deepEqual(pushes, []);
+    assert.equal(w.agents.calls.length, 1);
+    assert.deepEqual(followUpKinds(outcome), ["run.internal-review"]);
+  }
+});
+
+test("consent withdrawn while the checks ran stops the push and the next round", async () => {
+  for (const checks of [PASSED, FAILED]) {
+    const { w, outcome, pushes } = await fix([checks], {}, (w) => {
+      w.fixCheckouts.duringChecks = () => {
+        w.revokeConsent();
+      };
+    });
+    assert.equal(outcome.reason, "no-consent");
+    assert.deepEqual(pushes, []);
+    assert.equal(w.agents.calls.length, 1);
+  }
+});

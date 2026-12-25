@@ -35,6 +35,8 @@ import type {
 } from "../../workspace/types.js";
 import { createClaimTestRunner } from "./claimTests.js";
 import type { ClaimTestOptions } from "./claimTests.js";
+import { createFixChecks } from "./fixChecks.js";
+import type { FixCheckOptions, RunFixChecks } from "./fixChecks.js";
 
 /** The message of the commit the host makes from what an agent left in its tree. Fixed: no agent text in it. */
 const LEFTOVERS_MESSAGE = "fix: address review findings";
@@ -77,6 +79,8 @@ export interface CheckoutPortOptions {
   readonly maxPatchBytes: number;
   /** Absent: claims are observed as `not-run`, so none is ever verified and no thread is resolved. */
   readonly runClaimedTest?: RunClaimedTest;
+  /** Runs `checks.commands` on the commit a push would send. Absent: asking for the checks fails. */
+  readonly runFixChecks?: RunFixChecks;
 }
 
 /** The two checkout members of the handlers' agent-step ports. */
@@ -173,6 +177,16 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       head: () => hostGit.head(workspace, signal),
+      runChecks: async () => {
+        const commit = await hostGit.head(workspace, signal);
+        // Nothing was committed, so nothing would be pushed.
+        if (commit === workspace.headSha) return { kind: "none" };
+        const { jobId, onActivity } = request;
+        const more = onActivity === undefined ? {} : { onActivity };
+        const { runFixChecks } = options;
+        if (runFixChecks === undefined) throw new Error("no runner of the checks is composed");
+        return runFixChecks({ workspace, commit, jobId, signal, ...more });
+      },
       push: async (mode) => {
         let outcome: PushOutcome;
         try {
@@ -300,6 +314,11 @@ export interface ComposeCheckoutsInput {
     ClaimTestOptions,
     "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
   >;
+  /** Runs the operator's checks before a push; see `createFixChecks`. Absent: asking for them fails. */
+  readonly fixChecks?: Pick<
+    FixCheckOptions,
+    "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
+  >;
   /** Replaces the way a claim is checked. Tests only. */
   readonly runClaimedTest?: RunClaimedTest;
   /** Replaces the process boundary git runs through. Tests only. */
@@ -332,6 +351,13 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
           ...{ git, layout, log, hostname, hostEnv, identity },
           ...input.claimTests,
         });
+  const runFixChecks =
+    input.fixChecks === undefined
+      ? undefined
+      : createFixChecks({
+          ...{ git, layout, log, hostname, hostEnv, identity },
+          ...input.fixChecks,
+        });
   return createCheckoutPorts({
     forges: input.forges,
     workspaces: new GitWorkspaceManager({
@@ -346,5 +372,6 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
       }),
     ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
+    ...(runFixChecks === undefined ? {} : { runFixChecks }),
   });
 }

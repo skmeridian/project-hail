@@ -13,7 +13,7 @@ import { parseResult } from "../protocol/parse.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
 import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
-import type { TurnInput } from "./agentTurn.js";
+import type { Ticket, TurnInput } from "./agentTurn.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
@@ -22,8 +22,9 @@ import { answerFixCommand } from "./fixAnswer.js";
 import type { FixCheckout } from "./fixPorts.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
 import { renderFixPrompt } from "./fixPrompt.js";
+import type { FailedCheck, FixPromptInput } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
-import type { FixScene, Pushed } from "./fixPush.js";
+import type { ChecksFailed, FixScene, Pushed } from "./fixPush.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
@@ -98,6 +99,9 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   only the retry brake (`FIX_STEP`).
  * - A repository that changes hands during the job stops it before the next
  *   write, and the job comes back later (paused), without a verdict or a notice.
+ * - When a configured check fails on the fixer's commits, nothing is pushed
+ *   and the fixer corrects them in the same checkout. That is a round like
+ *   any other: it is counted, and the governor is asked before it.
  * - Shadow mode counts and records what live does. The head never moves
  *   there, so the round ends in a recorded terminal state at that head and
  *   the next event plans nothing.
@@ -302,7 +306,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       (thread) => thread.body === null || thread.withheldReplies > 0,
     ).length;
     if (withheld > 0) log.event("fix.text-withheld", { head: headSha, threads: withheld });
-    const prompt = renderFixPrompt({
+    const promptInput: FixPromptInput = {
       pull,
       headSha,
       files,
@@ -313,7 +317,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       settings: fix.fix,
       nonce,
       lineAllowance: governed.lineAllowance,
-    });
+    };
     const turn: TurnInput = {
       jobId: job.id,
       threadKey,
@@ -360,8 +364,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     let ended: OutcomeWithFollowUps | Pushed;
     try {
       await ctx.heartbeat();
-      const run = {
-        prompt: prompt.text,
+      const base = {
         nonce,
         cwd: checkout.cwd,
         scratchDir: checkout.scratchDir,
@@ -369,33 +372,63 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         signal: ctx.signal,
         onActivity: () => ctx.activity(),
       };
-      const first = await runTurn(deps, turn, run, ticket);
-      if (first.kind !== "ran") return refusalStop(first, at);
-      const unfinished: ParsedResult<CheckedFixResult> = {
-        ok: false,
-        why: "missing",
-        detail: "the run did not reach a final answer",
-      };
-      let answer = first.result;
-      const authors = [...first.started];
-      let parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
-      if (!parsed.ok && answer.ok) {
-        log.event("fix.repair", { why: parsed.why });
-        const repair = await runTurn(deps, turn, {
-          ...run,
-          prompt: repairPrompt(parsed, nonce, answer.finalMessage),
+      const authors: string[] = [];
+      /** One round: the agent's turn, a repair of an unreadable answer, and the host's half. */
+      const round = async (
+        turn: TurnInput,
+        failedCheck?: FailedCheck,
+        ticket?: Ticket,
+      ): Promise<OutcomeWithFollowUps | Pushed | ChecksFailed> => {
+        const prompt = renderFixPrompt({
+          ...promptInput,
+          ...(failedCheck === undefined ? {} : { failedCheck }),
         });
-        if (repair.kind === "ran") {
-          answer = repair.result;
-          authors.push(...repair.started);
-          parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
+        const run = { ...base, prompt: prompt.text };
+        const first = await runTurn(deps, turn, run, ticket);
+        if (first.kind !== "ran") return refusalStop(first, at);
+        const unfinished: ParsedResult<CheckedFixResult> = {
+          ok: false,
+          why: "missing",
+          detail: "the run did not reach a final answer",
+        };
+        let answer = first.result;
+        authors.push(...first.started);
+        let parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
+        if (!parsed.ok && answer.ok) {
+          log.event("fix.repair", { why: parsed.why });
+          const repair = await runTurn(deps, turn, {
+            ...run,
+            prompt: repairPrompt(parsed, nonce, answer.finalMessage),
+          });
+          if (repair.kind === "ran") {
+            answer = repair.result;
+            authors.push(...repair.started);
+            parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
+          }
         }
+        if (first.result.ok) {
+          // Before anything is judged: an answer that is refused later has cost its tokens all the same.
+          await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
+        }
+        return finishInCheckout(deps, scene, checkout, parsed, keep, authors);
+      };
+      let done = await round(turn, undefined, ticket);
+      for (let more = 1; "failedCheck" in done; more += 1) {
+        const { failedCheck } = done;
+        const next = await governRound(
+          deps,
+          { threadKey, headSha, step: "fix" },
+          log,
+          `The check "${failedCheck.name}" failed on the fixer's last attempt, which was not pushed.`,
+        );
+        if (next.stopped !== null) {
+          done = next.stopped;
+          break;
+        }
+        await ctx.heartbeat();
+        done = await round({ ...turn, round: turn.round + more, now: clock.now() }, failedCheck);
       }
-      if (first.result.ok) {
-        // Before anything is judged: an answer that is refused later has cost its tokens all the same.
-        await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
-      }
-      ended = await finishInCheckout(deps, scene, checkout, parsed, keep, authors);
+      ended = done;
     } finally {
       if (keep.work) {
         try {

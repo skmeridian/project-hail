@@ -10,6 +10,14 @@ import type { FixThread } from "./fixThreads.js";
 import type { RoleSettings, TrustedInstructions } from "./ports.js";
 import { fitDiff, splitDiff } from "./reviewPrompt.js";
 
+/** A configured check that failed on commits the fixer already made. */
+export interface FailedCheck {
+  /** The operator's name for the command. */
+  readonly name: string;
+  /** The end of what it printed. Untrusted. */
+  readonly output: string;
+}
+
 /** What a fix prompt is built from. */
 export interface FixPromptInput {
   readonly pull: PullRequest;
@@ -25,6 +33,8 @@ export interface FixPromptInput {
   readonly nonce: string;
   /** The lines the fix may change, added plus removed; null when the host has no number. */
   readonly lineAllowance: number | null;
+  /** Set when the fixer is asked to correct its own commits, which are in the checkout. */
+  readonly failedCheck?: FailedCheck;
 }
 
 const MAX_THREADS = 30;
@@ -65,7 +75,18 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
   const { pull, settings } = input;
   const changed = input.files.map((file) => file.path);
   const fitted = fitDiff(changed, splitDiff(input.diff), Math.floor(settings.maxDataChars / 2));
+  const { failedCheck } = input;
   const data: DataBlock[] = [
+    // First: what it says is why there is another run at all.
+    ...(failedCheck === undefined
+      ? []
+      : [
+          {
+            kind: "check-output" as const,
+            text: `Command: ${failedCheck.name}\n${failedCheck.output}`,
+            maxChars: Math.floor(settings.maxDataChars / 4),
+          },
+        ]),
     { kind: "findings", text: input.findings.map(findingText).join("\n\n") },
     { kind: "pr-title", text: pull.title, maxChars: 300 },
   ];

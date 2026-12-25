@@ -5,11 +5,8 @@ import { after, before, beforeEach, describe, it } from "node:test";
 
 import { composeCheckouts } from "../../../src/cli/compose/checkouts.js";
 import { claimSettingsFor, fillCommand } from "../../../src/cli/compose/claimTests.js";
-import type {
-  ClaimSettings,
-  ClaimTestCommand,
-  HostCommand,
-} from "../../../src/cli/compose/claimTests.js";
+import type { ClaimSettings, ClaimTestCommand } from "../../../src/cli/compose/claimTests.js";
+import type { HostCommand } from "../../../src/cli/compose/hostCommands.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";

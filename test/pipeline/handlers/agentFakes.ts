@@ -14,6 +14,7 @@ import type {
 } from "../../../src/core/types.js";
 import type { ReviewThread } from "../../../src/forge/types.js";
 import type {
+  CheckRun,
   FixCheckout,
   FixPushOutcome,
   FailingCheck,
@@ -281,6 +282,10 @@ export class FakeFixCheckouts {
   preserveOutcome: PreserveOutcome | Error = { kind: "saved", id: "patch-1", bytes: 120 };
   /** Called when the host pushes, so a test can move the forge's head as a real push would. */
   onPushed: (head: string) => void = () => undefined;
+  /** What the checks answer, one per run; the last one stays. Not noted in `calls` while nothing is configured. */
+  checkRuns: CheckRun[] = [{ kind: "none" }];
+  /** Called while the checks run, for what a person does meanwhile. */
+  duringChecks: () => void | Promise<void> = () => undefined;
   private pushes = 0;
 
   acquire(request: CheckoutRequest): Promise<FixCheckout> {
@@ -298,6 +303,13 @@ export class FakeFixCheckouts {
       },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),
+      runChecks: async () => {
+        const [next = { kind: "none" as const }, ...rest] = this.checkRuns;
+        if (rest.length > 0) this.checkRuns = rest;
+        if (next.kind !== "none") this.calls.push("runChecks");
+        await this.duringChecks();
+        return next;
+      },
       head: () => {
         const next = typeof this.pushOutcome === "function" ? null : this.pushOutcome;
         if (next?.kind === "nothing-to-push") return Promise.resolve(request.headSha);
