@@ -73,17 +73,16 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
     const scope = await scopeOf(deps, ctx, EVENT);
     if (isOutcome(scope)) return scope;
     const { host, repo, settings } = scope;
-    const { ownSource } = host.checks;
     if (settings.reviewCheck === undefined || writeModeOf(host, repo) !== "live") {
       return ignore(ctx, EVENT, "not-published", "Hail publishes no check here");
     }
     const pull = await readPr(scope);
-    if (pull?.state !== "open" || ownSource === undefined) {
+    if (pull?.state !== "open" || host.checks.ownSource === undefined) {
       return ignore(ctx, EVENT, "not-open", "there is no open pull request to correct");
     }
     const head = pull.headSha;
     const runs = currentChecks(await host.checks.atCommit(repo, head), head);
-    const source = await ownSource.call(host.checks);
+    const source = await host.checks.ownSource();
     if (standingState(runs, settings.reviewCheck, source) === null) {
       return ignore(ctx, EVENT, "no-check", "Hail has published no check at this commit");
     }

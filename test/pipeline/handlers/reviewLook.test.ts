@@ -110,7 +110,7 @@ describe("an external answer after the check was published as passed", () => {
     const scenes: Readonly<Record<string, Partial<StageHarness["world"]>>> = {
       "the gate passed": {},
       "the gate waits for checks": { checks: "pending" },
-      "a person was told a stop": { secrets: "failed" },
+      "a person was told a stop": { secrets: "blocked" },
     };
     for (const [name, world] of Object.entries(scenes)) {
       const s = await passed(world);
@@ -218,7 +218,7 @@ describe("an external answer after the check was published as passed", () => {
     const s = await passed({ checks: "pending" });
     s.object();
     await s.run("review");
-    s.h.host.fail("threads.list", "unavailable");
+    s.h.host.fail("threads.list", "transient");
     assert.equal((await look(s)).result, "retry");
     assert.deepEqual(s.published(), ["success"]);
   });
