@@ -10,6 +10,7 @@ import {
   isAfter,
   ReviewerSpecError,
   scannable,
+  unquoted,
   timeOf,
   windowElapsed,
 } from "./shared.js";
@@ -334,10 +335,10 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     return answers.sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
   };
 
-  /** The commits the answer names in the reviewer's own wording: the head, others, both, or none. */
+  /** The commits the answer names in the reviewer's own wording, never in a quote: the head, others, both, or none. */
   const statedCommit = (answer: Answer, head: Sha): "head" | "other" | "both" | "none" => {
     if (commit === null) return "none";
-    const named = [...answer.text.matchAll(commit)].flatMap((match) => match[1] ?? []);
+    const named = [...unquoted(answer.text).matchAll(commit)].flatMap((match) => match[1] ?? []);
     if (named.length === 0) return "none";
     const atHead = named.filter((sha) => commitMatchesHead(sha, head)).length;
     return atHead === named.length ? "head" : atHead === 0 ? "other" : "both";

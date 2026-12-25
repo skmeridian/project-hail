@@ -1,0 +1,1 @@
+Security: an external reviewer's `commit_pattern` has to match from the start of a line and is refused otherwise when the configuration is loaded. Quoted lines and fenced code blocks in an answer no longer name the reviewed commit, so text that a pull request makes the reviewer quote cannot tie an approval to a commit. **Behaviour change:** begin an existing pattern with `^`.
