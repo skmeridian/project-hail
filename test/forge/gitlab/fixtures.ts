@@ -8,8 +8,11 @@ export const pr = { repo, number: 7 };
 export const PROJECT = "/api/v4/projects/octo-group%2Ftools%2Fwidgets";
 export const MR = `${PROJECT}/merge_requests/7`;
 
+/** Invented numeric user ids, one per username, so tests can tell accounts apart by id. */
+export const USER_IDS: Readonly<Record<string, number>> = { alice: 11, bob: 12, carol: 13 };
+
 export function user(username: string, extra: Record<string, unknown> = {}): object {
-  return { id: 1, username, name: username, state: "active", ...extra };
+  return { id: USER_IDS[username] ?? 1, username, name: username, state: "active", ...extra };
 }
 
 export function mergeRequest(extra: Record<string, unknown> = {}): Record<string, unknown> {

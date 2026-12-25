@@ -86,20 +86,20 @@ Points that follow from the payload documentation:
 
 ## Capability table
 
-| Capability        | Value          | Why                                                                                                                     |
-| ----------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `labels`          | yes            | Pull requests carry labels through the issue routes.                                                                    |
-| `hiddenMarkers`   | no             | Neither reference says how an HTML comment in a body is displayed. _Unverified_, so the conservative value is declared. |
-| `threadResolve`   | yes            | Both document resolve and unresolve for a review comment.                                                               |
-| `drafts`          | `title-prefix` | Drafts are marked by a title prefix; the `draft` flag in a response is read-only.                                       |
-| `mergeHeadGuard`  | `emulated`     | See [Merge](#merge).                                                                                                    |
-| `mergeQueue`      | no             | Gitea's reference lists merge-queue routes; Forgejo's does not. Not implemented.                                        |
-| `checks`          | yes            | Commit statuses.                                                                                                        |
-| `approvals`       | `commit-bound` | A review carries `commit_id`.                                                                                           |
-| `webhookAuth`     | `hmac-sha256`  | See above.                                                                                                              |
-| `editHistory`     | no             | No documented route reports who last edited a body.                                                                     |
-| `reviewerRequest` | yes            | `requested_reviewers`.                                                                                                  |
-| `branchSync`      | yes            | `POST …/pulls/{index}/update?style=merge`.                                                                              |
+| Capability        | Value          | Why                                                                                                                                                               |
+| ----------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `labels`          | yes            | Pull requests carry labels through the issue routes.                                                                                                              |
+| `hiddenMarkers`   | no             | Neither reference says how an HTML comment in a body is displayed. _Unverified_, so the conservative value is declared.                                           |
+| `threadResolve`   | yes            | Both document resolve and unresolve for a review comment.                                                                                                         |
+| `drafts`          | `title-prefix` | Drafts are marked by a title prefix; the `draft` flag in a response is read-only.                                                                                 |
+| `mergeHeadGuard`  | `emulated`     | See [Merge](#merge).                                                                                                                                              |
+| `mergeQueue`      | no             | Gitea's reference lists merge-queue routes; Forgejo's does not. Not implemented.                                                                                  |
+| `checks`          | yes            | Commit statuses.                                                                                                                                                  |
+| `approvals`       | `commit-bound` | A review carries `commit_id`.                                                                                                                                     |
+| `webhookAuth`     | `hmac-sha256`  | See above.                                                                                                                                                        |
+| `editHistory`     | no             | No documented route reports who last edited a body. The `editHistory` member is still present, for label provenance only; its `lastEditors` throws `unsupported`. |
+| `reviewerRequest` | yes            | `requested_reviewers`.                                                                                                                                            |
+| `branchSync`      | yes            | `POST …/pulls/{index}/update?style=merge`.                                                                                                                        |
 
 ## Endpoints
 
@@ -107,21 +107,24 @@ All paths are relative to `<base_url>/api/v1/repos/{owner}/{repo}` unless they s
 
 ### Reads
 
-| Capability        | Method and path                                    | Notes                                                                                                                                                 |
-| ----------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pull request      | `GET /pulls/{index}`                               | Also the source of mergeability (`mergeable`, and `mergeable_state` on Gitea) and size (`changed_files`, `additions`, `deletions`).                   |
-| Pull request list | `GET /pulls?state=&sort=recentupdate&page=&limit=` | `state` is `open`, `closed` or `all`; merged is a closed pull request with `merged: true`. Branch, label and time filters are applied by the adapter. |
-| Changed files     | `GET /pulls/{index}/files?page=&limit=`            | No patch text.                                                                                                                                        |
-| Diff              | `GET /pulls/{index}.diff`                          | Plain text.                                                                                                                                           |
-| Comments          | `GET /issues/{index}/comments?since=`              | Documented without paging parameters.                                                                                                                 |
-| One comment       | `GET /issues/comments/{id}`                        | `204` or `404` means the comment is gone.                                                                                                             |
-| Labels            | `GET /issues/{index}/labels`                       |                                                                                                                                                       |
-| Reviews           | `GET /pulls/{index}/reviews?page=&limit=`          | States `APPROVED`, `REQUEST_CHANGES`, `COMMENT`, `PENDING`; `REQUEST_REVIEW` entries are review requests and are left out.                            |
-| Review comments   | `GET /pulls/{index}/reviews/{id}/comments`         | One request per review that has comments.                                                                                                             |
-| Checks            | `GET /commits/{sha}/statuses?page=&limit=`         | Newest status per context.                                                                                                                            |
-| Default branch    | `GET` on the repository                            | `default_branch`.                                                                                                                                     |
-| Branch head       | `GET /branches/{branch}`                           | `commit.id`.                                                                                                                                          |
-| Identity          | `GET /user`                                        |                                                                                                                                                       |
+| Capability        | Method and path                                                                                               | Notes                                                                                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pull request      | `GET /pulls/{index}`                                                                                          | Also the source of mergeability (`mergeable`, and `mergeable_state` on Gitea) and size (`changed_files`, `additions`, `deletions`).                   |
+| Pull request list | `GET /pulls?state=&sort=recentupdate&page=&limit=`                                                            | `state` is `open`, `closed` or `all`; merged is a closed pull request with `merged: true`. Branch, label and time filters are applied by the adapter. |
+| Changed files     | `GET /pulls/{index}/files?page=&limit=`                                                                       | No patch text.                                                                                                                                        |
+| Diff              | `GET /pulls/{index}.diff`                                                                                     | Plain text.                                                                                                                                           |
+| Comments          | `GET /issues/{index}/comments?since=`                                                                         | Documented without paging parameters.                                                                                                                 |
+| One comment       | `GET /issues/comments/{id}`                                                                                   | `204` or `404` means the comment is gone.                                                                                                             |
+| Labels            | `GET /issues/{index}/labels`                                                                                  |                                                                                                                                                       |
+| Reviews           | `GET /pulls/{index}/reviews?page=&limit=`                                                                     | States `APPROVED`, `REQUEST_CHANGES`, `COMMENT`, `PENDING`; `REQUEST_REVIEW` entries are review requests and are left out.                            |
+| Review comments   | `GET /pulls/{index}/reviews/{id}/comments`                                                                    | One request per review that has comments.                                                                                                             |
+| Checks            | `GET /commits/{sha}/statuses?page=&limit=`                                                                    | Newest status per context.                                                                                                                            |
+| Commit of a check | `GET /commits/{sha}/status?page=1&limit=1`                                                                    | Only its `sha`: the commit the forge resolved the reference to. See [Trust fields](#trust-fields).                                                    |
+| Label provenance  | `GET /issues/{index}/timeline?page=&limit=`, then `GET /issues/{index}/labels`                                | Who applied a label. See [Trust fields](#trust-fields).                                                                                               |
+| Permission lookup | `GET /collaborators/{collaborator}/permission`, `GET /orgs/{org}/teams`, `GET /teams/{id}/members/{username}` | Not a `CodeHost` member. See [Trust fields](#trust-fields).                                                                                           |
+| Default branch    | `GET` on the repository                                                                                       | `default_branch`.                                                                                                                                     |
+| Branch head       | `GET /branches/{branch}`                                                                                      | `commit.id`.                                                                                                                                          |
+| Identity          | `GET /user`                                                                                                   |                                                                                                                                                       |
 
 ### Writes
 
@@ -193,9 +196,31 @@ A failed or cut-off merge call is settled by reading, never by sending the merge
 
 The adapter sends the documented key for the configured flavor and otherwise uses only what both references share.
 
+## Trust fields
+
+Hail's trust decisions fail closed on these fields, so this section states where each comes from. Checked against both products' API references (the Swagger documents) on **2026-12-24**; nothing was run against a live instance.
+
+| Field               | Source                                                                                                                | Verified in the references                                                                                                           | Assumed                                                                                                                                                                                                                                                        |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Actor.id`          | `id` of every `User` object (authors, reviewers, comment authors, status creators, timeline users, webhook `sender`)  | `User.id` ("the user's id") in both                                                                                                  | None. A user object without a positive id yields an actor without an id, which holds no role                                                                                                                                                                   |
+| Comment edit state  | `created_at` and `updated_at` of a `Comment`                                                                          | Both fields. There is no edit flag and no editor field                                                                               | That `updated_at` equals `created_at` on a comment nobody edited. If it does not, the comment stops counting as a command, which is the safe direction                                                                                                         |
+| `CheckRun.headSha`  | `sha` of the combined status for the same reference                                                                   | `CombinedStatus.sha`; a `CommitStatus` itself names no commit, and the route takes a "branch/tag/commit" reference                   | None. When the combined status carries no commit id the checks get no `headSha` and are never current; the commit that was asked about is never substituted                                                                                                    |
+| `CheckRun.sourceId` | `user:<id>` from `CommitStatus.creator`                                                                               | The field, of type `User`                                                                                                            | That `creator` is the account that posted the status. For statuses written by the built-in CI it is expected to be the account that triggered the run, so it changes with the pusher: bind those checks by name                                                |
+| Who applied a label | Newest timeline entry of type `label` for that label whose `body` is `1`, only while the label is on the pull request | The timeline route with `page`/`limit`, and the `TimelineComment` fields `id`, `type`, `body`, `label`, `user`, `created_at`         | **The values**: the references type `type` and `body` as plain strings and list no values. `label` and `1` (added; empty means removed) are how the products spell them. A different spelling yields no grant or an error, never a grant for the wrong account |
+| Permission level    | `permission` of `RepoCollaboratorPermission`                                                                          | The route and the values `none`, `read`, `write`, `admin`, `owner` (enumerated in Gitea's reference; Forgejo's types it as a string) | Which callers may ask about another account (expected: a repository administrator). A refusal is an error and reads as unreadable                                                                                                                              |
+| Team membership     | Team id from `GET /orgs/{org}/teams` by exact name, then `GET /teams/{id}/members/{username}`                         | Both routes                                                                                                                          | That the member route answers `404` for a non-member                                                                                                                                                                                                           |
+
+Mapping to Hail's permission levels: `owner` and `admin` are `admin`, `write` is `write`, `read` is `read`, `none` is `none`. An unlisted value is an error.
+
+**Addressed by login, confirmed by id.** The permission and team routes take a username. Each answer carries the user object, and the adapter refuses it unless its `id` equals the account id asked about, so a login that was renamed away or registered again by someone else never inherits a role. A team is resolved inside the organisation that owns the repository; a repository owned by a user has no teams and the read fails.
+
+**Label consent.** The whole timeline is read (or the read fails with `truncated`), then the labels, so a label removed in between reads as absent. If the newest entry for the label is not an addition while the label is present, the read fails as `transient` and is repeated, not interpreted.
+
+The permission lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet).
+
 ## Unsupported
 
-- Merge queues, edit history, CI log reading and re-runs, and commit-graph queries are not implemented; Hail uses its portable fallbacks.
+- Merge queues, who last edited a body or a comment, CI log reading and re-runs, and commit-graph queries are not implemented; Hail uses its portable fallbacks.
 - Issues beyond comments and labels (needed only by the planned issue-to-pull-request builder).
 - The `rebase-merge` and `fast-forward-only` merge styles, and scheduled merges (`merge_when_checks_succeed`).
 - Form-encoded and `GET` webhook deliveries.
@@ -205,15 +230,17 @@ The adapter sends the documented key for the configured flavor and otherwise use
 
 The adapter passes the shared `CodeHost` conformance suite (`test/forge/conformance.ts`) for both flavors, over an in-memory stand-in for an instance that speaks the documented wire format. That proves the adapter keeps the contract against the documentation as read; it proves nothing about a real instance.
 
-| Area                                    | Checked against published docs (2026-12-24) | Checked against a live instance |
-| --------------------------------------- | ------------------------------------------- | ------------------------------- |
-| Endpoint paths, parameters and bodies   | yes, both products                          | no                              |
-| Response field names                    | yes, both products                          | no                              |
-| Webhook signature scheme and headers    | yes, both products                          | no                              |
-| Webhook payload fields                  | Gitea yes; Forgejo only the push example    | no                              |
-| Pagination headers                      | yes, both products                          | no                              |
-| `head_commit_id` behaviour on mismatch  | not documented                              | no                              |
-| Review comment grouping into threads    | not documented                              | no                              |
-| Display of HTML comments in bodies      | not documented                              | no                              |
-| Branch names with `/` in a path         | not documented                              | no                              |
-| `refs/pull/{n}/head` as a fetchable ref | not documented in the pages read            | no                              |
+| Area                                            | Checked against published docs (2026-12-24) | Checked against a live instance |
+| ----------------------------------------------- | ------------------------------------------- | ------------------------------- |
+| Endpoint paths, parameters and bodies           | yes, both products                          | no                              |
+| Response field names                            | yes, both products                          | no                              |
+| Webhook signature scheme and headers            | yes, both products                          | no                              |
+| Webhook payload fields                          | Gitea yes; Forgejo only the push example    | no                              |
+| Pagination headers                              | yes, both products                          | no                              |
+| Trust fields: routes and field names            | yes, both products                          | no                              |
+| Trust fields: timeline `type` and `body` values | not documented                              | no                              |
+| `head_commit_id` behaviour on mismatch          | not documented                              | no                              |
+| Review comment grouping into threads            | not documented                              | no                              |
+| Display of HTML comments in bodies              | not documented                              | no                              |
+| Branch names with `/` in a path                 | not documented                              | no                              |
+| `refs/pull/{n}/head` as a fetchable ref         | not documented in the pages read            | no                              |

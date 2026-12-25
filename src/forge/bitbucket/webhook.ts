@@ -6,8 +6,8 @@ import type { NormalisedEvent, NormalisedPayload, RepoRef } from "../types.js";
 import type { WebhookHeaders, WebhookSource } from "../types.js";
 import { parseBitbucketSlug } from "./config.js";
 import type { ResolvedBitbucketOptions } from "./config.js";
-import { asRecord, asString, bareUuid, dig, digString, needId, needRecord } from "./wire.js";
-import { needString, unexpected } from "./wire.js";
+import { accountIdOf, asRecord, asString, bareUuid, dig, digString } from "./wire.js";
+import { needId, needRecord, needString, unexpected } from "./wire.js";
 import type { Wire } from "./wire.js";
 
 const SIGNATURE = /^sha256=([0-9a-f]{64})$/iu;
@@ -155,6 +155,7 @@ function prHints(body: Wire): { pr: number; hints: NormalisedPayload } {
   const headBranch = digString(pull, "source", "branch", "name");
   const baseBranch = digString(pull, "destination", "branch", "name");
   const author = digString(body, "actor", "uuid");
+  const authorId = accountIdOf(author);
   return {
     pr: needId(pull["id"], "pullrequest.id"),
     hints: {
@@ -164,6 +165,7 @@ function prHints(body: Wire): { pr: number; hints: NormalisedPayload } {
       ...(headBranch === null ? {} : { headBranch }),
       ...(baseBranch === null ? {} : { baseBranch }),
       ...(author === null ? {} : { author }),
+      ...(authorId === undefined ? {} : { authorId }),
     },
   };
 }
@@ -243,6 +245,7 @@ function pushDraft(body: Wire): Draft | null {
     const sha = digString(target, "target", "hash");
     const ref = `refs/heads/${name}`;
     const author = digString(body, "actor", "uuid");
+    const authorId = accountIdOf(author);
     return {
       kind: "push",
       action: null,
@@ -252,6 +255,7 @@ function pushDraft(body: Wire): Draft | null {
         ref,
         ...(sha === null ? {} : { sha }),
         ...(author === null ? {} : { author }),
+        ...(authorId === undefined ? {} : { authorId }),
       },
     };
   }

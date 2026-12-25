@@ -26,7 +26,7 @@ export interface RunRequestExtras {
   readonly loop?: LoopLimits;
   /**
    * The nonce on this run's result-block marker lines. MANDATORY: a request
-   * without a well-formed one (1 to 64 letters, digits, `_` or `-`) is
+   * without a well-formed one (16 to 64 letters, digits, `_` or `-`; shorter ones can be guessed) is
    * refused before anything is started, so no run can produce a result block
    * that text quoted into the prompt could have forged. It is optional in
    * the type only because the shared `RunRequest` does not carry it yet.
@@ -101,6 +101,13 @@ export interface ExecutorDeps {
   /** The host's environment. Injected; only allowlisted names ever reach a child. */
   readonly hostEnv: Readonly<Record<string, string | undefined>>;
   readonly fs: ScratchFs;
+  /**
+   * The directory transcripts are kept under. When set, a request's
+   * `transcriptPath` must be inside it and no directory from it down to the
+   * transcript may be a link. Without it only the transcript's own directory
+   * and the file itself are checked.
+   */
+  readonly transcriptRoot?: string;
   readonly platform?: NodeJS.Platform;
   readonly limits?: ExecutorLimits;
   /** The HTTP boundary handed to in-process runners. Default: the global `fetch`. */

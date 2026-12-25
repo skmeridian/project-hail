@@ -204,7 +204,12 @@ describe("reviewer contracts", () => {
       now: new Date(0),
       markerNamespace: "hail",
       listOwnComments: () => Promise.resolve([]),
-      postComment: (body) => Promise.resolve(void posted.push(body)),
+      postComment: (body) => Promise.resolve({ id: String(posted.push(body)) }),
+      summonRecord: {
+        read: () => Promise.resolve(null),
+        begin: () => Promise.resolve(),
+        confirm: () => Promise.resolve(),
+      },
       requestReview: () => Promise.resolve(),
     });
     const chains: ReviewerChain[] = [

@@ -137,6 +137,16 @@ export class AdoPullRequestReads {
 
   /** The id of the newest iteration (push) of a pull request. */
   async latestIteration(pr: PrRef): Promise<number> {
+    return (await this.latestIterationHead(pr)).id;
+  }
+
+  /**
+   * The newest iteration with the source commit the service records for it,
+   * in lower case. The commit is left out when the iteration names none or
+   * names something that is not a full commit id: it is never filled in from
+   * the pull request.
+   */
+  async latestIterationHead(pr: PrRef): Promise<{ id: number; commit?: string }> {
     const iterations = await this.ctx.client.list(
       iterationSchema,
       "pull request iterations",
@@ -144,11 +154,18 @@ export class AdoPullRequestReads {
       {},
       { repo: pr.repo },
     );
-    const latest = Math.max(...iterations.map((i) => i.id));
-    if (!Number.isFinite(latest)) {
+    const newest = iterations.reduce<(typeof iterations)[number] | undefined>(
+      (best, next) => (best === undefined || next.id > best.id ? next : best),
+      undefined,
+    );
+    if (newest === undefined) {
       throw new HostError("validation", "the pull request has no iterations");
     }
-    return latest;
+    const commit = newest.sourceRefCommit?.commitId.toLowerCase();
+    return {
+      id: newest.id,
+      ...(commit !== undefined && /^[0-9a-f]{40}$/u.test(commit) ? { commit } : {}),
+    };
   }
 
   /** Labels on a pull request, read from the label endpoint. */

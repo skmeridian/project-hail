@@ -1,0 +1,130 @@
+// Behaviour every ownership store must have. Run against the in-memory fake
+// (unit test) and against Postgres (integration test).
+import assert from "node:assert/strict";
+import { beforeEach, describe, it } from "node:test";
+
+import type { RepoOwnershipStore } from "../../src/core/types.js";
+
+/** A store under test and a way to let its clock pass. */
+export interface OwnershipSubject {
+  readonly store: RepoOwnershipStore;
+  /** Resolves once the store's clock is at least `ms` further on. */
+  readonly advance: (ms: number) => Promise<void>;
+}
+
+const REPO = "https://forge.example#id:101";
+const OTHER_REPO = "https://forge.example#id:202";
+const LONG = 60_000;
+/** Short enough to wait out against a real database; only used where expiry is the point. */
+const SHORT = 200;
+
+/** Registers the shared ownership tests. `make` returns an empty store. */
+export function repoOwnershipContract(name: string, make: () => Promise<OwnershipSubject>): void {
+  describe(`repo ownership contract: ${name}`, () => {
+    let store: RepoOwnershipStore;
+    let advance: (ms: number) => Promise<void>;
+    beforeEach(async () => {
+      ({ store, advance } = await make());
+    });
+
+    it("starts with no owner, and nothing to renew or release", async () => {
+      assert.equal(await store.owner(REPO), null);
+      assert.equal(await store.renew(REPO, "hail-a", LONG), false);
+      assert.equal(await store.release(REPO, "hail-a"), false);
+    });
+
+    it("gives the lease to the first claimant and names it to the second", async () => {
+      const first = await store.claim(REPO, "hail-a", LONG);
+      assert.ok(first.held);
+      assert.equal(first.taken, true);
+      assert.equal(first.ownership.instanceId, "hail-a");
+      assert.equal(first.ownership.expiresAt.getTime() - first.ownership.claimedAt.getTime(), LONG);
+      const second = await store.claim(REPO, "hail-b", LONG);
+      assert.equal(second.held, false);
+      assert.ok(!second.held);
+      assert.equal(second.owner?.instanceId, "hail-a");
+      assert.equal((await store.owner(REPO))?.instanceId, "hail-a");
+    });
+
+    it("keeps repositories apart", async () => {
+      assert.ok((await store.claim(REPO, "hail-a", LONG)).held);
+      assert.ok((await store.claim(OTHER_REPO, "hail-b", LONG)).held);
+      assert.equal((await store.owner(REPO))?.instanceId, "hail-a");
+      assert.equal((await store.owner(OTHER_REPO))?.instanceId, "hail-b");
+    });
+
+    it("extends the holder's own lease on claim and on renew, keeping the first claim time", async () => {
+      const first = await store.claim(REPO, "hail-a", LONG);
+      assert.ok(first.held);
+      await advance(20);
+      const again = await store.claim(REPO, "hail-a", LONG);
+      assert.ok(again.held);
+      assert.equal(again.taken, false);
+      assert.equal(again.ownership.claimedAt.getTime(), first.ownership.claimedAt.getTime());
+      assert.ok(again.ownership.expiresAt.getTime() > first.ownership.expiresAt.getTime());
+      await advance(20);
+      assert.equal(await store.renew(REPO, "hail-a", LONG), true);
+      const owner = await store.owner(REPO);
+      assert.ok(owner !== null && owner.expiresAt.getTime() > again.ownership.expiresAt.getTime());
+    });
+
+    it("fences renew and release by instance id", async () => {
+      await store.claim(REPO, "hail-a", LONG);
+      const before = await store.owner(REPO);
+      assert.equal(await store.renew(REPO, "hail-b", LONG * 10), false);
+      assert.equal(await store.release(REPO, "hail-b"), false);
+      assert.deepEqual(await store.owner(REPO), before);
+    });
+
+    it("lets another instance in at once after a release", async () => {
+      await store.claim(REPO, "hail-a", LONG);
+      assert.equal(await store.release(REPO, "hail-a"), true);
+      assert.equal(await store.owner(REPO), null);
+      const next = await store.claim(REPO, "hail-b", LONG);
+      assert.ok(next.held && next.taken);
+    });
+
+    it("allows a takeover only after the lease expired, and then fences the old holder out", async () => {
+      await store.claim(REPO, "hail-a", SHORT);
+      await advance(SHORT + 50);
+      assert.equal(await store.owner(REPO), null);
+      assert.equal(await store.renew(REPO, "hail-a", LONG), false);
+      const taken = await store.claim(REPO, "hail-b", LONG);
+      assert.ok(taken.held && taken.taken);
+      assert.equal(await store.renew(REPO, "hail-a", LONG), false);
+      assert.equal(await store.release(REPO, "hail-a"), false);
+      assert.equal((await store.claim(REPO, "hail-a", LONG)).held, false);
+      assert.equal((await store.owner(REPO))?.instanceId, "hail-b");
+    });
+
+    it("counts a claim of the holder's own expired lease as a new one", async () => {
+      const first = await store.claim(REPO, "hail-a", SHORT);
+      await advance(SHORT + 50);
+      const again = await store.claim(REPO, "hail-a", LONG);
+      assert.ok(first.held && again.held);
+      assert.equal(again.taken, true);
+      assert.ok(again.ownership.claimedAt.getTime() > first.ownership.claimedAt.getTime());
+    });
+
+    it("refuses a lease length that is not a positive whole number, and empty ids", async () => {
+      for (const ttl of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+        await assert.rejects(store.claim(REPO, "hail-a", ttl), RangeError);
+      }
+      await assert.rejects(store.claim(REPO, "", LONG), RangeError);
+      await assert.rejects(store.claim("", "hail-a", LONG), RangeError);
+      assert.equal(await store.owner(REPO), null);
+      await store.claim(REPO, "hail-a", LONG);
+      await assert.rejects(store.renew(REPO, "hail-a", 0), RangeError);
+    });
+
+    it("gives simultaneous claims to exactly one instance", async () => {
+      const instances = ["hail-a", "hail-b", "hail-c", "hail-d"];
+      const claims = await Promise.all(instances.map((id) => store.claim(REPO, id, LONG)));
+      const winners = claims.filter((claim) => claim.held);
+      assert.equal(winners.length, 1);
+      const owner = await store.owner(REPO);
+      assert.ok(winners[0]?.held);
+      assert.equal(owner?.instanceId, winners[0].ownership.instanceId);
+    });
+  });
+}

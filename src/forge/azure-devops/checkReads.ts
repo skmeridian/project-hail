@@ -13,6 +13,13 @@ import {
 } from "./wire.js";
 import type { WirePullRequest, WireStatus } from "./wire.js";
 
+/** A status with where it was read and, when that is established, the commit it is for. */
+interface Placed {
+  readonly status: WireStatus;
+  readonly source: string;
+  readonly headSha?: string;
+}
+
 /**
  * Check results from the three places Azure DevOps keeps them: statuses on a
  * commit, statuses on a pull request, and branch policy evaluations (which is
@@ -28,11 +35,15 @@ export class AdoCheckReads {
 
   async atCommit(repo: RepoRef, sha: Sha): Promise<CheckRun[]> {
     const wanted = sha.toLowerCase();
+    // A branch or tag name here would make "the commit the statuses are for" a guess.
+    if (!/^[0-9a-f]{40}$/u.test(wanted)) throw new HostError("validation", "not a commit id");
     const commitStatuses = await this.ctx.client.listPaged(
       statusSchema,
       "commit statuses",
       `${repoApiPath(repo)}/commits/${encodeURIComponent(wanted)}/statuses`,
-      { latestOnly: true },
+      // Every posting, not `latestOnly`: the service groups "latest" by name alone, so a
+      // status posted under a known name by another account would hide the real one.
+      {},
       { repo, topParam: "top", skipParam: "skip" },
     );
     const open = await this.ctx.client.listPaged(
@@ -42,24 +53,29 @@ export class AdoCheckReads {
       { "searchCriteria.status": "active" },
       { repo },
     );
-    const statuses: { status: WireStatus; source: string }[] = commitStatuses.map((status) => ({
+    // The route is addressed by the full commit id checked above, never by a
+    // ref, so a commit status read through it is for exactly that commit.
+    const statuses: Placed[] = commitStatuses.map((status) => ({
       status,
       source: "commit-status",
+      headSha: wanted,
     }));
     const policies: CheckRun[] = [];
     for (const wire of open) {
       if (wire.lastMergeSourceCommit?.commitId.toLowerCase() !== wanted) continue;
       const pr: PrRef = { repo, number: wire.pullRequestId };
-      for (const status of await this.prStatuses(pr))
-        statuses.push({ status, source: "pr-status" });
+      statuses.push(...(await this.prStatuses(pr)));
       policies.push(...(await this.policyChecks(pr, wire)));
     }
-    // One result per name across commit and pull request statuses: the newest posting wins.
-    const newest = latestStatuses(statuses.map((s) => s.status));
-    const checks = newest.map((status) =>
-      statusCheckOf(status, statuses.find((s) => s.status === status)?.source ?? "commit-status"),
-    );
-    return [...checks, ...policies];
+    return [...this.newestChecks(statuses), ...policies];
+  }
+
+  /** One result per producer and name across commit and pull request statuses: the newest posting wins. */
+  private newestChecks(statuses: readonly Placed[]): CheckRun[] {
+    return latestStatuses(statuses.map((s) => s.status)).map((status) => {
+      const placed = statuses.find((s) => s.status === status);
+      return statusCheckOf(status, placed?.source ?? "commit-status", placed?.headSha);
+    });
   }
 
   /**
@@ -68,13 +84,19 @@ export class AdoCheckReads {
    * caller must have confirmed the head it is deciding on.
    */
   async forPullRequest(pr: PrRef): Promise<CheckRun[]> {
-    const statuses = latestStatuses(await this.prStatuses(pr));
+    const statuses = this.newestChecks(await this.prStatuses(pr));
     const policies = await this.policyChecks(pr, await this.prs.wire(pr));
-    return [...statuses.map((s) => statusCheckOf(s, "pr-status")), ...policies];
+    return [...statuses, ...policies];
   }
 
-  /** Pull request statuses that apply to the newest iteration; a status pinned to an older push is stale and dropped. */
-  private async prStatuses(pr: PrRef): Promise<WireStatus[]> {
+  /**
+   * Pull request statuses that apply to the newest iteration; a status pinned
+   * to an older push is stale and dropped. A status that names the newest
+   * iteration is for that iteration's source commit. A status that names no
+   * iteration is about the pull request as a whole and gets no commit, so it
+   * is never a current result for a head.
+   */
+  private async prStatuses(pr: PrRef): Promise<Placed[]> {
     const all = await this.ctx.client.list(
       statusSchema,
       "pull request statuses",
@@ -82,9 +104,20 @@ export class AdoCheckReads {
       {},
       { repo: pr.repo },
     );
-    if (!all.some((status) => status.iterationId != null)) return all;
-    const latest = await this.prs.latestIteration(pr);
-    return all.filter((status) => status.iterationId == null || status.iterationId === latest);
+    const source = "pr-status";
+    if (!all.some((status) => status.iterationId != null)) {
+      return all.map((status) => ({ status, source }));
+    }
+    const latest = await this.prs.latestIterationHead(pr);
+    return all
+      .filter((status) => status.iterationId == null || status.iterationId === latest.id)
+      .map((status) => ({
+        status,
+        source,
+        ...(status.iterationId == null || latest.commit === undefined
+          ? {}
+          : { headSha: latest.commit }),
+      }));
   }
 
   private async policyChecks(pr: PrRef, wire: WirePullRequest): Promise<CheckRun[]> {

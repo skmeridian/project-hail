@@ -11,7 +11,11 @@ import {
   secretReviewFindings,
 } from "../../src/security/gate.js";
 import type { RiskRule } from "../../src/security/riskyChanges.js";
-import { DEFAULT_RISK_RULES, evaluateRiskyChanges } from "../../src/security/riskyChanges.js";
+import {
+  DEFAULT_RISK_RULES,
+  evaluateRiskyChanges,
+  scriptsCalledByCi,
+} from "../../src/security/riskyChanges.js";
 import { EMPTY_ALLOW_LIST } from "../../src/security/allowList.js";
 import { scanDiff } from "../../src/security/scan.js";
 import type { VulnEvaluation } from "../../src/security/vuln/policy.js";
@@ -166,6 +170,113 @@ describe("evaluateRiskyChanges", () => {
       "dependency-manifest:finding",
     ]);
     assert.deepEqual(ids(["src/a.ts", "docs/guide.md"]), []);
+  });
+
+  it("excuses a lockfile only by its own manifest: same ecosystem, same directory or below", () => {
+    // Before: any manifest anywhere cleared every lockfile.
+    assert.deepEqual(ids(["Cargo.lock", "package.json"]), [
+      "lockfile-only:finding",
+      "dependency-manifest:finding",
+    ]);
+    assert.deepEqual(ids(["services/api/pnpm-lock.yaml", "tools/lint/package.json"]), [
+      "lockfile-only:finding",
+      "dependency-manifest:finding",
+    ]);
+    assert.deepEqual(ids(["packages/a/yarn.lock", "package.json"]), [
+      "lockfile-only:finding",
+      "dependency-manifest:finding",
+    ]);
+    const both = evaluateRiskyChanges(
+      ["pnpm-lock.yaml", "package.json", "crates/x/Cargo.lock", "go.sum"],
+      DEFAULT_RISK_RULES,
+    );
+    assert.deepEqual(both.find((change) => change.ruleId === "lockfile-only")?.paths, [
+      "crates/x/Cargo.lock",
+      "go.sum",
+    ]);
+    // Its own manifest still excuses it, in the same directory or in a workspace member.
+    for (const pair of [
+      ["Cargo.lock", "Cargo.toml"],
+      ["Cargo.lock", "crates/x/Cargo.toml"],
+      ["services/api/poetry.lock", "services/api/pyproject.toml"],
+      ["go.sum", "go.mod"],
+      ["src\\App\\packages.lock.json", "src/App/App.csproj"],
+    ]) {
+      assert.deepEqual(ids(pair), ["dependency-manifest:finding"], pair.join(" + "));
+    }
+    // A configured rule without pairs keeps its own manifest list, but still by directory.
+    const plain: RiskRule[] = [
+      {
+        id: "locks",
+        kind: "lockfile-only",
+        lockfiles: ["deps.lock"],
+        manifests: ["deps.toml"],
+        action: "finding",
+      },
+    ];
+    assert.equal(evaluateRiskyChanges(["a/deps.lock", "a/deps.toml"], plain).length, 0);
+    assert.equal(evaluateRiskyChanges(["a/deps.lock", "b/deps.toml"], plain).length, 1);
+  });
+
+  it("judges a renamed file at its old path as well as its new one", () => {
+    const renamedAway = [{ path: "docs/old-ci.yml.txt", previousPath: ".github/workflows/ci.yml" }];
+    assert.deepEqual(
+      evaluateRiskyChanges(renamedAway, DEFAULT_RISK_RULES).map((c) => [c.ruleId, c.paths]),
+      [["ci-definition", [".github/workflows/ci.yml"]]],
+    );
+    const lockMoved = [{ path: "vendor/lock.bak", previousPath: "pnpm-lock.yaml" }, "src/a.ts"];
+    assert.deepEqual(
+      evaluateRiskyChanges(lockMoved, DEFAULT_RISK_RULES).map((c) => c.ruleId),
+      ["lockfile-only"],
+    );
+    const plain = [{ path: "src/b.ts", previousPath: "src/a.ts" }, { path: "README.md" }];
+    assert.deepEqual(evaluateRiskyChanges(plain, DEFAULT_RISK_RULES), []);
+  });
+
+  it("covers the scripts the base branch's CI definitions call", () => {
+    const workflow = [
+      "jobs:",
+      "  build:",
+      "    steps:",
+      "      - run: ./scripts/release.sh --tag v1\r",
+      "      - run: python tools/build.py && node .github/scripts/notify.mjs",
+      '      - run: bash "ci/check all.sh"; pwsh -File ci\\sign.ps1',
+      "      - run: make test",
+      "      - run: echo ../outside.sh https://example.invalid/x.sh",
+      "      - uses: actions/checkout@v4",
+    ].join("\n");
+    const called = scriptsCalledByCi([{ path: ".github/workflows/ci.yml", text: workflow }]);
+    for (const path of [
+      "scripts/release.sh",
+      "tools/build.py",
+      ".github/scripts/notify.mjs",
+      "ci/sign.ps1",
+      "Makefile",
+    ]) {
+      assert.ok(called.includes(path), path);
+    }
+    assert.ok(!called.includes("../outside.sh"));
+    const context = { ciScripts: called };
+    // Without the list a changed release script is an ordinary file; with it, it needs a person.
+    assert.deepEqual(ids(["scripts/release.sh"]), []);
+    for (const path of ["scripts/release.sh", "tools\\build.py", "Makefile"]) {
+      assert.deepEqual(
+        evaluateRiskyChanges([path], DEFAULT_RISK_RULES, context).map((c) => c.ruleId),
+        ["ci-definition"],
+        path,
+      );
+    }
+    assert.deepEqual(evaluateRiskyChanges(["src/a.ts"], DEFAULT_RISK_RULES, context), []);
+    // A rule that did not ask for it is not widened.
+    const narrow: RiskRule[] = [
+      { id: "ci", kind: "paths", paths: [".github/workflows/**"], action: "finding" },
+    ];
+    assert.deepEqual(evaluateRiskyChanges(["scripts/release.sh"], narrow, context), []);
+    // A script next to a definition is resolved from the definition's directory too.
+    const local = scriptsCalledByCi([
+      { path: ".gitlab/ci/build.yml", text: "script: ./deploy.sh" },
+    ]);
+    assert.deepEqual(local, [".gitlab/ci/deploy.sh", "deploy.sh"]);
   });
 
   it("applies configured path classes with their severity", () => {

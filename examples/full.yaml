@@ -52,6 +52,7 @@ forges:
       type: token
       token: ${secret:internal_token}
     bot_login: hail-bot
+    bot_id: "5000"
     # No inbound webhooks here: poll instead.
     webhook: { enabled: false }
     polling: { enabled: true, interval: 3m }

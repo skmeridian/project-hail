@@ -2,7 +2,7 @@ import { HostError, isHostError } from "../types.js";
 import type { ApprovalSummary, Comment, PrRef, RepoRef, Review, ReviewThread } from "../types.js";
 import type { Target } from "../types.js";
 import type { AdoContext } from "./context.js";
-import { actorOf, approvalsOf, commentIdOf, conversationCommentsOf } from "./mappers.js";
+import { approvalsOf, commentOf, conversationCommentsOf } from "./mappers.js";
 import { parseCommentId, reviewThreadsOf, reviewsOf } from "./mappers.js";
 import { prApiPath, prSubPath } from "./slug.js";
 import { commentSchema, pullRequestSchema, threadSchema } from "./wire.js";
@@ -70,13 +70,7 @@ export class AdoConversationReads {
         { repo },
       );
       if (comment.isDeleted === true) return null;
-      return {
-        id: commentIdOf(id.threadId, comment.id),
-        author: actorOf(comment.author, this.ctx.loginSource),
-        body: comment.content ?? "",
-        createdAt: comment.publishedDate ?? "",
-        ...(comment.lastUpdatedDate == null ? {} : { updatedAt: comment.lastUpdatedDate }),
-      };
+      return commentOf(id.threadId, comment, this.ctx.loginSource);
     } catch (err) {
       if (isHostError(err, "not_found")) return null;
       throw err;
