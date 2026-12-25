@@ -255,7 +255,10 @@ describe("review stages", () => {
       internalReview: "advisory",
       externalReview: "advisory",
       allowUnreviewed: true,
+      fixOnRedChecks: true,
     });
+    const without = parseConfig(withDefaults({ fix: { enabled: false } }, false));
+    assert.equal(toGateReviewConfig(without, "octo-org/widgets")?.fixOnRedChecks, false);
     assert.equal(toGateReviewConfig(parseConfig(minimal()), "octo-org/unlisted"), undefined);
   });
 });
