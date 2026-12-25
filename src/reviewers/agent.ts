@@ -1,3 +1,4 @@
+import { assertSummonContext } from "./summonContext.js";
 import type { PrRef, Sha } from "../forge/types.js";
 import { assertPolicy, isAfter, timeOf, windowElapsed } from "./shared.js";
 import type {
@@ -135,6 +136,7 @@ export function createAgentReviewer(
     policy,
     isMine: () => false,
     async summon(context) {
+      assertSummonContext(context);
       await launcher.launch({
         reviewerId: id,
         pr: context.pr,

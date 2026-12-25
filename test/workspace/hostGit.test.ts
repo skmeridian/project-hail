@@ -9,6 +9,9 @@ import { NodeExec } from "../../src/workspace/exec.js";
 import { GitRunner } from "../../src/workspace/git.js";
 import { GitHost } from "../../src/workspace/hostGit.js";
 import { PushOutcomeUnknownError } from "../../src/workspace/types.js";
+import type { PushAuth } from "../../src/workspace/types.js";
+import { guardWrites } from "../../src/forge/writeGuard.js";
+import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { WorkspaceTamperedError } from "../../src/workspace/agentRepo.js";
 import type { Origin, TempRoot } from "./support/harness.js";
@@ -22,11 +25,15 @@ import {
 import type { HostRig } from "./support/rig.js";
 import { makeHostRig, MemoryArtifacts, TEST_LOCKFILES, TEST_POLICY } from "./support/rig.js";
 
+/** A guarded host that sends: these tests are about what a live push does. */
+const fakeHost = new FakeCodeHost();
+const liveHost = guardWrites(fakeHost, () => "live", { log: new MemoryLogger() });
+
 describe("GitHost", () => {
   let root: TempRoot;
   let origin: Origin;
   let rig: HostRig;
-  let auth: { url: string };
+  let auth: PushAuth;
   let branchNo = 0;
 
   /** A fresh branch off `main` with one commit, so tests do not affect each other. */
@@ -49,7 +56,9 @@ describe("GitHost", () => {
       "seed",
     );
     rig = await makeHostRig(root, origin, "work");
-    auth = { url: origin.url };
+    // The only credential a push accepts: issued by the guarded host, for this repository.
+    const repo = fakeHost.addRepo("octo-org/widgets");
+    auth = { url: origin.url, credentials: await liveHost.identity.pushCredentials(repo) };
   });
   after(async () => {
     assert.deepEqual(await readdir(path.join(rig.workRoot, "jobs")), []);
@@ -206,13 +215,13 @@ describe("GitHost", () => {
     const lease = await rig.checkout(topic.name, topic.sha);
     try {
       const ws = lease.workspace;
-      assert.deepEqual(await rig.host.push(ws, { auth }), {
+      assert.deepEqual(await rig.host.push(ws, { auth, host: liveHost }), {
         kind: "nothing-to-push",
         head: topic.sha,
       });
       const fixed = await commitFiles(root.git, ws.path, { "src/topic.txt": "v2\n" }, "fix");
       root.exec.calls.length = 0;
-      const pushed = await rig.host.push(ws, { auth });
+      const pushed = await rig.host.push(ws, { auth, host: liveHost });
       assert.deepEqual(pushed, { kind: "pushed", head: fixed, files: 1 });
       assert.equal(await remoteSha(topic.name), fixed);
       const pushCalls = root.exec.calls.filter((call) => call.args.includes("push"));
@@ -234,7 +243,7 @@ describe("GitHost", () => {
     try {
       const ws = lease.workspace;
       const rulesOf = async (): Promise<string[]> => {
-        const outcome = await rig.host.push(ws, { auth });
+        const outcome = await rig.host.push(ws, { auth, host: liveHost });
         assert.equal(outcome.kind, "refused");
         return outcome.kind === "refused" ? outcome.violations.map((v) => v.rule).sort() : [];
       };
@@ -262,7 +271,7 @@ describe("GitHost", () => {
         },
         "risky",
       );
-      const outcome = await rig.host.push(ws, { auth });
+      const outcome = await rig.host.push(ws, { auth, host: liveHost });
       assert.equal(outcome.kind, "refused");
       const violations = outcome.kind === "refused" ? outcome.violations : [];
       assert.deepEqual(violations.map((v) => v.rule).sort(), [
@@ -388,7 +397,7 @@ describe("GitHost", () => {
         "shutdown",
       );
       assert.equal(captured.kind, "saved");
-      assert.equal((await rig.host.push(ws, { auth })).kind, "pushed");
+      assert.equal((await rig.host.push(ws, { auth, host: liveHost })).kind, "pushed");
       const hostCalls = [...root.exec.calls];
       assert.equal(await remoteSha(topic.name), agentHead);
 
@@ -440,7 +449,7 @@ describe("GitHost", () => {
         await mkdir(path.dirname(file), { recursive: true });
         await writeFile(file, content, { mode: 0o755 });
         root.exec.calls.length = 0;
-        const outcome = await rig.host.push(ws, { auth });
+        const outcome = await rig.host.push(ws, { auth, host: liveHost });
         assert.deepEqual(
           outcome.kind === "refused" ? outcome.violations.map((v) => v.rule) : [outcome.kind],
           ["git-dir-changed"],
@@ -461,7 +470,7 @@ describe("GitHost", () => {
       }
       assert.equal(await remoteSha(topic.name), topic.sha);
       // With the directory back as the host left it, work continues.
-      assert.equal((await rig.host.push(ws, { auth })).kind, "pushed");
+      assert.equal((await rig.host.push(ws, { auth, host: liveHost })).kind, "pushed");
     } finally {
       await lease.release();
     }
@@ -511,7 +520,7 @@ describe("GitHost", () => {
       ];
       for (const [name, rewrite, restore] of rewrites) {
         await rewrite();
-        const outcome = await rig.host.push(ws, { auth });
+        const outcome = await rig.host.push(ws, { auth, host: liveHost });
         assert.deepEqual(
           outcome.kind === "refused" ? outcome.violations.map((v) => v.rule) : [outcome.kind],
           ["git-dir-changed"],
@@ -529,7 +538,7 @@ describe("GitHost", () => {
       await origin.commit("main", { "src/base-refs.txt": "base\n" }, "base moves");
       const merged = await rig.host.mergeBase(ws, "main", auth);
       assert.equal(merged.kind === "merged" ? merged.theirs : "", await remoteSha("main"));
-      assert.equal((await rig.host.push(ws, { auth })).kind, "pushed");
+      assert.equal((await rig.host.push(ws, { auth, host: liveHost })).kind, "pushed");
       // The ref a fetch used is gone again.
       const kept = await readdir(path.join(ws.gitDir, "refs", "hail", "tmp")).catch(() => []);
       assert.deepEqual(kept, []);
@@ -546,13 +555,13 @@ describe("GitHost", () => {
       const ref = path.join(ws.path, ".git", "refs", "heads", topic.name);
       for (const content of ["1".repeat(40), "not a commit id", ""]) {
         await writeFile(ref, `${content}\n`, "utf8");
-        const outcome = await rig.host.push(ws, { auth });
+        const outcome = await rig.host.push(ws, { auth, host: liveHost });
         assert.deepEqual(outcome.kind === "refused" ? outcome.violations.map((v) => v.rule) : [], [
           "unreadable-head",
         ]);
       }
       await writeFile(path.join(ws.path, ".git", "HEAD"), `${topic.sha}\n`, "utf8");
-      const detached = await rig.host.push(ws, { auth });
+      const detached = await rig.host.push(ws, { auth, host: liveHost });
       assert.equal(detached.kind, "nothing-to-push");
       assert.equal(await remoteSha(topic.name), topic.sha);
     } finally {
@@ -584,7 +593,7 @@ describe("GitHost", () => {
         cwd: ws.path,
         identity: { name: "agent", email: "agent.invalid" },
       });
-      const outcome = await rig.host.push(ws, { auth });
+      const outcome = await rig.host.push(ws, { auth, host: liveHost });
       const violations = outcome.kind === "refused" ? outcome.violations : [];
       assert.deepEqual(violations.map((v) => `${v.rule}:${v.path ?? ""}`).sort(), [
         "mode-changed:scripts/run.sh",
@@ -609,7 +618,7 @@ describe("GitHost", () => {
         "a human pushes",
       );
 
-      assert.deepEqual(await rig.host.push(ws, { auth }), {
+      assert.deepEqual(await rig.host.push(ws, { auth, host: liveHost }), {
         kind: "head-moved",
         remoteHead: theirs,
       });
@@ -617,7 +626,7 @@ describe("GitHost", () => {
 
       const merged = await rig.host.mergeRemoteHead(ws, auth);
       assert.equal(merged.kind, "merged");
-      const pushed = await rig.host.push(ws, { auth, expectedRemoteHead: theirs });
+      const pushed = await rig.host.push(ws, { auth, host: liveHost, expectedRemoteHead: theirs });
       assert.equal(pushed.kind, "pushed");
       // Only the agent's own file counts as the pushed change; the human's commit is already there.
       assert.equal(pushed.kind === "pushed" ? pushed.files : -1, 1);
@@ -669,18 +678,25 @@ describe("GitHost", () => {
       const ws = lease.workspace;
       const first = await commitFiles(root.git, ws.path, { "src/topic.txt": "v2\n" }, "fix");
       // Aborted mid-flight, yet the commits arrived: reading the remote says "pushed".
-      assert.deepEqual(await host.push(ws, { auth }), { kind: "pushed", head: first, files: 1 });
+      assert.deepEqual(await host.push(ws, { auth, host: liveHost }), {
+        kind: "pushed",
+        head: first,
+        files: 1,
+      });
       assert.equal(await remoteSha(topic.name), first);
 
       mode = "fail-push-then-reads";
       pushSeen = false;
       const second = await commitFiles(root.git, ws.path, { "src/topic.txt": "v3\n" }, "fix again");
-      await assert.rejects(host.push(ws, { auth, expectedRemoteHead: first }), (error: unknown) => {
-        assert.ok(error instanceof PushOutcomeUnknownError);
-        assert.equal(error.head, second);
-        assert.equal(error.retryClass, "transient");
-        return true;
-      });
+      await assert.rejects(
+        host.push(ws, { auth, host: liveHost, expectedRemoteHead: first }),
+        (error: unknown) => {
+          assert.ok(error instanceof PushOutcomeUnknownError);
+          assert.equal(error.head, second);
+          assert.equal(error.retryClass, "transient");
+          return true;
+        },
+      );
     } finally {
       await lease.release();
     }

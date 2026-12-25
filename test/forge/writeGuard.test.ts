@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { EffectStore, OnceResult } from "../../src/core/types.js";
-import type { CodeHost, PrRef, RepoRef } from "../../src/forge/types.js";
+import { TransientError } from "../../src/core/types.js";
+import type { EffectStore, OnceOptions, OnceResult } from "../../src/core/types.js";
 import {
   WOULD_TEXT_LIMIT,
   WriteRefusedError,
@@ -12,99 +12,13 @@ import {
   onceWhenLive,
   writeModeOf,
 } from "../../src/forge/writeGuard.js";
-import type { WouldEffect, WriteMode } from "../../src/forge/writeGuard.js";
+import type { WriteMode } from "../../src/forge/writeGuard.js";
 import { FORGE_METHOD_ACCESS } from "../../src/forge/writeOps.js";
-import type { ServiceKey, WriteMethod } from "../../src/forge/writeOps.js";
 import { WRITE_OPS } from "../fakes/codeHost/world.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../fakes/logger.js";
-
-/** `<service>.<method>` for every write the forge contract has, derived from the guard's own table. */
-type WriteOp = { [S in ServiceKey]: `${S}.${WriteMethod<S> & string}` }[ServiceKey];
-
-interface World {
-  readonly repo: RepoRef;
-  readonly pr: PrRef;
-  readonly head: string;
-  readonly threadId: string;
-  readonly issue: PrRef;
-}
-
-/** Fails loudly when the fake lacks an optional member a test needs. */
-function need<T>(value: T | undefined): T {
-  assert.ok(value !== undefined, "the fake offers every optional member");
-  return value;
-}
-
-/** Stands in for an optional method the fake should have offered. */
-const absent = (): Promise<never> => Promise.reject(new Error("the fake lacks this member"));
-
-/**
- * One valid call per write method. The `Record<WriteOp, ...>` type is the
- * compile-time half of the exhaustiveness check: a write added to the forge
- * contract must be classified in `FORGE_METHOD_ACCESS` (or the source does not
- * compile) and must then get a call here (or this file does not compile).
- */
-const CALLS: Record<WriteOp, (host: CodeHost, world: World) => Promise<unknown>> = {
-  "prs.create": (host, w) =>
-    host.prs.create(w.repo, { head: "feature/old", base: "main", title: "Add", body: "Text" }),
-  "prs.update": (host, w) => host.prs.update(w.pr, { title: "Renamed" }),
-  "prs.setDraft": (host, w) => host.prs.setDraft(w.pr, true),
-  "prs.merge": (host, w) => host.prs.merge(w.pr, { method: "squash", expectedHead: w.head }),
-  "comments.post": (host, w) => host.comments.post({ kind: "pr", ...w.pr }, "A notice"),
-  "reviews.approve": (host, w) => host.reviews.approve(w.pr, "Fine", { expectedHead: w.head }),
-  "reviews.requestReview": (host, w) => host.reviews.requestReview?.(w.pr, ["bob"]) ?? absent(),
-  "threads.reply": (host, w) => host.threads.reply(w.pr, w.threadId, "Done"),
-  "threads.setResolved": (host, w) =>
-    host.threads.setResolved?.(w.pr, w.threadId, true) ?? absent(),
-  "repo.deleteBranch": (host, w) => host.repo.deleteBranch(w.repo, "feature/old"),
-  "labels.add": (host, w) => need(host.labels).add({ kind: "pr", ...w.pr }, ["hail"]),
-  "labels.remove": (host, w) => need(host.labels).remove({ kind: "pr", ...w.pr }, ["hail"]),
-  "labels.ensure": (host, w) => need(host.labels).ensure(w.repo, { name: "hail", color: "aaaaaa" }),
-  "issues.create": (host, w) => need(host.issues).create(w.repo, { title: "Idea", body: "Text" }),
-  "issues.update": (host, w) => need(host.issues).update(w.issue, { state: "closed" }),
-  "branchSync.updateFromBase": (host, w) => need(host.branchSync).updateFromBase(w.pr, w.head),
-  "ciReruns.rerun": (host, w) => need(host.ciReruns).rerun(w.repo, "run-1"),
-  "mergeQueue.enqueue": (host, w) => need(host.mergeQueue).enqueue(w.pr, w.head),
-  "mergeQueue.dequeue": (host, w) => need(host.mergeQueue).dequeue(w.pr),
-};
-const OPS = Object.keys(CALLS) as WriteOp[];
-
-function setup(mode: WriteMode | (() => WriteMode)): {
-  fake: FakeCodeHost;
-  host: CodeHost;
-  log: MemoryLogger;
-  sunk: WouldEffect[];
-  world: World;
-} {
-  const fake = new FakeCodeHost();
-  const repo = fake.addRepo("octo-org/widgets");
-  const pr = fake.addPr();
-  const thread = fake.addThread(pr.ref);
-  const issue = fake.addIssue();
-  fake.setBranch(repo, "feature/old", "b".repeat(40));
-  fake.setBranch(repo, "main", "c".repeat(40));
-  fake.enableMergeQueue(repo, pr.baseBranch);
-  fake.addPipeline(repo, {
-    id: "run-1",
-    key: "ci",
-    ref: pr.headBranch,
-    headSha: pr.headSha,
-    status: "completed",
-    conclusion: "failure",
-  });
-  fake.clearCalls();
-  const log = new MemoryLogger();
-  const sunk: WouldEffect[] = [];
-  const decide = typeof mode === "function" ? mode : (): WriteMode => mode;
-  const host = guardWrites(fake, decide, {
-    log,
-    effects: { would: (effect) => void sunk.push(effect) },
-    clock: { now: () => new Date("2026-03-01T00:00:00Z") },
-  });
-  const world = { repo, pr: pr.ref, head: pr.headSha, threadId: thread.id, issue: issue.ref };
-  return { fake, host, log, sunk, world };
-}
+import { MemoryEffectLedger } from "../fakes/memoryEffectLedger.js";
+import { CALLS, OPS, setup } from "./support/writeCalls.js";
 
 describe("guardWrites", () => {
   it("lists exactly the writes the fake treats as writes", () => {
@@ -276,7 +190,156 @@ function memoryEffects(): EffectStore & { readonly done: Set<string> } {
 describe("onceWhenLive", () => {
   const effect = { threadKey: "octo-org/widgets#1", kind: "notice", key: "stop:abc" };
 
-  it("records nothing in shadow mode, so the effect still happens after going live", async () => {
+  it("shadow makes the same ledger transition as live, flagged, and the write still happens once live", async () => {
+    let mode: WriteMode = "shadow";
+    const { fake, host, world } = setup(() => mode);
+    const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+    const post = (): Promise<unknown> => host.comments.post({ kind: "pr", ...world.pr }, "Stopped");
+    const target = { host, repo: world.repo, effects };
+    const row = (key: string): Promise<unknown> =>
+      effects
+        .get(effect.threadKey, effect.kind, key)
+        .then((found) => (found === null ? null : [found.state, found.head, found.detail]));
+    const options = { head: world.head };
+
+    assert.deepEqual(await onceWhenLive(target, effect, post, options), {
+      ran: false,
+      shadowed: true,
+    });
+    // Recorded as done, bound to the head, flagged, and with no id of anything on the forge.
+    assert.deepEqual(await row(effect.key), ["confirmed", world.head, { shadow: true }]);
+    assert.deepEqual(fake.writes(), []);
+    // A repeat in shadow is answered as already done, exactly as it would be live.
+    assert.deepEqual(await onceWhenLive(target, effect, post, options), {
+      ran: false,
+      state: "confirmed",
+    });
+    assert.deepEqual(fake.writes(), []);
+
+    // A shadow row never stands for a real write: live runs it once, under its own key.
+    mode = "live";
+    assert.equal((await onceWhenLive(target, effect, post, options)).ran, true);
+    assert.equal(fake.writes().length, 1);
+    assert.deepEqual(await onceWhenLive(target, effect, post, options), {
+      ran: false,
+      state: "confirmed",
+    });
+    assert.equal(fake.writes().length, 1);
+    const live = await effects.get(effect.threadKey, effect.kind, `${effect.key}:live`);
+    assert.equal(live?.state, "confirmed");
+    assert.notEqual(live?.detail?.["shadow"], true);
+    // An effect first made live keeps its plain key.
+    const other = { ...effect, key: "stop:def" };
+    assert.equal((await onceWhenLive(target, other, post, options)).ran, true);
+    assert.equal((await effects.get(other.threadKey, other.kind, other.key))?.state, "confirmed");
+  });
+
+  it("a live attempt of unknown outcome found in shadow is settled by a read, never made a shadow row", async () => {
+    let mode: WriteMode = "live";
+    const { fake, host, world } = setup(() => mode);
+    const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+    const target = { host, repo: world.repo, effects };
+    const state = async (): Promise<unknown> => {
+      const row = await effects.get(effect.threadKey, effect.kind, effect.key);
+      return row === null ? null : [row.state, row.detail?.["shadow"] ?? false];
+    };
+    const post = async (): Promise<unknown> => {
+      const posted = await host.comments.post({ kind: "pr", ...world.pr }, "Stopped");
+      if (mode === "live") throw new Error("connection lost after sending");
+      return posted;
+    };
+    await assert.rejects(onceWhenLive(target, effect, post), /connection lost/u);
+    assert.equal(fake.writes().length, 1);
+
+    mode = "shadow";
+    // Without a probe nobody knows: it stays attempted.
+    assert.deepEqual(await onceWhenLive(target, effect, post), { ran: false, state: "attempted" });
+    assert.deepEqual(await state(), ["attempted", false]);
+    const probe = (): Promise<{ happened: boolean }> =>
+      Promise.resolve({ happened: fake.writes().length > 0 });
+    const options = { probe } as OnceOptions<unknown>;
+    assert.deepEqual(await onceWhenLive(target, effect, post, options), {
+      ran: false,
+      state: "confirmed",
+    });
+    assert.deepEqual(await state(), ["confirmed", false]);
+
+    mode = "live";
+    assert.deepEqual(await onceWhenLive(target, effect, post, options), {
+      ran: false,
+      state: "confirmed",
+    });
+    assert.equal(fake.writes().length, 1, "the write was sent once in all");
+
+    // Proved absent: recorded as a shadow row, and sent for real once live.
+    const absent = { ...effect, key: "stop:absent" };
+    await effects.reserve(absent.threadKey, absent.kind, absent.key);
+    await effects.markAttempted(absent.threadKey, absent.kind, absent.key);
+    mode = "shadow";
+    const none = { probe: () => Promise.resolve({ happened: false as const }) };
+    const quiet = (): Promise<unknown> => host.comments.post({ kind: "pr", ...world.pr }, "Again");
+    assert.deepEqual(await onceWhenLive(target, absent, quiet, none), {
+      ran: false,
+      shadowed: true,
+    });
+    mode = "live";
+    assert.equal((await onceWhenLive(target, absent, quiet, none)).ran, true);
+    assert.equal(fake.writes().length, 2);
+  });
+
+  it("a mode that flips to shadow while the write runs neither loses it nor sends it twice", async () => {
+    let mode: WriteMode = "live";
+    const { fake, host, world } = setup(() => mode);
+    const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+    const target = { host, repo: world.repo, effects };
+    const post = (): Promise<unknown> => host.comments.post({ kind: "pr", ...world.pr }, "Stopped");
+    const options = {
+      probe: () => Promise.resolve({ happened: fake.writes().length > 0 }),
+    } as OnceOptions<unknown>;
+
+    // Before the request: the stand-in proves nothing was sent.
+    const before = await onceWhenLive(target, effect, () => ((mode = "shadow"), post()), options);
+    assert.deepEqual(before, { ran: false, shadowed: true });
+    assert.equal(fake.writes().length, 0);
+    mode = "live";
+    assert.equal((await onceWhenLive(target, effect, post, options)).ran, true);
+    assert.equal(fake.writes().length, 1);
+
+    // After the request: the outcome is settled by a read on the retry, in either mode.
+    const late = { ...effect, key: "stop:late" };
+    const flipAfter = async (): Promise<unknown> => {
+      const posted = await post();
+      mode = "shadow";
+      return posted;
+    };
+    await assert.rejects(onceWhenLive(target, late, flipAfter, options), TransientError);
+    assert.equal(fake.writes().length, 2);
+    assert.equal((await onceWhenLive(target, late, post, options)).ran, false);
+    mode = "live";
+    assert.deepEqual(await onceWhenLive(target, late, post, options), {
+      ran: false,
+      state: "confirmed",
+    });
+    assert.equal(fake.writes().length, 2, "sent once although the mode changed twice");
+
+    // From shadow to live while it runs: the write may have gone out, so it is not a shadow row.
+    mode = "shadow";
+    const early = { ...effect, key: "stop:early" };
+    const goLive = (): Promise<unknown> => ((mode = "live"), post());
+    await assert.rejects(onceWhenLive(target, early, goLive, options), TransientError);
+    assert.equal(fake.writes().length, 3);
+    assert.equal((await onceWhenLive(target, early, post, options)).ran, false);
+    assert.equal(fake.writes().length, 3);
+
+    // A failure in shadow sent nothing and leaves nothing to settle.
+    mode = "shadow";
+    const failing = { ...effect, key: "stop:failing" };
+    const fail = (): Promise<unknown> => Promise.reject(new Error("unreadable"));
+    await assert.rejects(onceWhenLive(target, failing, fail), /unreadable/u);
+    assert.equal(await effects.get(failing.threadKey, failing.kind, failing.key), null);
+  });
+
+  it("records nothing in shadow with a store that cannot tell a shadow row from a real one", async () => {
     let mode: WriteMode = "shadow";
     const { fake, host, world } = setup(() => mode);
     const effects = memoryEffects();
