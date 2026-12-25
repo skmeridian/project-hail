@@ -20,21 +20,21 @@ const DAY = 24 * HOUR;
 
 /** Keys are the configuration paths under `limits`. Times are in milliseconds. */
 export const LIMIT_BOUNDS = {
-  "pr.max_changed_lines": { default: 1500, ceiling: 20_000 },
+  "pr.max_changed_lines": { default: 1000, ceiling: 20_000 },
   "pr.max_files": { default: 60, ceiling: 1000 },
   "file.max_lines": { default: 1000, ceiling: 20_000 },
   "fix.max_changed_lines_per_round": { default: 300, ceiling: 5000 },
   "fix.max_growth.percent": { default: 50, ceiling: 500 },
   "fix.max_growth.floor_lines": { default: 200, ceiling: 5000 },
   "fix.max_rounds_per_head": { default: 2, ceiling: 10 },
-  "fix.max_rounds_per_pr": { default: 5, ceiling: 30 },
+  "fix.max_rounds_per_pr": { default: 8, ceiling: 30 },
   "review.max_rounds_per_head": { default: 2, ceiling: 10 },
-  "review.max_rounds_per_pr": { default: 6, ceiling: 40 },
+  "review.max_rounds_per_pr": { default: 10, ceiling: 40 },
   "external.max_rounds_per_head": { default: 3, ceiling: 10 },
-  "external.max_rounds_per_pr": { default: 6, ceiling: 30 },
+  "external.max_rounds_per_pr": { default: 8, ceiling: 30 },
   max_elapsed: { default: 2 * DAY, ceiling: 30 * DAY },
   park_timeout: { default: 7 * DAY, ceiling: 30 * DAY },
-  "no_progress.max_repeated_findings": { default: 2, ceiling: 5 },
+  "no_progress.max_repeated_findings": { default: 3, ceiling: 5 },
   "no_progress.stalled_rounds": { default: 3, ceiling: 10 },
   "no_progress.flip_flop_rounds": { default: 3, ceiling: 10 },
 } as const satisfies Readonly<Record<string, LimitBound>>;

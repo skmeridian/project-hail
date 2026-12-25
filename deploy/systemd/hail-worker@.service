@@ -21,8 +21,9 @@ EnvironmentFile=/etc/hail/hail.env
 ExecStart=/usr/local/bin/hail worker --loop --capabilities %i
 Restart=always
 RestartSec=5
-# Let a running job finish before the unit is stopped or restarted.
-TimeoutStopSec=15min
+# Let a running job finish before the unit is stopped or restarted: longer than
+# the longest agent run (agents.*.timeout, 2h by default). Lower both together.
+TimeoutStopSec=130min
 # Kill the whole process tree when the unit stops, so no agent outlives it.
 KillMode=control-group
 

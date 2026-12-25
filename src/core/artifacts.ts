@@ -12,8 +12,9 @@
  */
 import { createHash } from "node:crypto";
 
+import type { FencedStoreOptions } from "./ownershipFence.js";
 import type { PreservedWork } from "./types.js";
-import type { Queryable } from "./usageStore.js";
+import type { TransactionalDb } from "./usageStore.js";
 
 /** A stored patch: the public record plus what is needed to apply it safely. */
 export interface PreservedWorkEntry extends PreservedWork {
@@ -112,33 +113,43 @@ function toEntry(row: Record<string, unknown>): PreservedWorkEntry {
   };
 }
 
-/** Builds the preserved-work store over a database connection. Requires `migrations/112_artifacts.sql`. */
-export function createArtifactStore(db: Queryable): ArtifactStore {
+/**
+ * Builds the preserved-work store over a database connection. Requires
+ * `migrations/112_artifacts.sql`. `save` and `take` run behind the ownership
+ * fence; `prune` is retention by age, which any instance may do.
+ */
+export function createArtifactStore(
+  db: TransactionalDb,
+  { fence }: FencedStoreOptions,
+): ArtifactStore {
   return {
     async save(work: NewPreservedWork): Promise<PreservedWorkEntry> {
-      await db.query(
-        `INSERT INTO preserved_work
+      return db.transaction(async (tx) => {
+        await fence(tx, work.threadKey);
+        await tx.query(
+          `INSERT INTO preserved_work
            (id, thread_key, head_sha, base_sha, run_id, bytes, sha256, patch, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT DO NOTHING`,
-        [
-          work.id,
-          work.threadKey,
-          work.headSha,
-          work.baseSha,
+          [
+            work.id,
+            work.threadKey,
+            work.headSha,
+            work.baseSha,
+            work.runId,
+            work.patch.byteLength,
+            sha256Hex(work.patch),
+            Buffer.from(work.patch),
+            work.createdAt,
+          ],
+        );
+        const stored = await tx.query(`SELECT ${COLUMNS} FROM preserved_work WHERE run_id = $1`, [
           work.runId,
-          work.patch.byteLength,
-          sha256Hex(work.patch),
-          Buffer.from(work.patch),
-          work.createdAt,
-        ],
-      );
-      const stored = await db.query(`SELECT ${COLUMNS} FROM preserved_work WHERE run_id = $1`, [
-        work.runId,
-      ]);
-      const row = stored.rows[0];
-      if (row === undefined) throw new Error(`preserved work ${work.id} could not be stored`);
-      return toEntry(row);
+        ]);
+        const row = stored.rows[0];
+        if (row === undefined) throw new Error(`preserved work ${work.id} could not be stored`);
+        return toEntry(row);
+      });
     },
 
     async latestOpen(threadKey: string): Promise<PreservedWorkEntry | null> {
@@ -161,12 +172,18 @@ export function createArtifactStore(db: Queryable): ArtifactStore {
     },
 
     async take(id: string, runId: string, at: Date): Promise<boolean> {
-      const result = await db.query(
-        `UPDATE preserved_work SET taken_at = $3, taken_by = $2
+      return db.transaction(async (tx) => {
+        const found = await tx.query(`SELECT thread_key FROM preserved_work WHERE id = $1`, [id]);
+        const row = found.rows[0];
+        if (row === undefined) return false;
+        await fence(tx, String(row["thread_key"]));
+        const result = await tx.query(
+          `UPDATE preserved_work SET taken_at = $3, taken_by = $2
           WHERE id = $1 AND taken_at IS NULL`,
-        [id, runId, at],
-      );
-      return result.rowCount === 1;
+          [id, runId, at],
+        );
+        return result.rowCount === 1;
+      });
     },
 
     async prune(before: Date, limit: number): Promise<number> {

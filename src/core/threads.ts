@@ -293,7 +293,9 @@ const KEYED_TABLES = ["thread_wait", "hold", "effect", "retry_budget", "preserve
  */
 async function rekey(tx: Queryable, from: string, to: string, repo: string): Promise<ThreadRow> {
   const moved = await tx.query<ThreadRow>(
-    `UPDATE thread SET thread_key = $2, repo = $3, updated_at = now() WHERE thread_key = $1
+    `UPDATE thread SET thread_key = $2, repo = $3, updated_at = now(),
+            former_keys = array_append(array_remove(array_remove(former_keys, $1), $2), $1)
+     WHERE thread_key = $1
      RETURNING ${COLUMNS}`,
     [from, to, repo],
   );

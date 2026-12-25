@@ -1,17 +1,20 @@
 import { z } from "zod";
 
-import type { Comment, IsoTime, PullRequest, RepoRef, Review } from "../../forge/types.js";
+import type { Actor, Comment, IsoTime, PullRequest, RepoRef, Review } from "../../forge/types.js";
+import type { ReviewThread } from "../../forge/types.js";
 import type { Readable } from "../types.js";
 
 /**
  * How far activity (comments or reviews) of one pull request has been seen.
- * Everything timed before `at` is seen. Of the items timed exactly at `at`,
- * the ones in `ids` are seen; `ids: null` means all of them are. `at: null`
- * means nothing is seen yet.
+ * Everything timed before `at` is seen. An item timed at or after it is seen
+ * only when `recent` holds its id with the same time. `at` stays a margin
+ * behind the newest item, so an item that becomes visible late, with an
+ * earlier time than one already read, is still found. `at: null` means
+ * nothing is seen yet.
  */
 export interface ActivityMark {
   readonly at: IsoTime | null;
-  readonly ids: readonly string[] | null;
+  readonly recent: Readonly<Record<string, IsoTime>>;
 }
 
 /** What the last poll saw of one pull request. Compared with the next listing to find what changed. */
@@ -30,6 +33,11 @@ export interface SeenPr {
    * Absent until the reviews were read once; `reviews` then decides.
    */
   readonly reviewVersions?: Readonly<Record<string, string>> | undefined;
+  /**
+   * The review threads at the last read, by thread id: how many published
+   * entries each had and a digest of them. Absent until they were read once.
+   */
+  readonly threads?: Readonly<Record<string, string>> | undefined;
   /** When the comments and reviews were last read, or taken as seen. Absent in cursors from before this was kept. */
   readonly activityAt?: IsoTime | undefined;
   /** How many changes were seen without `updatedAt` moving; keeps their delivery ids apart. Absent: none. */
@@ -46,6 +54,8 @@ export interface RepoCursor {
   readonly since: IsoTime | null;
   /** `since` before it last moved. Activity of a pull request first met after the first pass is new from here on. */
   readonly sinceBefore?: IsoTime | undefined;
+  /** The forge asked not to be read before this. Kept so that the next tick, on any host, obeys it. */
+  readonly notBefore?: IsoTime | undefined;
   /** When the first pass started; bounds `since` once that pass completes. Null afterwards. */
   readonly baselineAt: IsoTime | null;
   /** Keyed by pull request number in decimal. */
@@ -54,7 +64,7 @@ export interface RepoCursor {
 
 const markSchema = z.strictObject({
   at: z.string().nullable(),
-  ids: z.array(z.string()).nullable(),
+  recent: z.record(z.string(), z.string()),
 });
 const seenSchema = z.strictObject({
   state: z.enum(["open", "closed", "merged"]),
@@ -65,6 +75,7 @@ const seenSchema = z.strictObject({
   comments: markSchema,
   reviews: markSchema,
   reviewVersions: z.record(z.string(), z.string()).optional(),
+  threads: z.record(z.string(), z.string()).optional(),
   activityAt: z.string().optional(),
   turn: z.number().int().positive().optional(),
 });
@@ -72,6 +83,7 @@ const cursorSchema = z.strictObject({
   version: z.literal(1),
   since: z.string().nullable(),
   sinceBefore: z.string().optional(),
+  notBefore: z.string().optional(),
   baselineAt: z.string().nullable(),
   prs: z.record(z.string().regex(/^[1-9][0-9]*$/u), seenSchema),
 });
@@ -106,16 +118,19 @@ export interface PollCursorStore {
   save(repoKey: string, cursor: RepoCursor, expectedRevision: number | null): Promise<boolean>;
 }
 
-/** The comments and reviews read for one pull request. */
+/** The comments, reviews and review threads read for one pull request. */
 export interface PrActivityRead {
   readonly comments: readonly Comment[];
   readonly reviews: readonly Review[];
+  readonly threads: readonly ReviewThread[];
 }
 
 /** One pull request from the listing, with its activity where that was needed and could be read. */
 export interface ObservedPr {
   readonly pr: PullRequest;
   readonly activity: Readable<PrActivityRead>;
+  /** Who applied each newly seen label, where the forge names the account. A label left out has no known actor. */
+  readonly labelActors?: Readonly<Record<string, Actor>>;
 }
 
 /** Everything one poll read about a repository. */
@@ -132,7 +147,7 @@ export interface DiffOptions {
   readonly emitOnFirstSight?: boolean;
   /** Closed pull requests are dropped from the cursor this long after their last update. Default 30 days. */
   readonly forgetClosedAfterMs?: number;
-  /** Margin for clock difference between the host and the forge. Default 5 minutes. */
+  /** Margin for clock difference between the host and the forge, and for items that become visible late. Default 5 minutes. */
   readonly clockSkewMs?: number;
   /** Comment and review bodies longer than this are left out of the payload. Default 16000. */
   readonly maxBodyChars?: number;

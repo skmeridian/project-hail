@@ -3,7 +3,8 @@ import { describe, it } from "node:test";
 
 import { isSelfCaused } from "../../../src/core/selfEvents.js";
 import { commandEffectKey, deliveryOf, jobOf } from "../../../src/forge/types.js";
-import type { NormalisedEvent, PullRequest, Review } from "../../../src/forge/types.js";
+import type { Actor, Comment, NormalisedEvent } from "../../../src/forge/types.js";
+import type { PullRequest, Review, ReviewThread } from "../../../src/forge/types.js";
 import { diffRepo, needsActivity, parseRepoCursor } from "../../../src/pipeline/poll/index.js";
 import type { RepoCursor, RepoObservation } from "../../../src/pipeline/poll/index.js";
 import { DEFAULT_FORGE, SHA_A, SHA_B, at, comment, observe, pull, review } from "./support.js";
@@ -36,7 +37,11 @@ describe("diffRepo: first pass", () => {
         ],
       ],
     );
-    assert.equal(first.cursor.prs["7"]?.comments.ids, null);
+    // Seen up to the clock margin before the pass (minute 30).
+    assert.deepEqual(first.cursor.prs["7"]?.comments, {
+      at: "2026-03-01T10:25:00.000Z",
+      recent: {},
+    });
     assert.equal(first.cursor.prs["8"]?.state, "closed");
   });
 
@@ -113,6 +118,24 @@ describe("diffRepo: changes to a pull request", () => {
     ]);
   });
 
+  it("names who added a label only when the forge says, and gives that change its own job", () => {
+    const labels = ["bot", "size/small"];
+    const observed = {
+      ...seen(pull(7, { labels, updatedAt: at(21) })),
+      labelActors: { "size/small": { login: "hail-bot", id: "4100" } },
+    };
+    const { events } = diff(base(), observe([observed], 21));
+    assert.deepEqual(
+      events.map(({ kind, payload }) => [kind, payload.label, payload.author, payload.authorId]),
+      [
+        ["pr.labeled", "bot", undefined, undefined],
+        ["pr.labeled", "size/small", "hail-bot", "4100"],
+      ],
+    );
+    // The bot's own label is dropped later, so it must not replace the other job in the queue.
+    assert.notEqual(events[0]?.dedupeKey, events[1]?.dedupeKey);
+  });
+
   it("reports label, text and draft changes", () => {
     const cursor = stored(
       diff(base(), observe([seen(pull(7, { labels: ["bot", "old"], updatedAt: at(21) }))])).cursor,
@@ -182,7 +205,85 @@ describe("diffRepo: comments and reviews", () => {
       two.events.map((event) => event.dedupeKey),
       ["octo-org/widgets#7:comment:c2"],
     );
-    assert.deepEqual(two.cursor.prs["7"]?.comments, { at: at(21), ids: ["c1", "c2"] });
+    assert.deepEqual(two.cursor.prs["7"]?.comments, {
+      at: "2026-03-01T10:16:00.000Z",
+      recent: { c1: at(21), c2: at(21) },
+    });
+  });
+
+  it("reports a comment that becomes visible late, with an earlier time, once", () => {
+    const poll = (cursor: RepoCursor, minute: number, comments: Comment[]) =>
+      diff(cursor, observe([seen(pull(7, { updatedAt: at(minute) }), { comments })], minute));
+    const later = comment("c2", at(25));
+    const first = poll(base(), 25, [later]);
+    // Written at minute 22, listed only after the newer one was read.
+    const second = poll(stored(first.cursor), 26, [comment("c1", at(22)), later]);
+    const third = poll(stored(second.cursor), 27, [comment("c1", at(22)), later]);
+    assert.deepEqual(
+      [first, second, third].map((result) => result.events.map((event) => event.payload.commentId)),
+      [["c2"], ["c1"], []],
+    );
+  });
+
+  it("does not drop a comment stamped exactly at the time a mark starts", () => {
+    const start = base().prs["7"]?.comments.at ?? "";
+    assert.equal(start, "2026-03-01T10:15:00.000Z");
+    const comments = [comment("c0", at(14, 59)), comment("c1", start)];
+    assert.deepEqual(
+      keys(base(), observe([seen(pull(7, { updatedAt: at(21) }), { comments })], 21)),
+      ["octo-org/widgets#7:comment:c1"],
+    );
+  });
+
+  it("keeps the mark behind the host clock when an item claims a future time", () => {
+    const comments = [comment("c1", "2031-01-01T00:00:00Z")];
+    const result = diff(base(), observe([seen(pull(7, { updatedAt: at(21) }), { comments })], 21));
+    assert.equal(result.cursor.prs["7"]?.comments.at, "2026-03-01T10:16:00.000Z");
+  });
+
+  it("reports new inline thread entries once, and their account only when it is certain", () => {
+    const bot = { login: "hail-bot", id: "4100" };
+    const eve = { login: "eve", id: "55" };
+    const reply = (author: Actor | null, body: string, published = true) => ({
+      author,
+      body,
+      published,
+    });
+    const thread = (...replies: ReviewThread["replies"]): ReviewThread => ({
+      id: "t1",
+      resolved: false,
+      path: "src/widget.ts",
+      line: 3,
+      author: bot,
+      body: "This leaks.",
+      createdAt: at(10),
+      replies,
+    });
+    let cursor = base();
+    let minute = 21;
+    const poll = (...threads: ReviewThread[]) => {
+      minute += 1;
+      const result = diff(
+        cursor,
+        observe([seen(pull(7, { updatedAt: at(minute) }), { threads })], minute),
+      );
+      cursor = stored(result.cursor);
+      assert.deepEqual(parseRepoCursor(cursor), cursor);
+      return result.events.map((event) => [event.kind, event.action, event.payload.authorId]);
+    };
+    assert.deepEqual(poll(thread()), [["review", "thread", "4100"]]);
+    assert.deepEqual(poll({ ...thread(), resolved: true }), []);
+    assert.deepEqual(poll(thread(reply(eve, "draft", false))), []);
+    assert.deepEqual(poll(thread(reply(eve, "It does not."))), [["review", "thread", "55"]]);
+    const both = [reply(eve, "It does not."), reply(eve, "See line 9."), reply(bot, "Fixed.")];
+    assert.deepEqual(poll(thread(...both)), [["review", "thread", undefined]], "two accounts");
+    const edited = [reply(eve, "It does."), ...both.slice(1)];
+    assert.deepEqual(
+      poll(thread(...edited)),
+      [["review", "thread", undefined]],
+      "who edited is unknown",
+    );
+    assert.deepEqual(poll(thread(...edited)), []);
   });
 
   it("carries the version of a comment and of a review, as the webhook does", () => {

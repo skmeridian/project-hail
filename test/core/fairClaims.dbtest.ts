@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
+import { unfenced } from "../../src/core/ownershipFence.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import type { JobKind, NewJob } from "../../src/core/types.js";
 import { stopNotice } from "./support/stopNotice.js";
@@ -12,6 +13,7 @@ import type { TestDb } from "./support/testDb.js";
 const BUSY = "octo-org/busy";
 const QUIET = ["octo-org/gadgets", "octo-org/gizmos", "octo-org/tools", "octo-org/widgets"];
 const CLAIMERS = 8;
+const fence = unfenced("queue tests without an owner");
 
 let testDb: TestDb;
 
@@ -58,7 +60,7 @@ async function servedOrder(store: PgJobStore, claims: number): Promise<string[]>
 
 describe("fair claims", () => {
   it("serves four quiet repositories in turn beside a backlog of 400 jobs, with 8 racing claimers", async () => {
-    const store = new PgJobStore(testDb.db, { onExhausted: stopNotice });
+    const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
     // The backlog is older than everything else, so first in, first out would serve all of it first.
     for (const entry of jobsOf(BUSY, 400, "comment")) await store.enqueue(entry);
     for (const repo of QUIET) {
@@ -74,12 +76,12 @@ describe("fair claims", () => {
 
   it("remembers whose turn it is in the database, not in the worker", async () => {
     for (const repo of [BUSY, ...QUIET]) {
-      const store = new PgJobStore(testDb.db, { onExhausted: stopNotice });
+      const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
       for (const entry of jobsOf(repo, 3, "comment")) await store.enqueue(entry);
     }
     const seen = new Set<string>();
     for (let n = 0; n < 5; n += 1) {
-      const fresh = new PgJobStore(testDb.db, { onExhausted: stopNotice });
+      const fresh = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
       const claimed = await fresh.claim({ workerId: `host-${String(n)}:1` });
       seen.add(claimed?.job.threadKey.replace(/#.*/u, "") ?? "none");
     }
@@ -87,7 +89,7 @@ describe("fair claims", () => {
   });
 
   it("claims a short job at once behind hundreds of queued agent jobs", async () => {
-    const store = new PgJobStore(testDb.db, { onExhausted: stopNotice });
+    const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
     for (const entry of jobsOf(BUSY, 200, "run.internal-review")) await store.enqueue(entry);
     await store.enqueue({
       kind: "run.merge",
@@ -103,7 +105,7 @@ describe("fair claims", () => {
   });
 
   it("follows a job to its repository's new name", async () => {
-    const store = new PgJobStore(testDb.db, { onExhausted: stopNotice });
+    const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
     const { jobId } = await store.enqueue({
       kind: "comment",
       threadKey: "octo-org/old-name#4@forge-b",

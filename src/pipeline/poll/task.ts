@@ -3,21 +3,24 @@ import type { JobStore, ProcessedEventStore } from "../../core/types.js";
 import type { TickContext, TickResult, TickTask } from "../../core/types.js";
 import { RateLimited, deliveryOf, isHostError, jobOf } from "../../forge/types.js";
 import { repoKeyFor, threadKeyFor } from "../../forge/types.js";
-import type { Comment, PrFilter, PrRef, PullRequest } from "../../forge/types.js";
-import type { RepoRef, Review, Target } from "../../forge/types.js";
+import type { Actor, Comment, PrFilter, PrRef, PullRequest } from "../../forge/types.js";
+import type { RepoRef, Review, ReviewThread, Target } from "../../forge/types.js";
 import type { OptInStore } from "../handlers/deps.js";
 import { readable, unreadable } from "../types.js";
 import { diffRepo, needsActivity, rereadDue } from "./diff.js";
 import type { DiffOptions, ObservedPr, PollCursorStore } from "./types.js";
 import type { RepoCursor, RepoObservation } from "./types.js";
 
-/** The forge reads polling makes. `CodeHost.prs.list`, `prs.get`, `comments.list` and `reviews.list` satisfy it. */
+/** The forge reads polling makes. `CodeHost.prs.list`, `prs.get`, `comments.list`, `reviews.list` and `threads.list` satisfy it. */
 export interface PollSource {
   /** Every match, or a thrown `HostError("truncated")`. */
   listPrs(repo: RepoRef, filter: PrFilter): Promise<PullRequest[]>;
   getPr(pr: PrRef): Promise<PullRequest>;
   listComments(target: Target, options?: { since?: string }): Promise<Comment[]>;
   listReviews(pr: PrRef): Promise<Review[]>;
+  listThreads(pr: PrRef): Promise<ReviewThread[]>;
+  /** Who applied a label the pull request carries (`EditHistory.labelAppliedBy`). Absent where the forge cannot say. */
+  labelAppliedBy?(pr: PrRef, label: string): Promise<Actor | null>;
 }
 
 /** Tuning for one poll. */
@@ -75,7 +78,27 @@ export interface ObserveLimits {
   readonly maxReads: number;
   /** Activity older than this is read again although nothing seems to have changed. */
   readonly rereadMs: number;
+  /** How far before the last known point the activity of a pull request met for the first time is listed. */
+  readonly marginMs: number;
 }
+
+/** The time comments are listed from: the pull request's own mark, else where the diff starts a new one. */
+function listFrom(cursor: RepoCursor | null, number: number, marginMs: number): string | undefined {
+  const own = cursor?.prs[String(number)]?.comments.at;
+  if (own != null) return own;
+  const from = Date.parse(cursor?.sinceBefore ?? cursor?.since ?? "");
+  return Number.isNaN(from) ? undefined : new Date(from - marginMs).toISOString();
+}
+
+/** Longest a stored "not before" holds, so a wrong reset time cannot stop polling for good. */
+const MAX_PAUSE_MS = 60 * 60_000;
+
+/** The time a rate-limited forge is left alone until. */
+function pauseUntil(resetAt: Date, now: Date): Date {
+  return new Date(Math.min(resetAt.getTime(), now.getTime() + MAX_PAUSE_MS));
+}
+
+const NO_CURSOR: RepoCursor = { version: 1, since: null, baselineAt: null, prs: {} };
 
 /**
  * Reads the listing and the activity the diff needs.
@@ -139,23 +162,41 @@ export async function observeRepo(
     }
     if (!needsActivity(cursor, pr) && !(await optedIn(pr.ref))) continue;
     reads += 1;
-    const mark = cursor?.prs[String(number)]?.comments.at ?? cursor?.sinceBefore ?? cursor?.since;
+    const mark = listFrom(cursor, number, limits.marginMs);
     try {
-      const [comments, reviews] = await Promise.all([
-        source.listComments({ kind: "pr", ...pr.ref }, mark == null ? {} : { since: mark }),
+      const [comments, reviews, threads] = await Promise.all([
+        source.listComments({ kind: "pr", ...pr.ref }, mark === undefined ? {} : { since: mark }),
         source.listReviews(pr.ref),
+        source.listThreads(pr.ref),
       ]);
-      activity.set(number, readable({ comments, reviews }));
+      activity.set(number, readable({ comments, reviews, threads }));
     } catch (err) {
       if (err instanceof RateLimited) limited = err.resetAt;
       const why = err instanceof RateLimited ? "rate-limited" : "unreadable";
       activity.set(number, unreadable(why));
     }
   }
-  const prs = listed.map((pr) => ({
-    pr,
-    activity: activity.get(pr.ref.number) ?? unreadable("unreadable", "not needed"),
-  }));
+  const prs: ObservedPr[] = [];
+  for (const pr of listed) {
+    const read = activity.get(pr.ref.number) ?? unreadable("unreadable", "not needed");
+    const before = cursor?.prs[String(pr.ref.number)];
+    const labelActors: Record<string, Actor> = {};
+    // A pull request left for the next poll reports no label now, so nothing is read for it.
+    const reported = before !== undefined && (read.ok || !needsActivity(cursor, pr));
+    for (const label of reported ? pr.labels : []) {
+      if (source.labelAppliedBy === undefined || before?.labels.includes(label) === true) continue;
+      if (limited !== undefined || reads >= limits.maxReads) break;
+      reads += 1;
+      try {
+        const by = await source.labelAppliedBy(pr.ref, label);
+        if (by !== null) labelActors[label] = by;
+      } catch (err) {
+        // Not known is reported as not known; the event itself is not held back.
+        if (err instanceof RateLimited) limited = err.resetAt;
+      }
+    }
+    prs.push({ pr, activity: read, labelActors });
+  }
   const observation = { repo, observedAt, prs };
   return limited === undefined ? { observation } : { observation, rateLimitedUntil: limited };
 }
@@ -189,9 +230,17 @@ export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promis
     {
       maxReads: deps.options?.maxActivityReads ?? 50,
       rereadMs: deps.options?.rereadActivityMs ?? 60 * 60_000,
+      marginMs: deps.options?.clockSkewMs ?? 5 * 60_000,
     },
     optedIn,
-  );
+  ).catch(async (err: unknown) => {
+    if (err instanceof RateLimited) {
+      const notBefore = pauseUntil(err.resetAt, now).toISOString();
+      const paused = { ...(cursor ?? NO_CURSOR), notBefore };
+      await deps.cursors.save(repoKey, paused, stored?.revision ?? null);
+    }
+    throw err;
+  });
   const diff = diffRepo(cursor, observation, deps.defaultForgeId, deps.options);
   let enqueued = 0;
   let duplicates = 0;
@@ -201,7 +250,11 @@ export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promis
     if (result.duplicate) duplicates += 1;
     else enqueued += 1;
   }
-  const cursorSaved = await deps.cursors.save(repoKey, diff.cursor, stored?.revision ?? null);
+  const next: RepoCursor =
+    rateLimitedUntil === undefined
+      ? diff.cursor
+      : { ...diff.cursor, notBefore: pauseUntil(rateLimitedUntil, now).toISOString() };
+  const cursorSaved = await deps.cursors.save(repoKey, next, stored?.revision ?? null);
   const result = {
     events: diff.events.length,
     enqueued,
@@ -223,8 +276,9 @@ export const POLL_TASK_ID = "ingest.poll";
  * Like webhook ingest it decides nothing: it turns observed changes into
  * deliveries and jobs. It keeps no state in the process, needs no file
  * system, and is safe to run late, twice or on several hosts at once. One
- * repository failing does not stop the others; a rate limit skips the rest
- * of that forge until a later tick.
+ * repository failing does not stop the others. A rate limit skips the rest
+ * of that forge, and the time it ends is kept in the cursor, so later ticks
+ * on any host leave the forge alone until then (at most an hour).
  */
 export function createPollTask(deps: PollDeps): TickTask {
   return {
@@ -233,6 +287,19 @@ export function createPollTask(deps: PollDeps): TickTask {
     async run(ctx: TickContext): Promise<TickResult> {
       const counts = { repos: 0, failed: 0, events: 0, enqueued: 0, duplicates: 0, deferred: 0 };
       const limitedForges = new Set<string>();
+      const now = ctx.clock.now().getTime();
+      for (const repo of deps.repos()) {
+        if (limitedForges.has(repo.forgeId)) continue;
+        // A cursor that cannot be loaded fails its own repository below.
+        const stored = await deps.cursors
+          .load(repoKeyFor(repo, deps.defaultForgeId))
+          .catch(() => null);
+        const until = Date.parse(stored?.cursor.notBefore ?? "");
+        if (!(until > now)) continue;
+        limitedForges.add(repo.forgeId);
+        const fields = { repo: repo.slug, forge: repo.forgeId, until: new Date(until) };
+        ctx.log.event("poll.rate-limited", fields);
+      }
       for (const repo of deps.repos()) {
         if (ctx.signal.aborted) break;
         if (limitedForges.has(repo.forgeId)) continue;
