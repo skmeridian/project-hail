@@ -155,7 +155,10 @@ describe("readHistory and the commits themselves", () => {
     const secret = secretLine().trim();
     const write = async (...headers: string[]): Promise<string> => {
       const at = path.join(root.dir, `object-${String((next += 1))}`);
-      await writeFile(at, [`tree ${tree}`, `parent ${repo.base}`, ...headers, "", "x", ""].join("\n"));
+      await writeFile(
+        at,
+        [`tree ${tree}`, `parent ${repo.base}`, ...headers, "", "x", ""].join("\n"),
+      );
       return repo.git("hash-object", "-t", "commit", "-w", "--literally", at);
     };
     const cases: [string[], number][] = [
@@ -196,7 +199,10 @@ describe("readHistory and the commits themselves", () => {
     await repo.git("commit", "--quiet", "--allow-empty", "-m", "title", "-m", forged);
     const head = await repo.commit({ "src/a.txt": secretLine() });
     const scan = scanDiff(await repo.read(repo.base, head), EMPTY_ALLOW_LIST);
-    assert.deepEqual(scan.findings.map((hit) => [hit.path, hit.commit]), [["src/a.txt", head]]);
+    assert.deepEqual(
+      scan.findings.map((hit) => [hit.path, hit.commit]),
+      [["src/a.txt", head]],
+    );
     assert.equal(scan.incomplete, undefined);
   });
 

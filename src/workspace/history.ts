@@ -35,7 +35,8 @@ async function readCommitObjects(git: GitRunner, local: Local, range: string): P
     }
     return { id, bytes: Number(size) };
   });
-  if (sizes.length !== listed.length) throw new HistoryUnreadableError("a commit object is missing");
+  if (sizes.length !== listed.length)
+    throw new HistoryUnreadableError("a commit object is missing");
   const fits = sizes.filter(({ bytes }) => bytes <= MAX_COMMIT_OBJECT_BYTES);
   const left = sizes.filter(({ bytes }) => bytes > MAX_COMMIT_OBJECT_BYTES);
   let text = left.map(({ id }) => `commit-object ${id} too-long\n`).join("");
