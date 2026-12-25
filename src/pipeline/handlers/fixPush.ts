@@ -89,6 +89,8 @@ export interface Pushed {
    * is a finished round.
    */
   readonly mode: "pushed" | "shadow" | "answered";
+  /** `shadow` only: whether the commit was stored, or was too large for it. */
+  readonly kept?: "kept" | "too-large";
 }
 
 /** What the fix handler knows about the job it runs for. */
@@ -286,9 +288,12 @@ export async function finishInCheckout(
         target: threadKey,
         detail: { startHead: headSha, files: push.files },
       });
+      // Only here: the secret scan and the push policy have both accepted this commit.
+      const kept = await checkout.keepCommit();
+      ctx.log.event("fix.shadow-commit", { outcome: kept, head: push.head });
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
-      return { newHead: push.head, result, judged: await judge(), mode: "shadow" };
+      return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept };
     }
     case "pushed": {
       keep.work = false;

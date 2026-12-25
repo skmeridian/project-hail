@@ -434,7 +434,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!("newHead" in ended)) return ended;
 
     // The round ended. What follows is outward text: consent is read once more.
-    const { newHead, result, judged, mode } = ended;
+    const { newHead, result, judged, mode, kept } = ended;
     const coverage = dispositionCoverage(answerable(scene), result);
     log.event("fix.claims", {
       head: newHead,
@@ -480,6 +480,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       // The round has a record of its own: another notice may already stand at this head.
       await markDone(kit, scope, { ...terminal, kind: FIX_SHADOWED_EFFECT });
       await markDone(kit, scope, terminal, { reason: SHADOWED });
+      if (kept === "too-large") {
+        const notice = stopNotice("fix-failed", at, {
+          reason: "shadow-commit-too-large",
+          what: "The fix of this shadow run is too large to keep.",
+          why: "In shadow mode a fix is stored in place of a push. This one exceeds the size limit, so nothing was stored and no later step can look at it.",
+        });
+        return stopWith(notice, "shadow mode: the fix is too large to store");
+      }
       return {
         kind: "done",
         reason: SHADOWED,
