@@ -430,6 +430,33 @@ describe("hail worker with an agent, in shadow mode", () => {
     });
   });
 
+  it("the operator's stop holds a ready merge with one notice, and lifting it lets the merge go", async () => {
+    await withPassingReview(async () => {
+      const change = async (word: string): Promise<void> => {
+        const argv = ["kill-switch", word, "--by", "operator", "--schema", scratch.schema];
+        assert.equal(await runCli(argv, contextOf().context), 0);
+      };
+      const stopped = { kind: "run.merge", state: "done", attempts: 1, reason: "kill-switch" };
+      const notice = { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" };
+      const count = async (wanted: object): Promise<number> =>
+        (await jobs()).filter((job) => JSON.stringify(job) === JSON.stringify(wanted)).length;
+      await change("on");
+      try {
+        const text = await drainAgent();
+        assert.deepEqual([await count(stopped), await count(notice)], [1, 1], text);
+        assert.equal(await count(merged), 0, text);
+        assert.ok(!eventsOf(text).some((line) => line["op"] === "prs.merge"), text);
+        assertNothingWritten(text);
+      } finally {
+        await change("off");
+      }
+      const { text } = await hail("worker", "--mode", "drain");
+      assert.deepEqual([await count(stopped), await count(notice)], [1, 1], "no second notice");
+      assert.equal(await count(merged), 1, text);
+      assertNothingWritten(text);
+    });
+  });
+
   it("a worker without a workspace leaves the scan to one that has it, or ends in one notice", async () => {
     await withPassingReview(async () => {
       await drainAgent();
