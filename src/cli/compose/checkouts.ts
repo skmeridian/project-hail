@@ -37,9 +37,10 @@ import type {
   WorkspaceManager,
   WorkspacePolicy,
 } from "../../workspace/types.js";
+import { findAuditProgram } from "./auditProgram.js";
 import { createClaimTestRunner } from "./claimTests.js";
 import type { ClaimTestOptions } from "./claimTests.js";
-import { createLockfileRebuild } from "./lockfiles.js";
+import { createLockfileRebuild, withPrograms } from "./lockfiles.js";
 import type { LockfileRebuildOptions, RebuildJob } from "./lockfiles.js";
 
 /** The message of the commit the host makes from what an agent left in its tree. Fixed: no agent text in it. */
@@ -390,7 +391,10 @@ export interface ComposeCheckoutsInput {
   readonly rebuild?: Pick<
     LockfileRebuildOptions,
     "processHost" | "tracker" | "inspect" | "platform"
-  >;
+  > & {
+    /** The programs those commands start. Each is looked up once, here. */
+    readonly programs: readonly string[];
+  };
   /**
    * A lock other workers honour, with what needs one: the shared object
    * cache and kept checkouts. Absent: every checkout is ephemeral and fetched
@@ -441,6 +445,17 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
           ...{ git, layout, log, hostname, hostEnv, identity },
           ...input.claimTests,
         });
+  const { rebuild } = input;
+  // Found before any pull request is checked out, and never inside a checkout.
+  const programs = new Map<string, string>();
+  for (const program of new Set(rebuild?.programs)) {
+    const untrusted = [layout.root, layout.hostRoot];
+    const file = findAuditProgram(program, {
+      ...{ env: hostEnv, platform: rebuild?.platform ?? process.platform, untrusted },
+    });
+    if (file === null) log.event("lockfile.program-missing", { program });
+    else programs.set(program, file);
+  }
   return createCheckoutPorts({
     forges: input.forges,
     workspaces: new GitWorkspaceManager({
@@ -450,17 +465,17 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     hostGitFor: (repo) =>
       new GitHost({
         ...{ git, log, identity: input.identity },
-        lockfiles: input.lockfilesFor?.(repo) ?? [],
+        lockfiles: withPrograms(input.lockfilesFor?.(repo) ?? [], programs),
         pushPolicy: input.pushPolicyFor(repo),
       }),
     ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
-    ...(input.rebuild === undefined
+    ...(rebuild === undefined
       ? {}
       : {
           regenerate: createLockfileRebuild({
             ...{ git, layout, log, hostname: input.hostname },
-            ...{ hostEnv: input.hostEnv, identity: input.identity, ...input.rebuild },
+            ...{ hostEnv: input.hostEnv, identity: input.identity, ...rebuild },
           }),
         }),
   });

@@ -15,7 +15,7 @@ Hail's loop of review and fix rounds always ends. This page lists every limit th
 - **Every limit has a default and a hard ceiling.** No value means "unbounded". Zero, and anything above the ceiling, is refused when the configuration loads.
 - **Past a hard ceiling the answer is always stop,** whatever limit and action are configured and whatever was granted. Not a warning, and not a wait for an extension that could never be granted. The one figure this does not apply to is a file that was already too long and that the pull request did not make longer: that is advice only.
 - **A size finding is never given to a fixer.** A fixer cannot make a pull request smaller, so a size limit stops, parks or warns; it never starts a fix round.
-- **One notice per stop.** It says what stopped, why, and what a person can do.
+- **One notice per stop.** It says what stopped, why, and what a person can do. It can also mention the people who should answer: see [`mentions`](configuration.md#mentions).
 
 ## Actions
 
@@ -91,7 +91,7 @@ A pull request that stays open for long in a busy repository can reach `update.m
 A file that conflicts again and again is the sign of two pull requests that change the same lines. Resolving it once more costs a run and a new review and solves nothing, so `update.max_attempts_per_file` counts for each file:
 
 - **The count goes up before the model starts,** for every file that conflicts, and is stored first. A crash, a failed run, a refused push and an unknown outcome stay counted. Only when it is certain that the model never started (a usage limit, an overload) does the attempt go back to its files. It still counts for the pull request, so this cannot repeat without end.
-- **Only a confirmed success clears it,** and only for the files that conflicted then: Hail has read back from the code host that the merge of exactly that commit and that commit of the base branch arrived. A new commit, a push by Hail and a base branch that moved clear nothing.
+- **Only a confirmed success clears it,** and only for the files that conflicted then: Hail has read back from the code host that the merge of exactly that commit and that commit of the base branch arrived. A new commit, a push by Hail and a base branch that moved clear nothing. In shadow mode nothing is pushed, so there a passed dry run of the push clears the shadow count, which is separate from the live one.
 - **One file at its limit stops the whole resolution.** Files that conflict for the first time start at zero, but they do not rescue one that is used up. The notice names the file, the other pull request where it is known, and the advice to merge one after the other.
 - **A renamed file keeps its count** where git reports the rename. Where git does not, `update.max_rounds_per_pr` is the backstop. That count is never cleared, not by a success either.
 - **Lockfiles are not counted.** They are regenerated without a model. When only lockfiles conflict, no attempt is used.
@@ -100,7 +100,7 @@ From the second conflict in the same file on, the normal status text of the pull
 
 When both limits are reached, one `extend` command allows the one attempt.
 
-> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. The handler of `run.resolve-conflict` names the conflicting files when it asks, records the attempt before the model starts, confirms it after the push, and gives it back to the files when the model certainly never started. The worker does not compose these two handlers yet, so nothing is counted in a running worker.
+> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. The handler of `run.resolve-conflict` names the conflicting files when it asks, records the attempt before the model starts, confirms it after the push, and gives it back to the files when the model certainly never started. The worker composes no push policy yet, so its checkout refuses both jobs before a merge, and nothing is counted in a running worker.
 
 ## Room for a fix
 

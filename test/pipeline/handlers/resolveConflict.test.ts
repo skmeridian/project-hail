@@ -440,6 +440,31 @@ test("a second conflict in a file is said with the next review, and stops nothin
   );
 });
 
+const MONA = { id: "u-mona", login: "mona" };
+const hold = (w: World) => w.harness.holds.place(THREAD, "comment:1", "held by command", MONA);
+
+test("a hold stops a resolution before the model starts, and before the push", async (t) => {
+  await t.test("held before", async () => {
+    const w = conflicting();
+    await hold(w);
+    const outcome = await run(w);
+    assert.equal(outcome.reason, "hold");
+    assert.match(noticeText(outcome), /gate-blocked.*bot:unhold/u);
+    assert.deepEqual(w.sync.calls, []);
+    assert.deepEqual(counted(w), []);
+  });
+  await t.test("written into the description while the agent works", async () => {
+    const w = conflicting();
+    w.agents.script((runner, request) => {
+      w.host.editPr(w.pr, { body: '<!-- bot:hold-merge reason="later" -->' });
+      return settled(runner, request);
+    });
+    assert.equal((await run(w)).reason, "hold");
+    assert.deepEqual(pushes(w), []);
+    assert.deepEqual(counted(w), ["started"]);
+  });
+});
+
 test("a stacked pull request is left to a person before anything is spent", async () => {
   const w = conflicting();
   w.host.addPr({ baseBranch: w.pull().headBranch });
@@ -546,6 +571,18 @@ test("every agent that ran is an author of the new head, after a failover too", 
   assert.deepEqual(await authorsOf(agentStepDeps(w.deps), THREAD, RESOLVED), ["alpha", "beta"]);
 });
 
+test("a dry run the push policy refuses settles no try", async () => {
+  const w = conflicting();
+  w.harness.mode = "shadow";
+  w.sync.pushOutcome = {
+    kind: "refused",
+    violations: [{ rule: "test-expectation-changed", action: "needs-human" }],
+  };
+  w.agents.script(settled);
+  assert.equal((await run(w)).reason, "push-refused");
+  assert.deepEqual(counted(w), ["started"]);
+});
+
 test("shadow mode runs every check, records the update and pushes nothing", async () => {
   const w = conflicting();
   w.harness.mode = "shadow";
@@ -556,7 +593,13 @@ test("shadow mode runs every check, records the update and pushes nothing", asyn
   assert.deepEqual(followUpKinds(outcome), []);
   assert.deepEqual(pushes(w), ["push:dry-run"]);
   assert.equal(w.head(), from);
-  assert.deepEqual(counted(w), ["started"]);
+  // The passed dry run settles the try; otherwise the tries of a shadow run would only add up.
+  assert.deepEqual(w.sync.counted.slice(1), [
+    {
+      ...{ was: "settled", threadKey: THREAD, headSha: from, baseSha: BASE },
+      madeHead: RESOLVED,
+    },
+  ]);
   assert.equal((await run(w)).reason, "already-shadowed");
   assert.equal(w.agents.calls.length, 1);
 });

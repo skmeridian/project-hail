@@ -9,11 +9,10 @@ import { consentStop, openStage } from "./stageKit.js";
 import { stepJob } from "./stages.js";
 import {
   alreadyShadowed,
+  barred,
   headChanged,
   idle,
-  stackOf,
   pushMerge,
-  stacked,
   stop,
   UPDATE_SKIPPED_EVENT,
 } from "./syncPush.js";
@@ -35,6 +34,8 @@ import type { Update } from "./syncPush.js";
  *   fork or to a branch that waits in a merge queue.
  * - A stacked pull request is never updated: neither one based on the branch
  *   of another open pull request, nor one another is based on.
+ * - A pull request on hold is left alone. The holds are read before the merge
+ *   and again before the push, and holds that cannot be read push nothing.
  * - The governor is asked with the tip that was merged, before the push.
  *   Consent, ownership and the head are read again before the push.
  * - A verdict is bound to its commit, so the new head goes to the first
@@ -92,8 +93,8 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
         "The head of this pull request is in a fork, and the host never pushes to a fork.",
       );
     }
-    const stack = await stackOf(update);
-    if (stack !== null) return stacked(update, stack);
+    const bar = await barred(update, pull);
+    if (bar !== null) return bar;
 
     const checkout = await deps.sync.acquire({
       ...{ pull, headSha, threadKey },

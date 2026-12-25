@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 
 import type { RepoConfig } from "../../config/types.js";
 import type { Logger, TwoPhaseResourceTracker } from "../../core/types.js";
@@ -64,11 +65,31 @@ export function toLockfileRules(repo: RepoConfig): LockfileRegeneration[] {
 }
 
 /**
+ * The rules with each program as the full path of the file that is started.
+ * A command whose program is not in `programs` is dropped, so its lockfile
+ * is left to a person before any model is asked.
+ *
+ * Invariant: no program is looked up later, in a directory that holds files
+ * of a pull request.
+ */
+export function withPrograms(
+  rules: readonly LockfileRegeneration[],
+  programs: ReadonlyMap<string, string>,
+): LockfileRegeneration[] {
+  return rules.map((rule) => {
+    const [name, ...args] = rule.command ?? [];
+    const file = name === undefined ? undefined : programs.get(name);
+    return file === undefined ? { lockfile: rule.lockfile } : { ...rule, command: [file, ...args] };
+  });
+}
+
+/**
  * Builds the function that rebuilds a lockfile with the operator's command.
  *
  * Invariants:
  * - The command and its arguments come from the configuration only. Nothing
  *   from the pull request becomes part of them, and no shell is involved.
+ *   A program that is not a full path is not started (`withPrograms`).
  * - It runs in a clean tree (see `rebuildLockfile`) with the agents'
  *   environment allowlist: no code-host credential, no agent key, and a home
  *   directory of its own, so no registry credential of the worker either.
@@ -86,14 +107,15 @@ export function createLockfileRebuild(
 
   const run = async (job: RebuildJob, tree: CleanTree, cwd: string): Promise<boolean> => {
     const [command, ...args] = job.command;
-    if (command === undefined) return false;
+    if (command === undefined || !path.isAbsolute(command)) return false;
     const dirs = jobDirsUnder(tree.scratchDir);
     for (const dir of [dirs.home, dirs.tmp, dirs.cache]) await mkdir(dir, { recursive: true });
     const gitSafety = gitSafetyFilesUnder(tree.hostDir, options.identity);
     await mkdir(gitSafety.hooksDir, { recursive: true });
     await writeFile(gitSafety.globalConfig, "");
     const { env } = buildChildEnv({
-      plan: { inherit: [], set: {}, strip: [] },
+      // The tool looks its helpers up too; Windows would try the working directory first.
+      plan: { inherit: [], set: { NoDefaultCurrentDirectoryInExePath: "1" }, strip: [] },
       auth: { mode: "api-key" },
       ...{ hostEnv: options.hostEnv, platform, dirs, gitSafety },
     });

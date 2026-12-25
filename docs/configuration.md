@@ -454,7 +454,7 @@ A slug may be listed once; two entries that differ only by letter case are rejec
 
 ## `defaults`
 
-Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
+Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `mentions`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
 
 ### `trust`
 
@@ -523,6 +523,35 @@ The hidden markers Hail leaves in what it posts. Change the prefix when another 
 | --------------- | ------- | -------------------------------------------------- |
 | `prefix`        | `hail`  | The prefix (namespace) of the markers Hail writes. |
 | `read_prefixes` | `[]`    | Older prefixes that are still read, never written. |
+
+### `mentions`
+
+Whom Hail mentions when it stops and needs an answer from a person. Nobody by default.
+
+| Key      | Default | Meaning                                                                      |
+| -------- | ------- | ---------------------------------------------------------------------------- |
+| `people` | `[]`    | Up to 10 people, written as the table below says.                            |
+| `teams`  | `[]`    | Up to 10 teams, or groups on GitLab, where the code host can mention a team. |
+
+The mentions stand in one line at the end of the notice: `Needs an answer from: ...`. Only notices that wait for a person carry it, such as a stop, a park at a limit or a failed job. A budget warning, the message after a merge and other messages that only inform never do.
+
+- **Only the names listed here are ever mentioned.** An `@name` in anything else Hail posts is made harmless, so text from a pull request cannot notify anybody.
+- **One stop mentions people once.** A repeated job posts nothing new, and when a retry command ends in the same stop at the same commit, the new notice mentions nobody. A stop at a new commit is a new notice and does mention.
+- **Shadow mode mentions nobody,** because it posts nothing.
+
+Write names without the `@`:
+
+| Code host       | A person                 | A team                                        |
+| --------------- | ------------------------ | --------------------------------------------- |
+| GitHub          | the login                | `organization/team`                           |
+| GitLab          | the username             | the path of a group, such as `group/subgroup` |
+| Gitea / Forgejo | the username             | `organization/team`                           |
+| Bitbucket Cloud | the Atlassian account id | not available                                 |
+| Azure DevOps    | the user's id, a UUID    | not available                                 |
+
+A name that does not fit the repository's code host stops the configuration from loading. Teams on a host marked "not available" are ignored, and `hail config check` warns about them. Hail cannot check that an account or team exists, or that the code host will notify it: most hosts notify only people who can read the repository.
+
+These names decide nothing. Who may give Hail commands is set in [`authz`](#authz).
 
 ### `roles`
 
@@ -707,7 +736,14 @@ A required check that never reported is missing, and missing is not green. Check
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`).
 
-**Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven` and the finding stays open for a person.
+**Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven`.
+
+**What an `unproven` claim means for the merge.**
+
+- **A finding of Hail's own review** needs no person. That review is one comment and opens no review thread, so nothing is left to resolve. After the fix Hail reviews the new commit, and that review decides: when it passes, the finding no longer blocks. This is the normal case when `claim_tests` is empty. What you lose is the evidence of a test: the fix rests on the review alone.
+- **A review thread of a person or an external reviewer** stays open until somebody resolves it, whatever the claim was judged. A resolved thread also needs an answer, and Hail's reply to an `unproven` claim is not one. See [reviewers.md](reviewers.md#threads-that-an-external-reviewer-opens).
+
+`hail config check` prints a note for every repository with a fixer and no `claim_tests`. [`examples/full.yaml`](../examples/full.yaml) shows the setting in a whole configuration.
 
 ```yaml
 checks:
@@ -847,9 +883,10 @@ Yarn 1 has no option that only writes the lockfile. `[yarn, install, --ignore-sc
 
 How it runs:
 
-- **The command is yours.** It is an argument list, started without a shell, and nothing from the pull request becomes part of it. The program must be installed for the worker.
+- **The command is yours.** It is an argument list, started without a shell, and nothing from the pull request becomes part of it. The program must be installed for the worker: write its name, or its full path. It is looked up once, when the worker starts, in the full directories of the worker's `PATH`, never in a checkout. A path relative to the repository is not accepted, and neither is any program while `PATH` holds a directory below the work roots. A program that is not found is logged as `lockfile.program-missing`, and its lockfile is left to a person.
 - **In a clean copy of the merged files,** in the directory of the lockfile. There is no `.git`, and nothing that git ignores. The lockfile starts as the base branch's version, or as git merged it when its lines did not conflict.
 - **With the agents' environment allowlist and an empty home directory.** It gets no code-host credential, no agent key and no registry login, so a lockfile that needs a private registry cannot be rebuilt this way.
+- **It may use the network.** Hail does not block it, and a package manager needs its registry to resolve versions. The names it asks for come from the pull request's manifests, and so can the addresses: a manifest may name a URL as a dependency. If that matters, limit what the worker's host can reach.
 - **Under `timeout`.** The whole process tree is ended with it, and the copy is removed.
 - **Only that lockfile is taken back.** When the command changes, adds or deletes any other file that git would track, nothing is used.
 - **Not when the pull request changes the package manager's settings** (`.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.yarn/`, `.cargo/config.toml`, `.bundle/config`), because they can name the program, the plugins and the registry.

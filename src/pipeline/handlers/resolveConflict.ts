@@ -19,12 +19,11 @@ import { openStage } from "./stageKit.js";
 import type { LaidOutConflict, SyncCheckout, UnresolvedReason } from "./syncPorts.js";
 import {
   alreadyShadowed,
+  barred,
   headChanged,
   idle,
   pullsText,
   pushMerge,
-  stacked,
-  stackOf,
   stop,
   UPDATE_SKIPPED_EVENT,
 } from "./syncPush.js";
@@ -67,7 +66,8 @@ const WHY: Readonly<Record<UnresolvedReason, string>> = {
  *   as the code host records them; where it does not, nothing is guessed.
  * - A conflict no agent settled ends in one notice, and is not handed to a
  *   model again until the head or the base moves or a person asks.
- * - A stacked pull request and one from a fork are left to a person.
+ * - A stacked pull request, one from a fork and one on hold are left to a
+ *   person. The holds are read again before the push.
  * - Consent, ownership and the head are read again before the push. The push,
  *   its record, shadow mode and a repeated job are those of `syncPush.ts`.
  * - The agents that ran are authors of the new head and may not review it.
@@ -117,8 +117,8 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
         "The head of this pull request is in a fork, and the host never pushes to a fork.",
       );
     }
-    const stack = await stackOf(update);
-    if (stack !== null) return stacked(update, stack);
+    const bar = await barred(update, pull);
+    if (bar !== null) return bar;
 
     const checkout = await deps.sync.acquire({
       ...{ pull, headSha, threadKey },

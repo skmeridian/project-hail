@@ -97,7 +97,10 @@ describe("the lockfile rebuild", () => {
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED, WIDGET: PLANTED },
       pushPolicyFor: () => TEST_POLICY,
       lockfilesFor: () => rules,
-      rebuild: { processHost, tracker, platform: process.platform },
+      rebuild: {
+        ...{ processHost, tracker, platform: process.platform },
+        programs: rules.flatMap(({ command }) => command?.slice(0, 1) ?? []),
+      },
     });
     const branch = `topic-${String((branchNo += 1))}`;
     const baseBranch = `${branch}-base`;
@@ -212,12 +215,36 @@ describe("the lockfile rebuild", () => {
     );
   });
 
-  it("stops a command at its time limit, and one that cannot be started", async () => {
+  it("starts the program found when the worker started, never one from the checkout", async () => {
+    const byName = { ...rule(PM), command: ["node", "-e", PM] };
+    const planted = { "pkg/node": "planted\n", "pkg/node.cmd": "planted\n" };
+    await scene(
+      [byName],
+      async ({ checkout, started }) => {
+        assert.equal((await checkout.mergeBase()).kind, "merged");
+        const [spec] = started;
+        assert.ok(spec !== undefined && path.isAbsolute(spec.command), spec?.command);
+        assert.equal(spec.command.startsWith(root.dir), false);
+      },
+      { ours: planted },
+    );
+    for (const program of ["widget-pm-that-does-not-exist", "./widget-pm", "pkg/widget-pm"]) {
+      await scene(
+        [{ lockfile: LOCK, command: [program] }],
+        async ({ checkout, started, log }) => {
+          assert.equal((await checkout.mergeBase()).kind, "conflict");
+          assert.equal(started.length, 0);
+          // Known before a model is asked: this lockfile needs a person.
+          assert.equal((await checkout.openConflict()).regenerates, false);
+          assert.ok(log.names().includes("lockfile.program-missing"));
+        },
+        { ours: { "pkg/widget-pm": "planted\n", "widget-pm": "planted\n" } },
+      );
+    }
+  });
+
+  it("stops a command at its time limit", async () => {
     await scene([rule("setInterval(() => {}, 1000);", 500)], async ({ checkout }) => {
-      assert.equal((await checkout.mergeBase()).kind, "conflict");
-    });
-    const missing = { lockfile: LOCK, command: ["widget-pm-that-does-not-exist"] };
-    await scene([missing], async ({ checkout }) => {
       assert.equal((await checkout.mergeBase()).kind, "conflict");
     });
   });

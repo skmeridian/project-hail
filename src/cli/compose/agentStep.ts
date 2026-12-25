@@ -282,7 +282,12 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       const found = repoOf(repo);
       return found === null ? [] : toLockfileRules(found);
     },
-    rebuild: { processHost: host, tracker, inspect, platform: process.platform },
+    rebuild: {
+      ...{ processHost: host, tracker, inspect, platform: process.platform },
+      programs: Object.values(config.repos).flatMap(({ sync }) =>
+        sync.lockfiles.flatMap(({ regenerate }) => regenerate.slice(0, 1)),
+      ),
+    },
     pushPolicyFor: () => {
       throw new AgentPortUnavailableError("the push policy");
     },

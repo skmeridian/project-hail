@@ -43,7 +43,9 @@ export interface ConflictTries {
   /**
    * Records that the host has read back from the code host that `madeHead`
    * is the merge of exactly this head and this base. Harmless when repeated.
-   * Never call it for a push that failed or whose outcome is unknown.
+   * Never call it for a push that failed or whose outcome is unknown. In
+   * shadow mode nothing arrives: there the passed dry run of the push counts,
+   * and only for the shadow record.
    */
   settled(merge: ConflictMerge & { readonly madeHead: string }): Promise<void>;
   /**

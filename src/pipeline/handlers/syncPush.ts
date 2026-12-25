@@ -5,14 +5,17 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
+import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { CLEAN_UPDATE_STEP } from "../limits/roundSteps.js";
 import { beforePush } from "../merge/queue.js";
+import { tagHint } from "../notices.js";
 import type { NoticeKind } from "../types.js";
 import { ownership, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, standingRow } from "./effect.js";
 import { authorsOf, recordAuthors } from "./fixAuthor.js";
+import { holdsInForce } from "./holds.js";
 import { agentStepDeps } from "./ports.js";
 import { ownershipLost, stopNotice, stopWith } from "./shared.js";
 import { consentStop } from "./stageKit.js";
@@ -109,7 +112,7 @@ export function pullsText(numbers: readonly number[]): string {
  * author did not ask for that. A listing that fails throws: the job is
  * retried and nothing is pushed.
  */
-export async function stackOf({ target }: Update): Promise<string | null> {
+async function stackOf({ target }: Update): Promise<string | null> {
   const { host, pull, repo } = target;
   // A pull request that releases the default branch into another one stacks nothing on it.
   if (pull.baseBranch !== (await host.repo.defaultBranch(repo))) {
@@ -124,7 +127,36 @@ export async function stackOf({ target }: Update): Promise<string | null> {
   return `${pullsText(children)} ${children.length === 1 ? "is" : "are"} based on its branch`;
 }
 
-export function stacked(update: Update, how: string): OutcomeWithFollowUps {
+/**
+ * The stop for a pull request nothing may be merged into now, or null: one on
+ * hold, or part of a stack. `pull` must have been read just now; ask before
+ * any work and again before the push.
+ *
+ * Invariants: holds that cannot be read throw, so nothing is pushed on a
+ * guess. A hold is told with the kind and the reason of the gate's own
+ * notice, so it is told once per head.
+ */
+export async function barred(
+  update: Update,
+  pull: Pick<PullRequest, "body">,
+): Promise<OutcomeWithFollowUps | null> {
+  const { kit, target, threadKey } = update;
+  const { byCommand, inBody } = await holdsInForce(kit, target, threadKey, pull);
+  if (byCommand.length + inBody.length > 0) {
+    const { tags, holdMarker } = target.settings;
+    const ways = [
+      ...(byCommand.length > 0 ? [`Lift the hold with ${tagHint(tags.unhold)}.`] : []),
+      ...(inBody.length > 0
+        ? [
+            `Remove the \`${holdMarker}\` marker from the description, then ask with ${tagHint(tags.retry)}.`,
+          ]
+        : []),
+    ];
+    const held = { ...update, told: { ...update.told, kind: "gate-blocked" } } as const;
+    return stop(held, "hold", ["This pull request is on hold.", ...ways].join(" "));
+  }
+  const how = await stackOf(update);
+  if (how === null) return null;
   const why = `This pull request is stacked: ${how}. The host updates no branch of a stack.`;
   return stop(update, "stacked", why);
 }
@@ -240,9 +272,6 @@ export async function pushMerge(
 ): Promise<OutcomeWithFollowUps> {
   const { kit, ctx, target, threadKey, headSha } = update;
   const { host, pr } = target;
-  // Read again: another pull request may have been stacked on this one since.
-  const stack = await stackOf(update);
-  if (stack !== null) return stacked(update, stack);
   const withdrawn = await consentStop(kit, ctx, UPDATE_SKIPPED_EVENT, pr);
   if (withdrawn !== null) return withdrawn;
   const grant = await ownership(kit, target.repo);
@@ -250,6 +279,9 @@ export async function pushMerge(
   const fresh = await host.prs.get(pr);
   if (fresh.state !== "open") return headChanged(update, headSha, null);
   if (fresh.headSha !== headSha) return headChanged(update, headSha, fresh.headSha);
+  // Read again: a hold may have been placed, or another pull request stacked on this one, since.
+  const bar = await barred(update, fresh);
+  if (bar !== null) return bar;
   if (host.mergeQueue !== undefined) {
     // The queue tests the pull request together with its base: an update would only throw it out.
     const entry = await host.mergeQueue.entry(pr);
@@ -286,6 +318,13 @@ export async function pushMerge(
       });
       if (writeModeOf(host, target.repo) !== "shadow") {
         throw new TransientError("the write mode changed during a dry run");
+      }
+      if (resolved) {
+        // The dry run is all that can be confirmed here. The store keeps it as a shadow record,
+        // so it clears nothing once the repository is live. First, so a crash repeats it.
+        await kit.agentStep.sync.tries.settled({
+          ...{ threadKey, headSha: from, baseSha: base, madeHead: merged.head },
+        });
       }
       // The remote head never moves here: the thread ends at this head, as after a shadow fix.
       await markDone(kit, target, shadowKey(update));

@@ -105,7 +105,7 @@ The job queue is shared by all instances, so its fence is decided method by meth
 
 **`DecisionFence` binds writes to the lease a decision was made under**, not to the leases the instance holds at the moment of the write. `run` spans one piece of work: a claimed job from its preflight to its ending and its retry spend, or one run of a tick task. The code that reads the lease calls `bind` with it, and one `check` serves every store. An instance that lost a repository and took it back is refused for what it decided before the loss.
 
-The preserved-work store fences `save` and `take` but not `prune`, which deletes by age alone.
+The preserved-work store fences `save` and `take` but not `prune`, which deletes by age alone. `save` is the one write that a run may still make under the key from before a rename: the patch is stored under the key the pull request has now, and only when that thread is the leased repository's.
 
 The other stores were judged by one question: what could a stale owner's write do? A write is fenced when it permits or decides something. It is not when it records something that happened, which must stay possible after the repository is lost.
 

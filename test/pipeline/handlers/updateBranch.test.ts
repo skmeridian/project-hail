@@ -214,6 +214,29 @@ test("never updates a stacked pull request, and pushes nothing when that cannot 
   );
 });
 
+test("a held branch is not updated, and holds that cannot be read push nothing", async (t) => {
+  const hold = (w: World) =>
+    w.harness.holds.place(THREAD, "comment:1", "held", { id: "u-mona", login: "mona" });
+  await t.test("held before", async () => {
+    const w = behind();
+    await hold(w);
+    assert.equal((await run(w)).reason, "hold");
+    assert.deepEqual(w.sync.calls, []);
+  });
+  await t.test("held during the merge", async () => {
+    const w = behind();
+    w.sync.onMerged = () => void hold(w);
+    assert.equal((await run(w)).reason, "hold");
+    assert.deepEqual(pushes(w), []);
+  });
+  await t.test("the holds cannot be read", async () => {
+    const w = behind();
+    w.harness.holds.active = () => Promise.reject(new Error("the store is away"));
+    await assert.rejects(run(w), /the store is away/u);
+    assert.deepEqual(pushes(w), []);
+  });
+});
+
 test("reads consent, ownership and the head again before the push", async (t) => {
   await t.test("consent withdrawn before the job", async () => {
     const w = behind();
