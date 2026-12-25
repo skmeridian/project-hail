@@ -32,12 +32,12 @@ Also implemented and tested as libraries: error classification and retry decisio
 
 ## Postgres job store
 
-| File                                      | What it provides                                                                                                     |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `db.ts`, `dbErrors.ts`                    | The database boundary (`Db`), connection-error classification, and `withDbRetry` (replays only what is replay-safe)  |
-| `migrate.ts`                              | The migration runner: every file in `migrations/`, numeric order, one transaction per file, safe to run concurrently |
-| `queue.ts`, `queueSql.ts`, `queueReap.ts` | `PgJobStore`: idempotent ingest, dedupe while queued, one claimed job per thread, fenced leases, reaping             |
-| `jobRow.ts`, `storeTypes.ts`              | Row mapping and typed outcomes; additive store types not yet in the shared contracts                                 |
+| File                                      | What it provides                                                                                                                                                                                                                                                                   |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `db.ts`, `dbErrors.ts`                    | The database boundary (`Db`), connection-error classification, and `withDbRetry` (replays only what is replay-safe)                                                                                                                                                                |
+| `migrate.ts`                              | The migration runner: every file in `migrations/`, numeric order, one transaction per file, one lock for the whole run; records a checksum per file and refuses an edited applied file or a database ahead of the code; `schemaStatus` reads whether the schema is exactly current |
+| `queue.ts`, `queueSql.ts`, `queueReap.ts` | `PgJobStore`: idempotent ingest, dedupe while queued, one claimed job per thread, fenced leases, reaping                                                                                                                                                                           |
+| `jobRow.ts`, `storeTypes.ts`              | Row mapping and typed outcomes; additive store types not yet in the shared contracts                                                                                                                                                                                               |
 
 Queue rules worth knowing before changing the SQL:
 
