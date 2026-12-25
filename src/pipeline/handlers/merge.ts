@@ -22,7 +22,8 @@ import { noticeOf, stopNotice, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
 import { claimUnanswered, entryIdentity, isFollowed } from "./queueEntry.js";
-import { queueLookMs, showAtQueue } from "./queueCheck.js";
+import { isHostFailure, queueLookMs, showAtQueue, takeBackAtQueue } from "./queueCheck.js";
+import type { QueueLook } from "./queueCheck.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
@@ -50,8 +51,10 @@ async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
     if (error instanceof LeaseLostError) throw error;
     const merge = { threadKey, kind: MERGE_EFFECT, key: head, head };
     const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, merge));
-    if (row !== null && isFollowed(row)) return entryUnknown(run, row);
-    if (await followsForeign(run)) return entryUnknown(run, null);
+    if (row !== null && isFollowed(row)) {
+      return withoutSuccess(run, await entryUnknown(run, row), null);
+    }
+    if (await followsForeign(run)) return withoutSuccess(run, await entryUnknown(run, null), null);
     throw error;
   }
 }
@@ -98,14 +101,35 @@ export function mergeHandler(deps: GateDeps): Handler {
     // Before anything else: an entry already in the merge queue would merge after the stop.
     await claimUnanswered(deps, scope, threadKey, head);
     const stopped = await leaveQueueWhenStopped(deps, ctx, scope, head);
-    if (stopped !== null) return stopped;
+    if (stopped !== null) return withoutSuccess({ deps, ctx, scope, threadKey }, stopped);
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
     const outOfQueue = await leaveQueueWhenHeld({ deps, ctx, scope, threadKey, head });
-    if (outOfQueue !== null) return outOfQueue;
+    if (outOfQueue !== null) return withoutSuccess({ deps, ctx, scope, threadKey }, outOfQueue);
     return orUndecided({ deps, ctx, scope, threadKey, head }, () =>
       mergeHead(deps, ctx, scope, head, writes),
     );
   };
+}
+
+/**
+ * Ends a look that a stop or a hold decided, or that could not read the facts (`facts` null). Where the entry is still in the
+ * queue, Hail's own success on the queue's commit goes first.
+ *
+ * Invariant: a failure of that never costs the job that follows the entry,
+ * which tries again; without such a job this one is retried.
+ */
+async function withoutSuccess(
+  look: QueueLook,
+  outcome: StageOutcome,
+  facts?: null,
+): Promise<StageOutcome> {
+  try {
+    await takeBackAtQueue(look, facts);
+  } catch (error) {
+    if (!isHostFailure(error) || (outcome.followUps ?? []).length === 0) throw error;
+    look.ctx.log.event("checks.queue-unread", { repo: look.scope.repo.slug, reason: "stopped" });
+  }
+  return outcome;
 }
 
 /** Plans the merge of `head` and carries it out. */
@@ -406,6 +430,7 @@ async function refused(
   if (reason === "already-queued") {
     return followForeign(run, reason, queueLookMs(run.scope, await showAtQueue(run, facts)));
   }
+  await takeBackAtQueue(run, facts);
   if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
   if (stop === "retry") {
     throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason });

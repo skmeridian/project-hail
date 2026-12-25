@@ -8,6 +8,7 @@ import type { HandlerDeps } from "./deps.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps } from "./gateFacts.js";
 import { showAtQueue } from "./queueCheck.js";
+import { plannedLook } from "./queueHold.js";
 import { showReviews, standingState } from "./reviewCheck.js";
 
 /** Log event of a look that had nothing to do. */
@@ -22,7 +23,8 @@ export const REVIEW_LOOK_MS = 2 * 60_000;
 /**
  * The look at the reviews that an event about them causes, for Hail's own
  * check. Empty unless the repository publishes the check and an external
- * review is part of it, and when a look is queued already.
+ * review is part of it, or Hail follows an entry in the merge queue, where a
+ * new thread counts too. Empty also when a look is queued already.
  *
  * An answer that arrives after the reviews passed wakes nothing by itself
  * where the gate waits for something else or a person was told a stop: without
@@ -41,7 +43,12 @@ export async function lookAtReviewCheck(
   delayMs = 0,
 ): Promise<NewJob[]> {
   if (scope.settings.reviewCheck === undefined) return [];
-  if (deps.stages(scope.repo).external !== "required") return [];
+  if (
+    deps.stages(scope.repo).external !== "required" &&
+    (await plannedLook(deps, threadKey)) === undefined
+  ) {
+    return [];
+  }
   const kind = "run.review-check";
   const known = await deps.jobs.list({ threadKey, kinds: [kind], limit: 5 });
   // One that is queued now reads the reviews later than this event.

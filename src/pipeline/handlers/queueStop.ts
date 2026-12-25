@@ -79,7 +79,7 @@ async function stopOf(deps: GateDeps, scope: Scope): Promise<Read<QueueStop | nu
  * cannot be read counts as a stop too, once it has stayed unread for a
  * while that depends on the failure (`readAgain`). Null when Hail follows no entry of this head or nothing ended.
  *
- * This is the one write Hail makes without consent (ADR 0010): the queue
+ * One of two writes Hail makes without consent (ADR 0010, and 0011): the queue
  * would otherwise merge after a person said stop.
  *
  * Invariants:
