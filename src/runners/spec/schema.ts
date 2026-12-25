@@ -40,6 +40,11 @@ const profileSchema = z.strictObject({
   env: z.record(envName, z.string()).default({}),
 });
 
+/** One plain command line, fit to be shown to a person: no quoting, no shell syntax. */
+const shownCommand = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9 ._=-]{0,99}$/u, "not a plain command");
+
 const authModeSchema = z.strictObject({
   /** Arguments spliced in where the argument list says `{auth}`. */
   args: z.array(z.string()).default([]),
@@ -56,6 +61,14 @@ const authModeSchema = z.strictObject({
    * pull request whose content is not trusted.
    */
   requires_trusted_repo_config: z.boolean().default(false),
+  /**
+   * How a person signs this CLI in again. Shown in the notice of a paused
+   * agent; never run by Hail. `token_command` makes a new token, for a CLI
+   * that can take its sign-in from a variable.
+   */
+  sign_in: z
+    .strictObject({ command: shownCommand, token_command: shownCommand.optional() })
+    .optional(),
 });
 
 /** Event kinds a rule can emit. `error` records text for failure classification; `ignore` drops the event. */

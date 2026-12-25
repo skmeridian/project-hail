@@ -65,7 +65,7 @@ auth:
   # request controls. The documentation says most of it waits until the folder
   # is trusted; that was not checked, so Hail uses this agent only for pull
   # requests whose content is trusted.
-  subscription: { requires_trusted_repo_config: true }
+  subscription: { requires_trusted_repo_config: true, sign_in: { command: grok login } }
   api-key: { isolate_config_home: true, requires_trusted_repo_config: true }
 output:
   format: jsonl

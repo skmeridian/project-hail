@@ -187,7 +187,11 @@ export const claudeCode: AdapterSpecInput = {
     api_key_env: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
     config_home_env: "CLAUDE_CONFIG_DIR",
     // The signed-in session, with every user customisation switched off.
-    subscription: { args: ["--safe-mode"], inherit: ["CLAUDE_CODE_OAUTH_TOKEN"] },
+    subscription: {
+      args: ["--safe-mode"],
+      inherit: ["CLAUDE_CODE_OAUTH_TOKEN"],
+      sign_in: { command: "claude auth login", token_command: "claude setup-token" },
+    },
     // Bare mode reads the key variable only; the sign-in and the keychain are never consulted.
     "api-key": { args: ["--bare"], isolate_config_home: true },
   },

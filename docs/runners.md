@@ -175,7 +175,7 @@ Every adapter can offer both modes; a runner is configured with one.
 
 A mode in which the CLI reads configuration or environment files from the repository checkout, and the adapter cannot stop it, is marked `requires_trusted_repo_config: true`. A pull request controls those files, so [assignment](#assignment) never uses such a runner for a pull request whose content is not trusted.
 
-Each mode may add `args`, extra `inherit` names and fixed `set` values. A fixed value may use `{scratch}` or `{scratch:<path>}` to point the CLI at a per-run directory. The plan lists only adapter-specific variables; the process host adds its base allowlist and nothing else. Values of variables never appear in a spec, a plan or a log, only their names.
+Each mode may add `args`, extra `inherit` names and fixed `set` values. A fixed value may use `{scratch}` or `{scratch:<path>}` to point the CLI at a per-run directory. `sign_in: { command, token_command }` names the command with which a person signs the CLI in again. Hail shows it in the notice of a paused agent and never runs it. The plan lists only adapter-specific variables; the process host adds its base allowlist and nothing else. Values of variables never appear in a spec, a plan or a log, only their names.
 
 ### Output
 
