@@ -331,7 +331,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     it("is cloned with the read-only token", async () => {
       const good = await readFile(configFile, "utf8");
       const one = '"token":"${secret:bot}"';
-      const both = `${one},"read_token":"\${env:HAIL_READ_CREDENTIAL}"`;
+      const both = `${one},"read_token":"\${env:HAIL_READ_CREDENTIAL}","accept_unproven_read_token":true`;
       assert.ok(good.includes(one));
       try {
         await writeFile(

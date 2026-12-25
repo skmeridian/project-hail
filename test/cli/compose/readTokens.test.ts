@@ -135,7 +135,10 @@ describe("the check of auth.read_token before a worker clones", () => {
   });
 
   it("never accepts a token that is seen to write", async () => {
-    for (const answer of [{ scopes: "public_repo" }, { json: { id: 11, allow_merge_commit: true } }]) {
+    for (const answer of [
+      { scopes: "public_repo" },
+      { json: { id: 11, allow_merge_commit: true } },
+    ]) {
       const { refused } = await check({ "octo-org/widgets": answer }, { accept: true });
       assert.match(refused, /must not be able to write/u);
     }
