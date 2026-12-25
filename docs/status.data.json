@@ -723,14 +723,15 @@
           "item": "Thread, wait, hold, runtime-setting and retry-budget stores",
           "level": "integration",
           "wired": "no",
-          "date": "2026-12-24",
+          "date": "2026-12-25",
           "evidence": [
             "test/core/stateStores.dbtest.ts",
+            "test/core/storeFence.dbtest.ts",
             "test/core/suites/stateStores.suite.ts",
             "test/core/suites/waitStore.suite.ts",
             "test/core/suites/holdStore.suite.ts"
           ],
-          "limits": "Never used by a running worker."
+          "limits": "Never used by a running worker. A renamed or transferred repository keeps its pull requests, pauses and jobs only when the code host reports an immutable repository id. No code-host adapter does yet, so the rename handling has no effect outside tests."
         },
         {
           "item": "Verdict log, opt-in, limit-grant, command-consent and step-budget stores",
