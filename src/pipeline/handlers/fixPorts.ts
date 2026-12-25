@@ -65,7 +65,11 @@ export type PreserveOutcome =
 export interface FixCheckout extends Checkout {
   /** Commits changes the agent left uncommitted, as the host. Resolves true when a commit was made. */
   commitLeftovers(): Promise<boolean>;
-  /** The unified diff between the starting head and the local head; empty when nothing was committed. */
+  /**
+   * What each commit between the starting head and the local head adds, commit by commit, as
+   * `git log -p` prints it; empty when nothing was committed. One net diff would hide a secret that
+   * one commit adds and a later one removes, and both would be pushed.
+   */
   pendingDiff(): Promise<string>;
   /** The local head: the commit id a push would send. The starting head when nothing was committed. */
   head(): Promise<string>;

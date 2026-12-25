@@ -747,15 +747,16 @@
           "item": "Thread, wait, hold, runtime-setting and retry-budget stores",
           "level": "integration",
           "wired": "yes",
-          "date": "2026-12-24",
+          "date": "2026-12-25",
           "evidence": [
             "test/core/stateStores.dbtest.ts",
+            "test/core/storeFence.dbtest.ts",
             "test/core/suites/stateStores.suite.ts",
             "test/core/suites/waitStore.suite.ts",
             "test/core/suites/holdStore.suite.ts",
             "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "Composed into `hail worker`. Only holds and effects are asserted through it."
+          "limits": "Composed into `hail worker`. Only holds and effects are asserted through it. A renamed or transferred repository keeps its pull requests, pauses and jobs only when the code host reports an immutable repository id. Threads are not given that id yet, so the rename handling has no effect outside tests."
         },
         {
           "item": "Verdict log, opt-in, limit-grant, command-consent and step-budget stores",
@@ -928,28 +929,24 @@
         },
         {
           "item": "External review handler",
-          "level": "not-built",
+          "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": [
-            "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts",
-            "test/pipeline/handlers/externalReview.test.ts"
-          ],
-          "limits": "The default registry still holds the placeholder. The handler is written and unit-tested against in-memory fakes (`test/pipeline/handlers/externalReview.test.ts`), but no composition registers it, no reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
+          "evidence": ["test/pipeline/handlers/externalReview.test.ts"],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host. Registered, but no composition code supplies its reviewer chain, no reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
           "covers": ["job:run.external-review"]
         },
         {
           "item": "Merge gate and merge handler",
-          "level": "not-built",
+          "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
           "evidence": [
-            "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts",
-            "test/pipeline/handlers/gate.test.ts"
+            "test/pipeline/handlers/gate.test.ts",
+            "test/pipeline/handlers/merge.test.ts",
+            "test/pipeline/handlers/mergeRecheck.test.ts"
           ],
-          "limits": "The default registry still holds the placeholder. The gate half is written and unit-tested against in-memory fakes, the optional rules catalogue included, but no composition registers it. The merge half is not written: a pass is recorded and logged, and no merge job is queued.",
+          "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. Registered, but no composition code supplies the gate and its facts, and no merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
           "covers": ["job:run.merge"]
         },
         {
@@ -1134,7 +1131,7 @@
             "test/security/allowList.test.ts",
             "test/security/scanCommand.test.ts"
           ],
-          "limits": "Also run by CI over this repository's tree and each pull request's added lines (the `secret-scan` job). Not run on any other repository."
+          "limits": "Also run by CI over this repository's tree and each pull request's added lines (the `secret-scan` job). Not run on any other repository. A history is scanned commit by commit; that was tested on temporary repositories on Linux and in CI only."
         },
         {
           "item": "Vulnerability audit format `pnpm-audit`",

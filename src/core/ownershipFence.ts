@@ -10,6 +10,7 @@
  * after the commit.
  */
 import type { Db, Queryable, ReplaySafety } from "./db.js";
+import { holdThreadKey } from "./threadNames.js";
 import type { ClassifiedError, OwnershipFence } from "./types.js";
 
 /**
@@ -84,6 +85,9 @@ export interface FencedStoreOptions {
  * instance holds none, which refuses the write. It must not answer with a
  * lease read afresh for a job that is already running: a worker that lost
  * the repository and took it back would then pass with stale decisions.
+ *
+ * It also refuses a key the thread lost in a rename ({@link holdThreadKey}).
+ * This is the one place that does, for every store.
  * `DecisionFence` keeps that rule for a worker; `() => null` suits a process
  * that owns nothing, such as webhook ingest.
  */
@@ -94,6 +98,7 @@ export function ownershipWriteFence(
     const held = fenceFor(threadKey);
     if (held === null) throw new OwnershipLostError(threadKey);
     await fenceOwnership(tx, held);
+    await holdThreadKey(tx, threadKey);
   };
 }
 
@@ -111,7 +116,7 @@ export function unfenced(reason: string): WriteFence {
 /**
  * Runs one write of a thread's state in a transaction, after the fence.
  *
- * Invariant: the ownership row is locked before any other row or advisory
+ * Invariant: the ownership row, then the thread row, is locked before any other row or advisory
  * lock, in every store, so fenced writes cannot deadlock with each other.
  * `fn` gets the try number (see `withDbRetry`).
  */
