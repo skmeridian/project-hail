@@ -1,13 +1,7 @@
-import type { REVIEW_STAGE_MODES } from "./schema/policy.js";
+import type { ReviewStageMode, ReviewStages } from "../util/reviewStages.js";
 
-/** `required`, `advisory` or `off`; see `REVIEW_STAGE_MODES`. */
-export type ReviewStageMode = (typeof REVIEW_STAGE_MODES)[number];
-
-/** Which review stages run for one repository, and whether each blocks a merge. */
-export interface ReviewStages {
-  readonly internal: ReviewStageMode;
-  readonly external: ReviewStageMode;
-}
+export { anyReviewRequired, unreviewedMergeRefused } from "../util/reviewStages.js";
+export type { ReviewStageMode, ReviewStages } from "../util/reviewStages.js";
 
 /** The settings {@link reviewStagesOf} reads. */
 export interface ReviewStageSettings {
