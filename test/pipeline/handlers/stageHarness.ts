@@ -69,7 +69,7 @@ export interface StageHarness extends Harness {
 
 /** Every stage handler, each built from the stage bundle when the job runs. */
 function lazy(stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> {
-  const kinds: JobKind[] = ["run.external-review", "run.merge"];
+  const kinds: JobKind[] = ["run.external-review", "run.external-agent", "run.merge"];
   return Object.fromEntries(
     kinds.map((kind) => [
       kind,

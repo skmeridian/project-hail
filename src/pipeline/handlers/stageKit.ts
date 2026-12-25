@@ -9,6 +9,7 @@ import { ignore, isOutcome, noticeJob, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
+import type { RoleSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 
 /** The external reviewer set-up of one repository, built by composition from the base branch's configuration. */
@@ -21,6 +22,21 @@ export interface ExternalReviewSetup {
    * one notice, so a reviewer that never falls silent cannot hold it for ever.
    */
   readonly waitMs: number;
+  /** How the chain's `agent` reviewers are run, by reviewer id. Absent: there are none. */
+  readonly agents?: ReadonlyMap<string, ExternalAgentSettings>;
+}
+
+/** Whether an agent may take a seat next to one it should differ from: never, only when no other can run, or freely. */
+export type DistinctRule = "require" | "prefer" | "off";
+
+/** How Hail runs a local agent on behalf of one external reviewer. */
+export interface ExternalAgentSettings {
+  /** The agents, their rotation and failover, the prompt and the limits: like any role. */
+  readonly role: RoleSettings;
+  /** Differ from the agents whose fix is the reviewed commit. */
+  readonly notFixer: DistinctRule;
+  /** Differ from the agent that did the internal review of the same commit. */
+  readonly notReviewer: DistinctRule;
 }
 
 /**

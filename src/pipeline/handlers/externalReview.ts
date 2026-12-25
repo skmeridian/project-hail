@@ -9,6 +9,7 @@ import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
 import { ROUND_STEPS } from "../limits/roundSteps.js";
+import { externalAgentJob } from "./externalAgentRecord.js";
 import { UNANSWERED_STEP, readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { DECLINE_SOURCE, INTERNAL_SOURCE } from "./reviewAtHead.js";
@@ -117,6 +118,10 @@ async function recordVerdicts(
       verdict: outcome,
       cycle,
       detail,
+      // Known only for a local agent: Hail cannot see what a hosted reviewer runs.
+      ...(verdict.independence === undefined
+        ? {}
+        : { runner: verdict.independence.reviewerRunner }),
     });
   }
 }
@@ -140,6 +145,8 @@ async function recordVerdicts(
  * - Nobody is asked before the loop governor agreed to one more `external`
  *   round, and a request that ended without a verdict spends the commit's
  *   allowance the governor reads.
+ * - A review asked of a local agent is run by a job of its own
+ *   (`run.external-agent`), queued with this job's ending.
  * - `advisory`: verdicts are recorded and never block; the thread goes on to the gate.
  */
 export function externalReviewHandler(deps: StageDeps): Handler {
@@ -301,7 +308,9 @@ export function externalReviewHandler(deps: StageDeps): Handler {
             followUp: { kind: "run.external-review", payload: { headSha: head } },
           },
         );
-        return done(`waiting on ${verdict.on.join(", ")}`, []);
+        // Derived from what is asked and unanswered, not from having asked now: a job lost to a crash is queued again.
+        const runs = reading.toRun.map((run) => externalAgentJob(threadKey, head, run));
+        return done(`waiting on ${verdict.on.join(", ")}`, runs);
       }
     }
   };

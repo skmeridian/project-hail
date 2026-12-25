@@ -66,6 +66,8 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   "run.cleanup-workspace": notImplemented("run.cleanup-workspace"),
   "reconcile.repo": notImplemented("reconcile.repo"),
 
+  "run.external-agent": notImplemented("run.external-agent"),
+
   "run.notice": noticeHandler,
 };
 

@@ -70,9 +70,10 @@ export function evaluateChain(
     const verdict = member.verdict;
     if (verdict.kind === "changes" && verdict.at === head) findings.push(...verdict.findings);
     else if (verdict.kind === "approved" && verdict.at === head) approvedBy.push(id);
-    else if (verdict.kind === "unavailable") out.push(id);
-    else if (verdict.kind === "declined" && !verdict.retryable) out.push(id);
-    else if ((verdict.kind === "declined" || member.silent) && !member.canSummonAgain) out.push(id);
+    else if (verdict.kind === "unavailable") out.push(`${id} (${verdict.reason})`);
+    else if (verdict.kind === "declined" && !(verdict.retryable && member.canSummonAgain)) {
+      out.push(`${id} (${verdict.reason})`);
+    } else if (member.silent && !member.canSummonAgain) out.push(id);
     else waitingOn.push(id);
   }
 

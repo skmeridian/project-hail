@@ -5,32 +5,28 @@
  * the posted result into a verdict bound to the commit the run started on.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import type { PullRequest } from "../../forge/types.js";
-import type { RunResult } from "../../runners/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { aiSkippedEvent, shouldReview } from "../aiSkip.js";
 import { reviewUnusableNotice } from "../notices.js";
-import { parseReviewResult } from "../protocol/parse.js";
 import { decideRetry } from "../stepBudget.js";
-import type { ParsedResult, ReviewResult } from "../types.js";
 import { coverageSummary, decideVerdict } from "../verdict.js";
 import type { VerdictDecision } from "../verdict.js";
-import { openTicket, runTurn } from "./agentTurn.js";
-import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
+import { openTicket } from "./agentTurn.js";
+import type { TurnInput } from "./agentTurn.js";
 import { readPr } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
-import type { AgentStepDeps, StepHandler } from "./ports.js";
+import type { StepHandler } from "./ports.js";
 import { publish } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
 import {
   renderReviewPrompt,
-  repairPrompt,
   storedFindings,
   storedSummary,
   verdictDetail,
 } from "./reviewPrompt.js";
+import { runReview } from "./reviewRun.js";
 import {
   enterStep,
   governRound,
@@ -46,85 +42,6 @@ import { stepJob } from "./stages.js";
 export const REVIEW_STEP = "review";
 
 const REVIEW_KIND = "run.internal-review";
-
-/** Runs the review turn in a checkout and parses its result, with at most one repair turn. */
-async function runReview(
-  deps: AgentStepDeps,
-  scene: Scene,
-  turn: TurnInput,
-  ticket: Ticket,
-  pull: PullRequest,
-  prompt: string,
-  nonce: string,
-): Promise<
-  | {
-      readonly parsed: ParsedResult<ReviewResult>;
-      readonly result: RunResult;
-      readonly ticket: Ticket;
-    }
-  | TicketRefusal
-> {
-  const { ctx } = scene;
-  let checkout;
-  try {
-    checkout = await deps.checkouts.acquire({
-      pull,
-      headSha: pull.headSha,
-      threadKey: scene.threadKey,
-      jobId: ctx.job.id,
-      profile: "read-only",
-      signal: ctx.signal,
-    });
-  } catch (error) {
-    // Nothing ran: the reservation must not stand and the run's row must not stay open.
-    await deps.budget.release(ticket.reservationId);
-    await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
-    throw error;
-  }
-  try {
-    await ctx.heartbeat();
-    const run = {
-      prompt,
-      nonce,
-      cwd: checkout.cwd,
-      scratchDir: checkout.scratchDir,
-      headSha: pull.headSha,
-      signal: ctx.signal,
-      onActivity: () => ctx.activity(),
-    };
-    const first = await runTurn(deps, turn, run, ticket);
-    if (first.kind !== "ran") return first;
-    const unfinished: ParsedResult<ReviewResult> = {
-      ok: false,
-      why: "missing",
-      detail: "the run did not reach a final answer",
-    };
-    let { result } = first;
-    if (result.ok) {
-      // Counted before the answer is judged: a run that cannot be used was paid for all the same.
-      const round = { threadKey: scene.threadKey, headSha: pull.headSha, step: ROUND_STEPS.review };
-      await deps.steps.spend(round);
-    }
-    let used = first.ticket;
-    let parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
-    if (!parsed.ok && result.ok) {
-      // One bounded repair turn: the validation error goes back, the reviewed material does not.
-      ctx.log.event("review.repair", { why: parsed.why });
-      const repair = await runTurn(deps, turn, {
-        ...run,
-        prompt: repairPrompt(parsed, nonce, result.finalMessage),
-      });
-      if (repair.kind === "ran") {
-        result = repair.result;
-        used = repair.ticket;
-        parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
-      }
-    }
-    return { parsed, result, ticket: used };
-  } finally {
-    await checkout.release();
-  }
-}
 
 /**
  * Builds the handler for `run.internal-review`.
@@ -268,7 +185,15 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
       return refusalStop(ticket, at);
     }
-    const ran = await runReview(deps, scene, turn, ticket, pull, rendered.text, nonce);
+    const ran = await runReview(deps, ctx, turn, ticket, {
+      pull,
+      prompt: rendered.text,
+      nonce,
+      // Counted before the answer is judged: a run that cannot be used was paid for all the same.
+      onAnswer: async () => {
+        await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.review });
+      },
+    });
     if ("kind" in ran) return refusalStop(ran, at);
 
     // A review binds to a commit: the head is read again before the result may count.

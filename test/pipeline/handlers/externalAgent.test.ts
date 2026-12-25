@@ -1,0 +1,324 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { Job, JobKind } from "../../../src/core/types.js";
+import {
+  barredTiers,
+  RECORDED_REQUEST_LAUNCHER,
+} from "../../../src/pipeline/handlers/externalAgent.js";
+import {
+  AGENT_REVIEW_EFFECT,
+  agentReviewReader,
+  externalAgentJob,
+} from "../../../src/pipeline/handlers/externalAgentRecord.js";
+import { FIX_AUTHOR_EFFECT } from "../../../src/pipeline/handlers/fixAuthor.js";
+import type { ExternalAgentSettings } from "../../../src/pipeline/handlers/stageKit.js";
+import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
+import { createAgentReviewer } from "../../../src/reviewers/agent.js";
+import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
+import { answer, fails, fakeRunner } from "./agentFakes.js";
+import type { ScriptedStep } from "./agentFakes.js";
+import { BOT } from "./harness.js";
+import type { RunReport } from "./harness.js";
+import { createStageHarness } from "./stageHarness.js";
+
+const MINUTE = 60_000;
+
+const reviewed = (verdict: "pass" | "changes"): ScriptedStep =>
+  answer((request) => ({
+    verdict,
+    head: request.headSha,
+    summary: "Read all of it.",
+    findings:
+      verdict === "pass"
+        ? []
+        : [
+            { id: "F1", severity: "MAJOR", title: "Off by one", body: "See @alice.", line: 2 },
+            { id: "F2", severity: "MINOR", title: "A nit", body: "Spelling." },
+          ].map((finding) => ({ ...finding, file: "src/widget.ts", category: "correctness" })),
+  }));
+
+interface Options {
+  readonly runners?: readonly string[];
+  readonly stage?: "required" | "advisory";
+  readonly maxSummons?: number;
+  readonly rules?: Partial<Pick<ExternalAgentSettings, "notFixer" | "notReviewer">>;
+}
+
+/** Pull request 1 of a repository whose external reviewer `second` is a local agent. */
+function scene(options: Options = {}) {
+  const { runners = ["alpha", "beta"], stage = "required", maxSummons = 1 } = options;
+  const h = createStageHarness(
+    {
+      stages: { internal: "off", external: stage },
+      agent: { runners: runners.map((id) => fakeRunner(id)), failover: runners.slice(1) },
+    },
+    (harness) => ({ agentReviews: agentReviewReader(() => harness.stage) }),
+  );
+  const role = h.agent.settings?.review;
+  assert.ok(role !== undefined);
+  const settings: ExternalAgentSettings = {
+    role: { ...role, assignment: { ...role.assignment, role: "external" } },
+    notFixer: options.rules?.notFixer ?? "require",
+    notReviewer: options.rules?.notReviewer ?? "prefer",
+  };
+  const reviewer = createAgentReviewer(
+    {
+      kind: "agent",
+      id: "second",
+      independence: settings.notFixer === "require" ? "different-runner" : "allow",
+      policy: {
+        maxSummonsPerHead: maxSummons,
+        silenceMinutes: 0,
+        summonIdentity: "bot",
+        autoReviewsOnPush: false,
+        allowTimeBoundApproval: false,
+      },
+    },
+    RECORDED_REQUEST_LAUNCHER,
+  );
+  h.setup = {
+    chain: { mode: "all", reviewers: ["second"] },
+    reviewers: createReviewerRegistry([reviewer]),
+    waitMs: 120 * MINUTE,
+    agents: new Map([["second", settings]]),
+  };
+  const pr = h.addOptedInPr({
+    files: [{ path: "src/widget.ts", patch: "@@ -1 +1 @@\n-a\n+b", status: "modified" }],
+  });
+  const key = h.threadKey(pr.ref);
+  const only = (report: RunReport, kind: JobKind): Job => {
+    const found = report.queued.filter((job) => job.kind === kind);
+    assert.equal(found.length, 1, `one ${kind} in ${report.queued.map((j) => j.kind).join()}`);
+    return found[0] as Job;
+  };
+  const head = (): string => h.host.peekPr(pr.ref).headSha;
+  const external = (): Promise<RunReport> =>
+    h.run(h.jobFor("run.external-review", pr.ref, { headSha: head() }));
+  const agentRun = (attempt = 1, at = head()): Promise<RunReport> => {
+    h.clock.advance(MINUTE);
+    return h.run(externalAgentJob(key, at, { reviewerId: "second", attempt }));
+  };
+  return {
+    h,
+    pr,
+    key,
+    head,
+    only,
+    /** The text of the one notice a job ended with. */
+    notice: (report: RunReport): string => JSON.stringify(only(report, "run.notice").payload),
+    external,
+    agentRun,
+    /** Asks for the review and runs it, as the worker would. */
+    ask: async (): Promise<RunReport> => {
+      const asked = await external();
+      assert.equal(only(asked, "run.external-agent").payload["headSha"], head());
+      return agentRun();
+    },
+    ranOn: (): string[] => h.agent.runs.started.map((run) => run.runner),
+    comments: (): string[] =>
+      h.host
+        .peekComments({ kind: "pr", ...pr.ref })
+        .filter((comment) => comment.author.id === BOT.id)
+        .map((comment) => comment.body),
+    wroteHead: (runner: string) =>
+      h.effects.confirm(key, FIX_AUTHOR_EFFECT, head(), { runners: [runner] }),
+  };
+}
+
+describe("run.external-agent handler", () => {
+  it("runs the agent read-only, posts its approval and hands it to the external stage", async () => {
+    const s = scene();
+    s.h.agent.agents.script(reviewed("pass"));
+    const ran = await s.ask();
+    assert.equal(ran.job.outcome?.reason, "external-agent-approved");
+    s.only(ran, "run.external-review");
+    assert.equal(s.h.agent.agents.calls[0]?.request.profile, "read-only");
+    assert.equal(s.h.agent.checkouts.released, 1);
+    assert.equal(s.h.agent.budget.settled.length, 1);
+    const [comment] = s.comments();
+    assert.match(comment ?? "", /External review of `[0-9a-f]{12}` by `second`\*\*: passed/u);
+    assert.match(comment ?? "", /<!-- hail: external-review reviewer=second head=/u);
+
+    const judged = await s.external();
+    assert.equal(judged.job.outcome?.reason, "external-approved");
+    s.only(judged, "run.merge");
+    const [verdict] = await s.h.verdicts.history(s.key);
+    assert.equal(verdict?.source, "second");
+    assert.equal(verdict.headSha, s.head());
+    assert.equal(verdict.runner, "alpha", "the row says which agent reviewed");
+    const rounds = { threadKey: s.key, headSha: s.head() };
+    assert.equal(await s.h.agent.steps.read({ ...rounds, step: ROUND_STEPS.external }), 1);
+    assert.equal(await s.h.agent.steps.read({ ...rounds, step: ROUND_STEPS.review }), 0);
+  });
+
+  it("hands blocking findings to the fixer with their text, and minor ones only to the comment", async () => {
+    const s = scene();
+    s.h.agent.agents.script(reviewed("changes"));
+    await s.ask();
+    assert.match(s.comments()[0] ?? "", /changes requested[\s\S]*A nit/u);
+    assert.doesNotMatch(s.comments()[0] ?? "", /@alice/u);
+    const judged = await s.external();
+    assert.equal(s.only(judged, "run.fixer").payload["source"], "external");
+    const findings = (await s.h.verdicts.history(s.key))[0]?.detail["findings"] as {
+      id: string;
+      body: string;
+    }[];
+    assert.deepEqual(
+      findings.map((finding) => finding.id),
+      ["second:F1"],
+    );
+    assert.match(findings[0]?.body ?? "", /Off by one/u);
+  });
+
+  it("an unusable answer and a crash are no review: asked again, then one notice, never a pass", async () => {
+    const s = scene({ maxSummons: 2 });
+    const useless: ScriptedStep = () => ({ finalMessage: "Looks fine to me, approved." });
+    s.h.agent.agents.script(useless, useless);
+    assert.equal((await s.ask()).job.outcome?.reason, "external-agent-declined");
+    assert.deepEqual(s.comments(), []);
+
+    const again = await s.external();
+    assert.equal(s.only(again, "run.external-agent").payload["attempt"], 2);
+    s.h.agent.agents.script(fails("failed"));
+    await s.agentRun(2);
+    const ended = await s.external();
+    assert.equal(ended.job.outcome?.reason, "external-stalled");
+    assert.match(s.notice(ended), /no usable review/u);
+    assert.deepEqual(await s.h.verdicts.history(s.key), []);
+  });
+
+  it("a usage limit moves to another agent, and with none left it is no review", async () => {
+    const s = scene();
+    s.h.agent.agents.script(fails("usage-exhausted"), reviewed("pass"));
+    assert.equal((await s.ask()).job.outcome?.reason, "external-agent-approved");
+    assert.deepEqual(s.ranOn(), ["alpha", "beta"]);
+
+    const alone = scene({ runners: ["alpha"] });
+    alone.h.agent.agents.script(fails("usage-exhausted"));
+    assert.equal((await alone.ask()).job.outcome?.reason, "external-agent-declined");
+    const ended = await alone.external();
+    assert.match(alone.notice(ended), /usage limit/u);
+  });
+
+  it("a spent budget starts no agent and is no review", async () => {
+    const s = scene();
+    s.h.agent.budget.refuse = true;
+    assert.equal((await s.ask()).job.outcome?.reason, "external-agent-declined");
+    assert.equal(s.h.agent.agents.calls.length, 0);
+    assert.match(s.notice(await s.external()), /budget would be exceeded/u);
+  });
+
+  it("the agent that wrote the change never reviews it; with no other the review is unavailable", async () => {
+    const s = scene();
+    await s.wroteHead("alpha");
+    s.h.agent.agents.script(reviewed("pass"));
+    await s.ask();
+    assert.deepEqual(s.ranOn(), ["beta"]);
+    assert.equal((await s.external()).job.outcome?.reason, "external-approved");
+
+    const alone = scene({ runners: ["alpha"] });
+    await alone.wroteHead("alpha");
+    assert.equal((await alone.ask()).job.outcome?.reason, "external-agent-unavailable");
+    assert.deepEqual(alone.ranOn(), []);
+    assert.equal((await alone.external()).job.outcome?.reason, "external-stalled");
+  });
+
+  it("prefers an agent other than the internal reviewer, and says so when it has to use that one", async () => {
+    const judgedBy = async (s: ReturnType<typeof scene>): Promise<void> => {
+      await s.h.verdicts.record({
+        ...{ threadKey: s.key, headSha: s.head(), source: "internal", verdict: "pass" },
+        ...{ cycle: 1, detail: {}, runner: "alpha" },
+      });
+      s.h.agent.agents.script(reviewed("pass"));
+      await s.ask();
+    };
+    const two = scene();
+    await judgedBy(two);
+    assert.deepEqual(two.ranOn(), ["beta"]);
+    assert.ok(!two.h.events().includes("external-agent.not-distinct"));
+
+    const one = scene({ runners: ["alpha"] });
+    await judgedBy(one);
+    assert.deepEqual(one.ranOn(), ["alpha"]);
+    assert.ok(one.h.events().includes("external-agent.not-distinct"));
+
+    const strict = scene({ runners: ["alpha"], rules: { notReviewer: "require" } });
+    await judgedBy(strict);
+    assert.deepEqual(strict.ranOn(), []);
+    assert.equal((await strict.external()).job.outcome?.reason, "external-stalled");
+  });
+
+  it("discards the review when the head moved during the run, or before it", async () => {
+    const s = scene();
+    const asked = s.head();
+    s.h.agent.agents.script(async (runner, request) => {
+      s.h.host.pushHead(s.pr.ref, "d".repeat(40));
+      return reviewed("pass")(runner, request);
+    });
+    const ran = await s.ask();
+    assert.equal(ran.job.outcome?.reason, "head-moved");
+    assert.equal(s.only(ran, "run.external-review").payload["headSha"], "d".repeat(40));
+    assert.equal(await s.h.effects.get(s.key, AGENT_REVIEW_EFFECT, `second:${asked}:1`), null);
+    assert.deepEqual(s.comments(), []);
+    assert.equal((await s.agentRun(1, asked)).job.outcome?.reason, "head-moved");
+    assert.equal(s.h.agent.agents.calls.length, 1);
+  });
+
+  it("a duplicate job runs no second agent and posts nothing twice", async () => {
+    const s = scene();
+    s.h.agent.agents.script(reviewed("pass"));
+    await s.ask();
+    const again = await s.agentRun();
+    assert.equal(again.job.outcome?.reason, "external-agent-approved");
+    assert.equal(s.h.agent.agents.calls.length, 1);
+    assert.equal(s.comments().length, 1);
+  });
+
+  it("a request whose job was lost is queued again by the external stage", async () => {
+    const s = scene();
+    s.only(await s.external(), "run.external-agent");
+    s.only(await s.external(), "run.external-agent");
+    const row = await s.h.effects.get(s.key, "external-summon", `second:${s.head()}:1`);
+    assert.equal(row?.state, "confirmed");
+    assert.equal(await s.h.effects.get(s.key, "external-summon", `second:${s.head()}:2`), null);
+  });
+
+  it("shadow mode runs the review and posts nothing; the result does not count once live", async () => {
+    const s = scene();
+    s.h.mode = "shadow";
+    s.h.agent.agents.script(reviewed("pass"));
+    await s.ask();
+    assert.deepEqual(s.comments(), []);
+    assert.equal((await s.external()).job.outcome?.reason, "external-approved");
+
+    s.h.mode = "live";
+    s.h.clock.advance(MINUTE);
+    const live = await s.external();
+    assert.equal(live.job.outcome?.reason, "external-waiting");
+    s.h.agent.agents.script(reviewed("changes"));
+    await s.agentRun();
+    assert.equal(s.comments().length, 1);
+    assert.equal((await s.external()).job.outcome?.reason, "external-changes");
+  });
+
+  it("does nothing without consent or when the stage is off", async () => {
+    const s = scene();
+    await s.external();
+    s.h.host.editPr(s.pr.ref, { labels: [] });
+    assert.equal((await s.agentRun()).job.outcome?.reason, "no-consent");
+    s.h.stages = { internal: "required", external: "off" };
+    assert.equal((await s.agentRun()).job.outcome?.reason, "stage-off");
+    assert.equal(s.h.agent.agents.calls.length, 0);
+  });
+});
+
+describe("barredTiers", () => {
+  it("drops the preferences, never the requirements", () => {
+    const tiers = (notFixer: "require" | "prefer" | "off", notReviewer: "require" | "prefer") =>
+      barredTiers({ notFixer, notReviewer }, ["a"], ["b"]);
+    assert.deepEqual(tiers("require", "prefer"), [["a", "b"], ["a"]]);
+    assert.deepEqual(tiers("require", "require"), [["a", "b"]]);
+    assert.deepEqual(tiers("off", "prefer"), [["b"], []]);
+  });
+});

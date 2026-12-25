@@ -227,7 +227,7 @@ describe("evaluateChain", () => {
       [member("a", never), member("b", none), member("c", none)],
       HEAD,
     );
-    assert.match(stalled.kind === "stalled" ? stalled.reason : "", /from: a$/u);
+    assert.match(stalled.kind === "stalled" ? stalled.reason : "", /from: a \(not enabled\)$/u);
   });
 });
 

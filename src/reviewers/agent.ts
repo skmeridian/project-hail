@@ -10,9 +10,9 @@ import type {
 } from "./types.js";
 
 /**
- * A second local agent acting as a reviewer. PLACEHOLDER: the shape is fixed
- * so chains can name such a reviewer, but nothing in Hail starts the agent
- * run or records its result yet.
+ * A second local agent acting as a reviewer. The host runs it and records its
+ * result (the `run.external-agent` handler in `src/pipeline/handlers`); this
+ * module only judges the record.
  */
 export interface AgentReviewerSpec {
   readonly kind: "agent";

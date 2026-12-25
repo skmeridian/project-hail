@@ -902,8 +902,21 @@
             "test/pipeline/handlers/registry.test.ts",
             "test/pipeline/handlers/externalReview.test.ts"
           ],
-          "limits": "The default registry still holds the placeholder. The handler is written and unit-tested against in-memory fakes (`test/pipeline/handlers/externalReview.test.ts`), but no composition registers it, no reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
+          "limits": "The default registry still holds the placeholder. The handler is written and unit-tested against in-memory fakes (`test/pipeline/handlers/externalReview.test.ts`), but no composition registers it and no reviewer was ever asked on a real code host.",
           "covers": ["job:run.external-review"]
+        },
+        {
+          "item": "External review by a local agent",
+          "level": "not-built",
+          "wired": "no",
+          "date": "2026-12-25",
+          "evidence": [
+            "src/pipeline/handlers/registry.ts",
+            "test/pipeline/handlers/registry.test.ts",
+            "test/pipeline/handlers/externalAgent.test.ts"
+          ],
+          "limits": "The default registry still holds the placeholder. The handler is written and unit-tested through the real job runner against in-memory fakes and a scripted agent. No composition registers it, the configuration has no key for such a reviewer yet, and no model has ever produced a review for it.",
+          "covers": ["job:run.external-agent"]
         },
         {
           "item": "Merge gate and merge handler",

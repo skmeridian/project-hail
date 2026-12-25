@@ -29,7 +29,7 @@ export const UNANSWERED_STEP = "external-unanswered";
 export const EXTERNAL_RETRY_EFFECT = "external-retry";
 
 /** How many extra rounds of asking a trusted person granted at `head`. */
-async function retriesGranted(
+export async function retriesGranted(
   effects: EffectLedger,
   threadKey: string,
   head: string,
@@ -59,7 +59,7 @@ export async function retryExternal(
 }
 
 /** The reviewer's policy with the requests a trusted person granted at this head added. Pure. */
-function grantedPolicy(reviewer: ExternalReviewer, retries: number): ReviewerPolicy {
+export function grantedPolicy(reviewer: ExternalReviewer, retries: number): ReviewerPolicy {
   const { policy } = reviewer;
   return { ...policy, maxSummonsPerHead: policy.maxSummonsPerHead * (1 + retries) };
 }
@@ -220,6 +220,8 @@ export interface ChainReading {
   readonly due: readonly string[];
   /** Keys of the summons that ended without a verdict: refused, or silent past the limit. */
   readonly unanswered: readonly string[];
+  /** Reviews asked of a local agent that have no recorded result: a job has to run each of them. */
+  readonly toRun: readonly { readonly reviewerId: string; readonly attempt: number }[];
   /** When the next reviewer falls silent, or null when none is being timed. */
   readonly nextSilenceAt: Date | null;
 }
@@ -249,6 +251,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const summoned: string[] = [];
   const due: string[] = [];
   const unanswered: string[] = [];
+  const toRun: { reviewerId: string; attempt: number }[] = [];
   let nextSilenceAt: Date | null = null;
   const retries = await retriesGranted(deps.effects, threadKey, head);
 
@@ -287,6 +290,16 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     }
     members.push({ id, ...state, canSummonAgain: canSummonAgain(policy, receipts, head) });
 
+    const request = receipts.at(-1);
+    if (
+      setup.agents?.has(id) === true &&
+      request !== undefined &&
+      state.verdict.kind === "none" &&
+      !state.silent
+    ) {
+      toRun.push({ reviewerId: id, attempt: request.attempt });
+    }
+
     const asked = newest();
     const minutes = reviewer.policy.silenceMinutes;
     const waiting = state.verdict.kind === "none" || state.verdict.kind === "pending";
@@ -296,7 +309,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     }
   }
   const verdict = evaluateChain(setup.chain, members, head);
-  return { verdict, members, summoned, due, unanswered, nextSilenceAt };
+  return { verdict, members, summoned, due, unanswered, toRun, nextSilenceAt };
 }
 
 /**

@@ -24,14 +24,31 @@ export interface ReviewPosting {
   readonly advisory: boolean;
   readonly summary: string;
   readonly findings: readonly Finding[];
+  /** Set for a review by a local agent on behalf of an external reviewer: whose review it is. */
+  readonly reviewer?: { readonly id: string; readonly attempt: number };
 }
 
 const MAX_FIELD_CHARS = 2_000;
 
 /** The first line of a review comment; also how a posted review is found again on a forge without markers. */
-export function reviewHeading(headSha: string): string {
-  return `**Review of \`${headSha.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12)}\`**`;
+export function reviewHeading(headSha: string, reviewer?: ReviewPosting["reviewer"]): string {
+  const commit = headSha.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12);
+  if (reviewer === undefined) return `**Review of \`${commit}\`**`;
+  const again = reviewer.attempt > 1 ? `, request ${String(reviewer.attempt)}` : "";
+  return `**External review of \`${commit}\` by \`${reviewer.id.replaceAll("`", "")}\`${again}**`;
 }
+
+/**
+ * Text by which a posted review is recognised among the bot's own comments:
+ * its hidden marker, or its heading on a forge without markers. The internal
+ * review and each external one of the same commit differ.
+ */
+export function reviewNeedle(posting: ReviewPosting, settings: PostSettings): string {
+  return reviewMarker(posting, settings) ?? reviewHeading(posting.headSha, posting.reviewer);
+}
+
+/** The settings a review comment is rendered with. */
+export type PostSettings = Pick<AgentStepSettings, "markerNamespace" | "commandTags">;
 
 /**
  * Renders the review comment.
@@ -42,13 +59,13 @@ export function reviewHeading(headSha: string): string {
  * hidden marker are host-written and added after the guard, so model text
  * can neither forge nor break them.
  */
-export function renderReview(posting: ReviewPosting, settings: AgentStepSettings): string {
+export function renderReview(posting: ReviewPosting, settings: PostSettings): string {
   const guard = (text: string, maxChars = MAX_FIELD_CHARS): string =>
     guardOutbound(text, { origin: "untrusted", maxChars, commandTags: settings.commandTags }).text;
   const oneLine = (text: string): string => guard(text.replace(/\s+/gu, " ").trim(), 300);
   const verdict = posting.verdict === "pass" ? "passed" : "changes requested";
   const lines = [
-    `${reviewHeading(posting.headSha)}: ${verdict}${posting.advisory ? " (advisory, does not block)" : ""}`,
+    `${reviewHeading(posting.headSha, posting.reviewer)}: ${verdict}${posting.advisory ? " (advisory, does not block)" : ""}`,
     "",
     guard(posting.summary.trim()),
   ];
@@ -73,14 +90,20 @@ export function renderReview(posting: ReviewPosting, settings: AgentStepSettings
     maxChars: DEFAULT_MAX_COMMENT_CHARS,
     commandTags: settings.commandTags,
   }).text;
-  const marker = reviewMarker(posting.headSha, settings);
+  const marker = reviewMarker(posting, settings);
   return marker === null ? body : `${body}\n\n${marker}`;
 }
 
-function reviewMarker(headSha: string, settings: AgentStepSettings): string | null {
-  return settings.markerNamespace === null
-    ? null
-    : formatMarker(settings.markerNamespace, "review", { head: headSha });
+function reviewMarker(posting: ReviewPosting, settings: PostSettings): string | null {
+  const { headSha: head, reviewer } = posting;
+  if (settings.markerNamespace === null) return null;
+  return reviewer === undefined
+    ? formatMarker(settings.markerNamespace, "review", { head })
+    : formatMarker(settings.markerNamespace, "external-review", {
+        reviewer: reviewer.id,
+        head,
+        attempt: String(reviewer.attempt),
+      });
 }
 
 /** What the review handler knows about the job it runs for. */
@@ -112,7 +135,7 @@ export function postReview(
   posting: ReviewPosting,
 ): Promise<PostResult> {
   const { settings } = scene;
-  const needle = reviewMarker(posting.headSha, settings) ?? reviewHeading(posting.headSha);
+  const needle = reviewNeedle(posting, settings);
   return postOnce(deps.kit, scene.ctx, scene.scope, {
     threadKey: scene.threadKey,
     effectKind: REVIEW_POST_EFFECT,
