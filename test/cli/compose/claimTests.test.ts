@@ -106,6 +106,7 @@ describe("the claim test runner", () => {
     const ports = await composeCheckouts({
       ...{ ...roots, forges: { get: () => guarded }, tracker, clock: systemClock },
       artifacts: { save: () => Promise.reject(new Error("no work is preserved here")) },
+      shadowCommits: { save: () => Promise.reject(new Error("no commit is stored here")) },
       ...{ log: new MemoryLogger(), hostname: "host-a", identity: TEST_IDENTITY },
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED, WIDGET: PLANTED },
       pushPolicyFor: () => TEST_POLICY,

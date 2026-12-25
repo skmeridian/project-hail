@@ -24,13 +24,16 @@ const MAX_LOGGED = 20;
 /** The outcome of one scan, for the commit it is about. */
 export interface ScanAnswer {
   readonly head: string;
-  readonly outcome: ScanOutcome;
+  /** `pending`: there is no result, and this call makes none. */
+  readonly outcome: ScanOutcome | "pending";
 }
 
 /** Both scans of a head. */
 export interface HeadScans {
   readonly secrets: ScanAnswer;
   readonly vulnerabilities: ScanAnswer;
+  /** What the answers depend on, as one text (`ScanReading.request`). Absent when that could not be told. */
+  readonly request?: string;
 }
 
 /** A pull request head that is checked out, as far as the scans need it. */
@@ -55,7 +58,7 @@ export interface HeadScanRequest {
   readonly settings: SecuritySettings;
   /** The tip of the base branch now, or null when there is none. */
   baseTip(): Promise<string | null>;
-  /** Checks the head out for the length of `use`. Null: this worker has no workspace. */
+  /** Checks the head out for the length of `use`. Null: only stored results are read. */
   readonly checkout: (<T>(use: (checkout: ScanCheckout) => Promise<T>) => Promise<T>) | null;
   readonly signal: AbortSignal;
 }
@@ -150,6 +153,11 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
   const failed = (kind: ScanKind | "all", reason: string): void => {
     log.event("scan.failed", { thread: threadKey, head, kind, reason });
   };
+  let names: string | undefined;
+  const named = (): HeadScans => ({
+    ...answers,
+    ...(names === undefined ? {} : { request: names }),
+  });
   if (!wanted.secrets && !wanted.vulnerabilities) return answers;
   if (repoId === null) {
     failed("all", "repository-id-unknown");
@@ -195,6 +203,8 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
       failed("all", "no-base-branch");
       return answers;
     }
+    const aged = await store.scannedAt(subject("vulnerabilities", base));
+    names = [base, digests.secrets, digests.vulnerabilities, aged ?? "none"].join(":");
     const missing: ScanKind[] = [];
     for (const kind of kinds) {
       if (!wanted[kind]) continue;
@@ -203,10 +213,10 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
       if (known === null) missing.push(kind);
       else answers[kind] = { head, outcome: known.outcome };
     }
-    if (missing.length === 0) return answers;
+    if (missing.length === 0) return named();
     if (request.checkout === null) {
-      failed("all", "no-workspace");
-      return answers;
+      for (const kind of missing) answers[kind] = { head, outcome: "pending" };
+      return named();
     }
     await request.checkout(async (checkout) => {
       for (const kind of missing) await scan(kind, checkout);
@@ -219,5 +229,5 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
     }
     failed("all", errorName(error));
   }
-  return answers;
+  return named();
 }

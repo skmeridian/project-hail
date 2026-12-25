@@ -13,15 +13,24 @@ export class MemoryScanResultStore implements ScanResultStore {
 
   find(subject: ScanSubject, maxAgeMs?: number): Promise<ScanResult | null> {
     this.finds.push({ subject, maxAgeMs });
+    const row = this.exact(subject);
+    if (row === undefined) return Promise.resolve(null);
+    const age = this.clock.now().getTime() - row.scannedAt;
+    if (maxAgeMs !== undefined && age >= maxAgeMs) return Promise.resolve(null);
+    return Promise.resolve({ outcome: row.outcome, findings: row.findings });
+  }
+
+  scannedAt(subject: ScanSubject): Promise<string | null> {
+    return Promise.resolve(this.exact(subject)?.scannedAt.toString() ?? null);
+  }
+
+  private exact(subject: ScanSubject) {
     const row = this.rows.get(rowKey(subject));
     const same =
       row?.head === subject.head &&
       row.base === subject.base &&
       row.configHash === subject.configHash;
-    if (!same) return Promise.resolve(null);
-    const age = this.clock.now().getTime() - row.scannedAt;
-    if (maxAgeMs !== undefined && age >= maxAgeMs) return Promise.resolve(null);
-    return Promise.resolve({ outcome: row.outcome, findings: row.findings });
+    return same ? row : undefined;
   }
 
   save(

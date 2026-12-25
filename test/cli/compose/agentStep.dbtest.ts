@@ -21,6 +21,7 @@ import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { createStateStores } from "../../../src/pipeline/stores/index.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { SecretValueRegistry } from "../../../src/secrets/index.js";
 import { minimal } from "../../config/fixtures.js";
 import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
@@ -33,7 +34,7 @@ import { makeOrigin, makeTempRoot, systemClock } from "../../workspace/support/h
 const AGENT = fileURLToPath(new URL("./fixtures/fakeAgent.mjs", import.meta.url));
 const KIND = "run.internal-review";
 const PLANTED = "planted-value-nobody-may-see";
-const TABLES = "agent_run, breaker, resource, step_budget, usage_ledger, verdict";
+const TABLES = "agent_run, breaker, resource, step_budget, shadow_commit, usage_ledger, verdict";
 
 /** Runs one named test with Node's own runner. */
 const CLAIM_TEST = {
@@ -172,6 +173,7 @@ describe("composeAgentStep", () => {
         WIDGET_SETTING: PLANTED,
       },
       protect: () => undefined,
+      registry: new SecretValueRegistry(),
     });
   };
 
@@ -306,6 +308,8 @@ describe("composeAgentStep", () => {
     assert.equal(await remoteHead(w), head, "the remote branch did not move");
     assert.equal(w.host.callsTo("identity.pushCredentials").length, 0);
     assert.deepEqual(w.posted(), []);
+    const kept = await rows("SELECT parent_sha, remote_sha, shadow FROM shadow_commit");
+    assert.deepEqual(kept, [{ parent_sha: head, remote_sha: head, shadow: true }]);
     await assertNothingLeft();
   });
 

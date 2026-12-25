@@ -144,8 +144,8 @@ function resolutionClaim(claim: JudgedClaim | null): FixClaimCheck["kind"] | "ac
   return claim.judgement === "rejected" ? "refuted" : claim.judgement;
 }
 
-const MAX_REPLIES = 20;
-const MAX_REPLY_CHARS = 4_000;
+export const MAX_REPLIES = 20;
+export const MAX_REPLY_CHARS = 4_000;
 
 /** Where the outward writes of one fix go. */
 export interface FixAudience {

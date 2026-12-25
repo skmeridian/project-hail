@@ -10,13 +10,13 @@ import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
-import { buildNotice, tagHint } from "../notices.js";
+import { buildNotice } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { ConflictTry, HandlerDeps, LoopQuestion, RepeatedConflict } from "./deps.js";
-import { holdsInForce } from "./holds.js";
+import { describeHolds, holdsInForce } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
@@ -119,23 +119,14 @@ export async function heldStop(
   when: "start" | "push",
   pull: Pick<PullRequest, "body">,
 ): Promise<OutcomeWithFollowUps | null> {
-  const { byCommand, inBody } = await holdsInForce(kit, scope, at.threadKey, pull);
-  if (byCommand.length + inBody.length === 0) return null;
+  const holds = await holdsInForce(kit, scope, at.threadKey, pull);
+  if (holds.byCommand.length + holds.inBody.length === 0) return null;
   log.event("fix.held", { when, head: at.head });
   const what =
     when === "start"
       ? "A hold is in force, so the fixer did not run."
       : "A hold was placed while the fixer ran, so its work was kept aside and not pushed.";
-  const ways = [
-    ...(byCommand.length > 0
-      ? [`Lift the hold with ${tagHint(scope.settings.tags.unhold)}, and Hail goes on.`]
-      : []),
-    ...(inBody.length > 0
-      ? [
-          `Remove the \`${scope.settings.holdMarker}\` marker from the description, then ask with ${tagHint(scope.settings.tags.fix)}.`,
-        ]
-      : []),
-  ];
+  const ways = describeHolds(holds, scope.settings);
   const notice = buildNotice({
     kind: "gate-blocked",
     ...at,
@@ -169,6 +160,19 @@ export interface StepEntry {
   readonly consent: ConsentDecision;
 }
 
+/** The agent settings of the repository joined with its stages, tags and markers; null when it has none. */
+export function stepSettingsOf(deps: AgentStepDeps, scope: Scope): AgentStepSettings | null {
+  const own = deps.settingsFor(scope.repo);
+  if (own === null) return null;
+  return {
+    ...own,
+    stages: { ...deps.kit.stages(scope.repo), advisoryFindings: own.advisoryFindings },
+    markerNamespace: scope.settings.markerNamespace,
+    commandTags: Object.values(scope.settings.tags),
+    retryTag: scope.settings.tags.retry,
+  };
+}
+
 /**
  * The checks every agent step makes before it reads anything else, or the
  * outcome that ends the job.
@@ -194,15 +198,10 @@ export async function enterStep(
   if (writeModeOf(scope.host, scope.repo) === "off") {
     return ignored("writes-off", "writes are off for this repository");
   }
-  const own = deps.settingsFor(scope.repo);
-  if (own === null) return ignored("repo-not-configured", "the repository has no agent settings");
-  const settings: AgentStepSettings = {
-    ...own,
-    stages: { ...deps.kit.stages(scope.repo), advisoryFindings: own.advisoryFindings },
-    markerNamespace: scope.settings.markerNamespace,
-    commandTags: Object.values(scope.settings.tags),
-    retryTag: scope.settings.tags.retry,
-  };
+  const settings = stepSettingsOf(deps, scope);
+  if (settings === null) {
+    return ignored("repo-not-configured", "the repository has no agent settings");
+  }
   return { scope, threadKey: ctx.job.threadKey, settings, consent };
 }
 

@@ -40,6 +40,14 @@ groups:
           summary: "More than 20% of jobs are failing"
           description: "Look at job.failed log events for the error and the job kind."
 
+      - alert: HailNoticeNotPosted
+        expr: sum by (reason) (increase(hail_notices_failed_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A pull request stopped and its notice was not posted ({{ $labels.reason }})"
+          description: "Nobody was told on the pull request. The notice.failed log event names it and says what stopped."
+
   - name: hail-agents-and-budgets
     rules:
       - alert: HailBreakerOpen
