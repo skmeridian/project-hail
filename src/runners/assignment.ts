@@ -136,6 +136,7 @@ export function assign(input: AssignmentInput): AssignmentDecision {
 
   const blocked: Breaker[] = [];
   for (const runner of candidates) {
+    if (input.busy?.includes(runner) === true) continue;
     const pause = pauseFor(breakers, runner);
     if (pause !== undefined) {
       blocked.push(pause);
@@ -154,6 +155,9 @@ export function assign(input: AssignmentInput): AssignmentDecision {
     };
   }
 
+  if (blocked.length === 0) {
+    return { kind: "paused", reason: `Every sign-in for role "${role}" is in use.` };
+  }
   const wide = blocked.find((breaker) => breaker.scope !== "runner");
   const retryAt = earliest(wide === undefined ? blocked.map(retryTime) : [retryTime(wide)]);
   const what =
