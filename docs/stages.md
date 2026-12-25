@@ -90,6 +90,6 @@ Name your required checks (`checks.required`), because nothing else catches a mi
 
 ## Not finished yet
 
-- **With both reviews off, nothing hands work to the fixer.** The fix handler reads the findings of the reviews and nothing else. A failing check, a person's review and the `bot:fix` command do not reach it as work yet.
+- **With both reviews off, nothing hands work to the fixer.** The fix handler reads the findings of the reviews and nothing else. A failing check, a person's review and the `bot:fix` command do not reach it as work yet. A failing required check is sent back and forth between the gate and the fixer.
 - **With the fixer off, the handler ends without a notice** when a review has findings, instead of handing them to a person.
-- The merge gate and the merge itself are not on `main` as job handlers.
+- The merge gate decides, but nothing carries out its pass yet.
