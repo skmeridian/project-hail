@@ -95,28 +95,22 @@ describe("command handler", () => {
     assert.deepEqual(out.harness.host.writes(), []);
   });
 
-  it("names a thread it does not know by the repository id, before it records the command", async () => {
+  it("names the thread by the repository id in every call", async () => {
     const harness = createHarness();
     const { forgeId } = harness.host;
     harness.host.repoRef = (slug = "octo-org/widgets") => ({ forgeId, slug, id: "101" });
     const pr = harness.addOptedInPr();
-    // A renamed repository: the store finds its thread by the id alone, and moves its effects.
     const seen: string[] = [];
     const ensure = harness.threads.ensure.bind(harness.threads);
     harness.threads.ensure = (key, repo, number, id) => {
       seen.push(`ensure ${id ?? "without an id"}`);
       return ensure(key, repo, number, id);
     };
-    const record = harness.effects.record.bind(harness.effects);
-    harness.effects.record = (...args) => {
-      seen.push("record");
-      return record(...args);
-    };
     harness.clock.advance(60_000);
     const comment = harness.host.addComment({ kind: "pr", ...pr.ref }, MONA, "bot:fix");
     await harness.run(harness.jobFor("comment", pr.ref, { commentId: comment.id }, comment.id));
-    assert.deepEqual(seen.slice(0, 2), ["ensure 101", "record"]);
-    assert.ok(!seen.includes("ensure without an id"), "every call names the repository");
+    assert.ok(seen.length > 0);
+    assert.deepEqual([...new Set(seen)], ["ensure 101"]);
   });
 
   it("runs one comment once when it arrives by webhook and again by polling", async () => {

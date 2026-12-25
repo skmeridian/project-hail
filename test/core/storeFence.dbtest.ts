@@ -34,6 +34,7 @@ import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
 const REPO = "https://forge.example#id:101";
+const OTHER_REPO = "https://forge.example#id:202";
 const KEY = "octo-org/widgets#1";
 const RENAMED = "octo-org/sprockets#1";
 const OTHER_KEY = "octo-org/gadgets#1";
@@ -249,10 +250,10 @@ async function contents(): Promise<string> {
   return JSON.stringify(rows);
 }
 
-async function lease(instanceId: string): Promise<OwnershipFence> {
+async function lease(instanceId: string, repo = REPO): Promise<OwnershipFence> {
   const claim = await createRepoOwnershipStore({
     query: async (text, values) => testDb.db.query(text, values as string[]),
-  }).claim(REPO, instanceId, 600_000);
+  }).claim(repo, instanceId, 600_000);
   assert.ok(claim.held, `${instanceId} takes the lease`);
   return claim.ownership;
 }
@@ -288,6 +289,8 @@ describe("ownership fence: every store write", () => {
   for (const [name, { seed, write }] of Object.entries(CASES)) {
     // Found by its id: the write is fenced for the key the work has now.
     if (name === "artifacts.take") continue;
+    // These say whose key it is. They pass for the leased repository (it has its old name back).
+    if (/^threads\.ensure \(/u.test(name)) continue;
     it(`${name}: refused under a key from before a rename, and nothing changed`, async () => {
       await reset();
       const seeds = stores(seeding);
@@ -468,16 +471,51 @@ describe("a job that runs while its repository is renamed", () => {
     assert.equal(sent, 1);
   });
 
-  it("leaves a job that is claimed under the old key later free to write", async () => {
+  it("cannot write even when a job of the repository that took the name is running", async () => {
     const { s } = await running();
     await rename();
-    await s.jobs.claim({ workerId: "w2" });
-    await assert.rejects(s.optIns.open(KEY, AT), ThreadRenamedError);
-    await stores(seeding).jobs.enqueue({ ...NEXT, dedupeKey: "back" });
+    await testDb.db.query("TRUNCATE job");
+    await stores(seeding).jobs.enqueue({ ...NEXT, dedupeKey: "taken" });
     assert.equal((await s.jobs.claim({ workerId: "w3" }))?.job.threadKey, KEY);
+    await assert.rejects(s.optIns.open(KEY, AT), ThreadRenamedError, "the old worker");
+    const other = holding(await lease("hail-b", OTHER_REPO));
+    await other.optIns.open(KEY, AT);
+    await other.threads.settleKey(KEY, "octo-org/widgets", 1, "202");
+    assert.equal(await other.threads.get(KEY), null, "nothing was left there, so nothing is made");
+    await other.threads.ensure(KEY, "octo-org/widgets", 1, "202");
+    await other.threads.beginCycle(KEY, 0);
+    await assert.rejects(s.threads.beginCycle(KEY, 1), ThreadRenamedError);
+    await assert.rejects(s.threads.ensure(KEY, "octo-org/widgets", 1, "202"), ThreadRenamedError);
+    await s.threads.beginCycle(RENAMED, 0);
+  });
+
+  it("can write once the key is settled, when the repository has its old name back", async () => {
+    const { s } = await running();
+    await rename();
+    await assert.rejects(s.optIns.open(KEY, AT), ThreadRenamedError);
+    await s.threads.settleKey(KEY, "octo-org/widgets", 1, "101");
     await s.optIns.open(KEY, AT);
-    await s.threads.ensure(KEY, "octo-org/widgets", 1, "101");
-    assert.equal(await stores(seeding).threads.get(RENAMED), null, "the old name is back");
+    assert.equal(await s.threads.get(RENAMED), null);
+  });
+
+  it("settles a key that another repository left, and touches nothing when it is settled", async () => {
+    await running();
+    const other = holding(await lease("hail-b", OTHER_REPO));
+    await assert.rejects(other.optIns.open(KEY, AT), ThreadRenamedError);
+    await other.threads.settleKey(KEY, "octo-org/widgets", 1, "202");
+    assert.equal((await other.threads.get(KEY))?.repoId, "202");
+    await other.optIns.open(KEY, AT);
+    const before = await contents();
+    await other.threads.settleKey(KEY, "octo-org/widgets", 1, "202");
+    assert.equal(await contents(), before);
+  });
+
+  it("teaches a thread its repository's id, which a later rename needs", async () => {
+    await reset();
+    await thread(stores(seeding));
+    const s = holding(await lease("hail-a"));
+    await s.threads.settleKey(KEY, "octo-org/widgets", 1, "101");
+    assert.equal((await s.threads.get(KEY))?.repoId, "101");
   });
 });
 

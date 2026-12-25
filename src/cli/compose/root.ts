@@ -11,7 +11,7 @@ import { createHandlerRegistry } from "../../core/handlers.js";
 import { defaultFailureNotice } from "../../core/jobEndings.js";
 import { createMemoryGate } from "../../core/memoryGate.js";
 import { systemMemoryProbe } from "../../core/memoryProbe.js";
-import { holdOwnership } from "../../core/ownership.js";
+import { holdOwnership, repoIdOfLease } from "../../core/ownership.js";
 import { createRepoOwnershipStore } from "../../core/ownershipPg.js";
 import { PgJobStore } from "../../core/queue.js";
 import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
@@ -19,6 +19,7 @@ import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
 import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
+import { prRefFromThreadKey } from "../../forge/types.js";
 import type { ForgeRegistry } from "../../forge/types.js";
 import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue.js";
 import { noopExporter } from "../../observability/noop.js";
@@ -185,6 +186,7 @@ export async function composeWorker(
     log,
   );
   const state = createStateStores(db, forges, fence);
+  const threadStore = new PgThreadStore(db, { fence });
   const deps = composeHandlerDeps({
     config,
     forges,
@@ -195,7 +197,7 @@ export async function composeWorker(
         ...loose(db),
         transaction: (fn) => db.transaction((tx) => fn(loose(tx))),
       }),
-      threads: new PgThreadStore(db, { fence }),
+      threads: threadStore,
       effects: new PgEffectLedger(db, { fence }),
       waits: new PgWaitStore(db, { fence }),
       holds: new PgHoldStore(db, { fence }),
@@ -279,11 +281,14 @@ export async function composeWorker(
               defaultForgeId: forges.defaultForgeId,
               decide: (repo) =>
                 ownershipOf({ config, forges, ownership, identities, instanceId }, repo),
-              onOwned: ({ job }, repo, epoch) => {
+              onOwned: async ({ job }, repo, epoch) => {
                 const repoId = identities.leaseKeyOf(repo);
-                if (repoId !== null) {
-                  decisions.bind({ repoId, instanceId, epoch }, (key) => key === job.threadKey);
-                }
+                if (repoId === null) return;
+                decisions.bind({ repoId, instanceId, epoch }, (key) => key === job.threadKey);
+                const pr = prRefFromThreadKey(job.threadKey, forges.defaultForgeId);
+                if (pr === null) return;
+                const id = repoIdOfLease(repoId);
+                await threadStore.settleKey(job.threadKey, repo.slug, pr.number, id);
               },
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,

@@ -106,7 +106,7 @@ export class PgThreadStore implements ThreadStoreExt {
   async ensure(threadKey: string, repo: string, pr: number, repoId?: string): Promise<Thread> {
     if (repoId === undefined) return this.ensureByKey(threadKey, repo, pr);
     const forge = forgeOf(threadKey);
-    return this.write(threadKey, async (tx) => {
+    const settle = async (tx: Queryable): Promise<Thread> => {
       // Callers that name the same identity take turns, so two of them
       // cannot both create the thread or both re-key it.
       await tx.query(`SELECT pg_advisory_xact_lock($1, hashtext($2))`, [
@@ -137,7 +137,25 @@ export class PgThreadStore implements ThreadStoreExt {
         return toThread(learned.rows[0] ?? known);
       }
       return this.moveOrCreate(tx, threadKey, repo, pr, repoId);
-    });
+    };
+    return fencedWrite(this.db, this.fence, threadKey, "replay-safe", settle, repoId);
+  }
+
+  /**
+   * Gives a key to the repository that has the name now, if a rename left it
+   * with another thread or left this pull request's thread under another key.
+   * A thread without an id learns it, so that a later rename can be followed.
+   * Creates nothing. A worker calls it when it starts a job, before the
+   * handler writes anything: until then the fence refuses writes under the key.
+   */
+  async settleKey(threadKey: string, repo: string, pr: number, repoId: string): Promise<void> {
+    const unsettled = await this.db.query(
+      `SELECT 1 FROM thread
+       WHERE (thread_key = $1 AND repo_id IS DISTINCT FROM $2)
+          OR (forge = $3 AND repo_id = $2 AND pr = $4 AND thread_key <> $1) LIMIT 1`,
+      [threadKey, repoId, forgeOf(threadKey), pr],
+    );
+    if (unsettled.rowCount > 0) await this.ensure(threadKey, repo, pr, repoId);
   }
 
   /** The thread of this identity under a key that no other thread has: re-keyed, or new. */
