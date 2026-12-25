@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import { createAdvisoryLock } from "../../src/core/advisoryLock.js";
+import { createAdvisoryLock, createTryAdvisoryLock } from "../../src/core/advisoryLock.js";
 import { TransientError } from "../../src/core/types.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
@@ -50,6 +50,20 @@ describe("a Postgres advisory lock on a directory", { skip, timeout: 30_000 }, (
     abort.abort(reason);
     await assert.rejects(waiting, reason);
     await release();
+    await (
+      await locker()(KEY)
+    )();
+  });
+
+  it("can be asked for without waiting, and answers null while somebody holds it", async () => {
+    const attempt = createTryAdvisoryLock(testDb.db);
+    const release = await locker()(KEY);
+    assert.equal(await attempt(KEY), null);
+    await release();
+    const held = await attempt(KEY);
+    assert.ok(held);
+    assert.equal(await attempt(KEY), null, "also in the same process");
+    await held();
     await (
       await locker()(KEY)
     )();
