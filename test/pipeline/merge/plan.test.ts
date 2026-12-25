@@ -86,7 +86,7 @@ function refused(decision: MergeDecision): MergeRefusal {
       "a park tells a person now, or carries an expiry and the notice for it",
     );
   }
-  if (decision.stop === "wait" && decision.predicate !== "window") {
+  if (decision.stop === "wait" && decision.notice === null) {
     assert.ok(
       decision.onExpiry !== undefined || decision.retryAt !== undefined,
       "a wait on the gate carries an expiry, or the time the code host said to come back",
@@ -228,7 +228,7 @@ describe("planMerge: refusals", () => {
       false,
     ],
     ["a gate pass for another head", AT_OTHER_HEAD, "head", "head-moved", "skip", false],
-    ["kill switch on", { killSwitch: ok(true) }, "kill-switch", "kill-switch", "refuse", true],
+    ["kill switch on", { killSwitch: ok(true) }, "kill-switch", "kill-switch", "wait", true],
     ["a hold", { holds: ok(["waiting for the release"]) }, "hold", "hold", "refuse", true],
     [
       "no review recorded",
