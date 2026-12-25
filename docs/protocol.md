@@ -112,10 +112,10 @@ A disposition is one of:
 
 Everything in a fix result is a claim. The fixer cannot post, resolve a thread, label, push or merge; it can only ask through this block, and the host checks before it acts:
 
-- **`fixed` is verified by running the test it names.** The commit must be on the pushed branch and not already on the base, the named test must exist there, the runner must report that very test as run, and it must pass. The outcome is the contract's `FixClaimCheck`:
+- **`fixed` is verified by running the test it names.** The commit must be on the pushed branch and not already on the base, the named test must exist there, the runner must report that very test as run, and it must pass. The same test must also fail on the code the fix started from. The outcome is the contract's `FixClaimCheck`:
   - `verified`: all of that held.
   - `refuted`, with one of `sha-not-on-branch`, `test-missing`, `test-not-found` (the runner reports no such test as run), `no-tests-ran` or `test-failed`. The finding goes back to the fixer. A repository can also require that every claim names a test and that the test fails without the fix; a claim that breaks either rule is `test-missing`.
-  - `unproven`: the claim names no test, or nothing is configured to run one. This is a normal outcome, not a failure: the finding stays open for a person.
+  - `unproven`: the claim names no test, nothing is configured to run one, or the test was not shown to fail without the fix. This is a normal outcome, not a failure: the finding stays open for a person.
   - `infra-error`: the host could not tell, for example after a timeout or when the test fails on the base too. The finding stays open and the fixer is neither failed nor re-run because of it.
 
   **What this does not prove.** The test runs the pull request's own code, and the fixer may have written the test. `verified` says that a test of that name ran and passed. It does not say that the test is a good one, and code under test could interfere with its own report.

@@ -19,6 +19,8 @@ export interface ProcessBase {
   readonly forges: ForgeRegistry;
   /** Checked: its schema is exactly the one this build ships. The caller closes it. */
   readonly db: Db;
+  /** Registers one more value for redaction. */
+  readonly protect: (value: string) => void;
 }
 
 /** The slugs this instance serves. @throws {ComposeError} when there is none. */
@@ -74,5 +76,10 @@ export async function composeBase(
     },
   });
   await assertSchemaCurrent(db, runtime);
-  return { log, forges, db };
+  return {
+    ...{ log, forges, db },
+    protect: (value) => {
+      secrets.protect(value);
+    },
+  };
 }

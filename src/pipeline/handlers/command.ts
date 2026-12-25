@@ -23,11 +23,12 @@ import { tagHint } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
 
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
-import { ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
+import { accountOf, ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
+import { askedFor } from "./fixAnswer.js";
 import { GATE_WAIT_EFFECT } from "./gate.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
@@ -95,14 +96,6 @@ function editOf(comment: Comment): EditState {
     return { kind: "never-edited" };
   }
   return editStateOf(comment);
-}
-
-function accountOf(actor: Comment["author"]): Account {
-  return {
-    id: actor.id ?? "",
-    login: actor.login,
-    ...(actor.isBot === undefined ? {} : { isBot: actor.isBot }),
-  };
 }
 
 /** Everything one command acts with. All of it was read from the forge or the store in this job. */
@@ -209,7 +202,9 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     }
     case "fix": {
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
-      return planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed);
+      const planned = await planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed);
+      // Only the fixer knows whether anything is open; it answers the comment when nothing is.
+      return planned.map((job) => (job.kind === "run.fixer" ? askedFor(job, comment.id) : job));
     }
     case "retry":
       return tryAgain(a);

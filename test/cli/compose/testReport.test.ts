@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { fileFailed, parseReport, testsNamed } from "../../../src/cli/compose/testReport.js";
+
+const FILE = "test/a.test.mjs";
+const JUNIT = `<?xml version="1.0" encoding="utf-8"?>
+<testsuites>\r
+  <testsuite name="outer" tests="3">
+    <testcase name="reads &lt;a> &#38; b" classname="outer"/>
+    <testcase name="breaks"><failure message="no">at x</failure></testcase>
+    <testcase name='waits'><skipped/></testcase>
+    <testcase name="prints"><system-out><![CDATA[<testcase name="forged"/>]]></system-out></testcase>
+  </testsuite>
+  <!-- <testcase name="commented"/> -->
+</testsuites>`;
+
+const outcomes = (text: string | null, name: string): string[] => {
+  const tests = text === null ? null : parseReport("junit", text);
+  assert.ok(tests !== null);
+  return testsNamed(tests, name, FILE).map((test) => test.outcome);
+};
+
+describe("a JUnit report", () => {
+  it("gives each test's own outcome, found by name with or without its groups", () => {
+    assert.deepEqual(outcomes(JUNIT, "reads <a> & b"), ["passed"]);
+    assert.deepEqual(outcomes(JUNIT, "outer > breaks"), ["failed"]);
+    assert.deepEqual(outcomes(JUNIT, "outer  waits"), ["skipped"]);
+    assert.deepEqual(outcomes(JUNIT, "prints"), ["passed"]);
+  });
+
+  it("does not match part of a name, or read tests out of text and comments", () => {
+    for (const name of ["reads", "break", "outer", "forged", "commented", ""]) {
+      assert.deepEqual(outcomes(JUNIT, name), [], name);
+    }
+  });
+
+  it("counts every test that shares the name", () => {
+    const twice =
+      '<testsuite><testcase name="a"/><testcase name="a"><error/></testcase></testsuite>';
+    assert.deepEqual(outcomes(twice, "a"), ["passed", "failed"]);
+  });
+
+  it("never takes the entry of a file for a test", () => {
+    for (const name of [FILE, `/work/repo/${FILE}`, `C:\\work\\test\\a.test.mjs`]) {
+      assert.deepEqual(outcomes(`<testsuites><testcase name="${name}"/></testsuites>`, name), []);
+    }
+  });
+
+  it("knows a file that failed to load from a test that failed", () => {
+    const failed = (name: string): boolean => {
+      const text = `<testsuites><testcase name="${name}"><failure/></testcase></testsuites>`;
+      return fileFailed(parseReport("junit", text) ?? [], FILE);
+    };
+    assert.deepEqual([failed(FILE), failed(`/w/${FILE}`), failed("a")], [true, true, false]);
+    const passed = parseReport("junit", `<testsuite><testcase name="${FILE}"/></testsuite>`);
+    assert.equal(fileFailed(passed ?? [], FILE), false);
+    const jest = { testResults: [{ name: `/w/${FILE}`, status: "failed", assertionResults: [] }] };
+    assert.equal(fileFailed(parseReport("jest-json", JSON.stringify(jest)) ?? [], FILE), true);
+  });
+
+  it("refuses a report that is cut short or is none", () => {
+    for (const text of [JUNIT.slice(0, -20), "", "# pass 5", "<html></html>"]) {
+      assert.equal(parseReport("junit", text), null);
+    }
+  });
+});
+
+describe("a Jest report", () => {
+  it("gives each assertion's outcome", () => {
+    const entry = (title: string, status: string) => ({ title, status, ancestorTitles: ["outer"] });
+    const assertionResults = [entry("a", "passed"), entry("b", "failed"), entry("c", "pending")];
+    const tests = parseReport("jest-json", JSON.stringify({ testResults: [{ assertionResults }] }));
+    assert.ok(tests !== null);
+    const outcome = (name: string) => testsNamed(tests, name, FILE).map((test) => test.outcome);
+    assert.deepEqual(
+      [outcome("outer › a"), outcome("b"), outcome("c")],
+      [["passed"], ["failed"], ["skipped"]],
+    );
+    assert.equal(parseReport("jest-json", "{}"), null);
+    assert.equal(parseReport("jest-json", "Tests: 5 passed"), null);
+  });
+});
