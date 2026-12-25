@@ -17,16 +17,16 @@
 - A waiver (`RuleWaiver`) lifts one rule for one pull request at one head until it expires. This module only consumes waivers; granting, authorising (action `waive`, plus `mayWaiveRule`) and storing them belongs to the command and storage code.
 - `rules/params.ts` imports nothing but `zod`, so configuration can build its `rules:` section from the same schemas.
 
-| File         | What it provides                                                                                                |
-| ------------ | --------------------------------------------------------------------------------------------------------------- |
-| `types.ts`   | `PolicyDefinition`, the rule types, `PolicyApi`, `LoadedPolicy`, `PolicyFault`                                  |
-| `define.ts`  | `definePolicy`, `validatePolicy`, the `policyApi` instance                                                      |
-| `paths.ts`   | Glob matching over changed paths                                                                                |
-| `guard.ts`   | `callRule` (isolation and fail-closed calls), `faultBlocker`                                                    |
-| `compose.ts` | `composeGate`, `guardPredicate`                                                                                 |
-| `rules.ts`   | `reviewLimits`, `skipDecision`, `riskyChanges`, `riskyChangePredicate`, notices                                 |
-| `load.ts`    | `loadPolicies`, `toSpecifier`                                                                                   |
-| `list.ts`    | `formatPolicyList`, the text of `hail policy list`                                                              |
-| `rules/`     | The optional rules catalogue: `RULE_PARAMS`, `RULE_CATALOGUE`, `evaluateRule`, `toRulePredicates`, `RuleWaiver` |
+| File         | What it provides                                                                                                                 |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `types.ts`   | `PolicyDefinition`, the rule types, `PolicyApi`, `LoadedPolicy`, `PolicyFault`                                                   |
+| `define.ts`  | `definePolicy`, `validatePolicy`, the `policyApi` instance                                                                       |
+| `paths.ts`   | Glob matching over changed paths                                                                                                 |
+| `guard.ts`   | `callRule` (isolation and fail-closed calls), `faultBlocker`                                                                     |
+| `compose.ts` | `composeGate`, `guardPredicate`                                                                                                  |
+| `rules.ts`   | `reviewLimits`, `skipDecision`, `riskyChanges`, `riskyChangePredicate`, notices                                                  |
+| `load.ts`    | `loadPolicies`, `toSpecifier`                                                                                                    |
+| `list.ts`    | `formatPolicyList`, the text of `hail policy list`                                                                               |
+| `rules/`     | The optional rules catalogue: `RULE_PARAMS`, `RULE_CATALOGUE`, `evaluateRule`, `toRulePredicates`, `RuleWaiver`, `ruleReference` |
 
-Status: implemented as a library with unit tests. Not yet wired into configuration, the CLI or the pipeline handlers; see [docs/policy.md](../../docs/policy.md).
+Status: implemented as a library with unit tests. The catalogue is read from the `rules` section of the configuration and documented in [docs/rules.md](../../docs/rules.md), which a test compares with `ruleReference`; plugins are not yet configured anywhere, and neither is wired into the CLI or the pipeline handlers; see [docs/policy.md](../../docs/policy.md).

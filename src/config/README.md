@@ -2,7 +2,7 @@
 
 **Responsibility:** the typed configuration of an installation: the schema of `hail.config.yaml`, loading it from a file or entirely from the environment, applying defaults, and the resolved per-repository view.
 
-**Allowed dependencies:** `src/util`, `src/secrets` (which itself depends only on `src/util`) and third-party libraries (`zod`, `yaml`). The secrets module owns the rules for the `secrets:` section, so configuration delegates to it instead of repeating them. Configuration imports no other module of this repository, and no other module imports configuration: composition code (the CLI) loads it once and hands each module plain options. Where the schema must agree with another module (the authorization actions and their defaults), it mirrors the values and a test compares the two.
+**Allowed dependencies:** `src/util`, `src/secrets` (which itself depends only on `src/util`), the one file `src/policy/rules/params.ts` (which imports nothing but `zod`) and third-party libraries (`zod`, `yaml`). The secrets module owns the rules for the `secrets:` section, and the rules catalogue owns the id and parameter schema of every optional rule, so configuration delegates to them instead of repeating them. Configuration imports nothing else from this repository, and no other module imports configuration: composition code (the CLI) loads it once and hands each module plain options. Where the schema must agree with another module (the authorization actions and their defaults), it mirrors the values and a test compares the two.
 
 | File                                | Holds                                                                                                       |
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -27,6 +27,7 @@
 - **Deny by default.** The permission matrix starts from the safe defaults, and the actions that release or widen what Hail does cannot be set below maintainer.
 - **Configuration can only make safety rules stricter.** Role profiles are fixed, gate predicates cannot be removed, an unreadable gate input cannot be set to pass, and the secret scan of the bot's own pushes has no off switch.
 - **Repositories are an explicit list.** `configFor` returns `undefined` for anything not listed, and callers treat that as "ignore". `routeRepo` answers what to do with an event: `live`, `shadow` (decide and log, write nothing) or `drop` (not listed, not owned by this instance, or off).
+- **Optional rules are strict too.** `rules` accepts only ids of the rules catalogue and only each rule's own parameters; every rule is off unless named, and a rule can only add a condition to the gate.
 - Model ids are configuration. No model name appears in this module.
 
 After changing the schema, run `pnpm schema:write` and update `docs/configuration.md`; tests fail when the published JSON Schema or the reference page disagrees with the code.

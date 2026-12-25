@@ -578,6 +578,34 @@ The merge gate is a fixed, ordered list of conditions: `consent`, `trusted-autho
 | `max_attempts`  | `5`     | Evaluations of a waiting gate before it stops with one notice.                                                  |
 | `retry_delay`   | `2m`    | The delay between those evaluations.                                                                            |
 
+### `rules`
+
+The optional rules of the repository: host-computed conditions that need no model call, each off unless named here. [rules.md](rules.md) describes every rule, its parameters and how the rules differ from the built-in gate conditions.
+
+Each key is a rule id. Its value is a mode (`off`, `advisory` or `required`) or a mapping with `mode` and the rule's parameters. An unknown rule id or parameter stops loading.
+
+| Key                               | Parameters                         |
+| --------------------------------- | ---------------------------------- |
+| `conventional-title`              | `types`, `require_scope`, `scopes` |
+| `description-not-empty`           | `min_length`                       |
+| `linked-issue`                    | `require_keyword`                  |
+| `required-labels`                 | `labels`, `match`                  |
+| `branch-naming`                   | `patterns`                         |
+| `human-approvals`                 | `count`                            |
+| `tests-changed-with-source`       | `source`, `tests`                  |
+| `changelog-fragment-required`     | `paths`, `exempt`                  |
+| `forbidden-paths`                 | `paths`                            |
+| `dependency-added-needs-approval` | `manifests`, `approvals`           |
+| `lockfile-only-change`            | `lockfiles`, `manifests`           |
+| `no-new-skip-markers`             | `patterns`, `paths`                |
+| `commit-signoff`                  | `ignore_merges`                    |
+
+```yaml
+rules:
+  conventional-title: required
+  changelog-fragment-required: { mode: advisory, exempt: ["docs/**"] }
+```
+
 ### `checks`
 
 | Key                     | Default       | Meaning                                                                                                 |
