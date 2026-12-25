@@ -131,6 +131,7 @@ export function world(options: WorldOptions = {}) {
     budget: agent.budget,
     breakers: agent.breakers,
     checkouts: agent.checkouts,
+    unpushedCheckouts: agent.unpushedCheckouts,
     fixCheckouts: agent.fixCheckouts,
     sync: agent.sync,
     runs: agent.runs,

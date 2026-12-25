@@ -29,7 +29,7 @@
   ],
   "summary": [
     "**Hail is pre-alpha. Nothing on this page is usable as a product yet.**",
-    "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and one end-to-end test takes an invented webhook through it. Every job handler except the ones that route events, run commands, post notices, run the internal review, run the fixer, ask for an external review, evaluate the merge gate and carry out the merge is a placeholder that ends a job as unhandled, and the worker composes no source for the scans the merge gate asks for and pushes no fix. The only reviews were made by a scripted stand-in on a fake code host: no pull request has ever been reviewed, fixed or merged by Hail.",
+    "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and end-to-end tests take an invented pull request from a poll to \"would merge\" on a fake code host. Every job handler except the ones that route events, run commands, post notices, run the internal review, run the fixer, ask for an external review, evaluate the merge gate and carry out the merge is a placeholder that ends a job as unhandled, and the worker pushes no fix and merges nothing: it logs what it would do. The only reviews were made by a scripted stand-in on a fake code host: no pull request has ever been reviewed, fixed or merged by Hail.",
     "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
     "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail kill-switch`, `hail poll --once` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
@@ -91,34 +91,40 @@
         {
           "item": "GitHub: authentication (app JWT, installation tokens, personal access token)",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["src/forge/README.md", "test/forge/github/auth.test.ts"],
-          "limits": "Never exchanged a token with a real GitHub App."
+          "evidence": [
+            "src/forge/README.md",
+            "test/forge/github/auth.test.ts",
+            "test/cli/compose/forges.test.ts"
+          ],
+          "limits": "`hail worker` and `hail poll` compose both kinds of sign-in. Never exchanged a token with a real GitHub App."
         },
         {
           "item": "GitHub: checks at a commit (check runs and commit statuses)",
           "level": "live",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "docs/forges/github.md",
             "scripts/verify-github.mjs",
-            "test/forge/github/checks.test.ts"
+            "test/forge/github/checks.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
           "limits": "Read-only run against github.com on 2026-12-24, with a user token, on a public repository. Never run with an App installation token. Re-running a check is not built."
         },
         {
           "item": "GitHub: consent modes",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "docs/forges/github.md",
             "test/forge/github/history.test.ts",
-            "test/forge/github/conformance.test.ts"
+            "test/forge/github/conformance.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
-          "limits": "Who applied a label, and when, is read from label events; that read ran live, read-only, on 2026-12-24. No consent decision was ever made on a real pull request, and `reviewer`, `command` and `branch` consent have no GitHub-specific code."
+          "limits": "Who applied a label, and when, is read from label events; that read ran live, read-only, on 2026-12-24. No consent decision was ever made on a real pull request, and `reviewer`, `command` and `branch` consent have no GitHub-specific code. Through `hail worker`, only `label` consent is tested."
         },
         {
           "item": "GitHub: permission lookup",
@@ -360,16 +366,17 @@
         {
           "item": "Shared HTTP layer (transport, pagination, rate budget, conditional requests, write throttle)",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/forge/transport.test.ts",
             "test/forge/pagination.test.ts",
             "test/forge/rateBudget.test.ts",
             "test/forge/etagCache.test.ts",
-            "test/forge/writeThrottle.test.ts"
+            "test/forge/writeThrottle.test.ts",
+            "test/cli/compose/forges.test.ts"
           ],
-          "limits": "A scripted `fetch`; no test opens a socket."
+          "limits": "A scripted `fetch`; no test opens a socket. The write throttle is not used by the GitHub adapter, the only one a command composes."
         },
         {
           "item": "Write guard for shadow mode",
@@ -397,12 +404,13 @@
         {
           "item": "`claude-code` adapter (Claude Code)",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "docs/runners.md",
             "test/runners/adapters/bundled.test.ts",
-            "test/runners/adapters/streams.test.ts"
+            "test/runners/adapters/streams.test.ts",
+            "test/cli/compose/agentStep.test.ts"
           ],
           "limits": "Flags were read from the installed CLI's `--help` (version 2.1.358); no session was started. The event shapes are assumed. The `workspace-write` profile is declared prompt-only because the permission-rule semantics are unverified.",
           "covers": ["adapter:claude-code"]
@@ -410,12 +418,13 @@
         {
           "item": "`codex` adapter (Codex CLI)",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "docs/runners.md",
             "test/runners/adapters/bundled.test.ts",
-            "test/runners/adapters/streams.test.ts"
+            "test/runners/adapters/streams.test.ts",
+            "test/cli/compose/agentStep.test.ts"
           ],
           "limits": "Flags were read from the installed CLI's `--help` (version 0.180.0); no session was started. The JSONL event shapes and the accepted effort values are assumed. The write sandbox may not let the agent run `git commit`.",
           "covers": ["adapter:codex"]
@@ -423,12 +432,13 @@
         {
           "item": "`gemini` adapter (Gemini CLI)",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "docs/runners.md",
             "test/runners/adapters/bundled.test.ts",
-            "test/runners/adapters/streams.test.ts"
+            "test/runners/adapters/streams.test.ts",
+            "test/cli/compose/agentStep.test.ts"
           ],
           "limits": "Experimental. Flags from the documentation only; the CLI was not installed. Event field names are assumed. Enforcement is prompt-only for both profiles.",
           "covers": ["adapter:gemini"]
@@ -436,12 +446,13 @@
         {
           "item": "`opencode` adapter (opencode)",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "docs/runners.md",
             "test/runners/adapters/bundled.test.ts",
-            "test/runners/adapters/streams.test.ts"
+            "test/runners/adapters/streams.test.ts",
+            "test/cli/compose/agentStep.test.ts"
           ],
           "limits": "Experimental. Flags from the documentation only. Event shapes, and that the `plan` agent does not edit, are assumed. Enforcement is prompt-only.",
           "covers": ["adapter:opencode"]
@@ -449,12 +460,13 @@
         {
           "item": "`aider` adapter (aider)",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "docs/runners.md",
             "test/runners/adapters/bundled.test.ts",
-            "test/runners/adapters/streams.test.ts"
+            "test/runners/adapters/streams.test.ts",
+            "test/cli/compose/agentStep.test.ts"
           ],
           "limits": "Experimental. Flags from the documentation only. Plain-text output: failures are read from stderr only. `subscription` mode is refused for untrusted pull requests. Enforcement is prompt-only.",
           "covers": ["adapter:aider"]
@@ -462,106 +474,117 @@
         {
           "item": "Example adapter file for the Grok command line (not bundled)",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-25",
           "evidence": [
             "docs/runners.md",
             "examples/adapters/grok.yaml",
-            "test/runners/adapters/examples.test.ts"
+            "test/runners/adapters/examples.test.ts",
+            "test/cli/compose/agentStep.test.ts"
           ],
           "limits": "Flags were read from the installed CLI's `--help` (version 1.0.116) and Grok's documentation; no session was started. Enforcement is prompt-only. The wording of a used-up allowance is not documented, so it is not recognised."
         },
         {
           "item": "Declarative adapter interpreter (spec schema, launch plan, output parsing, failure classification)",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/runners/spec/runner.test.ts",
             "test/runners/spec/plan.test.ts",
-            "test/runners/spec/classify.test.ts"
+            "test/runners/spec/classify.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
-          "limits": "Driven by scripted output, not by a real CLI."
+          "limits": "Driven by scripted output, not by a real CLI. `hail worker` runs a scripted agent through an adapter file."
         },
         {
           "item": "Direct runner: OpenAI-compatible chat completions",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "docs/open-models.md",
             "test/runners/direct/openai.test.ts",
-            "test/runners/direct/runner.test.ts"
+            "test/runners/direct/runner.test.ts",
+            "test/cli/compose/agentStep.test.ts"
           ],
           "limits": "No request has ever been sent to any endpoint. Ollama and vLLM were checked in their documentation only, and their error bodies are undocumented. LM Studio, the llama.cpp server and other servers are not verified at all."
         },
         {
           "item": "Direct runner: Anthropic Messages",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "docs/open-models.md",
             "test/runners/direct/anthropic.test.ts",
-            "test/runners/direct/sse.test.ts"
+            "test/runners/direct/sse.test.ts",
+            "test/cli/compose/agentStep.test.ts"
           ],
           "limits": "No request has ever been sent. Through the host's own model client the protocol headers are not attached yet, so that path cannot work until the host adds them."
         },
         {
           "item": "Direct runner: tool loop and workspace tools",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/runners/direct/toolLoop.test.ts",
             "test/runners/direct/workspaceToolHost.test.ts",
-            "test/runners/direct/commandPolicy.test.ts"
+            "test/runners/direct/commandPolicy.test.ts",
+            "test/cli/compose/agentStep.test.ts"
           ],
           "limits": "File tools run against a real temporary directory; the model side is scripted. Several runner settings have no configuration key yet (see `docs/open-models.md`)."
         },
         {
           "item": "Process host (spawn, process-tree kill, Windows job objects, `.cmd` shims)",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/runners/process/nodeProcessHost.test.ts",
             "test/runners/process/processControl.test.ts",
-            "test/runners/process/windowsJob.test.ts"
+            "test/runners/process/windowsJob.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
           "limits": "Real child processes on Linux and Windows. The Windows-only cases run only on the Windows job. macOS is not run."
         },
         {
           "item": "Agent executor (credential-starved environment, result file, transcript, timeouts)",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/runners/process/executorReal.test.ts",
             "test/runners/process/executor.test.ts",
-            "test/runners/process/envPolicy.test.ts"
+            "test/runners/process/envPolicy.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
           "limits": "The real child is a small test script, never an agent CLI."
         },
         {
           "item": "Host-owned git safety block for agent children",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/runners/process/agentGitSafety.test.ts"],
-          "limits": "Real `git` with a planted hook and fsmonitor. Needs git 2.32 or newer. The version check is a pure function the caller must feed with `git --version` output; nothing composes it yet."
+          "evidence": [
+            "test/runners/process/agentGitSafety.test.ts",
+            "test/cli/compose/agentStep.dbtest.ts"
+          ],
+          "limits": "Real `git` with a planted hook and fsmonitor. Needs git 2.32 or newer. `hail worker --capabilities agent` checks the installed version."
         },
         {
           "item": "Runner registry, role assignment and runner breakers",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/runners/adapters/registry.test.ts",
             "test/runners/assignment/assignment.test.ts",
-            "test/runners/assignment/breakers.test.ts"
+            "test/runners/assignment/breakers.test.ts",
+            "test/cli/compose/agentStep.test.ts"
           ],
-          "limits": "Nothing builds a registry from the configuration file yet."
+          "limits": "`hail worker --capabilities agent` builds the registry from the configuration."
         }
       ]
     },
@@ -699,9 +722,13 @@
         {
           "item": "Leases: fencing token, heartbeat, reaping",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/core/jobStore.dbtest.ts", "test/core/retention.dbtest.ts"],
+          "evidence": [
+            "test/core/jobStore.dbtest.ts",
+            "test/core/retention.dbtest.ts",
+            "test/e2e/shadowOnce.dbtest.ts"
+          ],
           "limits": "Covers a reap racing a live holder and a write whose answer was lost."
         },
         {
@@ -722,24 +749,25 @@
         {
           "item": "Store for the commits of shadow mode",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-25",
           "evidence": [
             "test/core/shadowCommits.dbtest.ts",
             "test/workspace/commitBundle.test.ts",
             "test/cli/compose/agentStep.dbtest.ts"
           ],
-          "limits": "`composeAgentStep` stores the commit of a shadow fix, tested with Postgres and real git. Nothing reads a stored commit yet, and no command runs the retention that removes old ones."
+          "limits": "`composeAgentStep` stores the commit of a shadow fix, tested with Postgres and real git. The internal review and a further fix start from it, tested the same way. No command runs the retention that removes old ones."
         },
         {
           "item": "Ingest deduplication by object version (processed events)",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/core/processedEvents.dbtest.ts",
             "test/core/ingestOnce.dbtest.ts",
-            "test/core/processedEvents.test.ts"
+            "test/core/processedEvents.test.ts",
+            "test/e2e/pollOnce.dbtest.ts"
           ],
           "limits": ""
         },
@@ -785,41 +813,47 @@
         {
           "item": "Agent-run store",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/core/agentRunsPg.dbtest.ts"],
-          "limits": "Includes concurrent ends, a lost answer, mode changes, and the janitor and retention reading the table. Nothing marks the runs of a vanished host as lost yet, and no command composes the store."
+          "evidence": ["test/core/agentRunsPg.dbtest.ts", "test/cli/compose/agentStep.dbtest.ts"],
+          "limits": "Includes concurrent ends, a lost answer, mode changes, and the janitor and retention reading the table. Nothing marks the runs of a vanished host as lost yet, although the worker records its runs here."
         },
         {
           "item": "Usage ledger, budget ledger, breaker store, preserved-work store",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/core/budgetStores.dbtest.ts",
             "test/pipeline/budgetLedger.test.ts",
-            "test/core/usage.test.ts"
+            "test/core/usage.test.ts",
+            "test/cli/compose/agentStep.dbtest.ts"
           ],
           "limits": "The review handler reserves and settles budgets through the worker's composition, tested with a scripted agent. No real run was ever charged."
         },
         {
           "item": "Budget rules and the exhaustion policy (fail over, downgrade, pause, stop)",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/budget.test.ts",
             "test/pipeline/exhaustion.test.ts",
-            "test/pipeline/stepBudget.test.ts"
+            "test/pipeline/stepBudget.test.ts",
+            "test/cli/compose/agentStep.dbtest.ts"
           ],
           "limits": "Decisions only. No `hail usage` or budget command."
         },
         {
           "item": "Resource ledger",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/core/resources.dbtest.ts", "test/core/resourceTracking.test.ts"],
+          "evidence": [
+            "test/core/resources.dbtest.ts",
+            "test/core/resourceTracking.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
+          ],
           "limits": ""
         },
         {
@@ -861,9 +895,9 @@
         {
           "item": "Structured logger with redaction",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/core/log.test.ts"],
+          "evidence": ["test/core/log.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
           "limits": ""
         }
       ]
@@ -878,8 +912,12 @@
           "level": "unit",
           "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/route.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
-          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. Through `hail worker`, in shadow mode, one label event is tested. The jobs it enqueues for the external review and the merge gate still have placeholder handlers.",
+          "evidence": [
+            "test/pipeline/handlers/route.test.ts",
+            "test/pipeline/handlers/wake.test.ts",
+            "test/e2e/shadowOnce.dbtest.ts"
+          ],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. Through `hail worker`, in shadow mode, one label event and one check event about a commit are tested. The hourly look of a parked gate is tested in memory; that a worker takes up a wait that ran out is tested over Postgres. The jobs it enqueues for the external review and the merge gate still have placeholder handlers.",
           "covers": [
             "job:review",
             "job:pr.opened",
@@ -896,7 +934,7 @@
         {
           "item": "Command handler (comments)",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": ["test/pipeline/handlers/command.test.ts"],
           "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` registers it over the Postgres stores, but no test runs it there.",
@@ -917,7 +955,7 @@
         {
           "item": "Internal review handler",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/handlers/review.test.ts",
@@ -932,7 +970,7 @@
         {
           "item": "Fixer handler",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-25",
           "evidence": [
             "test/pipeline/handlers/fix.test.ts",
@@ -959,16 +997,16 @@
         {
           "item": "Measuring before an external review",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-25",
           "evidence": ["test/pipeline/handlers/measure.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor.",
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. `hail worker --capabilities agent` registers it, but no test runs it there.",
           "covers": ["job:run.measure"]
         },
         {
           "item": "Merge gate and merge handler",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/handlers/gate.test.ts",
@@ -983,7 +1021,7 @@
         {
           "item": "Conflict resolution handler",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-25",
           "evidence": [
             "test/pipeline/handlers/resolveConflict.test.ts",
@@ -995,7 +1033,7 @@
         {
           "item": "Update-branch handler",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-25",
           "evidence": [
             "test/pipeline/handlers/updateBranch.test.ts",
@@ -1048,89 +1086,95 @@
         {
           "item": "Consent policies (`label`, `reviewer`, `command`, `branch`)",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/consent/evaluate.test.ts",
             "test/pipeline/consent/policy.test.ts",
-            "test/pipeline/consent/command.test.ts"
+            "test/pipeline/consent/command.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
           "limits": "Decisions over supplied facts. Per-forge support is in the code-host table."
         },
         {
           "item": "Trust by provenance and the outbound guard",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/trust/trust.test.ts",
-            "test/pipeline/trust/outboundGuard.test.ts"
+            "test/pipeline/trust/outboundGuard.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
           "limits": ""
         },
         {
           "item": "Result protocol and verdict acceptance",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/protocol/parse.test.ts",
             "test/pipeline/protocol/extract.test.ts",
-            "test/pipeline/verdict/verdict.test.ts"
+            "test/pipeline/verdict/verdict.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
           "limits": "Parsed from invented agent output, never from a real agent's."
         },
         {
           "item": "Check verdicts and reactions",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/checks/verdict.test.ts",
             "test/pipeline/checks/required.test.ts",
-            "test/pipeline/checks/reaction.test.ts"
+            "test/pipeline/checks/reaction.test.ts",
+            "test/cli/compose/gateStep.test.ts"
           ],
           "limits": ""
         },
         {
           "item": "Merge gate predicates",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/gate/gate.test.ts"],
+          "evidence": ["test/pipeline/gate/gate.test.ts", "test/e2e/workerReview.dbtest.ts"],
           "limits": ""
         },
         {
           "item": "Merge preconditions, plan and executor",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/merge/plan.test.ts",
             "test/pipeline/merge/eligibility.test.ts",
-            "test/pipeline/merge/result.test.ts"
+            "test/pipeline/merge/result.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
           "limits": "No merge has ever been requested from a real code host."
         },
         {
           "item": "Notices",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/notices/notices.test.ts"],
+          "evidence": ["test/pipeline/notices/notices.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
           "limits": "Text and rules only; see the notice handler above."
         },
         {
           "item": "Prompt rendering, context budgeting, rule-based skipping of model calls",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/prompts/prompts.test.ts",
             "test/pipeline/contextBudget.test.ts",
-            "test/pipeline/aiSkip.test.ts"
+            "test/pipeline/aiSkip.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
-          "limits": "The prompts have never been given to a model, so nothing is known about the quality of the reviews or fixes they produce."
+          "limits": "The prompts have never been given to a model, so nothing is known about the quality of the reviews or fixes they produce. Context budgeting is not called by any command yet."
         },
         {
           "item": "Size limits, no-progress detector and loop governor",
@@ -1162,39 +1206,52 @@
         {
           "item": "Secret scanner (rules, entropy, allow-list from the base branch)",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/security/scan.test.ts",
             "test/security/allowList.test.ts",
-            "test/security/scanCommand.test.ts"
+            "test/security/scanCommand.test.ts",
+            "test/cli/compose/scans.test.ts"
           ],
           "limits": "Also run by CI over this repository's tree and each pull request's added lines (the `secret-scan` job). Not run on any other repository. A history is scanned commit by commit; that was tested on temporary repositories on Linux and in CI only."
         },
         {
           "item": "Vulnerability audit format `pnpm-audit`",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["docs/security-gate.md", "test/security/vuln.test.ts"],
+          "evidence": [
+            "docs/security-gate.md",
+            "test/security/vuln.test.ts",
+            "test/cli/compose/scans.test.ts"
+          ],
           "limits": "The output shape was observed once from a real `pnpm audit --json` run (pnpm 10.34.10); the fixtures are invented copies of that shape. The JSON shape is undocumented and other major versions may differ.",
           "covers": ["vuln-format:pnpm-audit"]
         },
         {
           "item": "Vulnerability audit format `npm-audit`",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["docs/security-gate.md", "test/security/vuln.test.ts"],
+          "evidence": [
+            "docs/security-gate.md",
+            "test/security/vuln.test.ts",
+            "test/cli/compose/scans.test.ts"
+          ],
           "limits": "The output shape was observed once from a real `npm audit --json` run (npm 11.21.3); the fixtures are invented. Report version 1 is not supported.",
           "covers": ["vuln-format:npm-audit"]
         },
         {
           "item": "Vulnerability audit format `osv-scanner`",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["docs/security-gate.md", "test/security/vuln.test.ts"],
+          "evidence": [
+            "docs/security-gate.md",
+            "test/security/vuln.test.ts",
+            "test/cli/compose/scans.test.ts"
+          ],
           "limits": "Experimental. The tool was never run. The flag combination and the reading of `max_severity` as a CVSS score are untested.",
           "covers": ["vuln-format:osv-scanner"]
         },
@@ -1209,17 +1266,25 @@
         {
           "item": "Custom audit command with a declarative mapping",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/security/vuln.test.ts", "test/security/fromConfig.test.ts"],
+          "evidence": [
+            "test/security/vuln.test.ts",
+            "test/security/fromConfig.test.ts",
+            "test/cli/compose/scans.test.ts"
+          ],
           "limits": "Started as a real process with an invented tool in tests."
         },
         {
           "item": "Remembered scan results (bound to head, base and settings; maximum age)",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-25",
-          "evidence": ["test/core/scanResultsPg.dbtest.ts", "test/security/outcome.test.ts"],
+          "evidence": [
+            "test/core/scanResultsPg.dbtest.ts",
+            "test/security/outcome.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
+          ],
           "limits": "Used by `composeScans` only."
         },
         {
@@ -1231,9 +1296,10 @@
             "test/e2e/workerReview.dbtest.ts",
             "test/cli/compose/scans.test.ts",
             "test/cli/compose/headScans.test.ts",
-            "test/workspace/scanTrees.test.ts"
+            "test/workspace/scanTrees.test.ts",
+            "test/workspace/scanBase.test.ts"
           ],
-          "limits": "Tested on temporary git repositories with an invented audit tool; `npm audit` and `pnpm audit` were run through it once by hand on Linux. No head on a real code host was scanned."
+          "limits": "Tested on temporary git repositories with an invented audit tool; `npm audit` and `pnpm audit` were run through it once by hand on Linux. No head on a real code host was scanned. Keeping a clean result after the base moved is tested on such repositories, a force-pushed base included, not through a queue. A vulnerability that only the merge of the base and the pull request creates is not seen: scan the main branch in the repository's own CI after the merge."
         },
         {
           "item": "Scan job (`run.scan`: asked for by the merge gate, run on a worker with a workspace)",
@@ -1241,7 +1307,7 @@
           "wired": "yes",
           "date": "2026-12-25",
           "evidence": ["test/pipeline/handlers/scan.test.ts", "test/e2e/workerReview.dbtest.ts"],
-          "limits": "The end-to-end test runs it through a real queue in shadow mode: a scan that wakes the gate, a worker without a workspace that leaves the scan queued and ends in one notice, and a scan job that uses up its attempts. The later tries, the retry command, a moved base and a worker that dies during a scan are tested in memory only.",
+          "limits": "The end-to-end test runs it through a real queue in shadow mode: a scan that wakes the gate, a worker without a workspace that leaves the scan queued and ends in one notice, and a scan job that uses up its attempts. The later tries, the retry command, a base that moves faster than the scans and a worker that dies during a scan are tested in memory only.",
           "covers": ["job:run.scan"]
         },
         {
@@ -1255,9 +1321,13 @@
         {
           "item": "Vulnerability policy (introduced versus pre-existing, severity threshold, fail closed)",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/security/vuln.test.ts", "test/security/gate.test.ts"],
+          "evidence": [
+            "test/security/vuln.test.ts",
+            "test/security/gate.test.ts",
+            "test/cli/compose/scans.test.ts"
+          ],
           "limits": ""
         },
         {
@@ -1278,14 +1348,15 @@
         {
           "item": "Metric registry, catalogue and label guard",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/observability/registry.test.ts",
             "test/observability/catalogue.test.ts",
-            "test/observability/labelGuard.test.ts"
+            "test/observability/labelGuard.test.ts",
+            "test/cli/compose/root.test.ts"
           ],
-          "limits": "No module records into the registry.",
+          "limits": "The worker counts in memory; nothing is sent anywhere.",
           "covers": [
             "observability:registry.ts",
             "observability:catalogue.ts",
@@ -1332,9 +1403,9 @@
         {
           "item": "The `none` backend",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/observability/statsd.test.ts"],
+          "evidence": ["test/observability/statsd.test.ts", "test/cli/compose/root.test.ts"],
           "limits": "",
           "covers": ["observability:noop.ts"]
         },
@@ -1407,27 +1478,35 @@
         {
           "item": "`env`",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/secrets/providers/local.test.ts"],
+          "evidence": ["test/secrets/providers/local.test.ts", "test/cli/compose/root.test.ts"],
           "limits": "",
           "covers": ["secrets:env.ts"]
         },
         {
           "item": "`file`",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/secrets/providers/local.test.ts", "test/secrets/node.test.ts"],
+          "evidence": [
+            "test/secrets/providers/local.test.ts",
+            "test/secrets/node.test.ts",
+            "test/cli/compose/root.test.ts"
+          ],
           "limits": "The file reader is tested against real temporary files.",
           "covers": ["secrets:file.ts"]
         },
         {
           "item": "`exec`",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/secrets/providers/local.test.ts", "test/secrets/node.test.ts"],
+          "evidence": [
+            "test/secrets/providers/local.test.ts",
+            "test/secrets/node.test.ts",
+            "test/cli/compose/root.test.ts"
+          ],
           "limits": "Not tested with a real password manager.",
           "covers": ["secrets:exec.ts"]
         },
@@ -1474,13 +1553,14 @@
         {
           "item": "Secret wrapper, resolver, value registry and audit",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/secrets/resolver.test.ts",
             "test/secrets/secret.test.ts",
             "test/secrets/registry.test.ts",
-            "test/secrets/audit.test.ts"
+            "test/secrets/audit.test.ts",
+            "test/cli/compose/root.test.ts"
           ],
           "limits": "Nothing checks that every secret source in a configuration has a provider."
         }
@@ -1681,24 +1761,26 @@
         {
           "item": "Workspaces: ephemeral checkout, shared object cache, hardened git runner, host-side base merge",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/workspace/manager.test.ts",
             "test/workspace/hostGit.test.ts",
-            "test/workspace/git.test.ts"
+            "test/workspace/git.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
           "limits": "Real `git` against local repositories in a temporary directory; never against a remote on a real code host."
         },
         {
           "item": "Push policy and guarded push",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/workspace/policy.test.ts",
             "test/workspace/hostGit.test.ts",
-            "test/workspace/conflict.test.ts"
+            "test/workspace/conflict.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
           "limits": "Pushes go to a local bare repository. No push to a real code host has ever been made."
         },
@@ -1726,22 +1808,23 @@
         {
           "item": "Authorization: roles, permission matrix, command rules, rate limits",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/authz/roles.test.ts",
             "test/authz/matrix.test.ts",
             "test/authz/command.test.ts",
-            "test/authz/rateLimit.test.ts"
+            "test/authz/rateLimit.test.ts",
+            "test/cli/compose/mappers.test.ts"
           ],
-          "limits": "Nothing calls it. Roles from forge permissions depend on the per-forge permission lookup in the code-host table."
+          "limits": "The command and fix handlers ask it; no command was ever taken through `hail worker` in a test. Roles from forge permissions depend on the per-forge permission lookup in the code-host table."
         },
         {
           "item": "Authorization audit trail and rate-limit stores",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/authz/pgStores.dbtest.ts"],
+          "evidence": ["test/authz/pgStores.dbtest.ts", "test/cli/compose/root.test.ts"],
           "limits": ""
         },
         {
@@ -1759,9 +1842,13 @@
         {
           "item": "Small helpers (`src/util`): thread keys, markers, quoting, redaction, durations, confined removal",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/util/threadKey.test.ts", "test/util/fsRemoveSwap.test.ts"],
+          "evidence": [
+            "test/util/threadKey.test.ts",
+            "test/util/fsRemoveSwap.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
+          ],
           "limits": "Two removal-race tests run on Linux only."
         }
       ]

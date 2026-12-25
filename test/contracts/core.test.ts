@@ -126,7 +126,7 @@ describe("core contracts", () => {
       heartbeat: () => Promise.resolve(true),
       finish: () => Promise.resolve(true),
       fail: () => Promise.resolve(true),
-      requeueWithoutAttempt: () => Promise.resolve(true),
+      requeueWithoutAttempt: () => Promise.resolve("requeued"),
       supersede: () => Promise.resolve(false),
       supersedeQueued: () => Promise.resolve(0),
       reap: () => Promise.resolve({ requeued: [], superseded: [] }),
@@ -145,6 +145,7 @@ describe("core contracts", () => {
       ensure: never,
       beginCycle: () => Promise.resolve(1),
       setPhase: () => Promise.resolve(true),
+      setClosed: () => Promise.resolve(),
       setHead: () => Promise.resolve(true),
       list: () => Promise.resolve([]),
     };

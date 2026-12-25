@@ -60,17 +60,20 @@ describe("router", () => {
   });
 
   it("does nothing for a repository the ownership seam denies, throws on, or that is not configured", async () => {
-    for (const mayAct of [
-      () => Promise.resolve({ allowed: false as const }),
-      () => Promise.reject(new Error("lease table unreadable")),
-    ]) {
+    for (const [mayAct, result] of [
+      [() => Promise.resolve({ allowed: false as const }), "ignored"],
+      // Not known to be somebody else's work for good: the job is put back.
+      [() => Promise.resolve({ allowed: false as const, notNow: true }), "requeued"],
+      [() => Promise.reject(new Error("lease table unreadable")), "requeued"],
+    ] as const) {
       const harness = createHarness({ overrides: { mayAct } });
       const pr = harness.addOptedInPr();
       harness.host.clearCalls();
       const report = await harness.run(harness.jobFor("pr.opened", pr.ref));
-      assert.equal(report.job.outcome?.reason, "not-owned");
+      assert.equal(report.result, result);
+      if (result === "ignored") assert.equal(report.job.outcome?.reason, "not-owned");
       assert.deepEqual(harness.host.calls, []);
-      assert.deepEqual(report.queued, []);
+      assert.equal(report.queued.length, result === "ignored" ? 0 : 1);
     }
     const harness = createHarness();
     const pr = harness.addOptedInPr();
@@ -399,6 +402,11 @@ describe("router", () => {
     assert.equal(report.job.outcome?.reason, "pr-closed");
     assert.deepEqual(kinds(report.queued), ["run.cleanup-workspace"]);
     assert.equal(await harness.optIns.get(harness.threadKey(pr.ref)), null);
+    assert.deepEqual([...harness.threads.closed], [harness.threadKey(pr.ref)]);
+
+    harness.host.editPr(pr.ref, { state: "open" });
+    await harness.run(harness.jobFor("pr.reopened", pr.ref));
+    assert.deepEqual([...harness.threads.closed], [], "open again, so its counts must stay");
   });
 
   it("ignores an event that names no pull request", async () => {
