@@ -1,0 +1,9 @@
+{
+  "item": "`hail status`",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["src/cli/README.md"],
+  "limits": "Would print queue and worker state. The report text exists as a library.",
+  "covers": ["planned-command:status"]
+}

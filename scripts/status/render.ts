@@ -1,10 +1,10 @@
-// The verification status page: parsing, checking and rendering of
-// docs/status.data.json. Pure: no file system, no process. The IO shell is
-// scripts/status.ts, and test/docs/status.test.ts holds the data to the tree.
+// The verification status page: parsing, checking and rendering of the facts
+// under docs/status/. Pure: no file system, no process. scripts/status/facts.ts
+// reads the files, scripts/status.ts is the command, and test/docs/status.test.ts holds the data to the tree.
 
-/** Where the data lives, relative to the repository root. */
-export const STATUS_DATA_PATH = "docs/status.data.json";
-/** The page rendered from it. */
+/** The directory of the facts, relative to the repository root: one file for each row. */
+export const STATUS_FACTS_PATH = "docs/status";
+/** The page rendered from them. It may be older than the facts. */
 export const STATUS_PAGE_PATH = "docs/status.md";
 
 /** The five evidence levels, strongest first. The ids are a stable contract of the data file. */
@@ -43,13 +43,12 @@ export interface StatusSection {
 }
 
 export interface StatusData {
-  readonly asOf: string;
   readonly levels: readonly StatusLevel[];
   readonly summary: readonly string[];
   readonly sections: readonly StatusSection[];
 }
 
-/** The outcome of reading the data file: the data, or what is wrong with its shape. */
+/** The outcome of reading the facts: the data, or what is wrong with its shape. */
 export type ParseResult =
   | { readonly ok: true; readonly data: StatusData }
   | { readonly ok: false; readonly problems: readonly string[] };
@@ -102,7 +101,7 @@ export function parseStatusData(value: unknown): ParseResult {
   };
 
   if (!isRecord(value)) return { ok: false, problems: ["the data must be an object"] };
-  keys(value, ["asOf", "levels", "summary", "sections"], "data");
+  keys(value, ["levels", "summary", "sections"], "data");
 
   const levels = list(value, "levels", "data").flatMap((entry, index): StatusLevel[] => {
     const at = `levels[${String(index)}]`;
@@ -166,7 +165,6 @@ export function parseStatusData(value: unknown): ParseResult {
   });
 
   const data: StatusData = {
-    asOf: text(value, "asOf", "data"),
     levels,
     summary: texts(value, "summary", "data"),
     sections,
@@ -194,10 +192,14 @@ function isTestEvidence(path: string): boolean {
  * and no row may link to a file that is not there.
  *
  * @param exists Whether a repository-relative path exists.
+ * @param today The latest date a row may carry, `YYYY-MM-DD`.
  */
-export function checkStatusData(data: StatusData, exists: (path: string) => boolean): string[] {
+export function checkStatusData(
+  data: StatusData,
+  exists: (path: string) => boolean,
+  today: string,
+): string[] {
   const problems: string[] = [];
-  if (!DATE.test(data.asOf)) problems.push("asOf must be a date, YYYY-MM-DD");
   if (data.summary.length === 0) problems.push("the summary is empty");
   for (const id of LEVEL_IDS) {
     if (data.levels.filter((level) => level.id === id).length !== 1) {
@@ -217,7 +219,7 @@ export function checkStatusData(data: StatusData, exists: (path: string) => bool
     if (items.has(`${section.id}\n${row.item}`)) problems.push(`${at} appears twice`);
     items.add(`${section.id}\n${row.item}`);
     if (!DATE.test(row.date)) problems.push(`${at} needs an evidence date, YYYY-MM-DD`);
-    else if (row.date > data.asOf) problems.push(`${at} is dated after the page's own date`);
+    else if (row.date > today) problems.push(`${at} is dated in the future`);
     if (/[\r\n]/u.test(`${row.item}${row.limits}`)) problems.push(`${at} contains a line break`);
     for (const path of row.evidence) {
       if (path.startsWith("/") || path.includes("\\") || path.split("/").includes("..")) {
@@ -277,21 +279,32 @@ function evidenceLink(path: string): string {
   return `[${path}](${target})`;
 }
 
+const GENERATED = /^Generated on \*\*(\d{4}-\d{2}-\d{2})\*\*/mu;
+
+/** The day a rendered page says it was generated, or null when it does not say. */
+export function generatedOn(page: string): string | null {
+  return GENERATED.exec(page)?.[1] ?? null;
+}
+
 /**
- * Renders the whole page. The page is a pure function of the data, so "the
- * page and the data disagree" is a string comparison.
+ * Renders the whole page, stamped with the day it is generated. The committed
+ * page is refreshed from time to time and not with every change, so it says
+ * how old it is and where newer facts are.
  *
  * It prints no totals: two changes that each add a row merge cleanly, but a
  * total merged from both would be wrong.
  */
-export function renderStatusPage(data: StatusData): string {
+export function renderStatusPage(data: StatusData, today: string): string {
   const names = new Map(data.levels.map((level) => [level.id, level.name]));
+  const factsLink = `${STATUS_FACTS_PATH.slice("docs/".length)}/`;
   const lines: string[] = [
     "# What is confirmed to work, and what is not",
     "",
-    `<!-- Generated from ${STATUS_DATA_PATH} by \`pnpm status:write\`. Edit the data file, not this page. -->`,
+    `<!-- Generated from ${STATUS_FACTS_PATH}/ by \`pnpm status:write\`. Edit the facts, not this page. -->`,
     "",
-    `The verification status of Project Hail (HAIL: Human AI Loop) as of **${data.asOf}**. This page says, for each part of Hail, what kind of evidence there is that it works. It is deliberately blunt: where there is doubt, a part is listed at the lower level.`,
+    `Generated on **${today}**. This page is refreshed from time to time. What changed since then is already in [the facts it is made from](${factsLink}) and not here.`,
+    "",
+    `The verification status of Project Hail (HAIL: Human AI Loop). This page says, for each part of Hail, what kind of evidence there is that it works. It is deliberately blunt: where there is doubt, a part is listed at the lower level.`,
     "",
     "## The short version",
     "",
@@ -338,7 +351,7 @@ export function renderStatusPage(data: StatusData): string {
     "",
     "## Keeping this page true",
     "",
-    `The tables are generated from [\`${STATUS_DATA_PATH}\`](${STATUS_DATA_PATH.slice("docs/".length)}). To change a row, edit that file and run \`pnpm status:write\`; \`pnpm status:check\` and the test in \`test/docs/status.test.ts\` fail when the page and the data disagree, when a row links to a file that does not exist, when a row claims a tested level without naming a test, and when a code-host adapter, bundled runner adapter, command, job kind, secrets provider, observability source file, audit format or deployment directory exists in the tree without a row.`,
+    `The tables are generated from the files under [\`${STATUS_FACTS_PATH}/\`](${factsLink}), one for each row. To change a row, edit its file. An ordinary change does not touch this page; \`pnpm status:write\` refreshes it before a release and from time to time. \`pnpm status:check\` and the test in \`test/docs/status.test.ts\` fail when a fact is malformed, when a row links to a file that does not exist, when a row claims a tested level without naming a test, and when a code-host adapter, bundled runner adapter, command, job kind, secrets provider, observability source file, audit format or deployment directory exists in the tree without a row.`,
     "",
     "A level is raised only with evidence, in the same pull request as the evidence. [CONTRIBUTING.md](../CONTRIBUTING.md#raising-a-verification-level) says what each level requires.",
     "",

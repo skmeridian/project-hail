@@ -1,0 +1,8 @@
+{
+  "item": "Migration runner",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": ["test/core/migrate.dbtest.ts", "test/cli/migrate.dbtest.ts"],
+  "limits": "Behind `hail migrate`. The worker compares the schema with its own files at start and refuses unless they match."
+}

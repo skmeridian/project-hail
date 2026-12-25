@@ -1,3 +1,4 @@
+import { unreadableRefusals } from "../../config/checks/noEffect.js";
 import { configFor } from "../../config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
@@ -20,12 +21,11 @@ import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
 import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
-import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
 import { parseDuration } from "../../util/duration.js";
-import { toTrustPolicy } from "./access.js";
 import { toCheckLogSettings } from "./agentSettings.js";
+import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
 import { queueChecksAt, requiredChecksOf } from "./requiredChecks.js";
@@ -66,6 +66,8 @@ export function uncomposedConditions(config: HailConfig, repo: RepoConfig): stri
   return [
     ...(config.policy.plugins.length > 0 ? ["policy.plugins"] : []),
     ...required.sort(),
+    ...(repo.approval.human_approvals > 0 ? ["approval.human_approvals"] : []),
+    ...(unreadableRefusals(repo.gate.on_unreadable).length > 0 ? ["gate.on_unreadable"] : []),
     ...(repo.security.risky_changes.some((rule) => rule.action === "require-approval")
       ? ["security.risky_changes"]
       : []),
@@ -145,20 +147,7 @@ function hostRequirements(forges: ForgeRegistry, log: Logger) {
  * hold marker that somebody deleted is not remembered.
  */
 export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequest): BodyTrust {
-  const { body, author, bodyLastEditor } = pull;
-  return assessBody(
-    {
-      ...{ body, author, stored: null },
-      lastEditor: bodyLastEditor ?? null,
-      editHistoryKnown: bodyLastEditor !== undefined,
-    },
-    toTrustPolicy(config, repo),
-    {
-      ...DEFAULT_BODY_MARKERS,
-      hold: repo.commands.hold,
-      requireEvidence: repo.commands.require_evidence,
-    },
-  );
+  return trustOfBody(config, repo, pull);
 }
 
 /**

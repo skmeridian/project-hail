@@ -1,0 +1,12 @@
+{
+  "item": "GitLab: webhooks (verification and event mapping)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/forges/gitlab.md",
+    "test/forge/gitlab/webhookVerify.test.ts",
+    "test/forge/gitlab/webhookParse.test.ts"
+  ],
+  "limits": "Signature vector computed independently of the adapter. No real delivery received."
+}

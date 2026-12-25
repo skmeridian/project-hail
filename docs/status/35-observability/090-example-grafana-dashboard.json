@@ -1,0 +1,8 @@
+{
+  "item": "Example Grafana dashboard",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["test/observability/examples.test.ts"],
+  "limits": "A test checks it uses only catalogue metrics and declared labels. Never imported into a real Grafana."
+}
