@@ -6,3 +6,5 @@ export * from "./params.js";
 export * from "./types.js";
 export * from "./text.js";
 export * from "./catalogue.js";
+export * from "./waiver.js";
+export * from "./predicates.js";
