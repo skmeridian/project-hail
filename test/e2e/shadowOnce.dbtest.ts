@@ -194,6 +194,11 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   });
 
   it("claims that one job, runs its handler and records the ending", async () => {
+    // Another repository had this name before; it left a thread for the same number.
+    await scratch.db.query(
+      "INSERT INTO thread (thread_key, repo, pr, repo_id, cycle) VALUES ($1, 'octo-org/widgets', 7, '999', 5)",
+      [THREAD],
+    );
     assert.deepEqual(await once(), { claimed: 1, failed: 0 });
     const job = only(await jobs(), "pr.labeled");
     assert.equal(job.state, "done");
@@ -201,6 +206,12 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       assert.ok(await worker.deps.optIns.get(THREAD), "the opt-in the router wrote is in Postgres");
+      const thread = await worker.deps.threads.get(THREAD);
+      assert.deepEqual(
+        [thread?.repoId, thread?.cycle],
+        [String(REPO_ID), 0],
+        "a thread of its own",
+      );
       await assert.rejects(
         worker.deps.optIns.open(THREAD, new Date().toISOString()),
         OwnershipLostError,
