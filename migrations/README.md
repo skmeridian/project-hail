@@ -46,7 +46,6 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `006_hold.sql`                 | `hold`: durable merge holds                                                                                                                                      | `src/core/holds.ts`                                     |
 | `010_thread_cycle_op.sql`      | Adds `thread.cycle_op`: the call that last moved the cycle, for replay-safe cycle writes                                                                         | `src/core/threads.ts`                                   |
 | `011_agent_run.sql`            | `agent_run`: one supervised agent run, recorded before its process exists                                                                                        | `src/core/agentRunsPg.ts`                               |
-| `016_work_log.sql`             | `work_log`: when a job of a pull request was running, written by a trigger on `job`                                                                              | `src/core/workLog.ts`                                   |
 | `017_thread_former_keys.sql`   | Adds `thread.former_keys`: the keys a thread had before a rename                                                                                                 | `src/core/threadNames.ts`                               |
 | `100_resource.sql`             | `resource`, `resource_host`: the resource ledger and the hosts that own resources                                                                                | `src/core/resourcesPg.ts`                               |
 | `110_usage.sql`                | `usage_ledger`: one row per agent run, reserved before the run and settled after                                                                                 | `src/core/usageStore.ts`                                |
@@ -64,6 +63,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `152_command_consent.sql`      | `command_consent`: the newest consent command, and whether a refresh is unfinished                                                                               | `src/pipeline/stores/commandConsent.ts`                 |
 | `153_verdict.sql`              | `verdict`: the append-only log of review verdicts, each bound to a commit                                                                                        | `src/core/verdictsPg.ts`                                |
 | `154_step_budget.sql`          | `step_budget`: how often a step was spent at a head                                                                                                              | `src/pipeline/stores/stepLedger.ts`                     |
+| `156_work_log.sql`             | `work_log`: when a job of a pull request was running, written by a trigger on `job`                                                                              | `src/core/workLog.ts`                                   |
 
 ## Status
 
