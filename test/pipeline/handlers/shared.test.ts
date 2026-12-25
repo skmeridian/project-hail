@@ -128,9 +128,9 @@ test("failover is bounded: when every runner is exhausted the role pauses", asyn
 test("a run that was interrupted from outside is no answer of the agent", async () => {
   const w = world({ runners: [fakeRunner("alpha"), fakeRunner("beta")], failover: ["beta"] });
   const stop = new AbortController();
-  w.agents.script(() => {
+  w.agents.script((...given) => {
     stop.abort(new Error("worker is shutting down"));
-    return fails("failed")();
+    return fails("failed")(...given);
   });
   const run = { ...RUN, signal: stop.signal };
   await assert.rejects(runTurn(agentStepDeps(w.deps), turn(w), run), /shutting down/u);
