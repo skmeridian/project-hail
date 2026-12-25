@@ -432,6 +432,8 @@ Hot reload for long-lived hosts. Opt-in, and not for serverless functions or con
 
 An event for a repository that is not listed under `repos`, or is listed but not in `owned_repos`, is dropped before any work. This is how two instances, or Hail and another bot, share a forge without both acting on the same repository.
 
+The lease belongs to the repository's immutable id on the code host, not to its name. A worker reads the id at start and again every ten minutes, or at the next lease renewal when a pull request shows another id. When a listed name is given to another repository, the worker follows it without a restart. An id that was contradicted and cannot be read again is not used: jobs for that repository wait in the queue until it can.
+
 ## `repos`
 
 A map from a repository's path on its forge (`owner/name`, a nested `group/sub/project`, `org/project/repo`) to its entry. At least one is required. **Hail acts only on repositories listed here.**
