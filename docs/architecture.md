@@ -60,7 +60,7 @@ flowchart TD
 5. **An agent** works in a prepared workspace with a prompt in which all untrusted text is quoted as data. It ends with one structured result block. No block, several blocks or an invalid block means the step did not happen.
 6. **The host** verifies the result (commits, checks, claims), then performs the side effects itself: comments, thread replies, pushes, merges.
 
-Where a code host cannot send webhooks, a planned polling ingest run by `hail tick` produces the same `NormalisedEvent`s with the same dedupe keys, so webhook and poll together never run a job twice.
+Where a code host cannot send webhooks, polling ingest, run by a worker or by `hail tick`, produces the same `NormalisedEvent`s with the same dedupe keys, so webhook and poll together never run a job twice.
 
 ## Keys
 

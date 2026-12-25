@@ -28,13 +28,17 @@ async function readSetting(
   setting: string,
   value: string,
 ): Promise<string> {
+  let secret: string;
   try {
-    return await secrets.read(value);
+    secret = await secrets.read(value);
   } catch (error) {
     // Both name a variable, a file or a declared secret, and never a value.
     const known = error instanceof SecretError || error instanceof ConfigError;
     throw new ComposeError(`${setting} cannot be read${known ? `: ${error.message}` : ""}`);
   }
+  // Anybody could sign with an empty secret, and one left out would go unnoticed.
+  if (secret.trim() === "") throw new ComposeError(`${setting} is empty`);
+  return secret;
 }
 
 /**
