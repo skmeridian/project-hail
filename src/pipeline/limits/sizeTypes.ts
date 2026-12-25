@@ -168,6 +168,21 @@ export interface SizeFacts {
   };
 }
 
+/**
+ * A change that could not be measured. It is never taken for a small one:
+ * the governor stops when `totals` alone are past a hard ceiling, and
+ * otherwise lets no round start until the change can be measured.
+ */
+export interface UnmeasuredSize {
+  readonly unmeasured:
+    "file-list-truncated" | "file-list-unreadable" | "checkout-unreadable" | "sources-disagree";
+  /** The forge's own totals, nothing left out. Null: not known. */
+  readonly totals: { readonly changedLines: number | null; readonly files: number | null };
+}
+
+/** The measured change, or why there is no measurement. */
+export type SizeReading = SizeFacts | UnmeasuredSize;
+
 /** The size limits, by configuration path. */
 export type SizeLimitId =
   | "pr.max_changed_lines"
