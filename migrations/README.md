@@ -54,7 +54,9 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 
 ## Status
 
-- **The runner is `migrate` in [`src/core/migrate.ts`](../src/core/migrate.ts).** It applies every `.sql` file in this directory in numeric order, each in its own transaction together with the `schema_migration` row that records it, and a database-wide lock serialises runners. No `hail` command calls it yet.
+- **The runner is `migrate` in [`src/core/migrate.ts`](../src/core/migrate.ts).** It applies every `.sql` file in this directory in numeric order, each in its own transaction together with the `schema_migration` row that records it and its checksum. One database-wide lock is held for the whole run, so runners never interleave. `hail migrate` calls it.
+- **An applied migration is never edited.** The runner records a SHA-256 of each file (line endings normalised, so a Windows checkout matches) and refuses to run, changing nothing, when an applied file's content differs from the shipped one. It also refuses when the database records a migration this build does not have: the database was migrated by a newer build.
+- `schemaStatus` in the same file compares the database with the shipped migrations without changing anything (`current`, `behind`, `ahead`, `changed`). A process that must not migrate uses it to refuse to start on a schema that is not exactly current.
 - A file with a lower number that appears after higher ones were applied is still applied (once). Do not rely on that for anything but independent tables.
 - **The core schema is partial.** The queue, thread, effect, wait, hold, runtime settings and verdict tables exist; the table for agent runs does not yet.
 - **Every table of block `150` has a `shadow` column** saying whether the row was written while the repository was not live. The stores read only the rows of the current mode, so a repository that goes live starts with none of what shadow mode recorded.
