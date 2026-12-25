@@ -44,7 +44,7 @@ export interface ChangeFactsRequest {
   readonly baseSha: string;
   readonly lockfiles: readonly LockfileNames[];
   /**
-   * The two commits to compare. Omitted: the merge base and the workspace's
+   * The two commits (or trees, for `from`) to compare. Omitted: the merge base and the workspace's
    * head, which is the whole pull request.
    */
   readonly between?: { readonly from: string; readonly to: string };

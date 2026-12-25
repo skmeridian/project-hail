@@ -72,7 +72,8 @@ export interface FixCheckout extends Checkout {
   /**
    * The lines the agent's commits change, added plus deleted, counted the way
    * the size limits count: `exclusions` applied, attributes and manifests
-   * read from the base branch. Rejects when that cannot be established: an
+   * read from the base branch. What a merge of the base branch brought in is
+   * not counted; a conflict the fixer settled is. Rejects when that cannot be established: an
    * unknown size is never a small one.
    */
   changedLines(exclusions: SizeExclusions): Promise<number>;

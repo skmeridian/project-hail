@@ -21,6 +21,7 @@ import { GitHost } from "../../workspace/hostGit.js";
 import type { AdvisoryLock } from "../../workspace/lock.js";
 import { KeyedLock } from "../../workspace/lock.js";
 import { GitWorkspaceManager } from "../../workspace/manager.js";
+import { comparisonTree } from "../../workspace/ownChange.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import { PushOutcomeUnknownError } from "../../workspace/types.js";
 import type {
@@ -144,6 +145,14 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     const hostGit = options.hostGitFor(repo);
     /** The head the host pushed or would have pushed; claims are measured against nothing else. */
     let landed: string | null = null;
+    let base: Promise<string> | undefined;
+    const readBaseTip = async (): Promise<string> => {
+      const credentials = await host.identity.gitCredentials(repo);
+      const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
+      return hostGit.baseTip(workspace, request.pull.baseBranch, auth, signal);
+    };
+    /** The tip of the base branch, read once per checkout and only when something needs it. */
+    const baseTip = (): Promise<string> => (base ??= readBaseTip());
     return {
       ...directories(lease),
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
@@ -152,12 +161,14 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       changedLines: async (exclusions) => {
         const head = await hostGit.head(workspace, signal);
         if (head === workspace.headSha) return 0;
-        const credentials = await host.identity.gitCredentials(repo);
-        const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
-        const baseSha = await hostGit.fetchBranch(workspace, request.pull.baseBranch, auth, signal);
+        const at = { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal };
         const { files, ...tree } = await readChangeFacts(git, workspace, {
-          ...{ baseSha, lockfiles: exclusions.lockfiles, signal },
-          between: { from: workspace.headSha, to: head },
+          ...{ baseSha: await baseTip(), lockfiles: exclusions.lockfiles, signal },
+          // What a merge of the base branch brought in is not the fix's own change.
+          between: {
+            from: await comparisonTree(git, at, workspace.headSha, head, baseTip),
+            to: head,
+          },
         });
         return measureChange(files, exclusions, tree).changedLines;
       },
@@ -166,11 +177,11 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         try {
           if (mode === "dry-run") {
             const { remoteUrl } = workspace;
-            outcome = await hostGit.checkPush(workspace, { host, remoteUrl, signal });
+            outcome = await hostGit.checkPush(workspace, { host, remoteUrl, baseTip, signal });
           } else {
             const credentials = await host.identity.pushCredentials(repo);
             const auth = { url: workspace.remoteUrl, credentials };
-            outcome = await hostGit.push(workspace, { host, auth, signal });
+            outcome = await hostGit.push(workspace, { host, auth, baseTip, signal });
           }
         } catch (error) {
           if (error instanceof PushOutcomeUnknownError) return { kind: "unknown" };

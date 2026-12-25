@@ -87,9 +87,11 @@ describe("composeCheckouts", () => {
   };
 
   /** A pull request on a branch of its own, and the request for a checkout of its head. */
-  const requestFor = async (): Promise<CheckoutRequest & { readonly branch: string }> => {
+  const requestFor = async (
+    from = "main",
+  ): Promise<CheckoutRequest & { readonly branch: string }> => {
     const branch = `topic-${String((branchNo += 1))}`;
-    await origin.branch(branch, "main");
+    await origin.branch(branch, from);
     const headSha = await origin.commit(branch, { "src/a.txt": `${branch}\n` }, "work");
     const pull: PullRequest = host.addPr({
       slug: "octo-org/widgets",
@@ -210,6 +212,20 @@ describe("composeCheckouts", () => {
       assert.equal(await checkout.changedLines({ lockfiles, excludedPaths: [] }), 55);
     });
     assert.equal(pushCredentialCalls(), 0);
+  });
+
+  it("does not count what the fixer merged in from the base branch", async () => {
+    const ports = await compose();
+    const none = { lockfiles: [], excludedPaths: [] };
+    const base = await origin.commit("main", { "src/merged.txt": "m\n".repeat(90) }, "base work");
+    await withFix(ports, await requestFor("main~1"), async (checkout) => {
+      const inCheckout = { cwd: checkout.cwd, identity: TEST_IDENTITY };
+      await root.git.run(["fetch", "--quiet", origin.url, base], inCheckout);
+      await root.git.run(["merge", "--quiet", "--no-edit", base], inCheckout);
+      assert.equal(await checkout.changedLines(none), 0, "a merge alone changes nothing itself");
+      await commitFiles(root.git, checkout.cwd, { "src/own.txt": "1\n2\n" }, "agent commit");
+      assert.equal(await checkout.changedLines(none), 2);
+    });
   });
 
   it("asks for a push credential inside push, every time, and never before", async () => {

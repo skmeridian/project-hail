@@ -111,8 +111,11 @@ export async function withTrackedProcess<T>(
     } else {
       try {
         await child.kill();
-        await child.exited;
-        gone = true;
+        gone = (await child.exited).killFailed !== true;
+        if (!gone) {
+          const error = "still running after every attempt to kill it";
+          deps.log?.event("process.kill-failed", { resource: record.id, error });
+        }
       } catch (error) {
         deps.log?.event("process.kill-failed", { resource: record.id, error: String(error) });
       }

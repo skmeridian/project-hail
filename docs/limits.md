@@ -78,7 +78,7 @@ A fix that a size limit stops after its run has used its tokens for nothing. So 
 
 When there is room, the governor also says how many lines the fix may change: the smallest of `fix.max_changed_lines_per_round` and the room under those limits. A limit set to `warn` leaves room up to its ceiling. The fixer is told this number in its brief (`maxChangedLines`).
 
-Before the push, the host counts the lines of the fix the same way as those of the pull request: added plus removed, with lockfiles, `limits.excluded_paths` and files the base branch marks as generated left out. A fix that changes more lines than it was allowed is not pushed. The loop stops with one notice that names the limit, and the work is kept as a patch. A fix that cannot be counted is not pushed either; the job is tried again. Removing lines counts as changing them, so a fix that makes the change smaller can still be over. The push policy keeps a size cap of its own behind this one.
+Before the push, the host counts the lines of the fix the same way as those of the pull request: added plus removed, with lockfiles, `limits.excluded_paths` and files the base branch marks as generated left out. What the fixer merged in from the base branch is not counted. A fix that changes more lines than it was allowed is not pushed. The loop stops with one notice that names the limit, and the work is kept as a patch. A fix that cannot be counted is not pushed either; the job is tried again. Removing lines counts as changing them, so a fix that makes the change smaller can still be over. The push policy keeps a size cap of its own behind this one.
 
 ## What counts as working time
 
