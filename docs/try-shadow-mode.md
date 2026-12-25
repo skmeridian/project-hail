@@ -5,7 +5,7 @@ Hail lets AI agents review your pull requests, fix what they find, and decide wh
 This page takes you from nothing to the first result, on one machine. Allow about an hour.
 
 > [!WARNING]
-> **You would be among the first.** Hail is pre-alpha. These steps have been followed with a simulated GitHub and simulated agents. Nobody has run Hail with the real GitHub or with a real model yet. Use a repository where a surprise does no harm.
+> **You would be among the first.** Hail is pre-alpha. The steps on this page have been followed with a simulated GitHub and simulated agents, except for the GitHub pages in step 4. Nobody has run Hail with the real GitHub or with a real model yet. Use a repository where a surprise does no harm.
 
 **Before you start, know this:**
 
@@ -200,8 +200,10 @@ It must say `configuration is valid`. It does not ask GitHub, so a wrong number 
 One command is the whole installation. Run it in `~/hail-trial`, in a terminal that stays open:
 
 ```sh
-hail worker --mode loop --capabilities agent | tee -a hail.log
+hail worker --mode loop --capabilities agent | tee -ia hail.log
 ```
+
+Keep the `-i`: without it, Ctrl+C ends Hail at once and leaves the agent running.
 
 It writes one line for everything it does. Good signs in the first minute are `ownership.claimed` (it found your repository) and `poll.repo.done` (it read the pull requests).
 
@@ -249,6 +251,14 @@ octo-org/widgets#10  c07d5518e2ab  stored fix 66ab09d1f3c4  would-merge-if (not 
 | `undecided`       | Something could not be read, or a step failed. The log says what.                                                                                                            |
 | `no decision yet` | It is still at work; the line says what comes next.                                                                                                                          |
 
+If it says that a rule of the branch could not be read, the line in the log names the permission that is missing. Compare with step 4. If all of them are set, the branch has a rule that Hail cannot judge yet, and a person has to decide there.
+
+If a step failed, look at the last agent run. `spawn claude ENOENT` means that Hail does not find the program; a sign-in that has run out shows here, too. Correct it, then comment `bot:retry` on the pull request.
+
+```sh
+grep '"agent.done"' hail.log | tail -1
+```
+
 To read what Hail would have written on GitHub, look for `effect.would` in the log. The text is in `detail`:
 
 ```sh
@@ -272,7 +282,7 @@ These limits are in the configuration above:
 - **Only pull requests with the label.** This is the strongest one. Start with one.
 - **6 agent runs per pull request and 20 per day** (`budgets`). A day ends at midnight UTC. After that, pull requests stop with `budget-exhausted`.
 - **20 minutes per run** (`timeout`), and one agent at a time (`concurrency`).
-- **1,000 changed lines per pull request.** A larger one is not reviewed.
+- **The size of a pull request.** One above [the limit](limits.md) is not reviewed.
 
 Set a limit at your agent's provider as well. It is the only one that still holds if Hail has a fault.
 
@@ -291,7 +301,7 @@ Set a limit at your agent's provider as well. It is the only one that still hold
 If the machine crashed, or you ended Hail with `kill -9`, start it again as in step 6. Nothing is lost.
 
 - A pull request that was being worked on **stands still for about five minutes** and then goes on. Hail first has to be sure that the old process is gone. The interrupted agent run is repeated, and costs tokens again.
-- The agent that was running can live on without Hail. At its next start, and every 15 minutes after that, Hail looks for what a dead process left on this machine, ends it and deletes its files.
+- **The agent that was running can live on without Hail, and costs tokens.** Once Hail runs again it ends that agent and deletes its files, but only after up to 20 minutes. If Hail does not run again, nobody ends it: look for `claude` or `codex` among your processes.
 
 ## Remove Hail again
 

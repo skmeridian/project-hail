@@ -4,6 +4,7 @@ Example configurations for Project Hail (HAIL: Human AI Loop).
 
 | File                                                                 | Shows                                                                                                                                                             |
 | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`try-shadow-mode.yaml`](try-shadow-mode.yaml)                       | A first trial on one machine, in shadow mode. Follow [`docs/try-shadow-mode.md`](../docs/try-shadow-mode.md).                                                     |
 | [`minimal.yaml`](minimal.yaml)                                       | The smallest useful configuration: one forge, one agent, one repository, one test command, defaults for the rest.                                                 |
 | [`full.yaml`](full.yaml)                                             | Two forges, two rotating CLI agents and a local model, an external reviewer, budgets and the exhaustion policy, the security gate, checks, merge windows.         |
 | [`open-models.yaml`](open-models.yaml)                               | Review and fix on models called directly over an API, with no agent CLI: two local and two hosted endpoints. See [`docs/open-models.md`](../docs/open-models.md). |
