@@ -5,7 +5,7 @@ import type { Job, JobKind } from "../../../src/core/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
-import { executeJob, gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import { executeJob, gateHandler, PARK_LOOK_MS } from "../../../src/pipeline/handlers/gate.js";
 import type { LoopQuestion } from "../../../src/pipeline/handlers/deps.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
@@ -311,13 +311,15 @@ describe("run.merge handler: the gate", () => {
       );
       const [wait] = await s.h.waits.list(s.key);
       assert.equal(wait?.reason, "approvals-missing");
-      assert.equal(wait.expiresAt?.getTime(), start + 14 * DAY);
+      assert.equal(wait.expiresAt?.getTime(), start + PARK_LOOK_MS, "looks again by itself");
       assert.ok(wait.resumeOn.includes("review"), "an approval wakes the gate");
       assert.equal(await post(s), 1);
 
-      s.h.clock.advance(DAY);
-      assert.deepEqual(notices((await s.run()).queued), []);
-      s.h.clock.advance(13 * DAY);
+      s.h.clock.advance(14 * DAY - 1);
+      const almost = await s.run();
+      assert.equal(almost.job.outcome?.reason, "approvals-missing", "the limit does not move");
+      assert.deepEqual(notices(almost.queued), []);
+      s.h.clock.advance(1);
       const late = await s.run();
       assert.equal(late.job.outcome?.reason, "approvals-missing-expired");
       assert.deepEqual(notices(late.queued), []);
