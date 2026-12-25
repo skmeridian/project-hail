@@ -216,7 +216,10 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
 
   it("maps checks strictly", () => {
     const checks = toChecksConfig(widgets);
-    assert.deepEqual(checks.required, [{ name: "build" }, { name: "test-*" }]);
+    assert.deepEqual(checks.required, [
+      { name: "build", sourceId: "app:4242" },
+      { name: "test-*", sourceId: "app:4242" },
+    ]);
     assert.deepEqual(checks.ignore, ["optional-*"]);
     assert.equal(checks.deadlineMs, 45 * 60_000);
     assert.equal(checks.allowNoChecks, false);
@@ -229,13 +232,18 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     const bound = parseConfig(
       minimal({
         repos: {
-          "octo-org/widgets": { checks: { required: [{ name: "build", source: "app:4242" }] } },
+          "octo-org/widgets": {
+            checks: { required: [{ name: "build", source: "app:4242" }, "lint"] },
+          },
         },
       }),
     );
     const repo = configFor(bound, "octo-org/widgets");
     assert.ok(repo);
-    assert.deepEqual(toChecksConfig(repo).required, [{ name: "build", sourceId: "app:4242" }]);
+    assert.deepEqual(toChecksConfig(repo).required, [
+      { name: "build", sourceId: "app:4242" },
+      { name: "lint" },
+    ]);
   });
 
   it("maps merge settings, with windows at the zone's offset on the day of the decision", () => {
@@ -328,6 +336,7 @@ describe("host mappers", () => {
     assert.deepEqual(janitor.disk, { maxBytes: 40 * 1024 ** 3, minFreeBytes: 5 * 1024 ** 3 });
     const retention = toRetentionDays(config);
     assert.deepEqual([retention.delivery, retention.job, retention.effect], [7, 30, 90]);
+    assert.equal(retention.shadowCommit, 7);
     const retry = toRetryPolicy(config);
     assert.deepEqual(
       [

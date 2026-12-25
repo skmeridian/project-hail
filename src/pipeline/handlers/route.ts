@@ -44,6 +44,7 @@ const WORK_KINDS: readonly JobKind[] = [
   "run.fixer",
   "run.external-review",
   "run.measure",
+  "run.scan",
   "run.merge",
   "run.resolve-conflict",
   "run.update-branch",

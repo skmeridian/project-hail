@@ -31,6 +31,7 @@ import { nodeScratchFs } from "../../runners/process/scratchFs.js";
 import { createTreeKiller } from "../../runners/process/tree.js";
 import { satisfiesEnforcement } from "../../runners/types.js";
 import type { RoleAssignment } from "../../runners/types.js";
+import type { SecretValueRegistry } from "../../secrets/index.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
@@ -68,7 +69,7 @@ export interface AgentStepInput {
   readonly forges: ForgeRegistry;
   readonly db: Db;
   /** From `createStateStores`. */
-  readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs" | "conflicts">;
+  readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs" | "shadowCommits" | "conflicts">;
   /** Checked in the transaction of every budget reservation: a stale owner starts no paid run. */
   readonly fence: WriteFence;
   readonly tracker: TwoPhaseResourceTracker;
@@ -81,6 +82,8 @@ export interface AgentStepInput {
   readonly env: ConfigEnv;
   /** Registers a credential for redaction; see `composeSecrets`. */
   readonly protect: (value: string) => void;
+  /** The registry `protect` writes to: finds known credentials in text an agent is about to get. */
+  readonly registry: Pick<SecretValueRegistry, "spans">;
   /** Where agents work. Must exist. */
   readonly workRoot: string;
   /** Where only the host writes; outside `workRoot`. Must exist. */
@@ -258,6 +261,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const fixSettingsOf = (repo: RepoConfig): FixSettings | null =>
     toFixSettings(config, repo, fixer, {
       failingChecks: (pull) => failingChecksAt(forges.get(repo.forge), repo, pull),
+      registry: input.registry,
     });
   const fixSettingsFor: AgentStepPorts["fixSettingsFor"] = (repo) => {
     const found = repoOf(repo);
@@ -323,6 +327,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
     artifacts: createArtifactStore(db, { fence: input.fence }),
+    shadowCommits: stores.shadowCommits,
     maxPatchBytes: DEFAULT_MAX_PATCH_BYTES,
     ...(input.shared === undefined
       ? {}

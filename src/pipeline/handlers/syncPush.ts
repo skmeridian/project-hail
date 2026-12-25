@@ -9,13 +9,12 @@ import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { CLEAN_UPDATE_STEP } from "../limits/roundSteps.js";
 import { beforePush } from "../merge/queue.js";
-import { tagHint } from "../notices.js";
 import type { NoticeKind } from "../types.js";
 import { ownership, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, standingRow } from "./effect.js";
 import { authorsOf, recordAuthors } from "./fixAuthor.js";
-import { holdsInForce } from "./holds.js";
+import { describeHolds, holdsInForce } from "./holds.js";
 import { agentStepDeps } from "./ports.js";
 import { ownershipLost, stopNotice, stopWith } from "./shared.js";
 import { consentStop } from "./stageKit.js";
@@ -141,17 +140,9 @@ export async function barred(
   pull: Pick<PullRequest, "body">,
 ): Promise<OutcomeWithFollowUps | null> {
   const { kit, target, threadKey } = update;
-  const { byCommand, inBody } = await holdsInForce(kit, target, threadKey, pull);
-  if (byCommand.length + inBody.length > 0) {
-    const { tags, holdMarker } = target.settings;
-    const ways = [
-      ...(byCommand.length > 0 ? [`Lift the hold with ${tagHint(tags.unhold)}.`] : []),
-      ...(inBody.length > 0
-        ? [
-            `Remove the \`${holdMarker}\` marker from the description, then ask with ${tagHint(tags.retry)}.`,
-          ]
-        : []),
-    ];
+  const holds = await holdsInForce(kit, target, threadKey, pull);
+  if (holds.byCommand.length + holds.inBody.length > 0) {
+    const ways = describeHolds(holds, target.settings);
     const held = { ...update, told: { ...update.told, kind: "gate-blocked" } } as const;
     return stop(held, "hold", ["This pull request is on hold.", ...ways].join(" "));
   }

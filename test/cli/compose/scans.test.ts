@@ -137,7 +137,7 @@ describe("composeScans", () => {
   it("finds a secret that only an earlier commit of the pull request holds", async () => {
     const scans = await compose({});
     const pull = await pullWith({ "src/a.ts": `${token.line}\n` }, { "src/a.ts": "clean\n" });
-    const answer = await scans(pull, job());
+    const answer = await scans.runScans(pull, job());
     assert.deepEqual(answer.secrets, { head: pull.headSha, outcome: "blocked" });
     assert.deepEqual(answer.vulnerabilities, { head: pull.headSha, outcome: "not-scanned" });
     assert.ok(!JSON.stringify([log.events, [...store.rows.values()]]).includes(token.secret));
@@ -151,17 +151,17 @@ describe("composeScans", () => {
       "hail.config.yaml": JSON.stringify({ defaults: { security: { secret_scan: { allow } } } }),
     };
     const pull = await pullWith(change);
-    assert.equal((await (await compose({}))(pull, job())).secrets.outcome, "blocked");
+    assert.equal((await (await compose({})).runScans(pull, job())).secrets.outcome, "blocked");
     const operator = await compose({ secret_scan: { allow: [allow] } });
-    assert.equal((await operator(pull, job())).secrets.outcome, "clean");
+    assert.equal((await operator.runScans(pull, job())).secrets.outcome, "clean");
   });
 
   it("blocks an introduced vulnerability and not one the base has, and ignores a changed ignore list", async () => {
     const scans = await compose(audited());
     const same = await pullWith({ "src/a.ts": "one\n" });
-    assert.equal((await scans(same, job())).vulnerabilities.outcome, "clean");
+    assert.equal((await scans.runScans(same, job())).vulnerabilities.outcome, "clean");
     const adds = await pullWith({ "deps.lock": "OLD-1\nNEW-1\n", "audit.widget": "NEW-1\n" });
-    assert.equal((await scans(adds, job())).vulnerabilities.outcome, "blocked");
+    assert.equal((await scans.runScans(adds, job())).vulnerabilities.outcome, "blocked");
     const names = (await readFile(seenEnv, "utf8")).split("\n");
     for (const name of ["WIDGET_API_TOKEN", "HAIL_APP_KEY"]) assert.ok(!names.includes(name), name);
     await nothingLeft();
@@ -172,7 +172,7 @@ describe("composeScans", () => {
     const pull = await pullWith({ "src/b.ts": "two\n" });
     await origin.commit("main", { "deps.lock": "" }, "update a dependency");
     try {
-      assert.equal((await scans(pull, job())).vulnerabilities.outcome, "clean");
+      assert.equal((await scans.runScans(pull, job())).vulnerabilities.outcome, "clean");
     } finally {
       await origin.commit("main", { "deps.lock": "OLD-1\n" }, "back");
     }
@@ -181,10 +181,10 @@ describe("composeScans", () => {
   it("is unreadable when the tool is missing, hangs or has nothing to read", async () => {
     const pull = await pullWith({ "src/a.ts": "three\n" });
     const missing = await compose(audited("60s", ["widget-audit-that-is-not-installed"]));
-    assert.equal((await missing(pull, job())).vulnerabilities.outcome, "unreadable");
+    assert.equal((await missing.runScans(pull, job())).vulnerabilities.outcome, "unreadable");
     const hanging = await pullWith({ "deps.lock": "hang\n" });
     const slow = await compose(audited("3s"));
-    assert.equal((await slow(hanging, job())).vulnerabilities.outcome, "unreadable");
+    assert.equal((await slow.runScans(hanging, job())).vulnerabilities.outcome, "unreadable");
     assert.equal(store.rows.size, 2, "only the secret scans are remembered");
     await nothingLeft();
   });
@@ -196,7 +196,7 @@ describe("composeScans", () => {
     const pull = await pullWith(Object.fromEntries(names.map((name) => [name, planted])));
     for (const PATH of [`.${path.delimiter}`, "", roots.workRoot]) {
       const scans = await compose(audited("60s", ["widget-audit"]), { env: { PATH } });
-      assert.equal((await scans(pull, job())).vulnerabilities.outcome, "unreadable");
+      assert.equal((await scans.runScans(pull, job())).vulnerabilities.outcome, "unreadable");
     }
     assert.ok(log.events.some((entry) => entry.name === "scan.program-missing"));
     await assert.rejects(readFile(ran), "the planted program did not run");
@@ -207,18 +207,24 @@ describe("composeScans", () => {
     const scans = await compose({});
     const pull = await pullWith({ "src/a.ts": "four\n" });
     const moved = await origin.commit(pull.headBranch, { "src/a.ts": "five\n" }, "a push");
-    assert.deepEqual((await scans(pull, job())).secrets, { head: moved, outcome: "unreadable" });
+    assert.deepEqual((await scans.runScans(pull, job())).secrets, {
+      head: moved,
+      outcome: "unreadable",
+    });
     await nothingLeft();
   });
 
-  it("answers from remembered results on a worker without a workspace", async () => {
+  it("reads stored results on any worker, and scans only where there is a workspace", async () => {
     const pull = await pullWith({ "src/a.ts": "six\n" });
     const short = await compose({}, { roots: undefined as never });
-    assert.equal((await short(pull, job())).secrets.outcome, "unreadable");
-    await (
-      await compose({})
-    )(pull, job());
-    assert.equal((await short(pull, job())).secrets.outcome, "clean");
+    const full = await compose({});
+    for (const source of [short, full]) {
+      assert.equal((await source.scans(pull)).secrets.outcome, "pending");
+    }
+    assert.equal(store.rows.size, 0, "reading scans nothing");
+    await assert.rejects(short.runScans(pull, job()), /no workspace/u);
+    await full.runScans(pull, job());
+    assert.equal((await short.scans(pull)).secrets.outcome, "clean");
   });
 
   it("refuses at start what it could not honour", async () => {
