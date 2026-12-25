@@ -939,7 +939,7 @@ describe("a rate limit is a wait until the stated time", () => {
 describe("the notice for a required check that names no producer", () => {
   const messageFor = (unbound?: GateInputs["checks"]["unbound"]): string => {
     const checks: GateInputs["checks"] = {
-      ...{ head: HEAD, verdict: "missing", reason: "required-unbound" },
+      ...{ head: HEAD, verdict: "missing", reason: "required-unbound", hostRules: NO_HOST_RULES },
       ...(unbound === undefined ? {} : { unbound }),
     };
     const result = checksGreen.check(passingSnapshot(), context({ ...passingInputs(), checks }));
