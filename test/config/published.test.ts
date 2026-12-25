@@ -3,11 +3,14 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkConfig } from "../../src/config/check.js";
+import { checkConfig as checkWith } from "../../src/config/check.js";
 import { toJsonSchema } from "../../src/config/jsonSchema.js";
 import { parseConfigText } from "../../src/config/parse.js";
 import { configFor } from "../../src/config/resolve.js";
 import { REPO_SECTIONS, TOP_LEVEL_KEYS } from "../../src/config/schema/root.js";
+import { staffingOf } from "../../src/cli/compose/staffing.js";
+
+const checkConfig = (source: unknown) => checkWith(source, staffingOf);
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (...parts: string[]): string => readFileSync(path.join(root, ...parts), "utf8");

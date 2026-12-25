@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { toMergeConfig } from "../../src/cli/compose/loop.js";
 import { toGateReviewConfig, toReviewStages } from "../../src/cli/compose/review.js";
-import { checkConfig, formatConfigCheck } from "../../src/config/check.js";
+import { checkConfig as checkWith, formatConfigCheck } from "../../src/config/check.js";
 import { parseConfig } from "../../src/config/parse.js";
 import {
   anyReviewRequired,
@@ -12,6 +12,10 @@ import {
 import { assertIssue, minimal, widgets } from "./fixtures.js";
 import type { Raw } from "./fixtures.js";
 import { REVIEW_STAGE_CASES, STAGE_COMBINATIONS } from "./reviewStageCases.js";
+
+/** Who works on a repository is not what these tests are about. */
+const checkConfig = (source: unknown) =>
+  checkWith(source, () => ({ agents: {}, warnings: [], notes: [] }));
 
 const REVIEWER = { type: "status-check", check: "second-opinion" };
 
@@ -149,9 +153,7 @@ describe("review stages", () => {
     const report = (sections: Raw) => {
       const check = checkConfig(withDefaults(sections, true));
       assert.equal(check.ok, true, JSON.stringify(check.problems));
-      // The fixture has one agent for both roles, which has a warning of its own.
-      const own = check.warnings.filter((one) => !one.path.endsWith("distinct_from_fixer"));
-      return { warnings: own, notes: check.notes };
+      return { warnings: check.warnings, notes: check.notes };
     };
     const REVIEW = 'repos["octo-org/widgets"].review';
 

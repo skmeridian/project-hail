@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { checkConfig, formatConfigCheck, printableUrl } from "../../src/config/check.js";
+import {
+  checkConfig as checkWith,
+  formatConfigCheck,
+  printableUrl,
+} from "../../src/config/check.js";
 import { isCredentialFreeHttpUrl } from "../../src/config/schema/primitives.js";
 import { assertIssue, minimal } from "./fixtures.js";
+import { staffingOf } from "../../src/cli/compose/staffing.js";
+
+const checkConfig = (source: unknown) => checkWith(source, staffingOf);
 
 const shaped = ["AKIA", "ABCDEFGHIJKLMNOP"].join("");
 /** A URL with user info, built at run time so no credential-shaped literal sits in the tree. */

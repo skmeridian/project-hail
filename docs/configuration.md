@@ -54,6 +54,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
+- **Agents**: for each repository, one line per role with its agents, whether they rotate, and what keeps the roles apart.
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
 
 The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
@@ -530,6 +531,8 @@ What a role may do is fixed and cannot be configured: `review` only reads; `fix`
 - An agent that is paused is replaced only by the `failover` list, and that uses up its turn. Without a `failover` list the round waits.
 - With three or more agents in both roles, every agent keeps getting turns, whatever the order of the lists and however fast each role rotates.
 - With only two agents in both roles there is nothing left to rotate: one keeps reviewing and the other keeps fixing. A pinned or single agent in one role likewise never appears in the other.
+
+`hail config check` lists the agents of every repository and role, whether they rotate, and what keeps them apart. It warns when a `require` can leave a round with nobody, and notes when a `prefer` has no other agent to prefer or a rotation never reaches one of its agents. It assumes that every listed agent can take the role; what an adapter really enforces is checked when a worker starts.
 
 ### `review`
 

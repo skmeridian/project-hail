@@ -1,0 +1,1 @@
+Added: `hail config check` lists the agents of every repository and role, whether they rotate and what keeps the roles apart. It warns when `require` cannot be met, for the reviewer and now also for the fixer, and notes a `prefer` with no other agent to prefer and a rotation that never reaches one of its agents.

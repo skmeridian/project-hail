@@ -11,6 +11,7 @@ import type { ConfigOrigin } from "../../config/load.js";
 import { quoteArg } from "../args.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
+import { staffingOf } from "../compose/staffing.js";
 
 /**
  * Says where the configuration was read from. It names the source and never
@@ -80,7 +81,7 @@ export const configCheckCommand: Command = {
       context.stderr(`hail: ${formatIssues(error.issues)}\n`);
       return EXIT_FAILURE;
     }
-    const check = checkConfig(source.text);
+    const check = checkConfig(source.text, staffingOf);
     context.stdout(`checked ${describeOrigin(source.origin)}\n${formatConfigCheck(check)}`);
     if (!check.ok) return EXIT_FAILURE;
     return args.flags["strict"] === true && check.warnings.length > 0 ? EXIT_FAILURE : EXIT_OK;
