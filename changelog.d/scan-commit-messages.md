@@ -1,1 +1,1 @@
-Security: the secret scan before a push now also reads the commits themselves (message, author and committer, every extra header) and the names of new files. An agent could copy a file from outside its checkout into a commit message, and that message was pushed without a scan. A commit object of more than 64 KB refuses the push.
+Security: the secret scan before a push now also reads the commits themselves (message, author and committer, every extra header) and the names of new files. A commit object of more than 64 KB refuses the push.
