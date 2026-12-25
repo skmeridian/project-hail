@@ -1,12 +1,13 @@
 import { listAgentRuns } from "../../core/agentRunList.js";
 import type { AgentRunEntry } from "../../core/agentRunList.js";
 import type { Db } from "../../core/db.js";
+import { describeRun } from "../../core/runActivity.js";
 import { quoteArg } from "../args.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "../commands.js";
 import { SCHEMA, withDb } from "./breaker.js";
 import { ENV_DATABASE_URL } from "./migrate.js";
-import { doing, plain } from "./runs.js";
+import { plain } from "./runs.js";
 
 const DEFAULT_LINES = "200";
 /** How often `--follow` looks at the file. */
@@ -121,7 +122,7 @@ export const logCommand: Command = {
       const lines = feed.push(bytes);
       if (!HEADER.test(lines[0] ?? "")) return refuse("the file is not the log of an agent run");
       const { id, threadKey, role, runner } = run;
-      context.stderr(`${plain(`${id}  ${threadKey}  ${role}  ${runner}  ${doing(run)}`)}\n`);
+      context.stderr(`${plain(`${id}  ${threadKey}  ${role}  ${runner}  ${describeRun(run)}`)}\n`);
       const left = lines.length - Number(most);
       if (left > 0) context.stderr(`(${String(left)} earlier line(s) not shown; use --lines)\n`);
       for (const line of lines.slice(-Number(most))) context.stdout(shown(line));

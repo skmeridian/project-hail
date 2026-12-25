@@ -193,14 +193,14 @@ A worker writes a log for every agent run, line by line while the agent works. R
 
 ```console
 $ hail runs
-3f2a9c1e  octo-org/widgets#12  fix     alpha  2031-03-04 09:10 UTC  running bash for 8 min; no sign for 8 min, is ended after 10 min
+3f2a9c1e  octo-org/widgets#12  fix     alpha  2031-03-04 09:10 UTC  running Bash for 8 min; no sign for 8 min, is ended after 20 min
 b81d04f7  octo-org/widgets#9   review  beta   2031-03-04 08:55 UTC  ended after 6 min: exited
 $ hail log 12 --follow
 ```
 
 `hail runs [<pr>]` lists the runs that are still going first, then the latest, on every host: it reads the database only. Two times tell hung from busy:
 
-- **"running `bash` for 8 min"**: the agent waits for a tool. A long test or install looks like this, and most agents print nothing meanwhile. `hail log` shows the command.
+- **"running `Bash` for 8 min"**: the agent waits for a tool. A long test or install looks like this, and most agents print nothing meanwhile. `hail log` shows the command. A tool Hail does not know is called `other` here; the log has its name.
 - **"no sign for 9 min"** without a tool: the agent itself is silent. That is the suspicious one.
 
 `hail log <run or pull request> [--follow]` prints the last lines of the log (`--lines`), on the host that ran the agent; on another host it says where the log is. Control characters are shown as `?`, so nothing an agent printed can steer your terminal.

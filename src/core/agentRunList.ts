@@ -1,27 +1,15 @@
 import type { Db } from "./db.js";
-import type { OpenToolCall } from "./types.js";
+import type { RunFacts } from "./runActivity.js";
+import type { AgentRunRecord } from "./types.js";
 
-/** One agent run as an operator sees it. It holds nothing the agent wrote except a tool's name. */
-export interface AgentRunEntry {
+/** One agent run as an operator sees it. It holds nothing the agent wrote. */
+export interface AgentRunEntry extends RunFacts {
   readonly id: string;
   readonly threadKey: string;
   readonly role: string;
   readonly runner: string;
   readonly host: string;
-  readonly startedAt: Date;
-  /** The agent's last output, or null when none was recorded yet. */
-  readonly lastActivityAt: Date | null;
-  readonly finishedAt: Date | null;
-  readonly tool: OpenToolCall | null;
-  readonly idleLimitMs: number | null;
-  readonly ended: string | null;
-  readonly state: string;
-  readonly failure: string | null;
   readonly logPath: string | null;
-  /** False when a run without an end has no worker any more: it was killed, and the janitor will say so. */
-  readonly supervised: boolean;
-  /** The database's time of the read; every span is counted from it. */
-  readonly readAt: Date;
 }
 
 /** Which runs to list. */
@@ -44,7 +32,7 @@ interface Row {
   readonly tool_since: Date | null;
   readonly idle_limit_ms: string | null;
   readonly ended: string | null;
-  readonly state: string;
+  readonly state: AgentRunRecord["state"];
   readonly failure: string | null;
   readonly transcript_path: string | null;
   readonly supervised: boolean;
