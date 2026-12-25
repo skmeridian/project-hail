@@ -1,0 +1,131 @@
+# Authorization
+
+Project Hail spends money and changes repositories, so it has to be strict about who can make it work. This page describes the authorization model: who holds which role, what each role may do, and what Hail does with everyone else.
+
+**Status: pre-alpha.** The rules on this page are implemented and tested as a library in [`src/authz`](../src/authz/README.md). The pipeline, the CLI and the configuration file do not call it yet, so the setting names below are the planned shape, not something you can configure today.
+
+## The rule
+
+Nobody can cause work, spend tokens or change state just by writing a comment or opening a pull request. Hail denies by default:
+
+- With no authorization settings, nobody holds a role.
+- An account without a role can do nothing. No setting opens an action to everyone.
+- When Hail cannot read a fact it needs (a permission, a team membership, who edited a comment, when the pull request was opted in), the answer is no.
+
+Authorization is separate from consent. Consent answers "has a human opted this pull request in?". Authorization answers "may this account do this action now?", including the act of opting in.
+
+## Roles
+
+| Role          | Who it is for                           | What it adds                                            |
+| ------------- | --------------------------------------- | ------------------------------------------------------- |
+| `none`        | Everyone else, and every bot            | Nothing                                                 |
+| `contributor` | Known authors                           | Their pull requests can get the full loop once opted in |
+| `maintainer`  | People who decide what the bot works on | Opt in, command, hold, retry, approve, override         |
+| `operator`    | People who run the installation         | Budgets and breakers                                    |
+
+A higher role includes the lower ones.
+
+### Where roles come from
+
+Sources can be combined, per installation with per-repository overrides. An account gets the highest role that any source grants.
+
+- **Explicit lists** of accounts per role.
+- **The forge's permission level**, read live. The suggested mapping is: `admin` and `maintain` make a maintainer, `write` makes a contributor, `triage` and `read` grant nothing. No forge permission makes an operator.
+- **Team or group membership**, read live.
+- A **blocked** list always wins: a blocked account has no role.
+
+Hail identifies an account by the forge's **stable account id**, never by its login. A login can be renamed, and a deleted login can be registered again by someone else; the account id cannot. So a renamed maintainer keeps the role, and whoever takes over an old login inherits nothing. Lists therefore hold account ids, the forge is asked about the account id, and rate limits and notices are counted per account id. The login is kept only so people can read notices, logs and audit rows. An account whose id is not known has no role.
+
+Hail never grants a role from a display name, an e-mail address or the "author association" text in an event, because those can be chosen or spoofed.
+
+A forge permission or a membership that cannot be read grants nothing. Reading them needs the optional forge capability `PermissionLookup`. No adapter provides it yet; until one does, only explicit lists grant roles.
+
+### Bots
+
+An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other.
+
+## What each role may do
+
+| Action             | What it is                                      | Default minimum | Can be lowered to contributor |
+| ------------------ | ----------------------------------------------- | --------------- | ----------------------------- |
+| `opt-in`           | Opt a pull request in (label, reviewer, branch) | maintainer      | no                            |
+| `consent.on`       | Opt in by command (`bot:on`)                    | maintainer      | no                            |
+| `consent.off`      | Opt out by command (`bot:off`)                  | maintainer      | yes                           |
+| `command.review`   | `bot:review`                                    | maintainer      | yes                           |
+| `command.fix`      | `bot:fix`                                       | maintainer      | yes                           |
+| `hold`             | Place a merge hold                              | maintainer      | yes                           |
+| `unhold`           | Lift a merge hold                               | maintainer      | no                            |
+| `retry`            | Ask for another attempt after a stop            | maintainer      | yes                           |
+| `approve-merge`    | Approve for merge                               | maintainer      | no                            |
+| `override-finding` | Overrule a review finding                       | maintainer      | no                            |
+| `change-budget`    | Change a budget                                 | operator        | no                            |
+| `resume-breaker`   | Resume a paused runner or scope                 | operator        | no                            |
+
+By default only maintainers opt in and command. A pull request author without a role can do nothing except be reviewed, and only after a maintainer opted the pull request in.
+
+An override that names an unknown action or role, sets a minimum of `none`, or lowers a guarded action is a configuration error, and Hail refuses to start with it.
+
+## When a comment counts as a command
+
+Commands are plain-text tags such as `bot:fix`. A comment is a command only if all of these hold:
+
+1. The tag opens a line. A tag in the middle of a sentence, in a `>` quote or inside a code block is not a command.
+2. The comment is not hidden or minimised.
+3. The author is not a bot.
+4. The forge positively reports that the comment was never edited. Fix a typo by posting a new comment. If the forge does not say whether or when the comment changed, or reports an edit without naming who made it, Hail assumes an unknown party edited it and ignores it. (An installation may instead accept an edited command when its last editor is named and holds the role too.)
+5. The author holds the required role **now**. Hail reads the role when it is about to act, not when the comment was written, so removing someone's access takes effect at once.
+6. The comment was posted after the pull request's current opt-in. A command left on a pull request before it was opted in does not wake up later. The command that itself opts in is the one exception.
+
+Anything that fails a rule is ignored and costs zero tokens. These rules are one function, `authorizeCommand`; no other part of Hail decides whether comment text is a command.
+
+## Forks and outside contributors
+
+A pull request is "outside" when its head is in another repository (a fork), when its author has no role, or when Hail cannot tell. Outside pull requests are untrusted:
+
+- no agent runs with write access to a workspace;
+- Hail does not run the repository's check commands against that code on its own host;
+- no secrets are made available.
+
+The policy is one of:
+
+- `ignore`: Hail does no work on outside pull requests.
+- `review-only-after-maintainer-opt-in`: once a maintainer opts the pull request in, Hail reviews it read-only. Nothing else.
+
+There is no automatic mode. Whatever the pull request, configuration, prompts, policy plugins and allow-lists are read from the base branch, never from the pull request's head, so a pull request cannot grant itself anything.
+
+## Abuse limits
+
+- **Rate limits.** Authorized commands are counted per account and per pull request in a sliding window (defaults: 10 per account in any hour, 30 per pull request in any hour). Only commands that passed authorization count, so an outsider cannot use up a pull request's allowance. A command is counted once per comment, so an event delivered twice is not charged twice, and a command that either limit refuses is charged to neither. If the count cannot be read, the command is refused.
+- **Quiet denials.** A refused command gets at most one short notice per account per pull request, and none at all when notices are set to `silent`. Bots are never answered. Hail posts nothing on a pull request that is not opted in. Denial therefore cannot be used to make Hail post repeatedly.
+
+## Audit
+
+Every decision that involved a real command is recorded twice:
+
+- a log event, `authz.allowed` or `authz.denied`, with the actor's login and account id, role, action, repository, pull request and reason code;
+- a row in the `audit` table.
+
+The reason codes are a stable contract: `role-too-low`, `role-unreadable`, `bot-actor`, `not-a-command`, `edited`, `editor-unreadable`, `editor-not-authorized`, `not-opted-in`, `opt-in-unreadable`, `before-opt-in`, `bad-timestamp`, `fork-policy`, `rate-limited`, `rate-unreadable`. Ordinary comments (`not-a-command`) are not recorded.
+
+The `audit` table is append-only. The database itself refuses to update, delete or truncate its rows; the only removal is the retention prune, which deletes rows older than the configured age. If an audit row cannot be written, the action it describes does not go ahead.
+
+Comment text and secret values never enter the log or the audit table.
+
+## Operators
+
+The `hail` command acts with the database credentials. **Whoever can reach the database is an operator**; protect the database URL accordingly. There is no second login for the CLI.
+
+Every CLI action that changes something writes an audit row first: who, what, when, the old value and the new value. "Who" is the `HAIL_OPERATOR` setting when it is set, otherwise the operating-system user. That name is a record of who said they acted. It is not a credential.
+
+The optional HTTP admin API is off by default. When it is switched on:
+
+- it requires a bearer token of at least 32 characters, taken from the secret resolver;
+- the token is compared in constant time;
+- it listens on the loopback interface unless you explicitly bind it elsewhere;
+- with no token, or a token that is too short, every request is refused.
+
+## What authorization does not cover
+
+- Whether a webhook is authentic. That is checked at ingest, before anything is parsed; see the [threat model](threat-model.md).
+- Whether a pull request body or comment is instruction or data. That is the trust rule in the pipeline, which asks this module for roles.
+- What an agent may do. Agents hold no code-host credentials and never merge, whatever role the person who started them has.

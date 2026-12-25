@@ -1,6 +1,7 @@
 import type { ForgeCapabilities } from "./capabilities.js";
 import type { ForgeKind } from "./domain.js";
-import type { BranchSync, CiPipelines, EditHistory, MergeQueue, RepoGraph } from "./optional.js";
+import type { BranchSync, CiPipelines, CiReruns, EditHistory } from "./optional.js";
+import type { MergeQueue, RepoGraph } from "./optional.js";
 import type { Checks, Comments, Identity, Issues, Labels, PullRequests } from "./services.js";
 import type { RepoMeta, ReviewThreads, Reviews } from "./services.js";
 import type { WebhookSource } from "./webhook.js";
@@ -41,7 +42,10 @@ export interface CodeHost {
   readonly issues?: Issues;
   readonly branchSync?: BranchSync;
   readonly graph?: RepoGraph;
+  /** Read-only CI access. */
   readonly ci?: CiPipelines;
+  /** Re-running CI: a write, granted separately from reading it. */
+  readonly ciReruns?: CiReruns;
   readonly mergeQueue?: MergeQueue;
   readonly editHistory?: EditHistory;
 }

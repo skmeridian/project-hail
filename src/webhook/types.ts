@@ -10,7 +10,10 @@ export interface WebhookRequest {
   readonly method: string;
   /** The URL path without the query string, such as `/webhook/github`. */
   readonly path: string;
-  /** Header names are lower-case. */
+  /**
+   * Header names are lower-case. A header received more than once keeps every
+   * value, joined with `, ` in arrival order; the adapter never drops one.
+   */
   readonly headers: Readonly<Record<string, string>>;
   /** The body exactly as received. The signature is verified over these bytes before anything parses them. */
   readonly rawBody: Uint8Array;

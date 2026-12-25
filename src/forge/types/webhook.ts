@@ -1,14 +1,53 @@
 import type { JobKind, JsonObject, NewDelivery, NewJob } from "../../core/types.js";
 import type { RepoRef } from "./domain.js";
 
-/** Request headers with lower-case names. */
+/**
+ * Request headers with lower-case names. A header sent more than once is
+ * never collapsed to its first or last value: the host adapter joins the
+ * values with `, ` in arrival order (the standard combined form), so a
+ * duplicated signature or delivery header stays visible and
+ * {@link singleHeader} refuses it.
+ */
 export type WebhookHeaders = Readonly<Record<string, string | undefined>>;
+
+/**
+ * Reads a header that must occur exactly once (a signature, a delivery id, an
+ * event name). Returns null when it is absent, empty or was sent more than
+ * once. Fail closed: with two signature headers there is no safe choice of
+ * which one to verify.
+ */
+export function singleHeader(headers: WebhookHeaders, name: string): string | null {
+  const value = headers[name.toLowerCase()];
+  if (value === undefined || value === "" || value.includes(",")) return null;
+  return value;
+}
+
+/**
+ * A value copied from an event payload. The alias changes nothing for the
+ * compiler; it marks the field for readers and for the repository's
+ * hint-usage test (`test/contracts/hints.test.ts`), which fails when decision
+ * code reads a hint field of a job payload.
+ *
+ * A hint may be used to do LESS (skip an event the bot caused, pick which
+ * comment to re-read) and to route. It is never a fact: who wrote something
+ * and what they wrote are read from the forge, by id, before any decision.
+ */
+export type Hint<T> = T;
+
+/** The payload fields that are hints about a person or their words; see {@link Hint}. */
+export const HINT_FIELDS = ["author", "body"] as const;
 
 /**
  * The small set of fields kept from an event. Deliberately not the raw
  * payload: handlers re-read every fact they act on from the forge, so the
  * payload is a hint about what changed, never a source of truth.
  * Text fields (`body`, `author`, `label`, `ref`) are untrusted.
+ *
+ * `author` and `body` are typed {@link Hint}: an event can be replayed,
+ * delayed, edited since, or (on a forge whose webhook does not authenticate
+ * the body, see `webhookAuthenticatesBody`) written by anyone. A handler that
+ * needs the author or the text re-reads the comment, review or pull request
+ * by its id and uses what the forge returns.
  */
 export interface NormalisedPayload {
   readonly pr?: number;
@@ -18,9 +57,10 @@ export interface NormalisedPayload {
   readonly commentId?: string;
   readonly reviewId?: string;
   readonly reviewState?: string;
-  /** Login of the account that caused the event. */
-  readonly author?: string;
-  readonly body?: string;
+  /** Login of the account that caused the event. A hint: never the basis of a trust decision. */
+  readonly author?: Hint<string>;
+  /** Text of the comment or review. A hint: re-read it by `commentId` or `reviewId` before use. */
+  readonly body?: Hint<string>;
   readonly label?: string;
   readonly ref?: string;
   readonly sha?: string;
@@ -72,7 +112,7 @@ export interface WebhookSource {
   parse(rawBody: Uint8Array, headers: WebhookHeaders): NormalisedEvent | null;
 }
 
-/** The delivery row for an event. */
+/** The delivery row for an event. Keeps the forge id: delivery identity is `(forgeId, deliveryId)`. */
 export function deliveryOf(event: NormalisedEvent): NewDelivery {
   return {
     deliveryId: event.deliveryId,
@@ -80,6 +120,7 @@ export function deliveryOf(event: NormalisedEvent): NewDelivery {
     action: event.action,
     repo: event.repo.slug,
     payload: payloadOf(event),
+    forgeId: event.repo.forgeId,
   };
 }
 

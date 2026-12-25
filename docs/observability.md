@@ -1,0 +1,139 @@
+# Observability
+
+How Project Hail (HAIL: Human AI Loop) reports what it is doing. Hail does not depend on any monitoring product: it writes structured logs to standard output, keeps a small set of metrics in process, and offers exporters for open formats. Grafana and Prometheus appear in this repository only as examples.
+
+**Status: pre-alpha.** The log sinks, the metrics registry, the catalogue below, the tracer and every exporter on this page exist and are unit-tested against in-memory fakes. None has been run against a real collector, agent or scraper yet. Nothing in Hail records metrics or starts spans yet, because the modules that do the work are still being built; no command serves the scrape endpoint, and the configuration keys that choose an exporter do not exist. Treat this page as the contract those modules will be written against.
+
+## Principles
+
+- **No vendor SDKs.** Every exporter is written by hand against a published format, using Node built-ins only.
+- **Recording never fails the work.** Recording a metric never throws and never does IO. A wrong name, label or value is dropped and counted.
+- **Bounded cardinality.** No label ever carries a pull request number, a commit, a thread key, a branch or a user. Those belong in logs.
+- **Many workers, one truth.** A process-local counter is right for rates. Anything that must be right across many workers (queue depth, open breakers) is read from the database.
+- **Stable names.** Metric names, types and label names are a contract. A metric may be added; renaming or removing one is a breaking change and is listed in the changelog.
+
+## Logs
+
+Hail logs structured events, one JSON object per line, to standard output. Standard output is the one interface every log collector reads, so nothing else is needed to ship logs anywhere. The logger itself lives in `src/core/log.ts`; this module adds sinks to it.
+
+```json
+{
+  "ts": "2026-01-01T00:00:00.000Z",
+  "level": "info",
+  "event": "job.done",
+  "kind": "run.merge",
+  "duration_ms": 1200
+}
+```
+
+- `ts`, `level` and `event` always come first. `event` is a dotted lowercase name (`job.done`, `gate.blocked`, `ai.skipped`); the names are a stable contract.
+- Common fields, used with the same meaning everywhere: `thread_key`, `job_id`, `kind`, `repo`, `forge`, `runner`, `role`, `head`, `duration_ms`, `outcome`. Identifiers belong here, never in metric labels.
+- `level` is `info`, `warn` or `error` and is derived from the last segment of the event name, so it cannot disagree with it.
+- Every value is redacted before any sink sees it. Secret-shaped text is replaced by `[REDACTED:<kind>]`, and a string stored under a field whose name says it holds a credential (`token`, `password`, `authorization`, `api_key` and similar) is replaced whatever it looks like.
+
+Two optional sinks from this module plug into the same logger:
+
+- **File with rotation** (`rotatingFileSink`). Appends the same JSON lines to a file and rotates by size, keeping a fixed number of old files, so the log cannot grow without bound. If a rotation fails (for example the file is held open by another program on Windows), lines keep going to the active file and rotation is tried again on the next write.
+- **OTLP logs over HTTP** (`createOtlpLogSink`). Buffers lines and posts them to `/v1/logs` on flush. It is a second copy: standard output stays the primary log.
+
+A sink that fails is skipped; logging never fails the work being logged.
+
+## Metrics
+
+All metrics start with `hail_`. Counters end in `_total`. Durations are in seconds and sizes in bytes. Histograms have fixed buckets, declared with the metric in [`src/observability/catalogue.ts`](../src/observability/catalogue.ts), which is the source of this table.
+
+| Metric                                | Type      | Labels                                 | Meaning                                                                                           |
+| ------------------------------------- | --------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `hail_jobs_total`                     | counter   | `kind`, `outcome`                      | Jobs finished, by job kind and typed outcome.                                                     |
+| `hail_job_duration_seconds`           | histogram | `kind`, `outcome`                      | Time from claim to finish of a job.                                                               |
+| `hail_queue_depth`                    | gauge     | `kind`, `state`                        | Jobs in the queue, by kind and state (queued or claimed). Read from the database.                 |
+| `hail_queue_oldest_age_seconds`       | gauge     | `kind`                                 | Age of the oldest runnable queued job of a kind. Read from the database.                          |
+| `hail_queue_oldest_lease_age_seconds` | gauge     | none                                   | Time since the least recent heartbeat among claimed jobs. Read from the database.                 |
+| `hail_parked_threads`                 | gauge     | `reason`                               | Pull request threads waiting for an event, by wait reason. Read from the database.                |
+| `hail_webhook_deliveries_total`       | counter   | `forge`, `result`                      | Webhook deliveries handled by ingest, by forge and result.                                        |
+| `hail_agent_runs_total`               | counter   | `runner`, `role`, `result`             | Agent runs finished, by runner, role and result.                                                  |
+| `hail_agent_run_duration_seconds`     | histogram | `runner`, `role`, `result`             | Wall-clock time of an agent run.                                                                  |
+| `hail_tokens_total`                   | counter   | `runner`, `role`, `model`, `direction` | Model tokens used, by runner, role, model and direction (input or output).                        |
+| `hail_cost_usd_total`                 | counter   | `runner`, `role`, `model`              | Model cost in US dollars as reported or estimated, by runner, role and model.                     |
+| `hail_ai_calls_skipped_total`         | counter   | `reason`                               | Model calls avoided because a rule decided, by reason.                                            |
+| `hail_budget_utilisation_ratio`       | gauge     | `scope`, `unit`                        | Highest spend divided by limit among the budgets of a scope kind and unit (1 means exhausted).    |
+| `hail_budget_exhaustions_total`       | counter   | `scope`, `action`                      | Budget or provider exhaustion events, by scope kind and the action taken.                         |
+| `hail_breakers_open`                  | gauge     | `scope`, `reason`                      | Open breakers pausing agent work, by scope kind and reason. Read from the database.               |
+| `hail_gate_blocks_total`              | counter   | `reason`                               | Merge gate evaluations that blocked, by the first blocking reason.                                |
+| `hail_merges_total`                   | counter   | `mode`, `result`                       | Merge attempts, by merge mode and result.                                                         |
+| `hail_time_to_merge_seconds`          | histogram | none                                   | Time from opt-in to merge of a pull request.                                                      |
+| `hail_rounds_per_pr`                  | histogram | `result`                               | Review and fix rounds a pull request took before it merged or stopped.                            |
+| `hail_check_waits_total`              | counter   | `result`                               | Waits for required checks that ended, by result.                                                  |
+| `hail_check_wait_duration_seconds`    | histogram | `result`                               | Time a thread waited for required checks.                                                         |
+| `hail_security_findings_total`        | counter   | `source`, `rule`, `severity`           | Security gate findings, by source (secret, vulnerability or risky-change), rule id and severity.  |
+| `hail_forge_requests_total`           | counter   | `forge`, `status_class`                | Code-host API requests, by forge and status class (2xx, 3xx, 4xx, 5xx or error).                  |
+| `hail_forge_rate_limit_remaining`     | gauge     | `forge`, `resource`                    | Requests left in the code host's current rate-limit window, by forge and limit bucket.            |
+| `hail_janitor_removals_total`         | counter   | `kind`                                 | Resources removed by the janitor, by resource kind.                                               |
+| `hail_janitor_bytes_freed_total`      | counter   | `kind`                                 | Bytes freed by the janitor, by resource kind.                                                     |
+| `hail_resources`                      | gauge     | `kind`, `state`                        | Resources in the ledger that are not yet released, by kind and state. Read from the database.     |
+| `hail_resource_bytes`                 | gauge     | `kind`                                 | Disk space used by this host's resources at the last janitor measurement, by resource kind.       |
+| `hail_disk_free_bytes`                | gauge     | none                                   | Free bytes on the volume holding this host's work root.                                           |
+| `hail_notices_total`                  | counter   | `kind`                                 | Notices posted to pull requests, by notice kind.                                                  |
+| `hail_metrics_rejected_total`         | counter   | `reason`                               | Samples or labels the metrics registry refused, by reason. Not zero means an instrumentation bug. |
+
+### Label values
+
+Label values are configured or enumerated names: a job kind, a runner id, a forge id, a model id, a reason code. A label that does not apply is the empty string.
+
+The registry enforces this at run time:
+
+- a label that the metric does not declare is removed;
+- a value that is only digits, looks like a commit hash, contains `#` or whitespace, or is longer than 64 characters is replaced by `other`;
+- each metric holds at most 200 series by default; further label combinations are folded into one series whose labels are all `other`;
+- a sample for an undeclared metric, of the wrong type, or with a value that is not a finite number (or is negative, for a counter) is dropped.
+
+In every case the sample is counted in `hail_metrics_rejected_total` with the reason (`unknown-metric`, `wrong-type`, `unknown-label`, `label-value`, `series-limit`, `bad-value`). That counter should stay at zero; anything else is an instrumentation bug worth reporting.
+
+The repository slug is deliberately not a label. Break results down by repository from the logs.
+
+## Exporters
+
+### Prometheus scrape endpoint
+
+`createMetricsHandler` in [`src/observability/metricsHandler.ts`](../src/observability/metricsHandler.ts) is a plain function from a request (`method`, `path`) to a response (`status`, `headers`, `body`). Any HTTP host can serve it. It answers `GET` and `HEAD` on `/metrics` (the path is configurable) in the Prometheus text exposition format, version 0.0.4, with content type `text/plain; version=0.0.4; charset=utf-8`.
+
+The output follows the [exposition format specification](https://prometheus.io/docs/instrumenting/exposition_formats/) (checked on 2026-12-24): one `HELP` and one `TYPE` line per metric before its samples, escaped help text and label values, cumulative histogram buckets ending in `le="+Inf"`, and no timestamps.
+
+The endpoint has no authentication of its own, and its output contains metric names, label values and numbers only. Expose it on an internal interface or behind your platform's access control.
+
+A scrape endpoint needs a process that stays up, so it suits the long-running roles (ingest server, loop worker). Run-once workers and serverless functions use a push exporter.
+
+### OTLP over HTTP (JSON)
+
+The push exporter for any OpenTelemetry-compatible receiver. On each flush it posts the whole cumulative state to `/v1/metrics` as JSON; the worker flushes after each job and before it exits, so it works for run-once workers and serverless functions with no timer.
+
+- Counters are sent as monotonic cumulative sums, gauges as gauges, histograms as explicit-bucket histograms. Metric names are the catalogue names unchanged.
+- Values are cumulative per process. Give every reporting process its own `service.instance.id` resource attribute, or a backend will see one series reset again and again.
+- The exporter follows the client rules of the [OTLP specification](https://opentelemetry.io/docs/specs/otlp/) (version 1.12.0, checked on 2026-12-24): `POST` with `Content-Type: application/json`; a 200 is success, and a partial success is reported, not retried; 408, 429, 502, 503 and 504 are retried, honouring `Retry-After` up to a cap; anything else is final. The default is two tries per flush.
+- Request headers (for example an authorization header) come from configuration and are never logged, and neither is the URL.
+- Not implemented: gzip request bodies, the binary protobuf encoding, delta temporality and exponential histograms.
+
+### StatsD and DogStatsD
+
+A push-per-event exporter over UDP. Each accepted sample becomes a line; lines are packed into datagrams of at most 1432 bytes by default and sent when a datagram is full and on flush.
+
+| Metric type | DogStatsD                           | Plain StatsD                          |
+| ----------- | ----------------------------------- | ------------------------------------- |
+| counter     | `name:<increment>\|c\|#label:value` | `name.<value>.<value>:<increment>\|c` |
+| gauge       | `name:<value>\|g\|#label:value`     | `name.<value>:<value>\|g`             |
+| histogram   | `name:<value>\|h\|#label:value`     | `name.<value>:<milliseconds>\|ms`     |
+
+Plain StatsD has no tags, so each declared label becomes one name segment (an empty value is written `none`, and characters outside letters, digits, `_` and `-` become `_`). It also has no histogram type, so a histogram is sent as a timer; a metric measured in seconds is converted to milliseconds. UDP is best effort: a lost datagram is lost.
+
+### None
+
+`noopMetrics` records nothing and `noopExporter` sends nothing, for installations that want logs only.
+
+## Traces
+
+Tracing is optional and off by default. When it is on, each job is one trace: the job is the root span, and forge calls, agent runs and git operations are child spans.
+
+- Context is propagated in the W3C `traceparent` format ([Trace Context, W3C Recommendation of 23 November 2021](https://www.w3.org/TR/trace-context/), checked on 2026-12-24). An invalid header is ignored and a new trace starts, as the specification requires.
+- Finished spans of sampled traces are buffered and posted to `/v1/traces` as OTLP JSON on flush. A span with a parent follows the parent's sampling decision.
+- Span attributes and error messages pass through the same sanitiser as log fields.
+- `tracestate` is not propagated, and there is no ratio sampler yet: new traces are either all recorded or none.

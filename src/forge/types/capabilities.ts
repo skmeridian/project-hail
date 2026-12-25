@@ -1,7 +1,48 @@
 import type { ForgeKind } from "./domain.js";
 
-/** How a forge proves a webhook is authentic. `none` means inbound webhooks cannot be trusted; use polling. */
+/**
+ * How a forge proves a webhook is authentic.
+ *
+ * Only `hmac-sha256` authenticates the BODY: the signature is computed over
+ * the bytes, so a verified request's content is what the forge sent.
+ * `token-header` and `basic-auth` prove only that the sender knows a shared
+ * secret; the secret travels with every request, is the same for every
+ * request, and says nothing about the bytes, so anyone who has seen one
+ * request (a proxy, a log) can send any body. `none` proves nothing.
+ *
+ * For those three kinds an event is therefore only a wake-up call. Nothing in
+ * it may be believed until confirmed: the installation must either run the
+ * polling ingest as the source of events, or have every handler re-read the
+ * event's subject from the forge before any decision, and startup refuses a
+ * configuration that does neither. See {@link webhookAuthenticatesBody}.
+ */
 export type WebhookAuthKind = "hmac-sha256" | "token-header" | "basic-auth" | "none";
+
+/**
+ * True only when a verified webhook of this kind proves its body came from
+ * the forge unchanged. False means: confirm by polling or by re-reading.
+ */
+export function webhookAuthenticatesBody(kind: WebhookAuthKind): boolean {
+  return kind === "hmac-sha256";
+}
+
+/** How an installation makes up for a webhook kind that does not authenticate the body. */
+export type WebhookConfirmation = "polling" | "re-read";
+
+/**
+ * Checks a forge's webhook setup. @returns null when it is acceptable, or a
+ * host-written reason to refuse the configuration at startup.
+ *
+ * Invariant: a webhook whose body is not authenticated is accepted only with
+ * a declared confirmation; there is no way to configure "believe it anyway".
+ */
+export function checkWebhookAuth(
+  kind: WebhookAuthKind,
+  confirmation: WebhookConfirmation | null,
+): string | null {
+  if (webhookAuthenticatesBody(kind) || confirmation !== null) return null;
+  return `webhook authentication "${kind}" does not authenticate the request body; configure polling or re-read confirmation`;
+}
 
 /**
  * What one forge adapter can do. Declared by the adapter, printed as a table
@@ -21,6 +62,12 @@ export interface ForgeCapabilities {
   /**
    * `native`: the merge call takes the expected head and the forge enforces it.
    * `emulated`: the adapter re-reads the head immediately before merging and verifies the result after.
+   *
+   * The emulated guard is a NARROWER guarantee: a push that lands between the
+   * re-read and the merge is merged and only detected afterwards (and then
+   * reported with a notice), not prevented. Automatic merging on such a forge
+   * therefore needs merge mode `manual` or the explicit
+   * `allow_emulated_head_guard` opt-in; see {@link headGuardAllowsAutoMerge}.
    */
   readonly mergeHeadGuard: "native" | "emulated";
   readonly mergeQueue: boolean;
@@ -37,13 +84,27 @@ export interface ForgeCapabilities {
   readonly branchSync: boolean;
 }
 
+/**
+ * Whether Hail may merge by itself on a forge with this head guard. `native`
+ * always may; `emulated` only when the operator accepted the narrower
+ * guarantee explicitly. Otherwise the configuration is refused at startup or
+ * the merge is left to a human.
+ */
+export function headGuardAllowsAutoMerge(
+  guard: ForgeCapabilities["mergeHeadGuard"],
+  allowEmulatedHeadGuard: boolean,
+): boolean {
+  return guard === "native" || allowEmulatedHeadGuard;
+}
+
 /** How a human opts a pull request in. */
 export type ConsentMode = "label" | "reviewer" | "command" | "branch";
 
 /**
  * The configured consent policy. Whatever the mode, consent is read fresh
- * before every side effect and an unreadable or ambiguous answer means
- * "no consent".
+ * immediately before every side effect and an unreadable or ambiguous answer
+ * means "no consent". A withdrawal that races a call already in flight cannot
+ * be prevented; it is detected by the read after the call and reported with a notice.
  *
  * - `label`: the pull request carries the label.
  * - `reviewer`: the bot account is a requested reviewer or assignee.
