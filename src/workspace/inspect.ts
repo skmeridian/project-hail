@@ -133,7 +133,8 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     })),
     secrets: scanned.secrets,
     disableMarkers: scanned.disableMarkers,
-    testSupport: tests.testSupport,
+    testScripts: tests.testScripts,
+    testHelpers: tests.testHelpers,
   };
 }
 

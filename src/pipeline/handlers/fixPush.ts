@@ -19,7 +19,7 @@ import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
-import type { FixCheckout, FixSettings } from "./fixPorts.js";
+import type { FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import type { StoredFinding } from "./reviewPrompt.js";
@@ -36,10 +36,34 @@ export const FIX_PUSH_EFFECT = "fix-push";
 /** The push rules that keep the tests out of the fixer's reach. */
 const JUDGED_BY: ReadonlySet<string> = new Set([
   "harness-changed",
+  "test-helper-changed",
   "test-deleted",
   "test-disabled",
   "test-expectation-changed",
 ]);
+
+/** A path as inline code: untrusted, so nothing in it can end the code or the line. */
+const shownPath = (path: string): string =>
+  // eslint-disable-next-line no-control-regex -- replacing control characters is the point
+  `\`${path.replace(/[`\u0000-\u001f\u007f\u2028\u2029]/gu, "?").slice(0, 200)}\``;
+
+/** Why a file was taken for a test helper, and the one setting that lifts that rule. */
+function helperText(
+  violations: Extract<FixPushOutcome, { kind: "refused" }>["violations"],
+): string {
+  const helpers = violations.flatMap(({ path, importedBy }) =>
+    path === undefined || importedBy === undefined ? [] : [{ path, importedBy }],
+  );
+  const [first] = helpers;
+  if (first === undefined) return "";
+  const more = helpers.length > 1 ? ` (and ${String(helpers.length - 1)} more like it)` : "";
+  return (
+    ` The changed test ${shownPath(first.importedBy)} imports ${shownPath(first.path)}${more}` +
+    " and no other code names it, so it looks like a helper of the tests (`test-helper-changed`)." +
+    " If it is product code, such as a file-based route, a maintainer can lift this rule alone" +
+    " with `fix.allow: [test-helpers]`."
+  );
+}
 
 /** What a pushed fix leaves for the outward writes that follow the checkout. */
 export interface Pushed {
@@ -278,7 +302,8 @@ export async function finishInCheckout(
         `The host's push policy refused the change (${cleanRules}).` +
           (rules.some((rule) => JUDGED_BY.has(rule))
             ? " A fixer may not change the tests that judge its work, so these findings are yours to settle."
-            : ""),
+            : "") +
+          helperText(push.violations),
       );
       return stopWith(notice, "the push policy refused the change");
     }

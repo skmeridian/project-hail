@@ -79,7 +79,11 @@ function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
         ? { kind: "tampered" }
         : {
             kind: "refused",
-            violations: outcome.violations.map(({ rule, action }) => ({ rule, action })),
+            violations: outcome.violations.map(({ rule, action, path, importedBy }) => ({
+              ...{ rule, action },
+              ...(path === undefined ? {} : { path }),
+              ...(importedBy === undefined ? {} : { importedBy }),
+            })),
           };
     default:
       return outcome;

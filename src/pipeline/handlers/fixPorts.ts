@@ -28,6 +28,10 @@ export type FixPushOutcome =
       readonly violations: readonly {
         readonly rule: string;
         readonly action: "refuse" | "needs-human";
+        /** Untrusted text. */
+        readonly path?: string;
+        /** The changed test that imports `path`. Untrusted text. */
+        readonly importedBy?: string;
       }[];
     }
   | { readonly kind: "head-moved"; readonly remoteHead: string | null }

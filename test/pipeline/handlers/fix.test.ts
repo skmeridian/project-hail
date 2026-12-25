@@ -306,6 +306,18 @@ test("a fix that touches the tests that judge it hands the findings to a person"
   assert.doesNotMatch(await notice("protected-path"), /yours to settle/u);
 });
 
+test("a refused helper names the file, the test that imports it, the rule and the setting", async () => {
+  const w = await ready();
+  const violation = { rule: "test-helper-changed", action: "needs-human" } as const;
+  const at = { path: "src/routes/a`\n# b.ts", importedBy: "test/routes.test.ts" };
+  w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ ...violation, ...at }] };
+  w.agents.script(fixed());
+  const text = JSON.stringify((await run(w)).followUps);
+  assert.match(text, /`test\/routes\.test\.ts` imports `src\/routes\/a\?\?# b\.ts`/u);
+  assert.match(text, /`test-helper-changed`.*`fix\.allow: \[test-helpers\]`/u);
+  assert.match(text, /yours to settle/u);
+});
+
 test("after a push that did arrive, the next job finds no verdict at the new head and routes on", async () => {
   const w = await ready();
   w.agents.script(fixed());

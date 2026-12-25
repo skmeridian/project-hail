@@ -21,6 +21,7 @@ export function toPushPolicy(repo: RepoConfig): PushPolicy {
     testPaths: fix.test_paths,
     harnessPaths: fix.allow.includes("harness-changes") ? [] : fix.harness_paths,
     mayChangeTests: fix.allow.includes("test-changes"),
+    mayChangeTestHelpers: fix.allow.includes("test-helpers"),
     lockfiles: size.lockfiles,
     maxFiles: size.pr.maxFiles.max,
     maxFileBytes: MAX_FIX_FILE_BYTES,

@@ -654,7 +654,7 @@ describe("GitHost", () => {
           "src/used.js": "changed\n",
           "test/new.test.js": 'import "../src/stub.js";\nimport "../src/used.js";\n',
         },
-        ["harness-changed"],
+        ["test-helper-changed"],
       ],
     ];
     for (const [files, expected] of cases) {

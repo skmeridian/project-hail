@@ -44,12 +44,20 @@ export async function comparisonTree(
   return tree;
 }
 
+/** A file taken for a test helper, and a changed test that imports it. */
+export interface TestHelper {
+  readonly path: string;
+  readonly importedBy: string;
+}
+
 /** What a change does to the tests beyond the paths it touches. */
 export interface TestFacts {
   /** Existing test files that only gained complete new tests. */
   readonly onlyNewTests: ReadonlySet<string>;
-  /** Changed files the tests rely on though no path rule names them. */
-  readonly testSupport: readonly string[];
+  /** Changed files that a test script names though no path rule does. */
+  readonly testScripts: readonly string[];
+  /** Changed files that a changed test imports and no other code uses. */
+  readonly testHelpers: readonly TestHelper[];
 }
 
 /**
@@ -78,11 +86,11 @@ export async function readTestFacts(
   };
 
   const onlyNewTests = new Set<string>();
-  const imported = new Set<string>();
+  const importers = new Map<string, string>();
   for (const file of files.filter((one) => one.status !== "deleted" && isTest(one.path))) {
     const text = await read(newHead, file.path);
     if (text === null) continue;
-    for (const target of importsOf(file.path, text)) imported.add(target);
+    for (const target of importsOf(file.path, text)) importers.set(target, file.path);
     const inserted = change.insertions.get(file.path) ?? [];
     const lines = inserted.reduce((sum, { count }) => sum + count, 0);
     if (file.status !== "modified" || file.deletedLines !== 0 || file.addedLines !== lines)
@@ -90,17 +98,21 @@ export async function readTestFacts(
     if (addsOnlyTests(file.path, text, inserted)) onlyNewTests.add(file.path);
   }
 
-  const testSupport: string[] = [];
+  const testScripts: string[] = [];
+  const testHelpers: TestHelper[] = [];
   for (const { path: file, status } of files) {
     if (status === "added" || isTest(file)) continue;
-    if (
-      (await isCalledByTestScript(file, read, before)) ||
-      (imported.has(moduleOf(file)) && !(await isUsedOutsideTests(git, at, before, file, isTest)))
-    ) {
-      testSupport.push(file);
+    if (await isCalledByTestScript(file, read, before)) {
+      testScripts.push(file);
+      continue;
+    }
+    const importedBy = importers.get(moduleOf(file));
+    if (importedBy === undefined) continue;
+    if (!(await isUsedOutsideTests(git, at, before, file, isTest))) {
+      testHelpers.push({ path: file, importedBy });
     }
   }
-  return { onlyNewTests, testSupport };
+  return { onlyNewTests, testScripts, testHelpers };
 }
 
 /** Whether a test script of a manifest in the file's directory or above, or at the root, names it. */

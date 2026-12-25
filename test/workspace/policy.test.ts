@@ -38,7 +38,8 @@ const facts = (overrides: Partial<PushFacts> = {}): PushFacts => ({
   files: [file("src/widget.ts")],
   secrets: [],
   disableMarkers: [],
-  testSupport: [],
+  testScripts: [],
+  testHelpers: [],
   ...overrides,
 });
 
@@ -119,7 +120,7 @@ describe("evaluatePushPolicy", () => {
     assert.deepEqual(rules(facts({ files: [file("test/a.test.ts", { addedLines: 1 })] })), [
       "test-expectation-changed:needs-human",
     ]);
-    const support = facts({ files: [file("scripts/run.mjs")], testSupport: ["scripts/run.mjs"] });
+    const support = facts({ files: [file("scripts/run.mjs")], testScripts: ["scripts/run.mjs"] });
     assert.deepEqual(rules(support), ["harness-changed:needs-human"]);
     assert.deepEqual(evaluatePushPolicy(support, { ...POLICY, harnessPaths: [] }), []);
     // Binary test data cannot be judged by lines, so it is treated as changed.
@@ -127,6 +128,23 @@ describe("evaluatePushPolicy", () => {
       rules(facts({ files: [file("test/data.bin", { addedLines: null, deletedLines: null })] })),
       ["test-expectation-changed:needs-human"],
     );
+  });
+
+  it("lifts the rule on test helpers alone, and nothing else with it", () => {
+    const helper = { path: "src/routes/a.ts", importedBy: "test/a.test.ts" };
+    const found = (more: Partial<PushFacts>, policy = POLICY): string[] =>
+      evaluatePushPolicy(facts({ testHelpers: [helper], ...more }), policy).map(({ rule }) => rule);
+    const lifted = { ...POLICY, mayChangeTestHelpers: true };
+    assert.deepEqual(found({}), ["test-helper-changed"]);
+    assert.deepEqual(found({}, lifted), []);
+    for (const path of ["vitest.config.ts", "packages/a/vitest.config.ts"]) {
+      assert.deepEqual(found({ files: [file(path)] }, lifted), ["harness-changed"], path);
+    }
+    const script = { files: [file("tools/run.mjs")], testScripts: ["tools/run.mjs"] };
+    assert.deepEqual(found(script, lifted), ["harness-changed"]);
+    assert.deepEqual(found({ files: [file("test/a.test.ts")] }, lifted), [
+      "test-expectation-changed",
+    ]);
   });
 
   it("wants a manifest change in the lockfile's directory tree", () => {
