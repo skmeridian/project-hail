@@ -1,4 +1,5 @@
 import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
+import { canMention } from "../util/mentions.js";
 import { looksLikeSecret } from "../util/redact.js";
 import { secretDeclarations } from "./checks/secrets.js";
 import { ConfigError, formatPath } from "./errors.js";
@@ -224,6 +225,13 @@ export function checkConfig(source: unknown): ConfigCheck {
   const stageFindings = reviewStageFindings(config);
   const warnings = [...secretWarnings(config), ...stageFindings.warnings];
   for (const repo of Object.values(repos)) {
+    const kind = config.forges[repo.forge]?.kind;
+    if (kind !== undefined && repo.mentions.teams.length > 0 && !canMention(kind, "team")) {
+      warnings.push({
+        path: formatPath(["repos", repo.slug, "mentions", "teams"]),
+        message: `has no effect: Hail cannot mention a team on ${kind}; list people instead`,
+      });
+    }
     if (!repo.owned) {
       warnings.push({
         path: formatPath(["repos", repo.slug]),
