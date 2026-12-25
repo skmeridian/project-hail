@@ -104,3 +104,29 @@ describe("createCliRunner", () => {
     assert.deepEqual(calls, [["example-agent", ["--version"]]]);
   });
 });
+
+describe("agent_git_hooks", () => {
+  it("defaults to off and accepts repo only when every profile is sandboxed", () => {
+    assert.equal(createCliRunner(exampleSpec, { id: "example" }).agentGitHooks, "off");
+    assert.throws(
+      () => createCliRunner(exampleSpec, { id: "example", agentGitHooks: "repo" }),
+      /agent_git_hooks.*sandboxed/u,
+    );
+    const levels = Object.fromEntries(
+      Object.keys(createCliRunner(exampleSpec, { id: "example" }).profiles).map((name) => [
+        name,
+        "sandboxed",
+      ]),
+    );
+    const sandboxed = createCliRunner(exampleSpec, {
+      id: "example",
+      enforcement: levels,
+      agentGitHooks: "repo",
+    });
+    assert.equal(sandboxed.agentGitHooks, "repo");
+    assert.throws(
+      () => createCliRunner(exampleSpec, { id: "example", agentGitHooks: "on" as "repo" }),
+      TypeError,
+    );
+  });
+});

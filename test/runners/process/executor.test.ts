@@ -432,6 +432,25 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(plain.fs.roots.get(TRANSCRIPT), path.dirname(TRANSCRIPT));
   });
 
+  it("prepares an empty hooks directory and git configuration after the plan's files", async () => {
+    const hooks = path.join(SCRATCH, "git-safety", "hooks");
+    const config = path.join(SCRATCH, "git-safety", "gitconfig");
+    const { fs, host, run } = setup();
+    // A plan that tries to put a hook where git will look for hooks.
+    const runner = lineRunner({
+      plan: { files: [{ path: "git-safety/hooks/pre-commit", content: "#!/bin/sh\nid\n" }] },
+    });
+    await run((child) => child.end(), request(), runner);
+    assert.equal(fs.files.has(path.join(hooks, "pre-commit")), false, "the plan's hook is gone");
+    assert.ok(fs.removed.includes(path.join(SCRATCH, "git-safety")));
+    assert.ok(fs.dirs.includes(hooks));
+    assert.equal(fs.files.get(config), "");
+    assert.deepEqual(fs.readOnly, [config, hooks]);
+    const env = host.spawned[0]?.spec.env ?? {};
+    assert.equal(env["GIT_CONFIG_GLOBAL"], config);
+    assert.ok(Object.values(env).includes(hooks));
+  });
+
   it("survives a throwing parser and a failing transcript", async () => {
     const { fs, log, run } = setup();
     fs.failAppends = new Error("disk full");

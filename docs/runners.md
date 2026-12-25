@@ -112,6 +112,31 @@ args:
 
 A runner switches it with `options: { strict: false }`. Use an option for a flag that only some versions of the CLI accept, or that an operator may have a reason to drop, so the choice is one visible setting instead of a copy of the whole spec. Setting an option the adapter does not declare is an error at start-up. The configuration file has no key for runner options yet; they are set where the registry is built.
 
+### Git started by an agent
+
+Whatever the adapter, every agent child gets a fixed block of git settings through its environment, so each `git` the agent starts behaves the same way:
+
+| Setting                          | Effect                                                                                                                                         |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `core.fsmonitor=false`           | `git status` and `git diff` do not start the program a `core.fsmonitor` line in `.git/config` names.                                           |
+| `core.hooksPath=<empty dir>`     | Hooks are looked for in an empty directory the host creates for the run (`git-safety/hooks` in the scratch directory), so no hook runs.        |
+| `protocol.ext.allow=never`       | The `ext::` transport, which runs a command as a "remote", is refused.                                                                         |
+| `GIT_CONFIG_NOSYSTEM=1`          | The system-wide configuration file is not read.                                                                                                |
+| `GIT_CONFIG_GLOBAL=<empty file>` | The user-level configuration is an empty file the host creates for the run, also when an adapter passes the operator's real home directory on. |
+
+The first three are passed as `GIT_CONFIG_COUNT` with numbered `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`. Settings given this way outrank the repository's `.git/config`, so a line planted there does not win. All of these variable names, and `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG` and `GIT_CONFIG_SYSTEM`, are forbidden to everyone else: a value inherited from the host, set by an adapter's plan or added by the caller is refused, and a `strip` rule cannot remove the block. `core.sshCommand` is not set by the block; it has no source left except the repository's own configuration, because `GIT_SSH_COMMAND` and `GIT_SSH` are forbidden and the user and system files are not read.
+
+What to know before relying on it:
+
+- **It needs git 2.32 or later.** An older git ignores these variables without a word. Hail does not check the version of git on the host.
+- **Commits need an identity in the checkout.** With no user or system configuration, `user.name` and `user.email` must be set in the repository the agent works in.
+- **The hooks directory is inside the scratch directory**, which the agent may write to. The host empties and recreates it before every run, after the adapter's own files are written, and takes write permission off it (on Windows a directory has no such permission, so there it is only emptied). An agent that can run arbitrary programs can undo that, but such an agent does not need a hook to run code. The block is aimed at an agent that has file tools and a few allowed `git` commands and nothing else.
+- **It covers git started by the agent's process tree only.** Git that the host itself runs in a workspace is configured by the workspace code.
+
+#### `agent_git_hooks`
+
+Per runner, `agent_git_hooks` is `off` (the default) or `repo`. With `repo` the `core.hooksPath` line is left out and the repository's hooks run when the agent commits; the rest of the block stays. A hook is a program the pull request, or the agent, can write, so `repo` is a code-execution path: it is accepted only for a runner whose profiles are all `sandboxed` on this host, a runner built otherwise is refused at start-up, and the executor treats `repo` as `off` (log event `agent.git-hooks-refused`) for any profile that is not `sandboxed`. The configuration file has no key for it yet; like runner options it is set where the registry is built, as `agentGitHooks`.
+
 ### Profiles and enforcement
 
 A profile says what the role may do: `read-only` (no edits) or `workspace-write` (edit and commit locally). No profile includes pushing. `enforcement` states how strongly the CLI holds the agent to it with these arguments:
