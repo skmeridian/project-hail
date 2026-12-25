@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import { createArtifactStore } from "../../src/core/artifacts.js";
 import { createBreakerStore } from "../../src/core/breakerStore.js";
 import type { Db, SqlParam } from "../../src/core/db.js";
 import { unfenced } from "../../src/core/ownershipFence.js";
@@ -102,16 +101,16 @@ describe("a repository rename", () => {
 
   it("finds the preserved patch of an interrupted run", async () => {
     await see(OLD, 7);
-    const artifacts = createArtifactStore(driver());
-    await artifacts.save({
-      id: "patch-1",
-      threadKey: `${OLD}#7`,
-      headSha: "aaa",
-      baseSha: "bbb",
-      runId: "run-1",
-      patch: Buffer.from("diff"),
-      createdAt: NOW,
-    });
+    await testDb.db.query(
+      `INSERT INTO preserved_work
+         (id, thread_key, head_sha, base_sha, run_id, bytes, sha256, patch, created_at)
+       VALUES ('patch-1', $1, 'aaa', 'bbb', 'run-1', 4, 'digest', 'diff', now())`,
+      [`${OLD}#7`],
+    );
+    await see(NEW, 7);
+    const rows = await testDb.db.query("SELECT thread_key FROM preserved_work");
+    assert.deepEqual(rows.rows, [{ thread_key: `${NEW}#7` }]);
+  });
     await see(NEW, 7);
     assert.equal((await artifacts.latestOpen(`${NEW}#7`))?.runId, "run-1");
     assert.equal(await artifacts.latestOpen(`${OLD}#7`), null);
