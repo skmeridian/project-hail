@@ -6,6 +6,7 @@ import {
   createBitbucketReads,
 } from "../../../src/forge/bitbucket/index.js";
 import type { BitbucketReads } from "../../../src/forge/bitbucket/index.js";
+import { bareUuid } from "../../../src/forge/bitbucket/wire.js";
 import { HostError, isHostError } from "../../../src/forge/types.js";
 import { ALICE, BASE, BOB, BOT, HEAD, HEAD_SHORT, MERGE, PR, REPO } from "./fixtures.js";
 import { account, comment, commit, page, pullRequest, repository } from "./fixtures.js";
@@ -47,13 +48,13 @@ describe("bitbucket pull request reads", () => {
       draft: false,
       title: "Add a widget",
       body: "Adds the widget.",
-      author: { login: ALICE, isBot: false },
+      author: { login: ALICE, id: bareUuid(ALICE), isBot: false },
       headBranch: "feature/widget",
       headSha: HEAD,
       headIsFork: false,
       baseBranch: "main",
       labels: [],
-      requestedReviewers: [{ login: BOT, isBot: true }],
+      requestedReviewers: [{ login: BOT, id: bareUuid(BOT), isBot: true }],
       updatedAt: "2026-01-02T00:00:00.000000+00:00",
       url: "https://bitbucket.org/octo-org/widgets/pull-requests/7",
     });
@@ -235,8 +236,16 @@ describe("bitbucket comments, threads and approvals", () => {
       ],
     );
     assert.deepEqual(threads[0]?.replies, [
-      { author: { login: BOB, isBot: false }, body: "comment 3", published: true },
-      { author: { login: ALICE, isBot: false }, body: "comment 4", published: false },
+      {
+        author: { login: BOB, id: bareUuid(BOB), isBot: false },
+        body: "comment 3",
+        published: true,
+      },
+      {
+        author: { login: ALICE, id: bareUuid(ALICE), isBot: false },
+        body: "comment 4",
+        published: false,
+      },
     ]);
   });
 
@@ -381,7 +390,7 @@ describe("bitbucket checks, repository and identity", () => {
   it("knows the bot from configuration without calling the API", async () => {
     const transport = new StubTransport();
     const host = reads(transport);
-    assert.deepEqual(await host.identity.whoami(), { login: BOT });
+    assert.deepEqual(await host.identity.whoami(), { login: BOT, id: bareUuid(BOT) });
     assert.equal(host.identity.isSelf(BOT.toUpperCase()), true);
     assert.equal(host.identity.isSelf(BOT.slice(1, -1)), true);
     assert.equal(host.identity.isSelf(ALICE), false);

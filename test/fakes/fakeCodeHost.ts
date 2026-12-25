@@ -85,7 +85,11 @@ export class FakeCodeHost implements CodeHost {
         forgeId: this.forgeId,
         instance: this.instance,
         capabilities: this.capabilities,
-        bot: { login: options.botLogin ?? "hail-bot[bot]", isBot: true },
+        bot: {
+          login: options.botLogin ?? "hail-bot[bot]",
+          isBot: true,
+          ...(options.botId === undefined ? {} : { id: options.botId }),
+        },
         operator: { login: options.operatorLogin ?? "olivia-operator", isBot: false },
         webhookSecret: options.webhookSecret ?? "fake-webhook-secret",
       },

@@ -1,10 +1,16 @@
 import { randomBytes } from "node:crypto";
-import { rename, rm } from "node:fs/promises";
+import { lstat, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 import type { Logger } from "../core/types.js";
 import type { AgentHead } from "./agentRepo.js";
-import { assertSealed, readAgentHead, sealGitDir, writeAgentRepo } from "./agentRepo.js";
+import {
+  assertSealed,
+  readAgentHead,
+  sealGitDir,
+  WorkspaceTamperedError,
+  writeAgentRepo,
+} from "./agentRepo.js";
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
 import { readPushFacts } from "./inspect.js";
@@ -23,8 +29,8 @@ import type {
 } from "./types.js";
 import { PushOutcomeUnknownError } from "./types.js";
 
-const BASE_REF = "refs/hail/base";
-const REMOTE_REF = "refs/hail/remote";
+/** Fetched commits land under this prefix in a ref that lives for one call. */
+const TEMP_REFS = "refs/hail/tmp";
 
 /** What the host git operations need. */
 export interface GitHostOptions {
@@ -42,6 +48,12 @@ const lower = (text: string): string => text.toLowerCase();
 /** The host's own git operations on a workspace: merge, predict, inspect, push. */
 export class GitHost implements HostGit {
   private readonly options: GitHostOptions;
+  /**
+   * The commit this host last put each workspace branch on, by git
+   * directory. It is what the branch must still point at the next time the
+   * host looks; a workspace not seen yet must be at the head it was made at.
+   */
+  private readonly placed = new Map<string, string>();
 
   constructor(options: GitHostOptions) {
     this.options = options;
@@ -63,7 +75,7 @@ export class GitHost implements HostGit {
     const { git } = this.options;
     const local = at(workspace, signal);
     const agent = await readAgentHead(workspace.path);
-    const hostHead = await git.text(["rev-parse", "--verify", "HEAD^{commit}"], local);
+    const hostHead = await this.verifiedHostHead(workspace, agent, signal);
     if (agent.sha === null || agent.sha === hostHead) return agent;
     const unreadable: AgentHead = { branch: agent.branch, sha: null };
     const answers = { ...local, okExitCodes: [0, 1, 128] };
@@ -103,9 +115,93 @@ export class GitHost implements HostGit {
     }
     if (agent.branch === workspace.branch) {
       // Move the host's branch and index to the agent's commit; the working tree already has it.
+      // The index is made anew, not updated: one found there is not trusted.
+      await rm(path.join(workspace.gitDir, "index"), { force: true });
       await git.run(["reset", "--quiet", agent.sha], local);
+      this.placed.set(workspace.gitDir, agent.sha);
     }
     return agent;
+  }
+
+  /**
+   * The commit the host's branch points at, after proving the host put it
+   * there. The seal does not cover refs, `HEAD`, `packed-refs` or the
+   * index, because the host changes them itself. So nothing found there is
+   * believed: `HEAD` must name the workspace branch, and the branch must be
+   * on the commit this host last placed it on (or the head the workspace
+   * was made at), or already on the commit the agent's repository names,
+   * which is about to be checked as untrusted input anyway. Anything else
+   * means the directory was written by someone else.
+   */
+  private async verifiedHostHead(
+    workspace: Workspace,
+    agent: AgentHead,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const headFile = path.join(workspace.gitDir, "HEAD");
+    const info = await lstat(headFile).catch(() => null);
+    const text = info?.isFile() === true ? await readFile(headFile, "utf8") : "";
+    if (text.trim() !== `ref: refs/heads/${workspace.branch}`) throw new WorkspaceTamperedError();
+    const read = await this.options.git.run(
+      ["rev-parse", "--verify", "--quiet", `refs/heads/${workspace.branch}^{commit}`],
+      { ...at(workspace, signal), okExitCodes: [0, 1, 128] },
+    );
+    const tip = read.exitCode === 0 ? read.stdout.trim() : "";
+    const expected = this.placed.get(workspace.gitDir) ?? workspace.headSha;
+    if (tip !== expected && (agent.sha === null || tip !== agent.sha)) {
+      throw new WorkspaceTamperedError();
+    }
+    return tip;
+  }
+
+  /**
+   * Reads a remote branch's commit from the remote, never from a ref kept
+   * in the host's git directory: the remote is asked for the id, the
+   * branch is fetched into a ref that exists only for this call, and the
+   * two must agree. Throws {@link WorkspaceTamperedError} when they do not
+   * and the remote did not simply move in between.
+   */
+  private async fetchVerified(
+    workspace: Workspace,
+    source: string,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const { git } = this.options;
+    const local = at(workspace, signal);
+    const remote = { ...local, auth, transfer: true };
+    const advertised = async (): Promise<string | null> => {
+      const listed = await git.run(["ls-remote", "--", auth.url, source], remote);
+      const line = splitOutput(listed.stdout, "line")[0];
+      return line === undefined ? null : (line.split(/\s+/u)[0] ?? null);
+    };
+    const wanted = await advertised();
+    const temp = `${TEMP_REFS}/${randomBytes(8).toString("hex")}`;
+    let fetched: string;
+    try {
+      await git.run(
+        ["fetch", "--no-tags", "--force", "--", auth.url, `+${source}:${temp}`],
+        remote,
+      );
+      fetched = await git.text(["rev-parse", "--verify", `${temp}^{commit}`], local);
+    } finally {
+      await git.run(["update-ref", "-d", temp], local).catch(() => undefined);
+    }
+    if (fetched !== wanted && fetched !== (await advertised())) throw new WorkspaceTamperedError();
+    return fetched;
+  }
+
+  /**
+   * Rebuilds the index from a commit's tree. An index found in the host's
+   * git directory is not used: a merge starts from one the host just made.
+   */
+  private async rebuildIndex(
+    workspace: Workspace,
+    sha: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await rm(path.join(workspace.gitDir, "index"), { force: true });
+    await this.options.git.run(["read-tree", sha], at(workspace, signal));
   }
 
   /** Checks the seal and adopts the agent's commits; the first step of every operation. */
@@ -122,6 +218,7 @@ export class GitHost implements HostGit {
       ["rev-parse", "--verify", "HEAD^{commit}"],
       at(workspace, signal),
     );
+    this.placed.set(workspace.gitDir, head);
     await rm(path.join(workspace.path, ".git"), { recursive: true, force: true });
     await writeAgentRepo(workspace.path, workspace.gitDir, workspace.branch, head);
     return head;
@@ -163,12 +260,7 @@ export class GitHost implements HostGit {
   ): Promise<string> {
     assertSafeBranchName(branch, "the branch");
     await assertSealed(workspace.gitDir, workspace.gitDirSeal);
-    const local = at(workspace, signal);
-    await this.options.git.run(
-      ["fetch", "--no-tags", "--force", "--", auth.url, `+refs/heads/${branch}:${BASE_REF}`],
-      { ...local, auth, transfer: true },
-    );
-    return this.options.git.text(["rev-parse", "--verify", `${BASE_REF}^{commit}`], local);
+    return this.fetchVerified(workspace, `refs/heads/${branch}`, auth, signal);
   }
 
   async predictMerge(
@@ -197,7 +289,7 @@ export class GitHost implements HostGit {
     options: MergeOptions = {},
   ): Promise<MergeOutcome> {
     assertSafeBranchName(baseBranch, "the base branch");
-    return this.fetchAndMerge(workspace, `refs/heads/${baseBranch}`, BASE_REF, auth, options);
+    return this.fetchAndMerge(workspace, `refs/heads/${baseBranch}`, auth, options);
   }
 
   async mergeRemoteHead(
@@ -205,31 +297,17 @@ export class GitHost implements HostGit {
     auth: GitAuth,
     options: MergeOptions = {},
   ): Promise<MergeOutcome> {
-    return this.fetchAndMerge(
-      workspace,
-      `refs/heads/${workspace.branch}`,
-      REMOTE_REF,
-      auth,
-      options,
-    );
+    return this.fetchAndMerge(workspace, `refs/heads/${workspace.branch}`, auth, options);
   }
 
   private async fetchAndMerge(
     workspace: Workspace,
     source: string,
-    into: string,
     auth: GitAuth,
     options: MergeOptions,
   ): Promise<MergeOutcome> {
-    const { git } = this.options;
-    const local = at(workspace, options.signal);
     await this.sync(workspace, options.signal);
-    await git.run(["fetch", "--no-tags", "--force", "--", auth.url, `+${source}:${into}`], {
-      ...local,
-      auth,
-      transfer: true,
-    });
-    const theirs = await git.text(["rev-parse", "--verify", `${into}^{commit}`], local);
+    const theirs = await this.fetchVerified(workspace, source, auth, options.signal);
     return this.mergeCommit(workspace, theirs, options);
   }
 
@@ -245,6 +323,8 @@ export class GitHost implements HostGit {
   ): Promise<MergeOutcome> {
     const { git, identity, log } = this.options;
     const local = at(workspace, options.signal);
+    const ours = await git.text(["rev-parse", "--verify", "HEAD^{commit}"], local);
+    await this.rebuildIndex(workspace, ours, options.signal);
     if (await git.test(["merge-base", "--is-ancestor", theirs, "HEAD"], local)) {
       return { kind: "up-to-date", theirs };
     }
@@ -303,9 +383,21 @@ export class GitHost implements HostGit {
     for (const file of toRegenerate) {
       const rule = ruleFor(file);
       if (rule === undefined || options.regenerate === undefined) continue;
-      // Take the version being merged in (stage 3) as the starting point,
-      // then let the package manager rebuild the file from the merged manifests.
-      await git.run(["checkout", "--theirs", "--", file], local);
+      if (conflicted.includes(file)) {
+        // A conflicted file holds conflict markers. Start the rebuild from
+        // the incoming side's version instead (in a merge, `--theirs` is
+        // the commit being merged in). A file that merged cleanly is left
+        // as git merged it. When the incoming side deleted the file there
+        // is no such version: that is a real conflict, not a regeneration.
+        const taken = await git.run(["checkout", "--theirs", "--", file], {
+          ...local,
+          okExitCodes: [0, 1],
+        });
+        if (taken.exitCode !== 0) {
+          await abort();
+          return { kind: "conflict", theirs, conflictedPaths: conflicted, lockfilesOnly: false };
+        }
+      }
       const ok = await options.regenerate({ workspace, lockfile: file, command: rule.command });
       if (!ok) {
         await abort();
@@ -341,7 +433,19 @@ export class GitHost implements HostGit {
         },
       ]);
     }
-    const agent = await this.adoptAgentHead(workspace, request.signal);
+    let agent: AgentHead;
+    try {
+      agent = await this.adoptAgentHead(workspace, request.signal);
+    } catch (error) {
+      if (!(error instanceof WorkspaceTamperedError)) throw error;
+      return refuse([
+        {
+          rule: "git-dir-changed",
+          action: "refuse",
+          detail: "a ref in the host git directory is not where the host put it",
+        },
+      ]);
+    }
     if (agent.sha === null) {
       return refuse([
         {

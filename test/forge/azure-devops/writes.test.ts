@@ -311,7 +311,7 @@ describe("azure devops thread and reviewer writes", () => {
     const comment = await talk.post(TARGET, "Stopped: checks failed.", { as: "operator" });
     assert.deepEqual(comment, {
       id: "9-1",
-      author: { login: "hail-bot" },
+      author: { login: "hail-bot", id: BOT.id },
       body: "Stopped: checks failed.",
       createdAt: "2026-03-01T12:00:00Z",
     });

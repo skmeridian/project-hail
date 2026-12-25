@@ -35,7 +35,7 @@ The steps, in order:
 4. Find the source: `404` for an unknown forge id.
 5. `verify` over the raw bytes: `401` when it returns false. A `verify` that throws is treated as false.
 6. `parse`: `400` when it throws, `200` (`ignored`) when it returns null.
-7. `store.ingest(deliveryOf(event), [jobOf(event)])`: `202` when recorded, `200` (`duplicate`) when the delivery id was already recorded, `503` with `retry-after` when the store fails.
+7. `store.ingest(deliveryOf(event), [jobOf(event)])`: `202` when recorded, `200` (`duplicate`) when the delivery id was already recorded or when the comment or review version the event reports was already taken in (by an earlier delivery or by polling; `ingestOnce` in `src/core/processedEvents.ts` over `deps.processedEvents`), `503` with `retry-after` when the store fails.
 
 A `503` is safe for the sender to retry: ingest is idempotent on the delivery id, so a write whose outcome is unknown is settled by the retry, not guessed.
 

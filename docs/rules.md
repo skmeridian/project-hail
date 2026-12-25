@@ -54,7 +54,7 @@ A repository's entry is layered over `defaults` key by key. To change only the m
 | `advisory` | The rule is evaluated and its findings are reported in one notice per commit. It never blocks a merge, and when something it needs cannot be read it says nothing.                                                  |
 | `required` | The rule is a condition of the merge gate for the current commit, checked again immediately before the merge. A pull request that does not meet it stops with one notice saying what, why and what a person can do. |
 
-A required rule **fails closed**. If Hail cannot read what the rule needs (the labels, the approvals, the changed files, the commits), or what it read belongs to an earlier commit, the rule does not pass: the gate waits and tries again, a bounded number of times ([`gate.max_attempts`](configuration.md#gate)), and then stops with a notice. "Could not read" is never treated as "nothing to object to".
+A required rule **fails closed**. If Hail cannot read what the rule needs (the labels, the approvals, the changed files, the commits), or what it read belongs to an earlier commit, the rule does not pass: the gate waits and tries again, and when the wait has lasted longer than its limit it stops with one notice. "Could not read" is never treated as "nothing to object to".
 
 ## The catalogue
 

@@ -80,8 +80,26 @@ type Judged =
   | { readonly kind: "met" }
   | { readonly kind: "waived" }
   | { readonly kind: "findings"; readonly findings: readonly RuleFinding[] }
-  | { readonly kind: "unreadable"; readonly rateLimited: boolean; readonly what: string }
+  | {
+      readonly kind: "unreadable";
+      readonly rateLimited: boolean;
+      readonly what: string;
+      readonly retryAt?: Date;
+    }
   | { readonly kind: "error" };
+
+/** A read that failed, as a judgement. A rate limit keeps the time the code host said to come back. */
+function notRead(source: Readable<unknown>, what: string): Judged {
+  if (source.ok || source.why !== "rate-limited") {
+    return { kind: "unreadable", rateLimited: false, what };
+  }
+  return {
+    kind: "unreadable",
+    rateLimited: true,
+    what,
+    ...(source.retryAt === undefined ? {} : { retryAt: source.retryAt }),
+  };
+}
 
 /** Judges one rule on one snapshot. Never throws: a rule that does is reported as `error`. */
 function judge(
@@ -91,7 +109,7 @@ function judge(
   snapshot: PrSnapshot,
 ): Judged {
   const pr = snapshot.pr;
-  if (!pr.ok) return { kind: "unreadable", rateLimited: pr.why === "rate-limited", what: "pr" };
+  if (!pr.ok) return notRead(pr, "pr");
   const head = pr.value.headSha;
   if (
     facts.waivers.ok &&
@@ -113,9 +131,7 @@ function judge(
   for (const need of rule.needs) {
     const source = sources[need];
     const hostRead = need === "files" || need === "commits";
-    if (!source.ok) {
-      return { kind: "unreadable", rateLimited: source.why === "rate-limited", what: need };
-    }
+    if (!source.ok) return notRead(source, need);
     if (hostRead && stale) return { kind: "unreadable", rateLimited: false, what: need };
     Object.assign(values, { [need]: source.value });
   }
@@ -157,11 +173,14 @@ function requiredPredicate(
         case "waived":
           return "pass";
         case "unreadable":
-          return block(
-            judged.rateLimited ? "rate-limited" : `${id}-unreadable`,
-            `Could not read ${judged.what} for the current commit, which the rule "${rule.id}" needs.`,
-            "wait",
-          );
+          return {
+            ...block(
+              judged.rateLimited ? "rate-limited" : `${id}-unreadable`,
+              `Could not read ${judged.what} for the current commit, which the rule "${rule.id}" needs.`,
+              "wait",
+            ),
+            ...(judged.retryAt === undefined ? {} : { retryAt: judged.retryAt }),
+          };
         case "error":
           return block(
             "rule-error",

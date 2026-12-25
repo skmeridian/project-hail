@@ -14,17 +14,19 @@
 
 **Status: experimental.** Written against GitLab's published documentation and tested with invented fixtures through a stub transport. It has not been run against a live GitLab instance. See [docs/forges/gitlab.md](../../../docs/forges/gitlab.md) for the endpoint used per capability and what is and is not verified.
 
-| File                                  | What it holds                                                  |
-| ------------------------------------- | -------------------------------------------------------------- |
-| `config.ts`                           | Instance configuration, base URL rules, capability declaration |
-| `api.ts`                              | REST client: paths, pagination, request budget                 |
-| `rateLimit.ts`                        | Rate-limit headers to `RateBudget` and `RateLimited`           |
-| `wire.ts`                             | Narrowing helpers for untyped JSON                             |
-| `map.ts`, `approvals.ts`              | Pure mapping from GitLab JSON to forge domain types            |
-| `reads.ts`                            | Read side of the forge services                                |
-| `writes.ts`, `draft.ts`               | Write side: merge, notes, labels, approvals, threads, branches |
-| `trains.ts`                           | Merge trains as the merge queue; CI pipelines                  |
-| `codeHost.ts`                         | Assembles the `CodeHost`                                       |
-| `tokens.ts`                           | `TokenProvider` for access tokens                              |
-| `webhookVerify.ts`, `webhookParse.ts` | Webhook authentication and event normalisation                 |
-| `webhook.ts`                          | The `WebhookSource`                                            |
+| File                                  | What it holds                                                    |
+| ------------------------------------- | ---------------------------------------------------------------- |
+| `config.ts`                           | Instance configuration, base URL rules, capability declaration   |
+| `api.ts`                              | REST client: paths, pagination, request budget                   |
+| `rateLimit.ts`                        | Rate-limit headers to `RateBudget` and `RateLimited`             |
+| `wire.ts`                             | Narrowing helpers for untyped JSON                               |
+| `map.ts`, `approvals.ts`              | Pure mapping from GitLab JSON to forge domain types              |
+| `reads.ts`                            | Read side of the forge services                                  |
+| `writes.ts`, `draft.ts`               | Write side: merge, notes, labels, approvals, threads, branches   |
+| `provenance.ts`                       | Who applied a label (resource label events), for `label` consent |
+| `permissions.ts`                      | Live permission and group membership reads by account id         |
+| `trains.ts`                           | Merge trains as the merge queue; CI pipelines                    |
+| `codeHost.ts`                         | Assembles the `CodeHost`                                         |
+| `tokens.ts`                           | `TokenProvider` for access tokens                                |
+| `webhookVerify.ts`, `webhookParse.ts` | Webhook authentication and event normalisation                   |
+| `webhook.ts`                          | The `WebhookSource`                                              |

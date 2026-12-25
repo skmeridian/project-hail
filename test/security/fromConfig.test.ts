@@ -129,6 +129,19 @@ describe("securitySettingsFromConfig", () => {
     assert.deepEqual(hits([".github/workflows/ci.yml"]), ["ci:require-human-approval:MAJOR"]);
     assert.deepEqual(hits(["pnpm-lock.yaml"]), ["lock:finding:MINOR"]);
     assert.deepEqual(hits(["pnpm-lock.yaml", "package.json"]), ["deps:finding:MAJOR"]);
+    // The configured detector pairs a lockfile with its own manifest too.
+    assert.deepEqual(hits(["Cargo.lock", "package.json"]), [
+      "lock:finding:MINOR",
+      "deps:finding:MAJOR",
+    ]);
+    // A rule over a CI definition location also covers the scripts the definitions call.
+    const context = { ciScripts: ["scripts/release.sh"] };
+    assert.deepEqual(
+      evaluateRiskyChanges(["scripts/release.sh"], settings.riskRules, context).map(
+        (change) => change.ruleId,
+      ),
+      ["ci"],
+    );
   });
 
   it("rejects what the schema cannot check, naming the setting", () => {
