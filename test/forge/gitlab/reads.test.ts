@@ -77,7 +77,7 @@ describe("gitlab merge request reads", () => {
     await assert.rejects(prs.get(pr), kind("validation"));
   });
 
-  it("lists with the documented filters, oldest update first", async () => {
+  it("lists with the documented filters, newest update first", async () => {
     const path = `${PROJECT}/merge_requests`;
     const transport = new StubTransport().on("GET", path, ok([mergeRequest()]));
     const prs = reads.gitlabPullRequestReads(apiOver(transport));
@@ -96,7 +96,7 @@ describe("gitlab merge request reads", () => {
       labels: "bot",
       updated_after: "2026-01-01T00:00:00Z",
       order_by: "updated_at",
-      sort: "asc",
+      sort: "desc",
       per_page: "100",
     });
     await prs.list(repo);
