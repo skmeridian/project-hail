@@ -278,6 +278,8 @@ defaults:
     allow_unreviewed: false
     title_template: "{title} (#{number})"
     delete_branch: true
+    # Kept although they were merged. The default branch is always kept.
+    protected_branches: [develop, "release/*"]
     timezone: Europe/Amsterdam
     windows:
       - { days: [mon, tue, wed, thu], from: "09:00", to: "16:30" }

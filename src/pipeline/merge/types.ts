@@ -139,6 +139,16 @@ export interface QueueFailure {
   readonly reason: string;
 }
 
+/** What the code host says about who else uses the head branch of a pull request. */
+export interface HeadBranchUse {
+  /** It is the repository's default branch. */
+  readonly isDefault: boolean;
+  /** Other open pull requests that want to merge into it. */
+  readonly openInto: number;
+  /** Other open pull requests that come from it: to another base, for example. Deleting it ends them. */
+  readonly openFrom: number;
+}
+
 /**
  * Every fact the merge decision uses, read fresh immediately before the
  * decision. Each one carries its own readability; none has a default.
@@ -160,8 +170,8 @@ export interface MergeFacts {
   readonly headSince: Date | null;
   /** The last recorded merge-queue failure for this thread, if any. Read only in queue mode. */
   readonly queueFailure: Readable<QueueFailure | null>;
-  /** How many other open pull requests use the head branch as their base. */
-  readonly openPrsTargetingHead: Readable<number>;
+  /** Who else uses the head branch. It decides only whether the branch may go after the merge. */
+  readonly branchUse: Readable<HeadBranchUse>;
   /** The pull request title, and whether its last editor is trusted. */
   readonly title: Readable<{ readonly text: string; readonly trusted: boolean }>;
 }

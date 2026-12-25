@@ -295,7 +295,6 @@
           },
           "additionalProperties": false
         },
-        "delete_merged_branches": { "default": false, "type": "boolean" },
         "batch_size": { "default": 500, "$ref": "#/$defs/__schema9" }
       },
       "additionalProperties": false
@@ -1977,6 +1976,7 @@
         "body_template": { "$ref": "#/$defs/__schema87" },
         "co_author_trailers": { "default": true, "type": "boolean" },
         "delete_branch": { "default": false, "type": "boolean" },
+        "protected_branches": { "default": [], "$ref": "#/$defs/__schema49" },
         "ready_label": { "$ref": "#/$defs/__schema2" },
         "windows": {
           "default": [],

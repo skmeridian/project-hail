@@ -158,8 +158,10 @@ export const merge = z
     title_template: template.optional(),
     body_template: template.optional(),
     co_author_trailers: z.boolean().default(true),
-    /** Delete the head branch after the merge. Never a branch another open pull request targets. */
+    /** Delete the head branch after the merge. Never the default branch, nor one that another open pull request uses. */
     delete_branch: z.boolean().default(false),
+    /** Names or globs of branches `delete_branch` never deletes. */
+    protected_branches: globs.default([]),
     /** Label that marks a pull request ready in `manual` mode. */
     ready_label: text.optional(),
     /** When merging is allowed. Empty: always. */

@@ -53,8 +53,6 @@ export const cleanup = z
         max_total_size: size.default("1GB"),
       })
       .prefault({}),
-    /** Delete branches the bot itself created once their pull request is merged. Never a branch an open pull request targets. */
-    delete_merged_branches: z.boolean().default(false),
     /** Rows or resources handled per pass, so one run stays short. */
     batch_size: positiveInt.default(500),
   })

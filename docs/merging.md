@@ -140,12 +140,16 @@ For `squash` and `merge`, the title and body come from operator-written template
 
 With `merge.delete_branch`, the head branch is deleted after a confirmed merge. Directly before the deletion the pull request and the opt-in are read again: only a pull request that is merged at the expected commit loses its branch, and what cannot be read is kept. The branch is also kept when:
 
-- another open pull request targets it, **or whether one does could not be read**;
+- another open pull request merges into it, or comes from it (one to `main` and one to `release/1`, for example), because deleting it would end that one;
+- it is the repository's default branch;
+- **one of these could not be read**;
 - it belongs to a fork;
 - it is the base branch or matches `merge.protected_branches`;
 - it no longer points at the merged commit, because somebody pushed after the merge.
 
-Keeping a branch never blocks the merge.
+Keeping a branch never blocks the merge. The log says why it stayed (`merge.branch`, `reason`).
+
+Hail makes no branches of its own, and it deletes none of a pull request that somebody merged without Hail. For those the code host has a setting (on GitHub "Automatically delete head branches"). Hail need not know whether it is on: a branch that is already gone is left alone.
 
 ## Base drift
 
@@ -232,18 +236,18 @@ Windows use a fixed UTC offset, not a named time zone, so they do not follow day
 
 These are the keys the logic expects. The configuration loader is a separate module and may not exist yet.
 
-| Key                             | Meaning                                                       |
-| ------------------------------- | ------------------------------------------------------------- |
-| `merge.mode`                    | `direct`, `auto-merge`, `queue`, `manual` or `dry-run`.       |
-| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward`.                |
-| `merge.delete_branch`           | Delete the head branch after a merge, where safe.             |
-| `merge.protected_branches`      | Names or globs of branches never deleted.                     |
-| `merge.title_template`          | Commit title template.                                        |
-| `merge.body_template`           | Commit body template.                                         |
-| `merge.trailers`                | Trailer lines appended to the commit body.                    |
-| `merge.sync.policy`             | `merge-base`, `require-human` or `never`.                     |
-| `merge.sync.require_up_to_date` | Whether the head must contain the base before merging.        |
-| `merge.windows`                 | Weekly merge windows.                                         |
-| `merge.freeze`                  | Freeze periods.                                               |
-| `merge.mergeability_wait`       | Quiet wait on "mergeability unknown" before a person is told. |
-| `merge.queue_stuck_after`       | Age at which a queue entry is reported as stuck.              |
+| Key                             | Meaning                                                         |
+| ------------------------------- | --------------------------------------------------------------- |
+| `merge.mode`                    | `direct`, `auto-merge`, `queue`, `manual` or `dry-run`.         |
+| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward`.                  |
+| `merge.delete_branch`           | Delete the head branch after a merge, where safe.               |
+| `merge.protected_branches`      | Names or globs of branches never deleted. `*` also matches `/`. |
+| `merge.title_template`          | Commit title template.                                          |
+| `merge.body_template`           | Commit body template.                                           |
+| `merge.trailers`                | Trailer lines appended to the commit body.                      |
+| `merge.sync.policy`             | `merge-base`, `require-human` or `never`.                       |
+| `merge.sync.require_up_to_date` | Whether the head must contain the base before merging.          |
+| `merge.windows`                 | Weekly merge windows.                                           |
+| `merge.freeze`                  | Freeze periods.                                                 |
+| `merge.mergeability_wait`       | Quiet wait on "mergeability unknown" before a person is told.   |
+| `merge.queue_stuck_after`       | Age at which a queue entry is reported as stuck.                |
