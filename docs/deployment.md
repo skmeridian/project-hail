@@ -33,16 +33,16 @@ Every job kind declares what it needs. A worker claims only what it can run, cho
 | Capability | Jobs                                                                  | Needs                                                                                 | Time                                                                                      |
 | ---------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `short`    | Routing events, the merge gate, merging, notices, reconciliation      | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
-| `agent`    | AI review, AI fix, conflict resolution, branch updates in a workspace | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes; longer than most function limits                                                 |
+| `agent`    | AI review, AI fix, conflict resolution, branch updates in a workspace | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes, at most `agents.*.timeout` (2 h by default); longer than function limits         |
 
 Where each can run:
 
-| Platform                                                                               |        ingest         |          `short` worker           |                               `agent` worker                               |             tick              |
-| -------------------------------------------------------------------------------------- | :-------------------: | :-------------------------------: | :------------------------------------------------------------------------: | :---------------------------: |
-| VM (systemd)                                                                           |          yes          |                yes                |                                    yes                                     |              yes              |
-| Long-running container (Compose, Kubernetes Deployment)                                |          yes          |                yes                |                                    yes                                     |   yes (as a scheduled job)    |
-| Scheduled or on-demand container job (Kubernetes Job or CronJob, cloud container jobs) |          no           |    yes (`--drain` or `--once`)    |  yes (`--once` or `--drain`), if the job's time limit allows an agent run  |              yes              |
-| Function platform (AWS Lambda, Azure Functions)                                        | yes: wrappers shipped | by design; **no wrapper shipped** | no: needs a workspace, agent CLIs and more time than function limits allow | by design; no wrapper shipped |
+| Platform                                                                               |        ingest         |          `short` worker           |                                     `agent` worker                                     |             tick              |
+| -------------------------------------------------------------------------------------- | :-------------------: | :-------------------------------: | :------------------------------------------------------------------------------------: | :---------------------------: |
+| VM (systemd)                                                                           |          yes          |                yes                |                                          yes                                           |              yes              |
+| Long-running container (Compose, Kubernetes Deployment)                                |          yes          |                yes                |                                          yes                                           |   yes (as a scheduled job)    |
+| Scheduled or on-demand container job (Kubernetes Job or CronJob, cloud container jobs) |          no           |    yes (`--drain` or `--once`)    | yes (`--once` or `--drain`), if the job's time limit is longer than `agents.*.timeout` |              yes              |
+| Function platform (AWS Lambda, Azure Functions)                                        | yes: wrappers shipped | by design; **no wrapper shipped** |       no: needs a workspace, agent CLIs and more time than function limits allow       | by design; no wrapper shipped |
 
 Two notes on the agent worker:
 
@@ -134,4 +134,4 @@ Whatever the platform: secrets come from the platform's secret store at run time
 
 ## Upgrades
 
-Hail does not reload code in place. Run the migration step, start workers of the new version, and let the old ones finish their current job and exit (a stop signal lets a worker complete or release its job; the unit and manifests allow 15 minutes). Ingest instances can be replaced at any time.
+Hail does not reload code in place. Run the migration step, start workers of the new version, and let the old ones finish their current job and exit (a stop signal lets a worker complete or release its job; the unit and the agent manifest allow 130 minutes, more than the 2 hour default of `agents.*.timeout`). Ingest instances can be replaced at any time.

@@ -61,6 +61,11 @@ export function prOf(deps: HandlerDeps, job: Pick<Job, "threadKey">): PrRef | nu
  * through `mayAct`) or that is not configured ends the job before any forge
  * call and before any write to Hail's own state. The seam fails closed: a
  * throw is "not owned".
+ *
+ * A repository that sends events but is not configured is told apart from
+ * one another instance owns, and is never silent: each event is logged as
+ * `repo.unconfigured.warn` and counted. That is how an operator notices a missing
+ * or misspelt entry.
  */
 export async function scopeOf(
   deps: HandlerDeps,
@@ -71,17 +76,29 @@ export async function scopeOf(
   if (pr === null) return ignore(ctx, event, "no-thread", "the job names no pull request");
   const { repo } = pr;
   if (!deps.forges.ids().includes(repo.forgeId)) {
-    return ignore(ctx, event, "repo-not-configured", "the forge is not configured");
+    return unconfigured(deps, ctx, repo, "the forge is not configured");
+  }
+  const settings = deps.settingsFor(repo);
+  if (settings === null) {
+    return unconfigured(deps, ctx, repo, "the repository is not configured");
   }
   const grant = await ownership(deps, repo);
   if (!grant.allowed) {
     return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
   }
-  const settings = deps.settingsFor(repo);
-  if (settings === null) {
-    return ignore(ctx, event, "repo-not-configured", "the repository is not configured");
-  }
   return { host: deps.forges.get(repo.forgeId), repo, pr, settings, epoch: grant.epoch };
+}
+
+function unconfigured(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  repo: RepoRef,
+  summary: string,
+): Outcome {
+  // The forge is no metric label here: an id that is not configured is not from a closed set.
+  deps.metrics.inc("hail_unconfigured_repo_events_total");
+  ctx.log.event("repo.unconfigured.warn", { forge: repo.forgeId, repo: repo.slug });
+  return { kind: "ignored", summary, reason: "repo-not-configured" };
 }
 
 /** True when {@link scopeOf} returned an outcome instead of a scope. */

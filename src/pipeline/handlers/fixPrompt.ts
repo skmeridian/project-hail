@@ -22,6 +22,8 @@ export interface FixPromptInput {
   readonly instructions: TrustedInstructions;
   readonly settings: Pick<RoleSettings, "template" | "maxDataChars">;
   readonly nonce: string;
+  /** The lines the fix may change, added plus removed; null when the host has no number. */
+  readonly lineAllowance: number | null;
 }
 
 const MAX_THREADS = 30;
@@ -45,7 +47,7 @@ function threadText(thread: ReviewThread, findings: readonly Finding[]): string 
  * are model output, threads are anyone's comments) and appear only as data
  * blocks; the findings come first so a tight budget cuts the diff, which the
  * fixer can read in its checkout, before it cuts what must be answered; the
- * starting commit is a host value; and the result nonce is always present.
+ * starting commit and the line allowance are host values; and the result nonce is always present.
  */
 export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
   const { pull, settings } = input;
@@ -71,7 +73,11 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
     specLines: identifySpecLines(input.instructions.specLines),
     data,
     maxDataChars: settings.maxDataChars,
-    run: { head: input.headSha, startHead: input.headSha },
+    run: {
+      head: input.headSha,
+      startHead: input.headSha,
+      ...(input.lineAllowance === null ? {} : { maxChangedLines: String(input.lineAllowance) }),
+    },
     nonce: input.nonce,
     ...(input.instructions.overlay === undefined ? {} : { overlay: input.instructions.overlay }),
   });

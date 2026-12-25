@@ -32,7 +32,7 @@ const PATHS: Readonly<Record<Exclude<LimitBoundKey, "max_elapsed" | "park_timeou
   "external.max_rounds_per_head": ["external", "max_rounds_per_head", "max"],
   "external.max_rounds_per_pr": ["external", "max_rounds_per_pr", "max"],
   "external.max_unanswered_per_head": ["external", "max_unanswered_per_head", "max"],
-  "update.max_rounds_per_head": ["update", "max_rounds_per_head", "max"],
+  "update.max_rounds_per_base": ["update", "max_rounds_per_base", "max"],
   "update.max_rounds_per_pr": ["update", "max_rounds_per_pr", "max"],
   "no_progress.max_repeated_findings": ["no_progress", "max_repeated_findings"],
   "no_progress.stalled_rounds": ["no_progress", "stalled_rounds"],
@@ -79,7 +79,7 @@ describe("limits configuration", () => {
       "defaults.limits.park_timeout",
       /./u,
     );
-    assert.equal(formatDuration(LIMIT_BOUNDS.max_elapsed.default), "2d");
+    assert.equal(formatDuration(LIMIT_BOUNDS.max_elapsed.default), "12h");
     assert.equal(formatDuration(LIMIT_BOUNDS.park_timeout.default), "7d");
   });
 
@@ -175,6 +175,16 @@ describe("limits configuration", () => {
       /./u,
     );
     assert.equal(widgets(minimal()).commands.extend, "bot:extend");
+  });
+
+  it("the defaults fit each other: every fix a pull request may have can still be reviewed", () => {
+    const { fix, review, external, pr } = widgets(minimal()).limits;
+    assert.deepEqual(fix.max_rounds_per_pr, { max: 8, action: "park" });
+    assert.deepEqual(review.max_rounds_per_pr, { max: 10, action: "park" });
+    assert.deepEqual(external.max_rounds_per_pr, { max: 8, action: "park" });
+    assert.deepEqual(pr.max_changed_lines, { max: 1000, action: "stop" });
+    // The first review finds the problems, and each fix is reviewed once.
+    assert.ok(review.max_rounds_per_pr.max >= fix.max_rounds_per_pr.max + 1);
   });
 
   it("docs/limits.md lists every limit with its default and its hard ceiling", () => {

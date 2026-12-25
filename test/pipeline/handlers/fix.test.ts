@@ -412,6 +412,19 @@ test("the loop governor is asked before every fix round and can park it", async 
   assert.equal(waits[0]?.expiresAt?.getTime(), until.getTime());
 });
 
+test("the fixer is told how many lines it may change, when the governor names a number", async () => {
+  const w = await ready();
+  w.agents.script(fixed());
+  w.governor.next = { action: "continue", lineAllowance: 137 };
+  await run(w);
+  assert.match(w.agents.calls[0]?.request.prompt ?? "", /^- maxChangedLines: 137$/mu);
+
+  const none = await ready();
+  none.agents.script(fixed());
+  await run(none);
+  assert.doesNotMatch(none.agents.calls[0]?.request.prompt ?? "", /^- maxChangedLines/mu);
+});
+
 test("rules decide before the model is called", async (t) => {
   await t.test("a fork is never pushed to: one notice, no run", async () => {
     const w = await ready({ headIsFork: true });

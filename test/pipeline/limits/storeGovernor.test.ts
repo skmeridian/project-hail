@@ -120,7 +120,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
 
 describe("storeGovernor", () => {
   it("counts every step from its rows in the step ledger, at the head and for the pull request", async () => {
-    for (const step of ["review", "fix", "external", "update"] as const) {
+    for (const step of ["review", "fix", "external"] as const) {
       const s = await setup();
       const { perHead, perPr } = MAX[step];
       for (let i = 1; i < perHead.max; i += 1) await s.spend(step, "h1");
@@ -129,7 +129,7 @@ describe("storeGovernor", () => {
       assert.equal(await s.may(step, "h1"), `stop limit-${step}-max-rounds-per-head`);
       assert.equal(await s.may(step, "h2"), "continue");
       for (let i = perHead.max; i < perPr.max; i += 1) await s.spend(step, `g${String(i)}`);
-      assert.equal(await s.may(step, "h2"), `stop limit-${step}-max-rounds-per-pr`);
+      assert.equal(await s.may(step, "h2"), `park limit-${step}-max-rounds-per-pr`);
     }
   });
 
@@ -146,7 +146,22 @@ describe("storeGovernor", () => {
       assert.ok(updates <= max, "the loop did not end");
     }
     assert.equal(updates, max);
-    assert.equal(await s.may("update", `h${updates}`), "stop limit-update-max-rounds-per-pr");
+    assert.equal(await s.may("update", `h${updates}`), "park limit-update-max-rounds-per-pr");
+  });
+
+  it("bounds conflict resolutions per tip of the base branch, whatever the head is", async () => {
+    const s = await setup();
+    const { max } = MAX.update.perHead;
+    const may = async (headSha: string, baseSha: string) => {
+      const answer = await s.ask({ threadKey: THREAD, headSha, step: "update", baseSha });
+      return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
+    };
+    for (let i = 0; i < max; i += 1) {
+      assert.equal(await may(`h${i}`, "base1"), "continue");
+      await s.spend("update", "base1");
+    }
+    assert.equal(await may("h9", "base1"), "stop limit-update-max-rounds-per-base");
+    assert.equal(await may("h9", "base2"), "continue");
   });
 
   it("clean updates by the host spend nothing while they lead to no new review", async () => {
@@ -158,8 +173,8 @@ describe("storeGovernor", () => {
 
   it("two pull requests that conflict again after every merge each stop on their own", async () => {
     const s = await setup();
-    for (let i = 0; i < MAX.update.perPr.max; i += 1) await s.spend("update", `h${i}`);
-    assert.match(await s.may("update", "h9"), /^stop/u);
+    for (let i = 0; i < MAX.update.perPr.max; i += 1) await s.spend("update", `base${i}`);
+    assert.match(await s.may("update", "h9"), /^park/u);
     const other = { threadKey: "octo-org/widgets#8", headSha: "h1", step: "update" } as const;
     await s.optIns.open(other.threadKey, START.toISOString());
     assert.equal((await s.ask(other)).action, "continue");
@@ -209,26 +224,28 @@ describe("storeGovernor", () => {
   for (const claimed of ["fixed", "declined"] as const) {
     it(`parks when a finding comes back after the fixer reported it as ${claimed}`, async () => {
       const s = await setup();
-      for (const head of ["h1", "h2"]) {
+      for (const head of ["h1", "h2", "h3"]) {
         await s.review(head, found("a"));
         await s.fix(head);
         await s.claim(head, claimed);
       }
-      await s.review("h3", found("a"));
-      assert.equal(await s.may("fix", "h3"), "park no-progress-repeated-finding");
+      await s.review("h4", found("a"));
+      assert.equal(await s.may("fix", "h4"), "park no-progress-repeated-finding");
     });
   }
 
   it("a deferred finding, or a claim nobody can read, is not a repeated fix", async () => {
     const s = await setup();
-    for (const head of ["h1", "h2"]) {
+    for (const head of ["h1", "h2", "h3"]) {
       await s.review(head, found("a"));
       await s.fix(head);
     }
     await s.claim("h1", "deferred");
+    await s.claim("h3", "fixed");
     await s.effects.record(THREAD, "fix-claims", "h2", { claims: [null, { claimed: "fixed" }] });
-    await s.review("h3", found("a"));
-    assert.equal(await s.may("fix", "h3"), "continue");
+    await s.review("h4", found("a"));
+    // It stops for another reason: the findings do not go down.
+    assert.equal(await s.may("fix", "h4"), "park no-progress-findings-not-decreasing");
   });
 
   it("parks a reviewer that keeps asking for changes without a blocking finding", async () => {
@@ -306,32 +323,36 @@ describe("storeGovernor", () => {
       const s = await setup();
       for (let i = 1; i <= MAX.review.perPr.max; i += 1) await s.review(`h${i}`, {}, PASS);
       for (let i = 1; i <= MAX.fix.perPr.max; i += 1) await s.fix(`h${i}`);
-      assert.match(await s.may("fix", "h6"), /^stop/u);
-      s.grants.add(THREAD, "c1", "h6", START);
-      assert.equal(await s.may("fix", "h6"), "continue");
-      assert.match(await s.may("review", "h9"), /^stop/u);
-      await s.fix("h6", "h7");
-      assert.match(await s.may("review", "h9"), /^stop/u, "only the fixed head may use the round");
-      assert.equal(await s.may("review", "h7"), "continue");
-      await s.review("h7", {}, PASS);
-      assert.match(await s.may("review", "h7"), /^stop/u);
-      assert.match(await s.may("fix", "h7"), /^stop/u);
+      assert.match(await s.may("fix", "new6"), /^park/u);
+      s.grants.add(THREAD, "c1", "new6", START);
+      assert.equal(await s.may("fix", "new6"), "continue");
+      assert.match(await s.may("review", "new9"), /^park/u);
+      await s.fix("new6", "new7");
+      assert.match(
+        await s.may("review", "new9"),
+        /^park/u,
+        "only the fixed head may use the round",
+      );
+      assert.equal(await s.may("review", "new7"), "continue");
+      await s.review("new7", {}, PASS);
+      assert.match(await s.may("review", "new7"), /^park/u);
+      assert.match(await s.may("fix", "new7"), /^park/u);
       // A second command buys a second round, on top of the first.
-      s.grants.add(THREAD, "c2", "h7", START);
-      assert.equal(await s.may("fix", "h7"), "continue");
-      await s.fix("h7", "h8");
-      assert.equal(await s.may("review", "h8"), "continue");
+      s.grants.add(THREAD, "c2", "new7", START);
+      assert.equal(await s.may("fix", "new7"), "continue");
+      await s.fix("new7", "new8");
+      assert.equal(await s.may("review", "new8"), "continue");
     });
 
     it("the same holds when only the review round is missing", async () => {
       const s = await setup();
       for (let i = 1; i <= MAX.review.perPr.max; i += 1) await s.review(`h${i}`, {}, PASS);
-      assert.equal(await s.may("fix", "h6"), "stop limit-review-max-rounds-per-pr");
-      s.grants.add(THREAD, "c1", "h6", START);
-      assert.equal(await s.may("fix", "h6"), "continue");
+      assert.equal(await s.may("fix", "new6"), "park limit-review-max-rounds-per-pr");
+      s.grants.add(THREAD, "c1", "new6", START);
+      assert.equal(await s.may("fix", "new6"), "continue");
       assert.equal(s.grants.rows[0]?.use?.limit, "fix.max_rounds_per_pr");
-      await s.fix("h6", "h7");
-      assert.equal(await s.may("review", "h7"), "continue");
+      await s.fix("new6", "new7");
+      assert.equal(await s.may("review", "new7"), "continue");
     });
 
     it("an extension at one commit does not move a later stop for the pull request", async () => {
@@ -343,10 +364,10 @@ describe("storeGovernor", () => {
       assert.equal(s.grants.rows[0]?.use?.limit, "fix.max_rounds_per_head");
       await s.fix("h3", "h4");
       for (let i = MAX.fix.perHead.max + 1; i < MAX.fix.perPr.max; i += 1) await s.fix("h4");
-      assert.equal(await s.may("fix", "h5"), "stop limit-fix-max-rounds-per-pr");
+      assert.equal(await s.may("fix", "h5"), "park limit-fix-max-rounds-per-pr");
       const { max } = MAX.review.perPr;
       for (let i = 0; i < max; i += 1) await s.review(`r${i}`, {}, PASS);
-      assert.equal(await s.may("review", "h5"), "stop limit-review-max-rounds-per-pr");
+      assert.equal(await s.may("review", "h5"), "park limit-review-max-rounds-per-pr");
     });
 
     it("a grant that is not enough, expired or given at another head stays unspent", async () => {
@@ -362,10 +383,10 @@ describe("storeGovernor", () => {
     });
 
     it("a size extension adds the configured limit once more, for every later head", async () => {
-      const s = await setup({ measure: () => Promise.resolve(sized(2900)) });
+      const s = await setup({ measure: () => Promise.resolve(sized(1900)) });
       s.grants.add(THREAD, "c1", "h1", START);
       assert.equal(await s.may("review", "h1"), "continue");
-      assert.equal(s.grants.rows[0]?.use?.amount, 1500);
+      assert.equal(s.grants.rows[0]?.use?.amount, 1000);
       assert.equal(await s.may("review", "h2"), "continue");
     });
 

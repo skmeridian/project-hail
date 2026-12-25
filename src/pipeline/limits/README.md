@@ -20,17 +20,17 @@
 
 `storeGovernor` is the only place where rounds are counted for a limit. A handler asks `{ threadKey, headSha, step }` and passes no count. It reads:
 
-| Fact                      | Rows                                                                                                                                                                   |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rounds of every step      | Step ledger (`step_budget`), steps `review-run`, `fix-run`, `external-run` and `update-run` (`ROUND_STEPS`), one row per head, spent by the handler that ran the round |
-| Clean base updates        | Step ledger, step `update-clean` (`CLEAN_UPDATE_STEP`), spent at the head the update made; it counts only when that head was reviewed                                  |
-| Unanswered requests       | Step ledger, step `external-unanswered` (`UNANSWERED_STEP`), spent once per request that ended without a verdict                                                       |
-| Findings per round        | The `findings[].fingerprint` of the same verdict records; blocking severities only                                                                                     |
-| Start of the loop         | The opt-in in force                                                                                                                                                    |
-| Working time              | `work_log` (finished stretches, written by a trigger on `job`) and the job that is running, through `WorkLog`                                                          |
-| Extensions, and their use | Limit grants                                                                                                                                                           |
-| Claimed fixes             | Effect ledger, `fix-claims` rows, one per head the fixer ran at; claims of `fixed` and `declined` count, `deferred` does not                                           |
-| Size of the change        | `measurePullRequest`, through the port `ChangeSource`. See below                                                                                                       |
+| Fact                      | Rows                                                                                                                                                                                                                  |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rounds of every step      | Step ledger (`step_budget`), steps `review-run`, `fix-run`, `external-run` and `update-run` (`ROUND_STEPS`), one row per head (for `update-run`: per tip of the base branch), spent by the handler that ran the round |
+| Clean base updates        | Step ledger, step `update-clean` (`CLEAN_UPDATE_STEP`), spent at the head the update made; it counts only when that head was reviewed                                                                                 |
+| Unanswered requests       | Step ledger, step `external-unanswered` (`UNANSWERED_STEP`), spent once per request that ended without a verdict                                                                                                      |
+| Findings per round        | The `findings[].fingerprint` of the same verdict records; blocking severities only                                                                                                                                    |
+| Start of the loop         | The opt-in in force                                                                                                                                                                                                   |
+| Working time              | `work_log` (finished stretches, written by a trigger on `job`) and the job that is running, through `WorkLog`                                                                                                         |
+| Extensions, and their use | Limit grants                                                                                                                                                                                                          |
+| Claimed fixes             | Effect ledger, `fix-claims` rows, one per head the fixer ran at; claims of `fixed` and `declined` count, `deferred` does not                                                                                          |
+| Size of the change        | `measurePullRequest`, through the port `ChangeSource`. See below                                                                                                                                                      |
 
 ## An unmeasured change
 

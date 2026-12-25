@@ -749,7 +749,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["test/core/agentRunsPg.dbtest.ts"],
-          "limits": "Includes concurrent ends, a lost answer, mode changes, and the janitor and retention reading the table. Nothing marks the runs of a vanished host as lost yet, and no command composes the store."
+          "limits": "Includes concurrent ends, a lost answer, mode changes, and the janitor and retention reading the table. The janitor ends the runs of a vanished host. No command composes the store."
         },
         {
           "item": "Usage ledger, budget ledger, breaker store, preserved-work store",
@@ -923,7 +923,7 @@
             "src/pipeline/handlers/registry.ts",
             "test/pipeline/handlers/registry.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled.",
+          "limits": "Placeholder: fails as unhandled. It is the one that must spend `update-run`, so `limits.update` cannot apply.",
           "covers": ["job:run.resolve-conflict"]
         },
         {
@@ -935,7 +935,7 @@
             "src/pipeline/handlers/registry.ts",
             "test/pipeline/handlers/registry.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled.",
+          "limits": "Placeholder: fails as unhandled. It is the one that must record `update-clean`, so `limits.update` cannot apply.",
           "covers": ["job:run.update-branch"]
         },
         {

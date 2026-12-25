@@ -214,9 +214,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const unusable = await deps.steps.read(retryKey);
     const internal = history.filter((record) => record.source === INTERNAL_SOURCE);
     const governed = await governRound(deps, { threadKey, headSha, step: "review" }, log);
-    if (governed !== null) {
+    if (governed.stopped !== null) {
       skipped("loop-governor");
-      return governed;
+      return governed.stopped;
     }
     const advisory = settings.stages.internal === "advisory";
     const unusableStop = (reason: string, detail: string): OutcomeWithFollowUps =>

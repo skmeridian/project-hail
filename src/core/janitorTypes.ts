@@ -39,6 +39,11 @@ export interface JanitorPolicy {
    * Covers the moment between reading the ledger and reading the leases.
    */
   readonly ownerGoneGraceMs: number;
+  /**
+   * An agent run is ended as lost when both its heartbeat and the job claim it
+   * was started under have been silent for this long. At least the job lease.
+   */
+  readonly runLostAfterMs: number;
   /** How long an untracked entry must have been untouched before it is swept. */
   readonly orphanGraceMs: number;
   /**
@@ -70,6 +75,7 @@ const DAY = 24 * HOUR;
 /** Conservative defaults: nothing young is touched, nothing lives for ever. */
 export const DEFAULT_JANITOR_POLICY: JanitorPolicy = {
   ownerGoneGraceMs: 2 * MINUTE,
+  runLostAfterMs: 5 * MINUTE,
   orphanGraceMs: HOUR,
   releaseRetryMs: 5 * MINUTE,
   hostGoneAfterMs: 7 * DAY,
