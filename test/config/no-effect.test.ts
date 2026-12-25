@@ -77,7 +77,7 @@ function settings(): ReadonlySet<string> {
  * name says nothing about them: each was read by hand when it was added.
  */
 const COMMON_NAMES = new Set([
-  ...["enabled", "webhook", "settle", "max_size", "level", "sinks", "exporter", "endpoint"],
+  ...["enabled", "webhook", "lookback", "max_size", "level", "sinks", "exporter", "endpoint"],
   ...["headers", "incremental", "waive", "review", "gate", "drain_timeout"],
   ...["jobs", "effects", "audit", "usage", "deliveries", "max_age", "agent_runs"],
 ]);

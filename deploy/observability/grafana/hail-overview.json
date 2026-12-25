@@ -1126,6 +1126,48 @@
       ]
     },
     {
+      "id": 36,
+      "type": "timeseries",
+      "title": "Lost work found",
+      "description": "Open pull requests nobody worked on, found by the hourly look: planned again, or lost a second time at the same commit. Each is a lost event or a defect.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 68
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (result) (increase(hail_reconcile_total[1h]))",
+          "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
       "id": 29,
       "type": "row",
       "title": "Cleanup and host",
