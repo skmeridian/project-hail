@@ -58,6 +58,7 @@ const withAgent = (agent: Raw = {}, rest: Raw = {}): HailConfig =>
 const compose = (config: HailConfig, text = JSON.stringify(SPEC)) =>
   composeRunners(config, {
     configDir: "config",
+    platform: process.platform,
     files: { readText: () => Promise.resolve(text) },
     processHost,
   });
@@ -77,6 +78,7 @@ describe("composeRunners", () => {
     for (const adapter of names) {
       const runners = await composeRunners(withAgent({ adapter, auth: { mode: "api-key" } }), {
         configDir: "config",
+        platform: process.platform,
         files: { readText: () => Promise.reject(new Error("no file is read")) },
         processHost,
       });

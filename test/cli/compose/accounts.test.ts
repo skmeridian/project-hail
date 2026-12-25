@@ -56,6 +56,7 @@ test("the bundled adapters: Codex sign-ins go one at a time, Claude Code and API
       keyed: cli("codex", "api-key"),
     }),
     {
+      platform: process.platform,
       configDir: "config",
       files: { readText: () => Promise.reject(new Error("no file is read")) },
       processHost: {
