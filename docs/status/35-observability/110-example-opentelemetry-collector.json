@@ -1,0 +1,8 @@
+{
+  "item": "Example OpenTelemetry Collector configuration",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["test/observability/examples.test.ts"],
+  "limits": "Checked only to parse as YAML and to hold no credential. Never loaded into a collector."
+}
