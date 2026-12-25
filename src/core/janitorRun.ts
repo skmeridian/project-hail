@@ -40,6 +40,19 @@ export interface LeaseReader {
 }
 
 /**
+ * Ends the agent runs whose host has gone, so what they own can be reclaimed
+ * and retention applies to them.
+ */
+export interface LostRunMarker {
+  /**
+   * Marks as lost every unfinished run whose heartbeat and job claim have
+   * both been silent for `staleSeconds`, never one with either still alive.
+   * @returns the ids of the runs this call ended.
+   */
+  markLost(staleSeconds: number): Promise<readonly string[]>;
+}
+
+/**
  * Housekeeping another module contributes to a janitor run, such as pruning
  * git worktree records after checkouts were removed. It must be idempotent.
  */
@@ -53,6 +66,7 @@ export interface MaintenanceTask {
 export interface JanitorDeps {
   readonly store: ResourceStore;
   readonly leases: LeaseReader;
+  readonly runs: LostRunMarker;
   /** This machine's identity in the ledger. */
   readonly host: string;
   /** The directories the bot owns. They must not contain one another. */
@@ -137,6 +151,17 @@ async function readLiveness(
   } catch (error) {
     deps.log?.event("gc.leases.unreadable", { error: message(error) });
     return { readable: false, live: new Set() };
+  }
+}
+
+/** A failure here condemns nothing: the runs stay alive and the next janitor tries again. */
+async function endLostRuns(deps: JanitorDeps): Promise<void> {
+  try {
+    const lost = await deps.runs.markLost(Math.ceil(deps.policy.runLostAfterMs / 1000));
+    if (lost.length > 0)
+      deps.log?.event("gc.runs.lost", { count: lost.length, runs: lost.join(" ") });
+  } catch (error) {
+    deps.log?.event("gc.runs.failed", { error: message(error) });
   }
 }
 
@@ -242,7 +267,8 @@ async function announceDisk(
 /**
  * Runs the janitor once on this host.
  *
- * Order matters and is fixed: the ledger is read first and the leases second
+ * Order matters and is fixed: lost runs are ended before anything is read, so
+ * their resources go in this run; the ledger is read first and the leases second
  * (an owner that appears in between is alive, never the reverse), the disk is
  * scanned third, and each deletion re-checks its precondition at the moment
  * it happens.
@@ -266,7 +292,10 @@ export async function runJanitor(
     ),
   };
 
-  if (!dryRun) await deps.store.heartbeatHost(deps.host);
+  if (!dryRun) {
+    await deps.store.heartbeatHost(deps.host);
+    await endLostRuns(deps);
+  }
   const resources = await deps.store.list();
   const owners = await readLiveness(deps, resources);
   const hosts = await deps.store.listHosts();
