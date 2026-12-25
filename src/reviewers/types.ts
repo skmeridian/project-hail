@@ -45,13 +45,8 @@ export interface AgentReviewRecord {
   readonly id: string;
   /** The runner (configured runner id) that performed this review. */
   readonly runner: string;
-  /**
-   * The runner that wrote the newest agent-made change under review (the last
-   * fixer run on this pull request). Null: the host knows that no agent wrote
-   * to this pull request. The host never guesses: when it cannot tell, it
-   * records `unavailable` instead of a result.
-   */
-  readonly authorRunner: string | null;
+  /** Who wrote the head commit under review, as the host established it. */
+  readonly author: ReviewedAuthor;
   readonly result:
     | { readonly kind: "approved" }
     | { readonly kind: "changes"; readonly findings: readonly FindingRef[] }
@@ -59,6 +54,23 @@ export interface AgentReviewRecord {
     /** The host could not run the review as configured (for example: no independent runner). Never a pass. */
     | { readonly kind: "unavailable"; readonly reason: string };
 }
+
+/**
+ * Who wrote the head commit an agent reviewer was given.
+ *
+ * - `runner`: Hail pushed the head, and this runner's fixer run wrote it.
+ * - `human`: the host established that Hail did not push the head commit
+ *   (its own push record names no push for it), so no runner wrote it.
+ * - `unknown`: the host could not establish either. Under `different-runner`
+ *   that is not independence: the verdict is `unavailable`.
+ *
+ * There is deliberately no "nothing recorded means a person wrote it": the
+ * host states `human` explicitly or the answer is `unknown`.
+ */
+export type ReviewedAuthor =
+  | { readonly kind: "runner"; readonly runner: string }
+  | { readonly kind: "human" }
+  | { readonly kind: "unknown" };
 
 /** Whether an agent reviewer may be the same runner that wrote the change it reviews. */
 export type IndependencePolicy = "allow" | "different-runner";
@@ -70,8 +82,7 @@ export type IndependencePolicy = "allow" | "different-runner";
 export interface IndependenceRecord {
   readonly policy: IndependencePolicy;
   readonly reviewerRunner: string;
-  /** Null: no agent wrote to the pull request. */
-  readonly authorRunner: string | null;
+  readonly author: ReviewedAuthor;
 }
 
 /** A pointer to something a reviewer raised, for the fixer to answer. */
@@ -145,8 +156,15 @@ export interface SummonContext {
   readonly now: Date;
   /** Namespace of the hidden markers this installation writes (default `hail`). */
   readonly markerNamespace: string;
-  /** Posts a conversation comment. */
-  postComment(body: string, options?: { as?: ForgeIdentity }): Promise<void>;
+  /** Posts a conversation comment and returns the forge's id of the comment it created. */
+  postComment(body: string, options?: { as?: ForgeIdentity }): Promise<PostedComment>;
+  /**
+   * The host's durable record of this one summon (this reviewer, head and
+   * attempt), kept in the effect store. Used by reviewers whose summon
+   * comment must carry no marker: the stored comment id is then what
+   * identifies the summon.
+   */
+  readonly summonRecord: SummonRecord;
   /**
    * The pull request's conversation comments written by Hail's own identities
    * (bot and operator, recognised by stable account id), read from the forge
@@ -157,6 +175,44 @@ export interface SummonContext {
   listOwnComments(): Promise<readonly Comment[]>;
   /** Requests review from accounts. Rejects with `HostError("unsupported")` where the forge cannot. */
   requestReview(logins: readonly string[]): Promise<void>;
+}
+
+/** A comment the host just posted. */
+export interface PostedComment {
+  /** The forge's id of the new comment. */
+  readonly id: string;
+}
+
+/**
+ * What the host has stored about one summon.
+ *
+ * - `attempted`: a post was started at `since` and its outcome was never
+ *   learned (the id was not stored). Do not post again blind.
+ * - `posted`: the summon is the comment `commentId`.
+ *
+ * `taken` lists the comment ids stored for OTHER summons on the same pull
+ * request, so one comment is never counted as two summons.
+ */
+export type SummonRecordState =
+  | { readonly state: "attempted"; readonly since: string; readonly taken: readonly string[] }
+  | { readonly state: "posted"; readonly commentId: string };
+
+/**
+ * Durable record of one summon, implemented by the host over the effect
+ * store and keyed by `(thread, reviewer, head, attempt)`.
+ *
+ * Invariant: `begin` is written before the post and `confirm` after it, so
+ * at every moment the store says either "nothing was sent", "a post may have
+ * been sent" or "this comment is the summon". A reviewer never posts on
+ * "may have been sent" without first looking for the comment.
+ */
+export interface SummonRecord {
+  /** The stored state, or null when no post was ever started. */
+  read(): Promise<SummonRecordState | null>;
+  /** Records that a post is about to be sent. Idempotent: the earliest `at` is kept. */
+  begin(at: Date): Promise<void>;
+  /** Records the comment that is this summon. Idempotent. */
+  confirm(commentId: string): Promise<void>;
 }
 
 /** Per-reviewer limits. */
