@@ -255,8 +255,10 @@ describe("composeExternalReviewers", () => {
     for (const quote of quotes(OLD)) {
       assert.equal(says(`Found 1 issue.\n${quote}`), "changes", quote);
     }
-    const after = `No issues found.\n\`\`\`\nconst widget = 1;\n\`\`\`\n${named(HEAD)}`;
-    assert.equal(says(after), "approved", "its own words after a closed code block count");
+    const block = "```\nconst widget = 1;\n```";
+    assert.equal(says(`No issues found.\n${named(HEAD)}\n${block}`), "approved");
+    const after = `No issues found.\n${block}\n${named(HEAD)}`;
+    assert.equal(says(after), "declined", "the end of a code block could itself be quoted");
   });
 
   it("quoted approving words approve nothing, although the reviewer names the commit itself", () => {

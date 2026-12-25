@@ -45,8 +45,8 @@ import {
   withoutConsent,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
-import { endShadowRound, runShadowFix } from "./shadowFix.js";
-import { resumeShadowedFix } from "./shadowLoop.js";
+import { runShadowFix } from "./shadowFix.js";
+import { endShadowRound, resumeShadowedFix } from "./shadowLoop.js";
 
 /** The reason a shadow round ends with, in the outcome and in its terminal record. */
 const SHADOWED = "fix-shadowed";
