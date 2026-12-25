@@ -1,12 +1,248 @@
 # External reviewers
 
-Project Hail (HAIL: Human AI Loop) can ask one or more external reviewers for a second opinion after its own review has passed. An external reviewer is anything that reviews a pull request outside Hail's own agent run and answers on the pull request: a hosted review service, a person or team, a required check.
+An external reviewer gives a second opinion on a pull request, from outside Hail's own agent run. This page is the setup guide. The [reference](#reference-how-it-works-inside) for people who work on Hail is in the second half.
 
-Status: pre-alpha. The reviewer logic described here is implemented and unit-tested as pure functions, except where a section says otherwise. The pipeline step that calls it (the `run.external-review` handler in `src/pipeline/handlers`) exists and is tested against in-memory fakes; nothing registers it with a worker and the configuration loader does not build a chain yet, so nothing on this page can be switched on today. That handler does not launch `agent` reviewers: it reads the results the host recorded for them.
+**What works today: the settings load and are checked, and nothing more.** External review is not connected to the worker, so no reviewer is asked or read yet. The logic behind it is written and tested only against invented data. [status.md](status.md) has the evidence.
 
-Hail ships no preset for any product. A reviewer is recognised only by what you configure. The files in [`examples/reviewers/`](../examples/reviewers/README.md) are illustrations with invented names and phrases; verify every phrase against the product's current behaviour before relying on it.
+| Part                                                    | Today                                          |
+| ------------------------------------------------------- | ---------------------------------------------- |
+| The settings on this page                               | Load, and `hail config check` checks them      |
+| Asking a reviewer, reading the answer, blocking a merge | Written and unit-tested; not connected         |
+| An agent that Hail runs itself as the external reviewer | Planned; no setting yet                        |
+| Rotating between reviewers                              | Planned; no setting yet                        |
+| Requiring a different agent or vendor than the fixer's  | Planned for external reviewers; no setting yet |
 
-## The contract
+## Is it worth having?
+
+Hail's internal review is done by an agent that Hail runs. An external review comes after it has passed, from someone or something else.
+
+**Worth having** when Hail merges by itself, when a mistake is expensive, or when all your agents use the same model. A reviewer that shares the fixer's model tends to miss the same things.
+
+**Not worth having** when a person reads and merges every pull request anyway, or for small, low-risk projects. It adds waiting time and usually costs extra.
+
+## What can be an external reviewer
+
+| Reviewer                                               | `type`                              | State                                           |
+| ------------------------------------------------------ | ----------------------------------- | ----------------------------------------------- |
+| A person, or several                                   | `native-review`                     | Settings load                                   |
+| A required check, such as a scanner in CI              | `status-check`                      | Settings load                                   |
+| A hosted review service                                | `status-check` or `comment-pattern` | Settings load; see the next table               |
+| A team                                                 | none yet                            | Planned. Until then, list its members' accounts |
+| Any agent command line that Hail runs, Grok's included | none yet                            | Planned                                         |
+
+### Hosted review services
+
+Hail ships no ready-made definition for any product: you describe the reviewer in your configuration. This table says what each maker documents. All pages were read on 2026-12-25. Nothing here was tried against the real service.
+
+| Service                        | Hosted review exists                               | How it is asked                                           | Can Hail read a pass from what is documented?                                                  |
+| ------------------------------ | -------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Codex (OpenAI)                 | Yes ([page][codex])                                | Comment `@codex review`, or automatically                 | **No.** The page does not say what a review without findings looks like                        |
+| Claude Code Review (Anthropic) | Yes, on Team and Enterprise plans ([page][claude]) | Comment `@claude review`, or automatically                | **No.** A review "doesn't approve or block", and its check is neutral with or without findings |
+| Bugbot, in Grok Build          | Yes ([page][bugbot])                               | Comment `bugbot run` or `cursor review`, or automatically | **Yes.** Its check is `success` only when there are no issues and no open Bugbot comments      |
+| Copilot code review (GitHub)   | Yes ([page][copilot])                              | Request it under Reviewers, or automatically              | **Only if you turn on its approvals.** By default it leaves a comment, not an approval         |
+
+Where the answer is no, use the service as `advisory`. Do not guess a phrase for `approve_pattern`: a wrong guess could read a refusal as a pass.
+
+**Grok.** The hosted reviewer in Grok's own documentation is Bugbot. On GitHub its check and its app still carry the name Cursor. The page does not say which model does the review. The Grok command line is a different thing: it reviews only where you run it.
+
+<details>
+<summary>What the documentation says, fact by fact</summary>
+
+"Documented" means the maker's page says it. "Unknown" means the pages we read do not. Nothing is marked "observed", because no review was requested.
+
+| Fact                      | Codex                                                                                      | Claude Code Review                                                                                        | Bugbot                                                                                                   | Copilot                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Asked by a comment        | Documented: "Use the exact trigger `@codex review`". Text after it narrows the review      | Documented: `@claude review` at the start of a new top-level comment                                      | Documented: `cursor review` or `bugbot run`                                                              | Unknown                                                                        |
+| A request posted by a bot | Unknown                                                                                    | Documented: "comments from bots don't start reviews"; the author needs write access                       | Documented: ignored "when a bot account or GitHub App posts them"                                        | Unknown                                                                        |
+| Which account answers     | Named only in a picture on the page: a bot account. Its id: unknown                        | Unknown                                                                                                   | Unknown. The app is "still listed as **Cursor**"                                                         | Unknown                                                                        |
+| Findings                  | Documented: a GitHub review; only P0 and P1 issues                                         | Documented: inline comments, and a check named `Claude Code Review`                                       | Documented: comments, and a check named `Cursor Bugbot` that is `neutral` (or `failure` if you set that) | Documented: a "Comment" review with comments                                   |
+| No findings               | Unknown                                                                                    | Documented: the check's title is `Code review found no issues`; its conclusion is still neutral           | Documented: check conclusion `success`                                                                   | Documented: an approving review is possible, only when approvals are turned on |
+| No review happened        | Unknown                                                                                    | Documented: check titles such as `Code review failed`, `Code review timed out` and `Code review declined` | Documented: `neutral` when cancelled or on an internal error; a comment when the change is too large     | Unknown                                                                        |
+| Usage limit reached       | Unknown                                                                                    | Documented: a comment that begins "⚠️ Code review skipped"                                                | Unknown                                                                                                  | Unknown                                                                        |
+| Names the commit          | Unknown                                                                                    | Documented for the check, which belongs to a commit                                                       | A check belongs to a commit; the page does not say more                                                  | Unknown                                                                        |
+| What it costs             | Documented: reviews through GitHub count as "Code Review usage", apart from general limits | Documented: usage credits, "separately from your plan's included usage"                                   | Documented: usage-based; included usage first, then credit                                               | Documented: AI credits                                                         |
+
+Sources: Codex [reviews][codex] and [pricing][codex-pricing]; Claude [overview][claude], [requests and results][claude-pr], [troubleshooting][claude-trouble] and [costs][claude-costs]; [Bugbot][bugbot] and its [GitHub app][grok-github]; [Copilot][copilot]. For any review left through GitHub's review feature, GitHub itself records the commit (`commit_id`, [REST reference][gh-reviews]).
+
+</details>
+
+[codex]: https://learn.chatgpt.com/docs/third-party/github
+[codex-pricing]: https://learn.chatgpt.com/docs/pricing
+[claude]: https://code.claude.com/docs/en/code-review
+[claude-pr]: https://code.claude.com/docs/en/code-review-pull-requests
+[claude-trouble]: https://code.claude.com/docs/en/code-review-troubleshooting
+[claude-costs]: https://code.claude.com/docs/en/code-review-costs
+[bugbot]: https://docs.grok.com/build/agents-window/bugbot
+[grok-github]: https://docs.grok.com/build/agents-window/integrations/github
+[copilot]: https://docs.github.com/en/copilot/how-tos/use-copilot-agents/request-a-code-review/use-code-review
+[gh-reviews]: https://docs.github.com/en/rest/pulls/reviews
+
+## Quick setup
+
+**Works today:** steps 1 to 4. **Does not work yet:** step 5, because the worker does not run external reviews.
+
+This gives you one reviewer: a person. It is the shortest path because an approval by a person needs no wording to recognise, no extra token and no paid service.
+
+1. **Copy** [`examples/external-review-quick.yaml`](../examples/external-review-quick.yaml) to `hail.config.yaml`.
+2. **Find the reviewer's account id** and put it under `reviewers.second-opinion.accounts`. On GitHub: `gh api users/LOGIN --jq .id`.
+3. **Replace the other placeholders:** the repository, your maintainers, the bot's account id and the two agents.
+4. **Check the file:** `pnpm cli config check --strict hail.config.yaml`. It should end without problems or warnings.
+5. **See it work.** Open a pull request, opt it in, and ask that person for a review yourself, because Hail does not request one. Until they approve the newest commit, Hail does not call the pull request ready to merge. The log event `external.verdict` says what Hail read.
+
+The part of the file that matters:
+
+```yaml
+reviewers:
+  second-opinion:
+    type: native-review
+    accounts:
+      - { id: "1002", login: bob }
+
+defaults:
+  review:
+    external: required
+  external_review:
+    reviewers: [second-opinion]
+```
+
+**To use a hosted service instead,** install it by its maker's guide first, let it review every push, and replace the reviewer. For a service whose check succeeds only when it found nothing:
+
+```yaml
+reviewers:
+  second-opinion:
+    type: status-check
+    check: "Cursor Bugbot" # the exact name of the check
+    auto_reviews_on_push: true
+    silence: 45m
+```
+
+Only `success` counts as a pass. Never use this form for a service whose check looks the same with and without findings, such as Claude Code Review.
+
+One gap to know: Hail also has to know which app reported the check, so that nobody else can post one under the same name. The configuration file has no key for that yet, and this form cannot run without it.
+
+## Full setup
+
+**Works today:** every setting below loads and is checked. **Does not work yet:** acting on them.
+
+The complete file is [`examples/external-review-full.yaml`](../examples/external-review-full.yaml): a hosted service that is asked by comment, one that reports a check, and a person, where two of the three must approve.
+
+### 1. Find the account id
+
+Hail trusts a reviewer by account id, never by name, because a name can be changed and taken by someone else. For a person, use the command above. For a hosted service, let it review one pull request by hand, then read who wrote the answer:
+
+```
+gh api repos/OWNER/REPO/pulls/NUMBER/reviews --jq '.[].user | {id, login, type}'
+gh api repos/OWNER/REPO/issues/NUMBER/comments --jq '.[].user | {id, login, type}'
+```
+
+[authorization.md](authorization.md) covers account ids on other code hosts.
+
+### 2. Describe the reviewer
+
+These go under `reviewers.<id>`.
+
+| Setting                     | Default        | What it does, and when to change it                                                                                                                                                         |
+| --------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`                      | none, required | `native-review` for approvals through the code host, `status-check` for a check, `comment-pattern` for answers read by their wording. Prefer the first two: wording changes without notice. |
+| `accounts`                  | none, required | The accounts that count as this reviewer. Not used by `status-check`.                                                                                                                       |
+| `check`                     | none, required | `status-check` only: the exact name of the check.                                                                                                                                           |
+| `summon_comment`            | none           | `comment-pattern` only: the comment that asks for a review. `{head}` becomes the commit id. Leave it out if the service reviews by itself.                                                  |
+| `approve_pattern`           | none, required | `comment-pattern` only: wording that means "no findings". Take it from the maker's documentation or a real answer.                                                                          |
+| `changes_pattern`           | none           | `comment-pattern` only: wording that means "findings".                                                                                                                                      |
+| `decline_pattern`           | none           | `comment-pattern` only: wording that means "I did not review this", such as a usage limit.                                                                                                  |
+| `auto_reviews_on_push`      | `false`        | Set it to `true` when the service reviews every push. Hail then never asks.                                                                                                                 |
+| `summon_identity`           | `bot`          | Set it to `operator` when the service ignores requests from bots, as Claude Code Review and Bugbot do. Hail then posts with the forge's `operator_token`, a person's account.               |
+| `max_summons_per_head`      | `3`            | How often Hail asks about one commit. Lower it when each review costs money.                                                                                                                |
+| `silence`                   | never          | How long without an answer counts as silent. Set it for every service, a little above its slowest review. Leave it out for people.                                                          |
+| `allow_time_bound_approval` | `false`        | Accepts an approval that names no commit if it came after the newest push. Weaker: the reviewer may have read an older commit. Keep it off if you can.                                      |
+
+An approval counts for one commit. After a push, the reviewer has to approve again.
+
+Some services read everything after their command as an instruction. Hail can post the bare command for them, but the configuration file has no key for that yet.
+
+### 3. Use several reviewers
+
+These go under `external_review`, in `defaults` or for one repository.
+
+| Setting     | Default | What it does, and when to change it                                                                                           |
+| ----------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `reviewers` | `[]`    | The reviewers to use, by id.                                                                                                  |
+| `mode`      | `all`   | `all`: everyone must approve. `any`: one is enough, useful when a service is often down. `quorum`: at least `quorum` of them. |
+| `quorum`    | none    | How many must approve. Only with `mode: quorum`.                                                                              |
+
+In every mode, findings from one reviewer block the merge. Every reviewer in the list is asked for every pull request, so each one adds cost. **Planned:** rotation, so that reviewers take turns.
+
+### 4. Choose `required` or `advisory`
+
+This is `review.external`.
+
+| Value      | The review runs | A missing approval blocks the merge | Findings go to the fixer | Use it                              |
+| ---------- | --------------- | ----------------------------------- | ------------------------ | ----------------------------------- |
+| `required` | yes             | yes                                 | yes                      | when Hail merges, or for risky code |
+| `advisory` | yes             | no                                  | no                       | to try a reviewer out               |
+| `off`      | no              | no                                  | no                       | when a person decides anyway        |
+
+Left out, it is `required` if `external_review.reviewers` names anyone, and `off` otherwise. An open review thread can still hold a merge in `advisory`, because the merge gate looks at threads separately.
+
+### 5. Limit the cost
+
+Hosted reviews usually spend a separate allowance or credit, not the one your agents use, and Hail cannot see how much is left. So limit how often Hail asks:
+
+| Setting                               | Default                    | What it does                                                   |
+| ------------------------------------- | -------------------------- | -------------------------------------------------------------- |
+| `limits.external.max_rounds_per_head` | `{ max: 3, action: stop }` | External review rounds for one commit.                         |
+| `limits.external.max_rounds_per_pr`   | `{ max: 8, action: park }` | External review rounds for one pull request.                   |
+| `budgets.limits` with `unit: rounds`  | none                       | Counts rounds in Hail's budgets. See [budgets.md](budgets.md). |
+
+Also set a spending limit in the service itself. A service that reviews every push spends on every fix; one that is asked by comment is asked only after the internal review has passed.
+
+### 6. Try it in shadow mode
+
+With `mode: shadow` on a repository, Hail decides and logs, and posts nothing, so it does not ask a reviewer either. A service that reviews by itself still runs, and still costs. See [coexistence.md](coexistence.md#shadow-mode).
+
+### 7. An agent as the external reviewer
+
+**Planned.** Hail will run an agent command line you have configured as an independent reviewer, read-only, and post the result itself. There is no setting for this yet, and a file that tries to use one does not load.
+
+## Turn it off for one repository
+
+```yaml
+repos:
+  octo-org/gizmos:
+    review: { external: "off" }
+```
+
+Nobody is asked, nothing is read, and the pull request goes from the internal review straight to the merge gate.
+
+Then decide who merges:
+
+- **The internal review is `required`:** Hail may merge, on one opinion. Fine for low-risk code.
+- **No review is `required`:** let a person merge (`merge.mode: manual`). Hail refuses to load a file that would merge without any required review, unless you set `merge.allow_unreviewed`.
+
+[configuration.md](configuration.md#review) describes how the review stages combine.
+
+## When the reviewer does not answer
+
+Silence, a refusal and an answer Hail does not recognise are never a pass.
+
+| What happens                          | What Hail does                                                                                                    |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| No answer within `silence`            | Asks again, up to `max_summons_per_head`.                                                                         |
+| It says it did not review (a decline) | The same.                                                                                                         |
+| It has run out of usage               | A decline, if `decline_pattern` matches the message. Otherwise an unrecognised answer, which is treated the same. |
+| Asked often enough, still no review   | `required`: stops with one notice. `advisory`: goes on to the merge gate without it.                              |
+
+A service that reviews by itself (`auto_reviews_on_push`) is never asked, so Hail waits for `silence` once and then stops or goes on.
+
+After the notice, a maintainer can comment `bot:retry` to ask again, ask the reviewer directly, or push a new commit. Asking again does not bring a used-up allowance back; wait for it, or name another reviewer.
+
+## Reference: how it works inside
+
+The rest of this page is for people who work on Hail. The logic is implemented and unit-tested as pure functions, except where a section says otherwise. The pipeline step that calls it (the `run.external-review` handler in `src/pipeline/handlers`) is tested against in-memory fakes. Nothing registers it with a worker, and nothing builds a reviewer chain from the configuration file yet. That handler does not launch `agent` reviewers: it reads the results the host recorded for them.
+
+Hail ships no preset for any product. A reviewer is recognised only by what is configured. The files in [`examples/reviewers/`](../examples/reviewers/README.md) are illustrations with invented names and phrases, in the richer form the code uses inside. The configuration file does not accept that form.
+
+### The contract
 
 Every reviewer implements `ExternalReviewer` (`src/reviewers/types.ts`):
 
@@ -32,7 +268,7 @@ A verdict is one of:
 
 Only `approved` lets a pull request move on. Nothing else is ever read as a pass: not silence, not a timeout, not an answer Hail does not recognise.
 
-## Commit binding
+### Commit binding
 
 A review binds to a commit. An approval counts only for the head it names.
 
@@ -41,7 +277,7 @@ A review binds to a commit. An approval counts only for the head it names.
 
 A reviewer definition under which no approval could ever bind is refused when it is loaded.
 
-## The comment-summoned reviewer
+### The comment-summoned reviewer
 
 Most hosted reviewers can be described by data: which accounts they post as, how they are asked, and which phrases mean what. `createCommentSummonedReviewer` builds a reviewer from such a definition.
 
@@ -74,11 +310,11 @@ The verdict rules, in order:
 
 When the host passes the receipt of a summon, only answers strictly after that request are considered, so an answer to an earlier request cannot be mistaken for an answer to this one. Open threads are standing state, not events, and always count. When the host passes no receipt, all activity is considered: that is how it asks "does an approval already stand at this head?" before summoning.
 
-### Silence
+#### Silence
 
 A reviewer is silent when its silence window (`silenceMinutes`) has passed since the request with no answer. A verdict or a decline is an answer. "Still working" is an answer only while fresh: the window restarts at the reviewer's last sign of life. A window of `0` switches silence handling off. Silence is treated like a decline and is never an approval.
 
-### Reviewer accounts
+#### Reviewer accounts
 
 A reviewer's accounts are identified by the code host's **stable account id**, written as a quoted string (digits or a UUID), plus whether the account is a bot: `{ id: "900002", login: "review-helper[bot]", bot: true }`. The `login` is a note for people and is never compared. `bot` defaults to `false`.
 
@@ -86,13 +322,13 @@ A reviewer's accounts are identified by the code host's **stable account id**, w
 - A bot entry matches only an account the code host marks as a bot, so a person can never answer as a bot reviewer, whatever their login is. A person entry never matches a bot.
 - A login in place of an account is refused when configuration is read. Logins can be renamed and registered again by someone else, and several code hosts write an app's login as a person's login plus a suffix.
 
-### The summon marker
+#### The summon marker
 
 A summon comment ends with one hidden marker, `<!-- hail: summon reviewer=<id> head=<sha> attempt=<n> -->` (the namespace is the installation's marker namespace). Before posting, the reviewer reads back the comments Hail's own accounts wrote on the pull request and posts nothing when the marker for this reviewer, head and attempt is already there. A post whose outcome was never learned, such as a timeout after the code host accepted it, is therefore not repeated. If the read-back fails, nothing is posted and the error goes to the job's retry policy. Only comments by Hail's own accounts (recognised by account id) are read, so a marker copied by someone else changes nothing.
 
 Some hosted reviewers read any text after their summon phrase as an instruction. For those, set `summon.marker: none`: the comment is then exactly the configured text. The summon is identified by the id of the posted comment, which the host stores on its effect ledger for that reviewer, head and attempt (`SummonContext.summonRecord`); summons have no table of their own. The start of the post is stored before it is sent and the comment id straight after. When a retry finds a started post without an id, it reads Hail's own comments back and adopts the one whose text is exactly the summon text, that was created no earlier than the recorded start (less 60 seconds for clock difference) and that is not already recorded as another summon; only when there is none does it post. This is weaker than the marker in one case, a forge clock more than 60 seconds behind the host's, where a retry can post a second summon; use it only for reviewers that need it.
 
-## The native-review reviewer
+### The native-review reviewer
 
 Approval by people (or any accounts) through the code host's own review feature. `createNativeReviewReviewer` takes the accounts (`users`, by stable account id as above), optionally `teams` whose membership the host resolves when it builds the reviewer, and `minApprovals` (default 1).
 
@@ -105,7 +341,7 @@ Approval by people (or any accounts) through the code host's own review feature.
 
 By default people are not asked (`requestReview` is empty) and are never treated as silent (`silence_minutes: 0`).
 
-## The status-check reviewer
+### The status-check reviewer
 
 A named check at the head commit acting as a reviewer. `createStatusCheckReviewer` takes the exact check name, the `source` that must have produced it (required), and the conclusions that pass (`accept`, default only `success`).
 
@@ -120,15 +356,15 @@ A named check at the head commit acting as a reviewer. `createStatusCheckReviewe
 
 `skipped` and `neutral` pass only if you list them. Failing conclusions cannot be listed. `source` is required and is compared with the stable producer identity the code-host adapter reports for a check (`CheckRun.sourceId`, an app or integration id), never with a display name. A check name is free text: a workflow added in the pull request itself, or anyone able to post a status, can report under the same name, so a check with the right name from another producer, or from no stated producer, is ignored. Only results that state they are for the head commit count. When the producer reported the name several times at the head, the newest run alone decides (highest attempt, then latest creation): a passing re-run replaces an earlier failure, and a failing or still-running re-run replaces an earlier pass. A check is never summoned; one that never appears or never finishes becomes silence after `silence_minutes`.
 
-## The agent reviewer (placeholder)
+### The agent reviewer (placeholder)
 
 A second local agent could act as a reviewer: the host would run it read-only and record its validated result as an `AgentReviewRecord`, which reaches the reviewer through `PrActivity.agentReviews`. The interface (`createAgentReviewer`, `AgentReviewLauncher`) exists so a chain can name such a reviewer, and its verdict rule is implemented and tested: the newest record for this reviewer and head decides, and no record is no verdict. **Nothing launches the agent or writes the record yet**, and `buildReviewer` refuses an `agent` reviewer unless the host supplies a launcher.
 
 **Independence.** `independence` is `different-runner` (the default) or `allow`. Under `different-runner` the review must be run by a runner other than the one that wrote the head commit; otherwise an agent could approve its own fix. Every record names the reviewing runner and states who wrote the head commit: a named runner (Hail pushed the head and that runner's fixer wrote it), `human` (the host established that Hail did not push the head), or `unknown`. The verdict carries the rule, the reviewing runner and that author. The verdict is `unavailable` (never a pass, not asked again, and in a chain that member is out of the running) when the same runner reviewed, when the record does not name its runner, when the author is `unknown` or missing, or when the host reports that it had no other runner. Nothing is inferred from an absent value: only an explicit `human`, or a different named runner, is independence. `allow` lets the same runner review its own change and has to be written explicitly.
 
-## Writing a definition
+### Writing a definition
 
-In configuration a reviewer is written with snake_case keys (`request_review`, `commit_from_review`, `unresolved_threads`, `changes_requested_reviews`, `min_approvals`, and under `policy`: `max_summons_per_head`, `silence_minutes`, `summon_identity`, `auto_reviews_on_push`, `allow_time_bound_approval`). `parseReviewerSpec` validates one definition and refuses unknown keys, so a misspelt option cannot silently weaken a reviewer. `buildReviewer` then runs the definition checks (patterns compile, an approval can bind, a quorum can be met). `chainProblems` lists what is wrong with a chain before any pull request waits on it.
+In this inner form a reviewer is written with snake_case keys (`request_review`, `commit_from_review`, `unresolved_threads`, `changes_requested_reviews`, `min_approvals`, and under `policy`: `max_summons_per_head`, `silence_minutes`, `summon_identity`, `auto_reviews_on_push`, `allow_time_bound_approval`). `parseReviewerSpec` validates one definition and refuses unknown keys, so a misspelt option cannot silently weaken a reviewer. `buildReviewer` then runs the definition checks (patterns compile, an approval can bind, a quorum can be met). `chainProblems` lists what is wrong with a chain before any pull request waits on it.
 
 Policy defaults when a key is left out:
 
@@ -141,7 +377,7 @@ Policy defaults when a key is left out:
 
 `summon_identity` defaults to `bot` and `allow_time_bound_approval` to `false` for every kind.
 
-## Asking, and asking again
+### Asking, and asking again
 
 `decideSummon` is the pure rule for whether to ask a reviewer about a head:
 
@@ -157,7 +393,7 @@ Policy defaults when a key is left out:
 
 The budget (`maxSummonsPerHead`) is counted per head commit, not per job: a new head starts again at attempt 1, and retries of a job do not reset the count. The host stores one receipt per `(head, attempt)` and makes the post itself idempotent, so a job that runs twice asks once.
 
-## Chains
+### Chains
 
 Several reviewers combine through a `ReviewerChain`, evaluated by the pure `evaluateChain`:
 
@@ -172,6 +408,6 @@ Several reviewers combine through a `ReviewerChain`, evaluated by the pure `eval
 - A member is out of the running when it declined for good, or declined or fell silent with no summons left. When too few members remain to meet the rule, the chain is `stalled` and the host stops with one notice rather than wait for ever.
 - A chain that is empty, lists a member twice, names a reviewer that is not configured or has an impossible quorum is `stalled`. A misconfigured chain never approves.
 
-## What the declarative form cannot do
+### What the declarative form cannot do
 
 A reviewer whose verdict is not visible in the pull request's activity (it must be fetched from the reviewer's own API), or whose request is not a comment or a review request, needs a code implementation of `ExternalReviewer`.

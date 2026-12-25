@@ -876,8 +876,11 @@
           "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/review.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. No composition code builds its ports (runners, checkouts, budgets), no command runs it, and no model has ever produced a review for it.",
+          "evidence": [
+            "test/pipeline/handlers/review.test.ts",
+            "test/cli/compose/agentStep.dbtest.ts"
+          ],
+          "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. No command calls it, and no model has ever produced a review for it.",
           "covers": ["job:run.internal-review"]
         },
         {
