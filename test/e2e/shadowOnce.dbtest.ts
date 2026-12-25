@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
@@ -29,6 +31,7 @@ import type { TestDb } from "../core/support/testDb.js";
 import { BASE, HEAD, pullJson } from "../forge/github/restFixtures.js";
 import { pullRequestBody } from "../forge/github/webhookFixtures.js";
 import { memoryFetch, testRuntime } from "../cli/support.js";
+import { makeTempRoot } from "../workspace/support/harness.js";
 
 // The first end-to-end path: a migrated database, one event through webhook
 // ingest, and `worker --mode once` on the composed graph, with the real
@@ -129,8 +132,10 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   /** One `worker --mode once`: composes a fresh process-worth of graph, runs it, and lets it close everything. */
   const once = async (
     capabilities: ComposeWorkerOptions["capabilities"] = new Set(),
+    settings = config,
   ): Promise<{ claimed: number; failed: number }> => {
-    const { claimed, failed } = await (await compose(scratch.schema, { capabilities })).run();
+    const worker = await compose(scratch.schema, { capabilities }, settings);
+    const { claimed, failed } = await worker.run();
     return { claimed, failed };
   };
   const jobs = async (): Promise<Job[]> => {
@@ -248,7 +253,18 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       await worker.close();
     }
     const offered = new Set(["workspace"] as const);
-    assert.deepEqual(await once(offered), { claimed: 1, failed: 1 }, "it reports its failed job");
+    // A worker that offers a workspace does not start without its two directories.
+    const root = await makeTempRoot();
+    try {
+      const [work, host] = [path.join(root.dir, "work"), path.join(root.dir, "host")];
+      await mkdir(work);
+      await mkdir(host);
+      const settings = { ...config, workspace: { ...config.workspace, root: work, host_root: host } };
+      const ended = await once(offered, settings);
+      assert.deepEqual(ended, { claimed: 1, failed: 1 }, "it reports its failed job");
+    } finally {
+      await root.dispose();
+    }
     const all = await jobs();
     const failed = only(all, "run.cleanup-workspace");
     assert.equal(failed.state, "failed");
