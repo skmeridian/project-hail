@@ -1867,7 +1867,7 @@
                         "additionalProperties": false
                       },
                       "timeout": { "default": "5m", "$ref": "#/$defs/__schema3" },
-                      "config_files": { "default": [], "$ref": "#/$defs/__schema48" }
+                      "config_files": { "default": [], "$ref": "#/$defs/__schema49" }
                     },
                     "required": ["type", "name", "run"],
                     "additionalProperties": false
