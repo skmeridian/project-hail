@@ -175,6 +175,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         matrix: DEFAULT_PERMISSION_MATRIX,
         edited: "ignore",
       },
+      externalReviewerIds: [],
       rateLimits: DEFAULT_COMMAND_RATE_LIMITS,
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,
