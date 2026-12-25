@@ -123,7 +123,7 @@ function world(state: { truncateThreads: boolean }): StubTransport {
     data({ repository: { pullRequest: variables["number"] === open.number ? node : null } });
 
   transport
-    .on("GET", R, { json: { default_branch: CONFORMANCE.defaultBranch } })
+    .on("GET", R, { json: { id: 4711, default_branch: CONFORMANCE.defaultBranch } })
     .on("GET", `${R}/pulls/${String(open.number)}`, (request) =>
       request.headers?.["accept"] === "application/vnd.github.diff"
         ? {
@@ -332,6 +332,7 @@ function subject(): ConformanceSubject {
 }
 
 describeCodeHostConformance({
+  repoId: "4711",
   name: "GitHub adapter (stub transport)",
   capabilities: githubCapabilities("app"),
   create: subject,
