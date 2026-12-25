@@ -7,7 +7,7 @@ import type { PullRequest } from "../../forge/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { openTicket } from "./agentTurn.js";
 import type { FixSettings } from "./fixPorts.js";
-import { renderFixPrompt } from "./fixPrompt.js";
+import type { FixPromptInput } from "./fixPrompt.js";
 import { FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
 import { answeredAt } from "./fixClaims.js";
@@ -105,12 +105,12 @@ export async function runShadowFix(
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(ctx.log, instructions, commit);
-    const prompt = renderFixPrompt({
+    const input: FixPromptInput = {
       ...{ pull, headSha: commit, files: opened.files, diff: opened.diff },
       ...{ findings, threads: [], instructions, settings: fix.fix, nonce },
       lineAllowance,
       checkOutput: "",
-    });
+    };
     const turn = fixTurn(scene, fix, spent, entry.consent.authorTrusted);
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) return refusalStop(ticket, at);
@@ -119,8 +119,7 @@ export async function runShadowFix(
       ...{ specLines: instructions.specLines, threadIds: [], lineAllowance },
       internalIds: findings.map(({ id }) => id),
     };
-    const start = { prompt: prompt.text, nonce };
-    const ended = await runFixRound(deps, round, start, turn, ticket, () =>
+    const ended = await runFixRound(deps, round, input, turn, ticket, () =>
       Promise.resolve(opened),
     );
     if (!("newHead" in ended)) return ended;

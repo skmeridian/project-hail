@@ -1,0 +1,12 @@
+{
+  "item": "Webhook ingest function and the `node:http` server",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/webhook/handler.test.ts",
+    "test/webhook/server.test.ts",
+    "test/webhook/health.test.ts"
+  ],
+  "limits": "The server test opens real loopback sockets; the store behind it is the in-memory fake. No command starts the server."
+}
