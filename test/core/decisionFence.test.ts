@@ -19,8 +19,8 @@ function transaction(): FenceTransaction & { epochs: unknown[] } {
   const epochs: unknown[] = [];
   return {
     epochs,
-    query: (_text, params) => {
-      epochs.push(params[2]);
+    query: (text, params) => {
+      if (text.includes("repo_ownership")) epochs.push(params[2]);
       return Promise.resolve({ rows: [{}] });
     },
   };
