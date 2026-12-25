@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { decideLoop } from "../../../src/pipeline/limits/governor.js";
+import { decideLoop as decide } from "../../../src/pipeline/limits/governor.js";
 import { DEFAULT_LOOP_LIMITS } from "../../../src/pipeline/limits/loopTypes.js";
 import type {
   ExtendGrant,
+  LoopDecision,
   LoopLimitsConfig,
   LoopState,
 } from "../../../src/pipeline/limits/loopTypes.js";
@@ -33,6 +34,16 @@ const state = (over: Partial<LoopState> = {}): LoopState => ({
   grants: [],
   ...over,
 });
+
+/** Decides about a change that was measured. */
+function decideLoop(
+  from: LoopState,
+  config: LoopLimitsConfig,
+): Exclude<LoopDecision, { kind: "unmeasured" }> {
+  const decision = decide(from, config);
+  assert.ok(decision.kind !== "unmeasured");
+  return decision;
+}
 
 const grant = (over: Partial<ExtendGrant>): ExtendGrant => ({
   id: "g1",
@@ -110,7 +121,7 @@ describe("decideLoop", () => {
     assert.match(decision.notice.actions.join(" "), /Split the change/u);
   });
 
-  it("a warn-only size limit and an unmeasured change continue with a warning", () => {
+  it("a warn-only size limit continues with a warning", () => {
     const big = measureChange(
       [{ path: "src/a.ts", addedLines: 5, deletedLines: 0, linesBefore: 900, linesAfter: 1001 }],
       NONE,
@@ -122,9 +133,12 @@ describe("decideLoop", () => {
       warned.warnings.map((warning) => warning.key),
       ["limit.file.max_lines"],
     );
-    assert.deepEqual(decideLoop(state({ size: null }), CONFIG).warnings, [
-      { key: "size.unmeasured" },
-    ]);
+  });
+
+  it("an unmeasured change never continues", () => {
+    assert.equal(decide(state({ size: null }), CONFIG).kind, "unmeasured");
+    const over = state({ size: null, roundsForPr: CONFIG.rounds.fix.perPr.max });
+    assert.equal(decide(over, CONFIG).kind, "stop");
   });
 
   it("parks when the loop is not converging", () => {
