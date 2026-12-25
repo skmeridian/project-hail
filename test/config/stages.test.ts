@@ -119,7 +119,16 @@ describe("the stages of a repository", () => {
       formatConfigCheck(checkConfig(config(...stages)));
     assert.match(report("required", "off", false, "manual"), advice);
     assert.match(report("off", "off", true, "manual"), advice);
-    assert.doesNotMatch(report("off", "required", false, "manual"), advice);
+    const external = report("off", "required", false, "manual");
+    assert.doesNotMatch(external, advice);
+    assert.match(
+      external,
+      /NOTE: octo-org\/widgets: only an external review runs here\..* --capabilities agent\./u,
+    );
+    assert.doesNotMatch(
+      report("required", "required", false, "manual"),
+      /only an external review/u,
+    );
     const off = minimal({ repos: { "octo-org/widgets": { mode: "off" } } });
     assert.doesNotMatch(formatConfigCheck(checkConfig(off)), advice);
   });

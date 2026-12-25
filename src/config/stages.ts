@@ -21,14 +21,36 @@ export interface StageSummary {
   readonly mode: RepoConfig["mode"];
   /** One line per stage, in the order a pull request meets them. Empty for a repository that is `off`. */
   readonly stages: readonly StageLine[];
-  /** True when an internal review or a fix round can start, which only a worker that takes agent jobs runs. */
-  readonly needsAgentWorker: boolean;
+  /**
+   * Why a worker that takes agent jobs is needed. `agents`: an internal review or a fix round can start.
+   * `measure`: only an external review runs, and each change must still be measured with git first.
+   */
+  readonly needsAgentWorker: "agents" | "measure" | null;
 }
 
 /** What to do about agent jobs, for `hail config check` and the start of a worker that does not take them. */
-export const AGENT_WORKER_ADVICE =
+const AGENT_WORKER_ADVICE =
   "Reviews and fixes run only on a worker started with --capabilities agent. " +
   "Without one, their jobs stay in the queue.";
+
+/** The same for a repository that uses only an external review. Pure. */
+function measureAdvice(slugs: readonly string[]): string {
+  return (
+    `${slugs.join(", ")}: only an external review runs here. Each change is measured with git before ` +
+    "a reviewer is asked, so run one worker with --capabilities agent. Without one, no reviewer is asked."
+  );
+}
+
+/** Every advice about agent jobs that applies to these repositories. Pure. */
+export function agentWorkerAdvice(summaries: readonly StageSummary[]): string[] {
+  const measured = summaries.filter(({ needsAgentWorker }) => needsAgentWorker === "measure");
+  return [
+    ...(summaries.some(({ needsAgentWorker }) => needsAgentWorker === "agents")
+      ? [AGENT_WORKER_ADVICE]
+      : []),
+    ...(measured.length > 0 ? [measureAdvice(measured.map(({ slug }) => slug))] : []),
+  ];
+}
 
 const REVIEW = {
   required: "required: it runs, and a merge needs its pass",
@@ -81,14 +103,19 @@ function vulnerabilityScanLine({ security }: RepoConfig): string {
  */
 export function stagesOf(repo: RepoConfig): StageSummary {
   const { slug, mode } = repo;
-  if (mode === "off") return { slug, mode, stages: [], needsAgentWorker: false };
+  if (mode === "off") return { slug, mode, stages: [], needsAgentWorker: null };
   const review = reviewStagesOf(repo);
   const unreviewed =
     !personMerges(repo) && !anyReviewRequired(review) ? ", with no review required" : "";
   return {
     slug,
     mode,
-    needsAgentWorker: review.internal !== "off" || repo.fix.enabled,
+    needsAgentWorker:
+      review.internal !== "off" || repo.fix.enabled
+        ? "agents"
+        : review.external !== "off"
+          ? "measure"
+          : null,
     stages: [
       { stage: "internal review", does: REVIEW[review.internal] },
       { stage: "external review", does: REVIEW[review.external] },
@@ -111,6 +138,5 @@ export function formatStages(summaries: readonly StageSummary[]): string[] {
     `  ${slug}${HEAD[mode]}`,
     ...stages.map(({ stage, does }) => `    ${stage}: ${does}`),
   ]);
-  const advise = summaries.some((summary) => summary.needsAgentWorker);
-  return advise ? [...lines, `  NOTE: ${AGENT_WORKER_ADVICE}`] : lines;
+  return [...lines, ...agentWorkerAdvice(summaries).map((advice) => `  NOTE: ${advice}`)];
 }

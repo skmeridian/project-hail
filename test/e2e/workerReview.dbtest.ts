@@ -249,6 +249,16 @@ describe("hail worker with an agent, in shadow mode", () => {
       const short = await hail("worker", "--mode", "once");
       assert.equal(short.code, 0, "a worker without agent jobs reads no adapter file");
       assert.match(short.text, /WARNING: this worker takes no agent jobs\..*--capabilities agent/u);
+      assert.doesNotMatch(short.text, /names the check/u);
+      const unbound = good.replace('{"name":"build","source":"app:4242"}', '"build"');
+      assert.notEqual(unbound, good);
+      await writeFile(configFile, unbound);
+      const warned = await hail("worker", "--mode", "once");
+      assert.equal(warned.code, 0, "a warning, not a refusal");
+      assert.match(
+        warned.text,
+        /WARNING: .*octo-org\/widgets.* names the check "build" without the app/u,
+      );
     } finally {
       await writeFile(configFile, good);
     }
