@@ -1,0 +1,19 @@
+import type { LoopStep } from "../handlers/deps.js";
+
+/**
+ * The step names under which finished rounds are spent in the step ledger,
+ * one row per `(thread, head, step)`.
+ *
+ * Invariant: these rows are the only counter of rounds. The handler that ran
+ * a round spends it here, the loop governor reads it here, and nobody counts
+ * rounds from the verdict log, a thread column or a job. Both sides use
+ * these constants, so they cannot drift apart.
+ */
+export const ROUND_STEPS = {
+  /** A review run that handed back an answer, usable or not. */
+  review: "review-run",
+  /** A fixer run that finished its round. */
+  fix: "fix-run",
+  /** An external review that ended in a verdict; several reviewers answering one request are one round. */
+  external: "external-run",
+} as const satisfies Readonly<Record<LoopStep, string>>;

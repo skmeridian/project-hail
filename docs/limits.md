@@ -42,7 +42,7 @@ All keys are under `limits`, per repository (`defaults.limits` or `repos.<slug>.
 | `fix.max_growth.floor_lines`        | 200     | 5000    | (same limit)   | The growth always allowed, so a small pull request is not held to a few lines. Written beside `percent`.           | As above.                                                                                |
 | `fix.max_rounds_per_head`           | 2       | 10      | `stop`         | Fixer rounds at one commit.                                                                                        | Push a commit (a new commit has its own count). Extend once.                             |
 | `fix.max_rounds_per_pr`             | 5       | 30      | `stop`         | Fixer rounds over the life of the pull request. A new commit does not reset it.                                    | Finish by hand, or open a smaller pull request. Extend once.                             |
-| `review.max_rounds_per_head`        | 2       | 10      | `stop`         | Internal review rounds at one commit.                                                                              | Push a commit. Extend once.                                                              |
+| `review.max_rounds_per_head`        | 2       | 10      | `stop`         | Internal review runs at one commit, those with an unusable answer included.                                        | Push a commit. Extend once.                                                              |
 | `review.max_rounds_per_pr`          | 6       | 40      | `stop`         | Internal review rounds over the life of the pull request.                                                          | Finish by hand. Extend once.                                                             |
 | `external.max_rounds_per_head`      | 3       | 10      | `stop`         | External review rounds at one commit.                                                                              | Ask the reviewer directly. Push a commit. Extend once.                                   |
 | `external.max_rounds_per_pr`        | 6       | 30      | `stop`         | External review rounds over the life of the pull request.                                                          | Finish by hand. Extend once.                                                             |
@@ -69,7 +69,8 @@ What was left out is reported beside the counted figures.
 The code host may refuse to list every file of a very large pull request, or a checkout may fail. Such a change is **unmeasured**, and an unmeasured change is never taken for a small one:
 
 - When the code host's own totals are past a hard ceiling (20000 changed lines or 1000 files), the loop stops with one notice, whatever limits and actions are configured. Nothing is left out of these totals, lockfiles and generated files included, because there is no file list to judge them by.
-- Otherwise no round starts. The job is retried, and if the change still cannot be measured it ends with one failure notice.
+- When the code host lists only part of the files, the loop stops with one notice at once. Trying again would get the same list, so only a smaller change helps.
+- Otherwise (the code host or the checkout failed) no round starts. The job is retried, and if the change still cannot be measured it ends with one failure notice.
 
 A file that git takes for binary counts as one file with no lines, here as on the code hosts.
 

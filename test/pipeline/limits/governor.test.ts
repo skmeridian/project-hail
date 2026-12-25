@@ -11,6 +11,7 @@ import type {
 } from "../../../src/pipeline/limits/loopTypes.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
 import type { ReviewRound } from "../../../src/pipeline/limits/progress.js";
+import type { UnmeasuredSize } from "../../../src/pipeline/limits/sizeTypes.js";
 import { limitNoticeKind, toLoopVerdict } from "../../../src/pipeline/limits/verdict.js";
 import { buildNotice } from "../../../src/pipeline/notices.js";
 import { LIMIT_BOUNDS } from "../../../src/util/limitBounds.js";
@@ -138,8 +139,11 @@ describe("decideLoop", () => {
   describe("a change that could not be measured", () => {
     const LINES = LIMIT_BOUNDS["pr.max_changed_lines"].ceiling;
     const FILES = LIMIT_BOUNDS["pr.max_files"].ceiling;
-    const unread = (changedLines: number | null, files: number | null) =>
-      ({ unmeasured: "file-list-truncated", totals: { changedLines, files } }) as const;
+    const unread = (
+      changedLines: number | null,
+      files: number | null,
+      unmeasured: UnmeasuredSize["unmeasured"] = "file-list-unreadable",
+    ) => ({ unmeasured, totals: { changedLines, files } }) as const;
     const warnOnly = { action: "warn" } as const;
     const pr = {
       maxChangedLines: { max: LINES, ...warnOnly },
@@ -167,6 +171,20 @@ describe("decideLoop", () => {
         assert.equal(decision.limit, limit);
         assert.match(decision.notice.why, /own total is \d+/u);
         assert.doesNotMatch(decision.notice.actions.join(" "), /excluded_paths|bot:extend/u);
+      }
+    });
+
+    it("stops at once when the code host lists only part of the files: trying again cannot help", () => {
+      for (const size of [
+        unread(null, null, "file-list-truncated"),
+        unread(1, 1, "file-list-truncated"),
+      ]) {
+        const decision = decideLoop(state({ size }), lenient);
+        assert.equal(decision.kind, "stop");
+        assert.equal(decision.notice.reason, "size-unmeasurable");
+        assert.match(decision.notice.why, /lists only part of the files/u);
+        assert.match(decision.notice.actions.join(" "), /Split the change/u);
+        assert.doesNotMatch(decision.notice.actions.join(" "), /bot:extend/u);
       }
     });
 
