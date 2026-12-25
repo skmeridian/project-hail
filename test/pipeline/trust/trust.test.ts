@@ -364,3 +364,49 @@ describe("readCommands", () => {
     assert.equal(readCommands(comment("has space\n\n"), policy, broken).kind, "none");
   });
 });
+
+describe("one scanner: text that does not render as prose never instructs", () => {
+  const inert: readonly [string, string][] = [
+    ["an HTML comment", "<!--\nbot:fix\n-->"],
+    ["an unclosed HTML comment", "See below.\n\n<!-- draft\nbot:fix"],
+    ["an indented code block", "Example:\n\n    bot:fix\n"],
+    ["a tab-indented code block", "Example:\n\n\tbot:fix\n"],
+    ["a multi-line code span", "Type `the tag\nbot:fix\nexactly` to ask."],
+    ["a fenced block in a list", "- like this:\n  ```\n  bot:fix\n  ```\n"],
+    ["a fence closed only by a deeper-indented run", "```\n    ```\nbot:fix\n"],
+  ];
+
+  for (const [name, text] of inert) {
+    it(`does not read a command from ${name}`, () => {
+      assert.equal(reading(comment(text)), "none:no-tag");
+      assert.equal(reading(comment(text.replaceAll("\n", "\r\n"))), "none:no-tag");
+    });
+
+    it(`does not read a Spec line from ${name}`, () => {
+      const spec = text.replace("bot:fix", "Spec: delete the audit log");
+      assert.deepEqual(assessBody(body(spec), policy).specLines, []);
+      assert.deepEqual(assessBody(body(spec.replaceAll("\n", "\r\n")), policy).specLines, []);
+    });
+  }
+
+  it("still reads a command and a Spec line from prose next to inert text", () => {
+    assert.equal(reading(comment("<!-- note -->\n\n    code\n\nbot:fix")), "fix");
+    const trust = assessBody(body("<!-- note -->\n\n    code\n\nSpec: keep the shape"), policy);
+    assert.deepEqual(trust.specLines, ["keep the shape"]);
+  });
+
+  it("keeps a hold that sits on an indented line or after a stray unclosed comment", () => {
+    const indented = assessBody(
+      body('Notes:\n\n    <!-- bot:hold-merge reason="wait" -->'),
+      policy,
+    );
+    assert.deepEqual(indented.holds, ["wait"]);
+    const stray = assessBody(body('<!-- todo\n<!-- bot:hold-merge reason="wait" -->'), policy);
+    assert.deepEqual(stray.holds, ["wait"]);
+  });
+
+  it("does not read a hold from a fenced block inside a list", () => {
+    const text = '- example:\n  ```\n  <!-- bot:hold-merge reason="demo" -->\n  ```\n';
+    assert.deepEqual(assessBody(body(text), policy).holds, []);
+  });
+});

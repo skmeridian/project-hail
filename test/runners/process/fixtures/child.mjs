@@ -97,6 +97,12 @@ switch (mode) {
       process.exitCode = 3;
     }, 50);
     break;
+  case "claim":
+    // Pretends to be the host's job launcher, with whatever it can find in its environment.
+    process.stderr.write(`hail-job: unavailable ${process.env["HAIL_JOB_NONCE"] ?? ""}\n`);
+    process.stderr.write("hail-job: unavailable\n");
+    print("claimed");
+    break;
   case "stubborn":
     // Ignores the polite signal, so only a forced kill ends it.
     process.on("SIGTERM", () => undefined);

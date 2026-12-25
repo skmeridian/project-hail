@@ -23,6 +23,9 @@
 | `pulls.ts`      | pull request reads                                                     |
 | `discussion.ts` | comments, inline comment threads and approvals (reads)                 |
 | `meta.ts`       | build statuses as checks, repository facts, identity                   |
-| `index.ts`      | `createBitbucketReads` and the public exports                          |
+| `merge.ts`      | merge with the emulated head guard                                     |
+| `writes.ts`     | comments, threads, approvals, pull request and branch writes, statuses |
+| `host.ts`       | `createBitbucketCodeHost`, the full `CodeHost`                         |
+| `index.ts`      | `createBitbucketReads` (read-only composition) and the public exports  |
 
-Status: **experimental**. Written against the Bitbucket Cloud documentation and exercised only through a stub transport; it has not been run against a live workspace. The read side and webhook ingest are in the tree; the write side (comments, approvals, merge) is not implemented yet. Bitbucket Data Center has a different API and is not supported.
+Status: **experimental**. Written against the Bitbucket Cloud documentation and exercised only through a stub transport; it has not been run against a live workspace. What was checked, what is emulated and what is unsupported is in [docs/forges/bitbucket.md](../../../docs/forges/bitbucket.md). Bitbucket Data Center has a different API and is not supported.

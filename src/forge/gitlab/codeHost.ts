@@ -3,7 +3,7 @@ import { createGitLabApi } from "./api.js";
 import { gitlabCapabilities, normaliseBaseUrl } from "./config.js";
 import type { GitLabConfig } from "./config.js";
 import * as reads from "./reads.js";
-import { gitlabMergeTrains, gitlabPipelines } from "./trains.js";
+import { gitlabMergeTrains, gitlabPipelineReruns, gitlabPipelines } from "./trains.js";
 import { createGitLabWebhookSource } from "./webhook.js";
 import * as writes from "./writes.js";
 
@@ -51,6 +51,7 @@ export function createGitLabCodeHost(config: GitLabConfig, deps: GitLabDeps): Co
     webhooks: createGitLabWebhookSource(config, deps.now),
     labels: writes.gitlabLabels(api),
     ci: gitlabPipelines(api),
+    ciReruns: gitlabPipelineReruns(api),
     ...(capabilities.mergeQueue ? { mergeQueue: gitlabMergeTrains(api) } : {}),
   };
 }

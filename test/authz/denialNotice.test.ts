@@ -62,8 +62,15 @@ describe("decideDenialNotice", () => {
 });
 
 describe("denialNoticeKey", () => {
-  it("maps one account to one key", () => {
-    assert.equal(denialNoticeKey("Mallory", false), denialNoticeKey("mallory", false));
-    assert.notEqual(denialNoticeKey("Mallory", true), denialNoticeKey("mallory", true));
+  it("keys on the account id, so a rename does not earn a second notice", () => {
+    assert.equal(
+      denialNoticeKey({ id: "u-666", login: "mallory" }),
+      denialNoticeKey({ id: "u-666", login: "mallory-renamed" }),
+    );
+    assert.notEqual(
+      denialNoticeKey({ id: "u-666", login: "mallory" }),
+      denialNoticeKey({ id: "u-667", login: "mallory" }),
+    );
+    assert.equal(denialNoticeKey({ id: "", login: "mallory" }), null);
   });
 });

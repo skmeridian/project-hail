@@ -135,11 +135,12 @@ export function parseLsofCwd(text: string): Map<number, string> {
 
 /**
  * The working-directory reader for a platform: `/proc` on Linux, `lsof` on
- * other POSIX systems. Windows offers no way to ask without native code, so
- * the reader returns nothing there and the descendant log carries the load.
+ * other POSIX systems. There is none on Windows (null): Windows offers no way
+ * to ask without native code, so no sweep by working directory exists there
+ * and the job object is what removes strays.
  */
-export function createCwdReader(platform: NodeJS.Platform, exec: Exec): CwdReader {
-  if (platform === "win32") return () => Promise.resolve(new Map());
+export function createCwdReader(platform: NodeJS.Platform, exec: Exec): CwdReader | null {
+  if (platform === "win32") return null;
   if (platform === "linux") {
     return async (pids) => {
       const found = new Map<number, string>();
