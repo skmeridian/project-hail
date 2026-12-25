@@ -18,7 +18,7 @@ import { TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import type { Comment } from "../../forge/types.js";
-import { holdMarks } from "../../util/holdTag.js";
+import { holdMarks, holdWords } from "../../util/holdTag.js";
 import { mentionsTag } from "../../util/tags.js";
 import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
@@ -364,7 +364,7 @@ async function runComment(
   if (comment === null)
     return ignore(ctx, "command.ignored", "comment-gone", "the comment is gone");
   // People write the tag of the description in a comment too. Both hold, in every form.
-  const holdTags = [settings.tags.hold, settings.holdMarker];
+  const holdTags = [settings.tags.hold, ...holdWords(settings.holdMarker)];
   const named = COMMAND_ORDER.filter(
     (name) =>
       mentionsTag(comment.body, settings.tags[name]) ||

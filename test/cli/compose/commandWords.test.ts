@@ -11,7 +11,7 @@ it("listens for every configured command word", () => {
   const base = minimal();
   const words = {
     ...{ fix: "own:fix", review: "own:review", retry: "own:retry" },
-    ...{ extend: "own:extend", approve: "own:approve" },
+    ...{ extend: "own:extend", approve: "own:approve", unhold: "own:unhold" },
   };
   const config = parseConfig({
     ...base,
@@ -35,9 +35,9 @@ it("listens for every configured command word", () => {
   });
   const settings = composed.settingsFor({ forgeId: "main", slug: "octo-org/widgets" });
   assert.ok(settings !== null);
-  // `bot:hold`, `bot:unhold`, `bot:on` and `bot:off` have no setting under `commands`.
-  const { hold, unhold, on, off, ...configured } = settings.tags;
-  assert.deepEqual([hold, unhold, on, off], ["bot:hold", "bot:unhold", "bot:on", "bot:off"]);
+  // `bot:hold` always holds a pull request, beside the configured word. `on` and `off` belong to `consent`.
+  const { hold, on, off, ...configured } = settings.tags;
+  assert.deepEqual([hold, on, off], ["bot:hold", "bot:on", "bot:off"]);
   assert.deepEqual(configured, words);
   assert.equal(settings.holdMarker, "own:hold-merge");
 });

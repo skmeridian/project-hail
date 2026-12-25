@@ -1,6 +1,6 @@
 import { commandAuthors } from "../forge/types.js";
 import type { Actor, Comment } from "../forge/types.js";
-import { holdMarks } from "../util/holdTag.js";
+import { holdMarks, holdWords } from "../util/holdTag.js";
 import type { HoldMark } from "../util/holdTag.js";
 import { INSTRUCTION_PREFIX, mentionsTag, scanProse, surelyBegins } from "../util/tags.js";
 
@@ -209,10 +209,14 @@ function specLinesOf(body: string, prefix: string): string[] {
 
 /**
  * The holds a pull request body asks for, whoever wrote them, with their
- * lines. Pure. A bare tag counts and has the reason "". Untrusted text.
+ * lines: with `tag`, the configured word, or with the default one, which holds
+ * also after a rename. Pure. A bare tag counts and has the reason "".
+ * Untrusted text.
  */
 export function bodyHolds(body: string, tag: string): HoldMark[] {
-  return holdMarks(body, tag)
+  return holdWords(tag)
+    .flatMap((word) => holdMarks(body, word))
+    .sort((a, b) => a.line - b.line)
     .slice(0, MAX_BODY_ITEMS)
     .map(({ reason, line }) => ({ reason: clip(reason), line }));
 }

@@ -517,6 +517,7 @@ Command tags are plain words in comments, so they work on every forge. A tag cou
 | `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                                                                                                                                                      |
 | `review`           | `bot:review`           | Asks for a review.                                                                                                                                                                                                                         |
 | `hold`             | `bot:hold-merge`       | Holds the merge and the fixer, in the description or in a comment. See below.                                                                                                                                                              |
+| `unhold`           | `bot:unhold`           | Lifts a hold that a comment placed.                                                                                                                                                                                                        |
 | `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                                                                                                                                                          |
 | `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                                                                                                                                                      |
 | `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md).                                                                                                                                  |
@@ -537,7 +538,8 @@ bot:hold-merge waiting for the release
 - **A sentence that begins with the tag holds,** even if it only explains the tag. Hail reads a hold generously, because one it missed would let the pull request merge.
 - **Not a hold:** the tag in a fenced code block or a `>` quote, in the middle of a sentence, or as the beginning of a longer word (`bot:hold-merge-later`). An indented line does count, because it may be a nested list item.
 - In the description a hold counts whoever wrote it, because it only stops. Remove the line to lift it.
-- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it.
+- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and the `unhold` word lifts it.
+- **The default words always hold.** `bot:hold` in a comment, and `bot:hold-merge` in a comment or the description, hold also when `hold` names another word. So beside another bot one hold stops both. What lifts a hold is only the word under `unhold`. No other command may use one of the two.
 - The notice says on which line of the description, or in which comment, the hold stands.
 
 ### `markers`
