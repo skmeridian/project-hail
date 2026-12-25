@@ -42,7 +42,7 @@ export interface StoreGovernorDeps {
   /** When the thread's jobs were running: the time `max_elapsed` counts. */
   readonly workLog: WorkLog;
   readonly grants: Pick<LimitGrantLog, "list" | "use">;
-  /** The measured change at the head, or why there is none: see `measurePullRequest`. */
+  /** The measured change at the head, or why there is none: see `sizeReader`. */
   measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeReading>;
   readonly clock: Clock;
   readonly log: Pick<Logger, "event">;

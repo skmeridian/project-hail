@@ -195,7 +195,14 @@ describe("run.merge handler: the gate", () => {
     const tip = await s.h.host.repo.branchHead(s.pr.ref.repo, s.pr.baseBranch);
     assert.ok(tip !== null);
     assert.deepEqual(asked, [
-      { threadKey: s.key, headSha: s.pr.headSha, step: "update", baseSha: tip, conflict: true },
+      {
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        step: "update",
+        planning: true,
+        baseSha: tip,
+        conflict: true,
+      },
     ]);
   });
 

@@ -13,6 +13,7 @@ import {
 } from "../../../src/pipeline/limits/roundSteps.js";
 import { storeGovernor } from "../../../src/pipeline/limits/storeGovernor.js";
 import type { StoreGovernorDeps } from "../../../src/pipeline/limits/storeGovernor.js";
+import { NOT_MEASURED_YET } from "../../../src/pipeline/limits/sizeTypes.js";
 import type { SizeFacts } from "../../../src/pipeline/limits/sizeTypes.js";
 import type { FindingFingerprint } from "../../../src/pipeline/types.js";
 import { FakeClock } from "../../fakes/clock.js";
@@ -339,6 +340,9 @@ describe("storeGovernor", () => {
     s.grants.add(THREAD, "c1", "h1", START);
     await assert.rejects(s.may("review", "h1"), TransientError);
     assert.equal(s.grants.rows[0]?.use, null);
+    // Only a planning question may go on without a size: the job that runs the step asks again.
+    const planned = await setup({ measure: () => Promise.resolve(NOT_MEASURED_YET) });
+    assert.equal(await planned.may("review", "h1"), "continue");
     const t = await setup({ measure: () => Promise.resolve(sized(1501)) });
     assert.equal(await t.may("review", "h1"), "stop limit-pr-max-changed-lines");
   });

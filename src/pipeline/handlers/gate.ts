@@ -289,7 +289,8 @@ async function act(
       }
       if (step !== null) {
         const base = step === "update" ? { baseSha: await on.baseTip(), ...updateFacts(to) } : {};
-        const loop = await deps.loopGovernor({ threadKey, headSha: head, step, ...base });
+        const planned = { threadKey, headSha: head, step, planning: true } as const;
+        const loop = await deps.loopGovernor({ ...planned, ...base });
         if (loop.action === "park" && loop.until > deps.clock.now()) {
           await park(loop.reason, loop.until);
           return done(`parked by the loop governor: ${loop.reason}`);

@@ -99,6 +99,12 @@ When there is room, the governor also says how many lines the fix may change: th
 
 Nothing else counts: not the time in the queue, behind a limit on parallel jobs or behind another pull request, and not the time in which the pull request waits for checks, a merge queue, a reviewer, a command or a person. So a pull request is never stopped because the host was busy or because a person took a week to answer.
 
+## When the size is measured
+
+Measuring needs a checkout, and planning the next step does not. So the size is measured by the job that runs a review or a fix, before it starts a model, and stored for that commit and that state of the base branch. The jobs that only plan use the stored size. When there is none yet they plan the step, and a change that is too large is refused by the job itself: no model has been called by then.
+
+A request to an external reviewer uses the size stored by the internal review of the same commit. If the internal review is switched off, a worker that has git and a workspace must handle `run.external-review`; elsewhere the request is retried and then ends with a failure notice.
+
 ## When a change cannot be measured
 
 The code host may refuse to list every file of a very large pull request, or a checkout may fail. Such a change is **unmeasured**, and an unmeasured change is never taken for a small one:

@@ -30,7 +30,15 @@
 | Working time              | `work_log` (finished stretches, written by a trigger on `job`) and the job that is running, through `WorkLog`                                                                                                                                                                                                   |
 | Extensions, and their use | Limit grants                                                                                                                                                                                                                                                                                                    |
 | Answers of the fixer      | Effect ledger, `fix-claims` rows, one per head the fixer ran at. Only the host's judgement (`judged`) is read, never the agent's claim: a deferral and a finding without an answer count as attempts too; `infra-error` counts only when the repository has no `checks.commands`, and then under its own reason |
-| Size of the change        | `measurePullRequest`, through the port `ChangeSource`. See below                                                                                                                                                                                                                                                |
+| Size of the change        | `sizeReader`: the effect ledger (`size-measure` rows), and `measurePullRequest` where there is a checkout. See below                                                                                                                                                                                            |
+
+## Who measures the size
+
+The router and the gate run on workers without git, so they ask with `planning: true` and nothing is measured for them. `sizeReader` gives them the stored size when there is one for exactly this head, this tip of the base branch and these exclusions. Otherwise it gives `NOT_MEASURED_YET`, and the step is planned on the other limits alone.
+
+The job that calls a model asks again without `planning`, before the model starts. It uses the stored size or measures in a checkout, stores the result, and is refused there when the change is too large. "Unmeasured means no model call" holds at that place.
+
+`run.external-review` asks a reviewer without having a checkout. It uses the size that the internal review of the same head stored, also when the base branch has moved since. Without one, on a worker that cannot measure, it throws.
 
 ## An unmeasured change
 
