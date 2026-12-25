@@ -441,7 +441,16 @@ Hot reload for long-lived hosts. Opt-in, and not for serverless functions or con
 
 An event for a repository that is not listed under `repos`, or is listed but not in `owned_repos`, is dropped before any work. This is how two instances, or Hail and another bot, share a forge without both acting on the same repository.
 
-The lease belongs to the repository's immutable id on the code host, not to its name. A worker reads the id at start and again every ten minutes, or at the next lease renewal when a pull request shows another id. When a listed name is given to another repository, the worker follows it without a restart. An id that was contradicted and cannot be read again is not used: jobs for that repository wait in the queue until it can.
+The lease belongs to the repository's immutable id on the code host, not to its name. A worker reads the id at start and again every ten minutes, or at the next lease renewal when a pull request shows another id. An id that was contradicted and cannot be read again is not used: jobs for that repository wait in the queue until it can.
+
+#### When a repository name changes hands
+
+Hail stores which repository each listed name stood for when it first read it. If the name later belongs to another repository (the old one was deleted and made anew, or another one was renamed to it), **Hail holds the name**: it runs no job for the new repository and writes and posts nothing there, because nobody opted that repository in. This holds at a restart too.
+
+- **How you learn it:** the log says `ownership.identity-held` once per process, the gauge `hail_repositories_held` is above zero (where metrics are exported), and `hail repo list` shows the name with both ids.
+- **To serve the new repository,** run `hail repo confirm <forge>:<name> <id>` with the id from the list. A running worker takes it up at its next lease renewal, and what waited in the queue goes on. The audit table records who confirmed it.
+- **To stop serving it,** remove the name from `repos`.
+- A renamed or transferred repository keeps its id, so nothing is held as long as its old name still leads to it, or you list the new one.
 
 ## `repos`
 

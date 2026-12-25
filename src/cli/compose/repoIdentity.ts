@@ -1,5 +1,6 @@
 import { repoOwnershipId } from "../../core/ownership.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
+import { agreementName } from "../../core/repoAgreements.js";
 import { ThreadRenamedError } from "../../core/threadNames.js";
 import type { Logger } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
@@ -10,13 +11,15 @@ import { ComposeError } from "./runtime.js";
 export interface RepoIdentities {
   /**
    * The ownership lease key of a repository, or null when its id is not
-   * known, which means it cannot be owned and nothing may be done for it.
+   * known or not agreed to, which means it cannot be owned and nothing may be
+   * done for it.
    */
   leaseKeyOf(repo: RepoRef): string | null;
   /**
    * The first read, before anything is claimed.
    * @throws {ComposeError} when a served repository is on a forge whose
    * adapter cannot read ids, or when not one repository could be identified.
+   * Held names count as identified: the worker runs on to see them confirmed.
    */
   start(): Promise<void>;
   /**
@@ -28,6 +31,8 @@ export interface RepoIdentities {
   doubt(repo: RepoRef): void;
   /** The lease keys known so far. */
   leaseKeys(): string[];
+  /** How many served names are held because another repository has them now. */
+  held(): number;
 }
 
 /** How long an id is used before the forge is asked again. */
@@ -44,7 +49,7 @@ interface KnownId {
   readonly doubted: boolean;
 }
 
-const nameOf = (repo: RepoRef): string => `${repo.forgeId}:${repo.slug.toLowerCase()}`;
+const nameOf = agreementName;
 
 /**
  * Builds the identity table for the repositories an instance serves.
@@ -62,6 +67,10 @@ const nameOf = (repo: RepoRef): string => `${repo.forgeId}:${repo.slug.toLowerCa
  *   {@link REREAD_AFTER_MS}, and at the next {@link RepoIdentities.resolve}
  *   once something contradicts it (a reference with another id, a write the
  *   fence refused, see {@link doubtingFence}).
+ * - An id is used only when `agree` accepts it (`src/core/repoAgreements.ts`).
+ *   A name that now belongs to another repository than the agreed one is held:
+ *   it has no key until an operator confirms it, and it is read again at every
+ *   resolve. An agreement that cannot be read is a failed read of the id.
  * - A doubted id that cannot be read again is forgotten, so nothing is done
  *   for the repository until a read succeeds. One that nothing contradicts
  *   survives fewer than {@link MAX_FAILED_READS} failed reads in a row: a
@@ -74,8 +83,11 @@ export function repoIdentities(
   served: readonly RepoRef[],
   log: Logger,
   now: () => Date,
+  agree: (name: string, leaseKey: string) => Promise<boolean>,
 ): RepoIdentities {
   const ids = new Map<string, KnownId>();
+  /** The names that are held, with the lease key of the repository that has each of them now. */
+  const held = new Map<string, string>();
   const keyFor = (repo: RepoRef, id: string): string | null =>
     repoOwnershipId(forges.get(repo.forgeId).instance, { id });
   const leaseKeys = (): string[] =>
@@ -105,16 +117,28 @@ export function repoIdentities(
       let error = "no-stable-id";
       try {
         const id = await forges.get(repo.forgeId).repo.stableId?.(repo);
-        if (id !== undefined && id.trim() !== "") {
-          ids.set(nameOf(repo), {
+        const key = id === undefined ? null : keyFor(repo, id);
+        if (id !== undefined && key !== null) {
+          const name = nameOf(repo);
+          const fields = { repo: repo.slug, forge: repo.forgeId };
+          // Contradicted: if the agreement cannot be read now, the former id must not live on.
+          if (known !== undefined && known.id !== id) doubt(repo);
+          if (!(await agree(name, key))) {
+            ids.delete(name);
+            // Once for each new repository, not at every pass.
+            if (held.get(name) !== key) {
+              log.event("ownership.identity-held", { ...fields, repoId: key });
+            }
+            held.set(name, key);
+            continue;
+          }
+          ids.set(name, {
             id,
             readAt: now().getTime(),
             failedReads: 0,
             doubted: false,
           });
-          if (known !== undefined && known.id !== id) {
-            log.event("ownership.identity-changed", { repo: repo.slug, forge: repo.forgeId });
-          }
+          if (held.delete(name)) log.event("ownership.identity-agreed", { ...fields, repoId: key });
           continue;
         }
       } catch (cause) {
@@ -149,7 +173,7 @@ export function repoIdentities(
         );
       }
       await resolve();
-      if (leaseKeys().length === 0) {
+      if (leaseKeys().length === 0 && held.size === 0) {
         throw new ComposeError(
           "no served repository could be identified: the code host did not answer with its id " +
             "(check the credential and the repository names)",
@@ -159,6 +183,7 @@ export function repoIdentities(
     resolve,
     doubt,
     leaseKeys,
+    held: () => held.size,
   };
 }
 

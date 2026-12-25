@@ -12,6 +12,7 @@ import { parseConfig } from "../../src/config/parse.js";
 import { connectDb } from "../../src/core/db.js";
 import { repoOwnershipId } from "../../src/core/ownership.js";
 import { OwnershipLostError, unfenced } from "../../src/core/ownershipFence.js";
+import { confirmRepoId } from "../../src/core/repoAgreements.js";
 import { PgHoldStore } from "../../src/core/holds.js";
 import { PgEffectLedger } from "../../src/core/effects.js";
 import { PgJobStore } from "../../src/core/queue.js";
@@ -446,7 +447,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   );
 
   it(
-    "serves another repository that was given the name, without a restart",
+    "holds a name that was given to another repository until it is confirmed, without a restart",
     { timeout: 60_000 },
     async () => {
       await scratch.db.query("DELETE FROM job");
@@ -486,12 +487,27 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
         repository.id = NEW_ID;
         // This job finds out: its write is refused, because the pull request is another repository's.
         await queue(20);
-        await until("SELECT 1 FROM repo_ownership WHERE repo_id LIKE $1", [`%#id:${NEW_ID}`]);
+        await until("SELECT 1 FROM runtime_config WHERE value->>'seen' LIKE $1", [
+          `%#id:${NEW_ID}`,
+        ]);
         const next = await queue(21);
+        await sleep(2_500);
+        const untouched = await scratch.db.query(
+          "SELECT state, attempts, (SELECT count(*)::int FROM repo_ownership WHERE repo_id LIKE $2) AS leases FROM job WHERE id = $1::bigint",
+          [next, `%#id:${NEW_ID}`],
+        );
+        assert.deepEqual(untouched.rows, [{ state: "queued", attempts: 0, leases: 0 }]);
+        const name = "main:octo-org/widgets";
+        assert.equal(
+          await confirmRepoId(scratch.db, name, String(NEW_ID), "cli:alice"),
+          "confirmed",
+        );
+        await until("SELECT 1 FROM repo_ownership WHERE repo_id LIKE $1", [`%#id:${NEW_ID}`]);
         await until("SELECT 1 FROM job WHERE id = $1::bigint AND state = 'done'", [next]);
       } finally {
         requestStop();
         await running;
+        await scratch.db.query("DELETE FROM runtime_config");
       }
       const threads = await scratch.db.query(
         "SELECT thread_key, repo_id FROM thread WHERE pr IN (20, 21)",
