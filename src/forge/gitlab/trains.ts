@@ -1,3 +1,4 @@
+import { tailBytes } from "../logTail.js";
 import { HostError, isHostError } from "../types.js";
 import type { CiPipelines, CiReruns, MergeQueue, MergeQueueEntry } from "../types.js";
 import type { PipelineRun, PrRef, RepoRef } from "../types.js";
@@ -87,17 +88,6 @@ export function gitlabMergeTrains(api: GitLabApi): MergeQueue {
       }
     },
   };
-}
-
-/** The last `maxBytes` bytes of a text, cut on a character boundary, with a note when something was dropped. */
-export function tailBytes(text: string, maxBytes: number): string {
-  const bytes = Buffer.from(text, "utf8");
-  if (bytes.length <= maxBytes) return text;
-  const note = "[earlier output truncated]\n";
-  let start = bytes.length - Math.max(0, maxBytes - Buffer.byteLength(note));
-  // Step past continuation bytes so the cut never splits a character.
-  while (start < bytes.length && ((bytes[start] ?? 0) & 0xc0) === 0x80) start += 1;
-  return `${note}${bytes.subarray(start).toString("utf8")}`;
 }
 
 function pipelinePathOf(api: GitLabApi, repo: RepoRef, runId: string): string {

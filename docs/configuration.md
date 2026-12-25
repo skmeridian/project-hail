@@ -344,14 +344,15 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 
 How long finished rows are kept in the database. All are durations.
 
-| Key          | Default | Rows                                       |
-| ------------ | ------- | ------------------------------------------ |
-| `deliveries` | `14d`   | Received webhook deliveries.               |
-| `jobs`       | `30d`   | Finished jobs.                             |
-| `agent_runs` | `30d`   | Finished agent runs.                       |
-| `effects`    | `90d`   | Records of side effects already performed. |
-| `audit`      | `365d`  | Audit rows.                                |
-| `usage`      | `400d`  | The usage ledger.                          |
+| Key              | Default | Rows                                                                                                          |
+| ---------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
+| `deliveries`     | `14d`   | Received webhook deliveries.                                                                                  |
+| `jobs`           | `30d`   | Finished jobs.                                                                                                |
+| `agent_runs`     | `30d`   | Finished agent runs.                                                                                          |
+| `effects`        | `90d`   | Records of side effects already performed.                                                                    |
+| `audit`          | `365d`  | Audit rows.                                                                                                   |
+| `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
+| `usage`          | `400d`  | The usage ledger.                                                                                             |
 
 ## `jobs`
 
@@ -734,22 +735,22 @@ rules:
 
 ### `checks`
 
-| Key                     | Default       | Meaning                                                                                                 |
-| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------- |
-| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below. |
-| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                             |
-| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                               |
-| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                  |
-| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                       |
-| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                    |
-| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.      |
-| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                            |
-| `failure_log_limit`     | `32KB`        | The most log text of a failing check handed to the fixer.                                               |
-| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows.                                  |
-| `publish.review`        | `hail/review` | The name of the check that shows the review state.                                                      |
-| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state.                                                        |
-| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                |
-| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                               |
+| Key                     | Default       | Meaning                                                                                                                                      |
+| ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                      |
+| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                  |
+| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                                                                    |
+| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                       |
+| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                            |
+| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                         |
+| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.                                           |
+| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                                                                 |
+| `failure_log_limit`     | `32KB`        | The most log text of failing checks handed to the fixer in one round, after redaction. See [checks.md](checks.md#the-log-of-a-failed-check). |
+| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows.                                                                       |
+| `publish.review`        | `hail/review` | The name of the check that shows the review state.                                                                                           |
+| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state.                                                                                             |
+| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                     |
+| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                    |
 
 A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the stable id of the account or app that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>` on GitHub (see [forges/github.md](forges/github.md)). Anything able to post a status can use any name, so a requirement written as a name alone is never satisfied, and the merge stops with a notice that asks you to bind it.
 
