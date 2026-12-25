@@ -41,7 +41,7 @@ const FULL = {
     "not a row",
   ],
   lease: [{ oldest_age_seconds: "42.0004" }],
-  wait: [{ reason: "checks-pending", threads: "4" }],
+  thread_wait: [{ reason: "checks-pending", threads: "4" }],
   breaker: [{ scope: "runner", reason: "usage-exhausted", open: "1" }],
   resource: [
     { kind: "workspace", state: "active", resources: "2" },
@@ -180,7 +180,7 @@ describe("snapshotGauges and applySnapshot", () => {
     const registry = registryOf();
     applySnapshot(registry, await fullSnapshot());
     const later = await readSnapshot({
-      runner: runnerOf({ wait: new Error("down") }).runner,
+      runner: runnerOf({ thread_wait: new Error("down") }).runner,
       now: () => NOW,
     });
     applySnapshot(registry, later);

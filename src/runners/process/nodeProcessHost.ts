@@ -9,6 +9,7 @@ import { resolveCommand } from "./command.js";
 import type { CommandFs } from "./command.js";
 import { LineSplitter } from "./lineSplitter.js";
 import { DescendantLog, createCwdReader, isInsideDir, sweepCandidates } from "./strays.js";
+import { START_SLACK_MS, WINDOWS_START_SLACK_MS } from "./strays.js";
 import type { CwdReader } from "./strays.js";
 import { createTreeKiller, nodeExec } from "./tree.js";
 import type { ProcessRow, TreeKiller } from "./tree.js";
@@ -264,6 +265,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
 
     let reason: StopReason | null = null;
     let exitSeen = false;
+    let endedAt: number | null = null;
     let settled = false;
     let exitCode: number | null = null;
     let launchError: string | undefined;
@@ -288,10 +290,14 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       timers.add(handle);
     };
 
-    const descendants = child.pid === undefined ? null : new DescendantLog(child.pid, startedAt);
+    const slackMs = platform === "win32" ? WINDOWS_START_SLACK_MS : START_SLACK_MS;
+    const descendants =
+      child.pid === undefined ? null : new DescendantLog(child.pid, startedAt, slackMs);
     const look = async (): Promise<ProcessRow[] | null> => {
+      // Read before the listing: a table asked for while the root ran may still show the root.
+      const ended = endedAt;
       const rows = await killer.list().catch(() => null);
-      if (rows !== null) descendants?.observe(rows);
+      if (rows !== null) descendants?.observe(rows, ended);
       return rows;
     };
 
@@ -308,7 +314,8 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
               look().then(() => undefined),
               new Promise<void>((resolve) => later(resolve, lookBeforeKillMs)),
             ]);
-      killing ??= looked.then(() => killer.killTree(pid)).catch(() => false);
+      // Checked again after the look: a root that ended meanwhile has given its pid away.
+      killing ??= looked.then(() => (exitSeen ? false : killer.killTree(pid))).catch(() => false);
     };
 
     const track = (): void => {
@@ -366,6 +373,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     let closed = false;
     child.on("exit", (code) => {
       exitSeen = true;
+      endedAt = clock.now().getTime();
       exitCode = normaliseExitCode(code);
       const pid = child.pid;
       const cleanup = async (): Promise<void> => {
