@@ -88,6 +88,16 @@ export function toReviewerSpec(id: string, reviewer: ReviewerConfig): ReviewerSp
   }
 }
 
+/**
+ * Whether polling misses the answer of a reviewer. It reports comments,
+ * reviews and review threads (`src/pipeline/poll`), and no checks.
+ */
+const UNSEEN_BY_POLLING: Readonly<Record<ReviewerConfig["type"], boolean>> = {
+  "comment-pattern": false,
+  "native-review": false,
+  "status-check": true,
+};
+
 /** The chain of a repository, with every reviewer it names. */
 function setupOf(config: HailConfig, repo: RepoConfig): ExternalReviewSetup {
   const { reviewers: ids, mode, quorum } = repo.external_review;
@@ -104,7 +114,13 @@ function setupOf(config: HailConfig, repo: RepoConfig): ExternalReviewSetup {
   const reviewers = createReviewerRegistry(built);
   const problems = chainProblems(chain, reviewers);
   if (problems.length > 0) throw new ReviewerSpecError("(chain)", problems.join("; "));
-  return { chain, reviewers, waitMs: externalWaitMs(config, repo) };
+  // With webhooks a check that reports is an event and wakes the wait at once.
+  const webhooks = config.forges[repo.forge]?.webhook.enabled === true;
+  const unseen = ids.filter(
+    (id) => UNSEEN_BY_POLLING[config.reviewers[id]?.type ?? "status-check"],
+  );
+  const unreported = webhooks ? [] : unseen;
+  return { chain, reviewers, waitMs: externalWaitMs(config, repo), unreported };
 }
 
 /**
