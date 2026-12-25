@@ -13,6 +13,7 @@ import type { CliRunnerConfig } from "../../runners/registry.js";
 import { parseAdapterSpec } from "../../runners/spec/schema.js";
 import type { ProcessHost, RunnerAuth, RunnerRegistry, Runner } from "../../runners/types.js";
 import { parseDuration } from "../../util/duration.js";
+import { isHostProgram } from "../../util/programPath.js";
 import { agentAccounts } from "./accounts.js";
 import type { AccountMember } from "./accounts.js";
 
@@ -134,6 +135,8 @@ async function specOf(id: string, adapter: string, input: RunnersInput): Promise
  *   extra arguments (they could undo the profile the runner's enforcement is
  *   declared for), an output limit a command-line agent has no way to take,
  *   and an auth mode the adapter does not offer.
+ * - No agent's program is looked up in its working directory, which is a
+ *   checkout.
  * - No agent is given a variable that holds a code-host credential, nor any
  *   `HAIL_` variable.
  *
@@ -181,8 +184,12 @@ export async function composeRunners(
         ...(agent.effort === undefined ? {} : { effort: agent.effort }),
       },
     });
+    const { auth: offered, command: ownCommand } = parseAdapterSpec(spec);
+    // The configuration has looked at its own `command`; an adapter file is read only here.
+    if (!isHostProgram(agent.command ?? ownCommand, process.platform)) {
+      throw new RunnerConfigError(id, "command must be a program name on PATH or a full path");
+    }
     const { mode, api_key_env: apiKeyEnv, config_home_env: configHomeEnv } = agent.auth;
-    const { auth: offered } = parseAdapterSpec(spec);
     if (mode === "subscription") {
       members.push({
         agentId: id,
