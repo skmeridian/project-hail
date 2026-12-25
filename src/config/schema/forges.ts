@@ -52,6 +52,8 @@ const webhook = z
   .strictObject({
     enabled: z.boolean().default(true),
     secret: secretRef.optional(),
+    /** The secret before a rotation. Deliveries signed with it are accepted too, until it is removed here. */
+    previous_secret: secretRef.optional(),
   })
   .prefault({});
 
