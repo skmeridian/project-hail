@@ -108,7 +108,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 
 ## v0.2: issue to pull request
 
-A builder role turns an opted-in issue into a pull request, which then enters the v0.1 loop.
+A builder role turns an opted-in issue into a pull request, which then enters the v0.1 loop. [ADR 0008](decisions/0008-issue-to-pull-request-builder.md) proposes how; it is not accepted, and nothing is built.
 
 | Item                                    | Status      |
 | --------------------------------------- | ----------- |
