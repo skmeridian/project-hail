@@ -5,6 +5,7 @@ import { after, before, describe, it } from "node:test";
 
 import { PgEffectLedger } from "../../src/core/effects.js";
 import { PgHoldStore } from "../../src/core/holds.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import { PgRetryBudgetStore } from "../../src/core/retryBudgetStore.js";
 import { PgRuntimeConfigStore } from "../../src/core/runtimeConfig.js";
@@ -26,6 +27,9 @@ import type { TestDb } from "./support/testDb.js";
 const STALE_SECONDS = 900;
 const WAIT_EXPIRY_SECONDS = 3_600;
 
+/** These suites are about the stores' own rules; `storeFence.dbtest.ts` is about the fence. */
+const fence = unfenced("store tests without an owner");
+
 let testDb: TestDb;
 
 before(async () => {
@@ -45,7 +49,7 @@ async function reset(): Promise<void> {
 
 threadStoreSuite("PgThreadStore", async () => {
   await reset();
-  return new PgThreadStore(testDb.db);
+  return new PgThreadStore(testDb.db, { fence });
 });
 
 runtimeConfigSuite("PgRuntimeConfigStore", async () => {
@@ -82,7 +86,7 @@ waitStoreSuite(
   async () => {
     await reset();
     return {
-      waits: new PgWaitStore(testDb.db, { defaultExpirySeconds: WAIT_EXPIRY_SECONDS }),
+      waits: new PgWaitStore(testDb.db, { fence, defaultExpirySeconds: WAIT_EXPIRY_SECONDS }),
       jobs: new PgJobStore(testDb.db, { onExhausted: stopNotice }),
       now: () => new Date(),
     };
@@ -130,10 +134,11 @@ describe("PgThreadStore: a cycle write whose answer was lost", () => {
 
   it("reports the round it began, not 'not applied'", async () => {
     await reset();
-    const plain = new PgThreadStore(testDb.db);
+    const plain = new PgThreadStore(testDb.db, { fence });
     await plain.ensure(key, "octo-org/widgets", 1);
     const flaky = new PgThreadStore(
       loseAnswerOnce(testDb.db, (text) => text.includes("cycle + 1")),
+      { fence },
     );
     assert.equal(await flaky.beginCycle(key, 0), 1);
     assert.equal((await plain.get(key))?.cycle, 1);
@@ -141,11 +146,12 @@ describe("PgThreadStore: a cycle write whose answer was lost", () => {
 
   it("reports a round it handed back as handed back", async () => {
     await reset();
-    const plain = new PgThreadStore(testDb.db);
+    const plain = new PgThreadStore(testDb.db, { fence });
     await plain.ensure(key, "octo-org/widgets", 1);
     await plain.beginCycle(key, 0);
     const flaky = new PgThreadStore(
       loseAnswerOnce(testDb.db, (text) => text.includes("cycle - 1")),
+      { fence },
     );
     assert.equal(await flaky.handBackCycle(key, 1), true);
     assert.equal((await plain.get(key))?.cycle, 0);
@@ -153,13 +159,14 @@ describe("PgThreadStore: a cycle write whose answer was lost", () => {
 
   it("does not claim a round another caller began", async () => {
     await reset();
-    const plain = new PgThreadStore(testDb.db);
+    const plain = new PgThreadStore(testDb.db, { fence });
     await plain.ensure(key, "octo-org/widgets", 1);
     // The other caller wins first; this caller's write matches nothing and
     // its answer is then lost, so it replays and must still say "not applied".
     assert.equal(await plain.beginCycle(key, 0), 1);
     const flaky = new PgThreadStore(
       loseAnswerOnce(testDb.db, (text) => text.includes("cycle + 1")),
+      { fence },
     );
     assert.equal(await flaky.beginCycle(key, 0), null);
     assert.equal((await plain.get(key))?.cycle, 1);
@@ -169,8 +176,8 @@ describe("PgThreadStore: a cycle write whose answer was lost", () => {
 describe("PgThreadStore: a renamed repository", () => {
   it("moves the thread's waits, holds, effects, budgets and queued jobs with it", async () => {
     await reset();
-    const threads = new PgThreadStore(testDb.db);
-    const waits = new PgWaitStore(testDb.db);
+    const threads = new PgThreadStore(testDb.db, { fence });
+    const waits = new PgWaitStore(testDb.db, { fence });
     const holds = new PgHoldStore(testDb.db);
     const jobs = new PgJobStore(testDb.db, { onExhausted: stopNotice });
     const budget = new PgRetryBudgetStore(testDb.db);
@@ -211,7 +218,7 @@ describe("PgThreadStore: a renamed repository", () => {
 
   it("creates one thread when several workers first see a pull request at once", async () => {
     await reset();
-    const threads = new PgThreadStore(testDb.db);
+    const threads = new PgThreadStore(testDb.db, { fence });
     const seen = await Promise.all(
       Array.from({ length: 8 }, (_, n) =>
         threads.ensure(`octo-org/name-${String(n % 2)}#7`, "octo-org/widgets", 7, "repo-42"),
@@ -225,7 +232,7 @@ describe("PgThreadStore: a renamed repository", () => {
 describe("PgWaitStore: atomic hand-over", () => {
   it("keeps the wait when its follow-up cannot be enqueued", async () => {
     await reset();
-    const waits = new PgWaitStore(testDb.db);
+    const waits = new PgWaitStore(testDb.db, { fence });
     // An empty thread key is refused by the queue, which fails the enqueue
     // inside the transaction that removed the wait.
     await waits.wait("", "aaa", "checks-pending", ["checks"], new Date(Date.now() - 1_000), {
@@ -239,6 +246,7 @@ describe("PgWaitStore: atomic hand-over", () => {
   it("keeps an expired notice wait when its notice job cannot be enqueued", async () => {
     await reset();
     const waits = new PgWaitStore(testDb.db, {
+      fence,
       expiryNotice: (wait) => ({
         kind: "run.notice",
         threadKey: "",
@@ -260,7 +268,7 @@ describe("PgWaitStore: atomic hand-over", () => {
 
   it("hands expired waits to exactly one of several concurrent sweepers", async () => {
     await reset();
-    const waits = new PgWaitStore(testDb.db);
+    const waits = new PgWaitStore(testDb.db, { fence });
     const jobs = new PgJobStore(testDb.db, { onExhausted: stopNotice });
     const past = new Date(Date.now() - 1_000);
     for (let n = 1; n <= 20; n += 1) {
