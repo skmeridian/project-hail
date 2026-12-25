@@ -67,6 +67,12 @@ export interface GateInputs {
   readonly replyAuthors: {
     readonly botId: string | null;
     readonly trustedIds: readonly string[];
+    /**
+     * Commits whose fix claim the host verified (the fixer's claim record).
+     * The bot's own "Fixed in <sha>" reply answers a thread only when it
+     * names one of these. Absent: none is verified, so no such reply counts.
+     */
+    readonly verifiedFixes?: readonly string[];
   };
   /**
    * When the current head was first seen. A park waits for an event about

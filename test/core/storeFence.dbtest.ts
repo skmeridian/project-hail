@@ -18,9 +18,16 @@ import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import { PgRetryBudgetStore } from "../../src/core/retryBudgetStore.js";
 import { PgThreadStore } from "../../src/core/threads.js";
-import type { NewJob, OwnershipFence } from "../../src/core/types.js";
+import type { Lease, NewJob, OwnershipFence } from "../../src/core/types.js";
 import type { Queryable as UsageQueryable, TransactionalDb } from "../../src/core/usageStore.js";
+import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { PgWaitStore } from "../../src/core/waits.js";
+import {
+  PgCommandConsentStore,
+  PgLimitGrantStore,
+  PgOptInStore,
+  PgStepLedger,
+} from "../../src/pipeline/stores/index.js";
 import { stopNotice } from "./support/stopNotice.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
@@ -37,6 +44,11 @@ const TABLES = [
   "hold",
   "retry_budget",
   "preserved_work",
+  "opt_in",
+  "limit_grant",
+  "command_consent",
+  "verdict",
+  "step_budget",
 ] as const;
 const PAST = new Date(Date.now() - 60_000);
 const RESUME = { followUp: { kind: "run.merge", payload: {} } } as const;
@@ -70,7 +82,13 @@ function stores(fence: WriteFence) {
     retry: (safety, fn) => testDb.db.retry(safety, fn),
     close: () => Promise.resolve(),
   };
+  const state = { isShadow: () => false, fence };
   return {
+    verdicts: new PgVerdictLog(strict, state),
+    optIns: new PgOptInStore(strict, state),
+    limitGrants: new PgLimitGrantStore(strict, state),
+    commandConsent: new PgCommandConsentStore(strict, state),
+    steps: new PgStepLedger(strict, state),
     threads: new PgThreadStore(strict, { fence }),
     waits: new PgWaitStore(strict, { fence }),
     effects: new PgEffectLedger(strict, { fence }),
@@ -103,6 +121,16 @@ const MERGE: NewJob = {
   payload: { headSha: HEAD },
 };
 const queued = (s: Stores): Promise<unknown> => s.jobs.enqueue(MERGE);
+let claim: Lease | undefined;
+const claimedJob = async (s: Stores): Promise<void> => {
+  await queued(s);
+  claim = (await s.jobs.claim({ workerId: "w1" }))?.lease;
+};
+const claimed = (): Lease => {
+  assert.ok(claim);
+  return claim;
+};
+const NEXT: NewJob = { ...MERGE, kind: "run.fixer", dedupeKey: `${KEY}:fix` };
 const SCOPE = { threadKey: KEY, head: HEAD, step: "run.fixer" };
 const spent = (s: Stores): Promise<unknown> => s.budget.spend(SCOPE, "attempt");
 const saved = (s: Stores): Promise<unknown> =>
@@ -115,6 +143,10 @@ const saved = (s: Stores): Promise<unknown> =>
     patch: new Uint8Array([1, 2, 3]),
     createdAt: PAST,
   });
+const AT = "2026-01-02T03:04:05.000Z";
+const optedIn = (s: Stores): Promise<unknown> => s.optIns.open(KEY, AT);
+const granted = (s: Stores): Promise<unknown> =>
+  s.limitGrants.grant({ threadKey: KEY, head: HEAD, grantedBy: ALICE, commentId: "1" });
 
 const CASES: Readonly<Record<string, Case>> = {
   "threads.ensure": { write: thread },
@@ -156,16 +188,47 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   "jobs.enqueueAt": { write: (s) => s.jobs.enqueueAt(MERGE, new Date()) },
   "jobs.supersede": {
-    seed: async (s) => {
-      await queued(s);
-      await s.jobs.claim({ workerId: "w1" });
-    },
+    seed: claimedJob,
     write: (s) => s.jobs.supersede("1", "stopped"),
+  },
+  "jobs.finish (with a follow-up)": {
+    seed: claimedJob,
+    write: (s) => s.jobs.finish(claimed(), { kind: "done", summary: "ok" }, [NEXT]),
+  },
+  "jobs.fail (with a notice)": {
+    seed: claimedJob,
+    write: (s) => s.jobs.fail(claimed(), { error: "no", retry: false, followUps: [NEXT] }),
   },
   "jobs.supersedeQueued": { seed: queued, write: (s) => s.jobs.supersedeQueued(KEY, "stopped") },
   "budget.spend": { write: spent },
   "budget.reset": { seed: spent, write: (s) => s.budget.reset(KEY, HEAD) },
   "artifacts.save": { write: saved },
+  "verdicts.record": {
+    write: (s) =>
+      s.verdicts.record({
+        threadKey: KEY,
+        headSha: HEAD,
+        source: "internal",
+        verdict: "changes",
+        cycle: 1,
+        detail: {},
+      }),
+  },
+  "optIns.open": { write: optedIn },
+  "optIns.close": { seed: optedIn, write: (s) => s.optIns.close(KEY) },
+  "limitGrants.grant": { write: granted },
+  "limitGrants.use": {
+    seed: granted,
+    write: (s) => s.limitGrants.use(KEY, "1", { limit: "fix_rounds", amount: 1, historyLength: 0 }),
+  },
+  "commandConsent.markStale": { write: (s) => s.commandConsent.markStale(KEY) },
+  "commandConsent.set": {
+    seed: async (s) => assert.equal(await s.commandConsent.markStale(KEY), 1),
+    write: (s) => s.commandConsent.set(KEY, null, 1),
+  },
+  "steps.spend": {
+    write: (s) => s.steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" }),
+  },
   "artifacts.take": { seed: saved, write: (s) => s.artifacts.take("w1", "run-2", new Date()) },
 };
 
@@ -258,19 +321,19 @@ describe("ownership fence: queue writes that do not need it", () => {
     await testDb.db.query(`TRUNCATE delivery`);
   });
 
-  it("a job is claimed and ended with its follow-up under its own lease", async () => {
+  it("a job is claimed, handed back, retried and ended under its own lease", async () => {
     await reset();
     await queued(stores(seeding));
     const { jobs } = stores(refusing);
-    const claimed = await jobs.claim({ workerId: "w1" });
-    assert.ok(claimed);
-    const next = { ...MERGE, kind: "run.notice", dedupeKey: `${KEY}:notice` } as const;
-    const ended = await jobs.finish(claimed.lease, { kind: "done", summary: "merged" }, [next]);
-    assert.equal(ended, true);
-    assert.deepEqual(
-      (await jobs.list({ states: ["queued"] })).map((job) => job.kind),
-      ["run.notice"],
-    );
+    const again = async (): Promise<Lease> => {
+      const next = await jobs.claim({ workerId: "w1" });
+      assert.ok(next);
+      return next.lease;
+    };
+    const requeue = { availableAt: PAST, reason: "ownership-lost" };
+    assert.equal(await jobs.requeueWithoutAttempt(await again(), requeue), true);
+    assert.equal(await jobs.fail(await again(), { error: "later", retry: true }), true);
+    assert.equal(await jobs.finish(await again(), { kind: "done", summary: "merged" }), true);
   });
 });
 

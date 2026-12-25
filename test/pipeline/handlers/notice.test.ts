@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { JsonObject } from "../../../src/core/types.js";
+import type { JsonObject, NewJob } from "../../../src/core/types.js";
 import { expiryNoticeJob } from "../../../src/core/waits.js";
 import type { PrRef } from "../../../src/forge/types.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
-import { BOB, createHarness } from "./harness.js";
+import { BOB, BOT, createHarness } from "./harness.js";
 import type { Harness } from "./harness.js";
 import { assertShadowParity } from "./parity.js";
 
@@ -257,6 +257,120 @@ describe("notice handler", () => {
     assert.equal((await harness.run(job({}, ":live2"))).job.outcome?.reason, "already");
     assert.equal(posts(harness, pr.ref).length, 1);
     assert.ok(threadKey);
+  });
+
+  describe("when several steps fail for one reason at one commit", () => {
+    let run = 0;
+    const failure = (threadKey: string, headSha: string, failedKind: string): NewJob => {
+      run += 1;
+      return {
+        kind: "run.notice",
+        threadKey,
+        dedupeKey: `${threadKey}:run.notice:${String(run)}`,
+        payload: { notice: "job-failed", reason: "handler-error", failedKind, headSha },
+      };
+    };
+    /** What a version without the step in its key left behind: a ledger row and, unless lost, a comment. */
+    const before = (
+      s: ReturnType<typeof setup>,
+      state: "attempted" | "confirmed",
+      body?: string,
+    ) => {
+      const { harness, pr, threadKey } = s;
+      const key = `job-failed:handler-error:${pr.headSha}`;
+      harness.effects.seed(threadKey, NOTICE_EFFECT, key, state, pr.headSha);
+      if (body !== undefined) harness.host.addComment({ kind: "pr", ...pr.ref }, BOT, body);
+    };
+    const oldBody = (head: string, step: string): string =>
+      `**Job failed** at \`${head.slice(0, 12)}\`\n\n- Why: The job ${step} failed: broken\n\n` +
+      `<!-- hail: notice kind=job-failed reason=handler-error head=${head} -->`;
+    const outcomes = async (s: ReturnType<typeof setup>, steps: string[]) => {
+      const seen = [];
+      for (const step of steps) {
+        const report = await s.harness.run(failure(s.threadKey, s.pr.headSha, step));
+        seen.push(report.job.outcome?.reason);
+      }
+      return seen;
+    };
+
+    it("posts one notice for each step, and none for a repeat of the same step", async () => {
+      const s = setup();
+      const steps = ["route", "run.internal-review", "route", "run.internal-review"];
+      assert.deepEqual(await outcomes(s, steps), ["posted", "posted", "already", "already"]);
+      const bodies = posts(s.harness, s.pr.ref);
+      assert.equal(bodies.length, 2);
+      assert.match(bodies[0] ?? "", /The job route failed/u);
+      assert.match(bodies[1] ?? "", /The job run\.internal-review failed/u);
+    });
+
+    it("does not take the notice of one step for the lost post of another", async () => {
+      const s = setup();
+      await outcomes(s, ["route"]);
+      const key = `job-failed:run.fixer:handler-error:${s.pr.headSha}`;
+      s.harness.effects.seed(s.threadKey, NOTICE_EFFECT, key, "attempted", s.pr.headSha);
+      assert.deepEqual(await outcomes(s, ["run.fixer"]), ["posted"]);
+    });
+
+    it("tells a limit once, whatever step the job names", async () => {
+      const { harness, pr, job } = setup();
+      const limit = { notice: "limit-reached", reason: "max-rounds" };
+      await harness.run(job({ ...limit, failedKind: "run.fixer" }));
+      await harness.run(job({ ...limit, failedKind: "run.internal-review" }, ":2"));
+      assert.equal(posts(harness, pr.ref).length, 1);
+    });
+
+    for (const state of ["confirmed", "attempted"] as const) {
+      it(`recognises a notice of the same step from before the upgrade (${state})`, async () => {
+        const s = setup();
+        before(s, state, oldBody(s.pr.headSha, "run.fixer"));
+        assert.deepEqual(await outcomes(s, ["run.fixer", "route"]), ["already", "posted"]);
+        assert.equal(posts(s.harness, s.pr.ref).length, 2);
+      });
+    }
+
+    it("recognises it on a forge that keeps no hidden markers", async () => {
+      const s = setup({ settings: { markerNamespace: null } });
+      const old = oldBody(s.pr.headSha, "run.fixer").replace(/\n\n<!--.*$/u, "");
+      before(s, "confirmed", old.replaceAll("\n", "\r\n"));
+      assert.deepEqual(await outcomes(s, ["run.fixer", "route"]), ["already", "posted"]);
+    });
+
+    it("does not repeat a posted notice that somebody deleted, but does post one that was never sent", async () => {
+      const deleted = setup();
+      before(deleted, "confirmed");
+      assert.deepEqual(await outcomes(deleted, ["run.fixer"]), ["already"]);
+      const unsent = setup();
+      before(unsent, "attempted");
+      assert.deepEqual(await outcomes(unsent, ["run.fixer"]), ["posted"]);
+    });
+
+    it("takes no one else's comment for the earlier notice", async () => {
+      const s = setup();
+      before(s, "attempted");
+      const forged = oldBody(s.pr.headSha, "run.fixer");
+      s.harness.host.addComment({ kind: "pr", ...s.pr.ref }, BOB, forged);
+      assert.deepEqual(await outcomes(s, ["run.fixer"]), ["posted"]);
+    });
+
+    it("posts for real, once per step, when a repository that ran in shadow goes live", async () => {
+      const s = setup();
+      s.harness.mode = "shadow";
+      const old = `job-failed:handler-error:${s.pr.headSha}`;
+      await s.harness.effects.record(s.threadKey, NOTICE_EFFECT, old, { shadow: true });
+      const steps = ["route", "run.fixer"];
+      assert.deepEqual(await outcomes(s, steps), ["shadowed", "shadowed"]);
+      s.harness.mode = "live";
+      assert.deepEqual(await outcomes(s, steps), ["posted", "posted"]);
+      assert.deepEqual(await outcomes(s, steps), ["already", "already"]);
+      assert.equal(posts(s.harness, s.pr.ref).length, 2);
+    });
+
+    it("tells both steps again after a trusted retry cleared the commit", async () => {
+      const s = setup();
+      await outcomes(s, ["route", "run.fixer"]);
+      await s.harness.effects.clearHead(s.threadKey, NOTICE_EFFECT, s.pr.headSha);
+      assert.deepEqual(await outcomes(s, ["route", "run.fixer"]), ["posted", "posted"]);
+    });
   });
 
   it("fails a job that names no valid notice instead of posting something made up", async () => {
