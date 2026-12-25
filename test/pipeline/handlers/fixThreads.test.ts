@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { Actor, ThreadReply } from "../../../src/forge/types.js";
+import type { Actor, EditState, ThreadReply } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { isAuthorsOwn } from "../../../src/pipeline/handlers/fixThreads.js";
+import type { TextTrust } from "../../../src/pipeline/handlers/fixThreads.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { BOB, BOT, MONA } from "./harness.js";
 import { THREAD, answer, listReviewer, world } from "./support.js";
@@ -104,6 +106,42 @@ test("each comment is judged by its own author", async () => {
   assert.match(prompt, /\(withheld:[^)]*\)\nreply: Keep it, but log the refusal\.\n\(1 withheld/u);
   assert.match(prompt, /Rename this\.\nreply: Please\./u);
   assert.doesNotMatch(prompt, /auth check|Gone account|Draft thought|Fixed before/u);
+});
+
+const EDITS: readonly [string, EditState, boolean][] = [
+  ["nobody changed it", { edited: false }, true],
+  ["its author changed it", { edited: true, lastEditor: MONA }, true],
+  ["the author's account under a new login did", { lastEditor: { ...MONA, login: "new" } }, true],
+  ["another trusted account changed it", { edited: true, lastEditor: HELPER }, true],
+  ["an account that is not trusted changed it", { edited: true, lastEditor: BOB }, false],
+  ["an account with the author's login did", { lastEditor: { ...MONA, id: "u-other" } }, false],
+  ["the code host names an editor without an id", { lastEditor: { login: MONA.login } }, false],
+  ["the editor's account is gone", { edited: true, lastEditor: null }, false],
+  ["the code host names no editor", { edited: true }, false],
+];
+
+test("a trusted account's comment that somebody else changed is withheld", async (t) => {
+  for (const [name, edit, read] of EDITS) {
+    await t.test(name, async () => {
+      const w = await ready();
+      listReviewer(w, "u-helper");
+      const reply = { ...says(MONA, ATTACK), ...edit };
+      const first = w.host.addThread(w.pr, { author: MONA, body: ATTACK, ...edit });
+      const second = w.host.addThread(w.pr, { author: MONA, body: "Fine.", replies: [reply] });
+      const prompt = await round(w, first.id, second.id);
+      assert.equal(prompt.split(ATTACK).length - 1, read ? 2 : 0);
+      // A person looks at a text that was changed: the host resolves neither thread then.
+      const threads = w.host.peekThreads(w.pr);
+      assert.deepEqual(
+        threads.map(({ resolved }) => resolved),
+        [read, read],
+      );
+    });
+  }
+  await t.test("the code host does not say whether it was changed", async () => {
+    const trust = (): Promise<TextTrust> => Promise.resolve("trusted");
+    assert.equal(await isAuthorsOwn({ author: MONA }, trust), false);
+  });
 });
 
 test("a withheld reply holds a thread open only when its author may matter", async (t) => {

@@ -255,7 +255,7 @@ export class FakeCodeHost implements CodeHost {
     return copy(review);
   }
 
-  /** Adds a review thread, unresolved unless stated. */
+  /** Adds a review thread, unresolved and never edited unless stated. */
   addThread(
     pr: PrRef,
     seed: Partial<Omit<ReviewThread, "id" | "author">> & { author?: string | Actor } = {},
@@ -268,7 +268,9 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(seed.author ?? "bob"),
       body: seed.body ?? "Please rename this.",
       createdAt: seed.createdAt ?? this.world.now(),
-      replies: [...(seed.replies ?? [])],
+      replies: (seed.replies ?? []).map((reply) => ({ edited: false, ...reply })),
+      edited: seed.edited ?? false,
+      ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
       ...(seed.outdated === undefined ? {} : { outdated: seed.outdated }),
       ...(seed.reviewId === undefined ? {} : { reviewId: seed.reviewId }),
       ...(seed.reviewCommit === undefined ? {} : { reviewCommit: seed.reviewCommit }),

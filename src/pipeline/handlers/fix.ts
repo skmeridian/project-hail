@@ -173,7 +173,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       ...{ threadKey, kind: EXTERNAL_DECLINED_EFFECT, head: headSha },
       key: `${headSha}:${id}`,
     });
+    const trust = fixTrust(kit, scope);
     const work = await readFixWork({
+      trust,
       ...{ scope, pull, history, shadow },
       stages: settings.stages,
       fixSeverities: settings.fixSeverities,
@@ -306,7 +308,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const threads = await readableThreads(
       (await host.threads.list(pr)).filter((thread) => !thread.resolved),
       kit.self(scope.repo.forgeId).accountIds,
-      fixTrust(kit, scope),
+      trust,
     );
     const readable = threads.filter((thread) => thread.body !== null);
     const withheld = threads.filter(
