@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { composeExternalReviewers } from "../../../src/cli/compose/externalReviewers.js";
+import { composeGateStep } from "../../../src/cli/compose/gateStep.js";
 import { toMergeConfig } from "../../../src/cli/compose/loop.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
+import type { Db } from "../../../src/core/db.js";
 import type { ExternalReviewer, PrActivity } from "../../../src/reviewers/types.js";
 import { createStageHarness } from "../../pipeline/handlers/stageHarness.js";
 import { minimal } from "../../config/fixtures.js";
@@ -31,6 +33,10 @@ const SERVICE: Raw = {
   summon_comment: "@review-helper review {head}",
 };
 
+/** The hosted service's settings, one left out. */
+const without = (setting: string): Raw =>
+  Object.fromEntries(Object.entries(SERVICE).filter(([name]) => name !== setting));
+
 function setup(reviewers: Readonly<Record<string, Raw>>, repo: Raw = {}) {
   const external_review = { reviewers: Object.keys(reviewers) };
   const config = parseConfig(
@@ -51,18 +57,33 @@ const verdict = (reviewer: ExternalReviewer, parts: Partial<PrActivity>): string
   reviewer.verdictAt(activity(parts), HEAD, null).kind;
 
 const MINUTE = 60_000;
+const unused = (): never => assert.fail("the database was used");
+const NO_DB: Db = { query: unused, transaction: unused, retry: unused, close: unused };
 
 describe("composeExternalReviewers", () => {
   it("carries a pull request through the external step to the gate", async () => {
-    const h = createStageHarness({ stages: { internal: "off", external: "required" } });
-    h.setup = setup({ second: SERVICE }).of();
+    const { config } = setup({ second: SERVICE }, { review: { internal: "off" } });
+    // The composed chain, predicates and gate settings; the facts beside the review are the harness's.
+    const h = createStageHarness({ stages: { internal: "off", external: "required" } }, (base) => {
+      const { forges, clock } = base.deps;
+      const { externalReview, gateFor } = composeGateStep({ config, forges, clock, db: NO_DB });
+      return { externalReview, gateFor };
+    });
     const pr = h.addOptedInPr();
     const run = () => h.run(h.jobFor("run.external-review", pr.ref, { headSha: pr.headSha }));
+    let looks = 0;
+    const gate = async () => {
+      await h.store.supersedeQueued(h.threadKey(pr.ref), "test", ["run.merge", "run.notice"]);
+      looks += 1;
+      const job = h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }, `look-${String(looks)}`);
+      return (await h.run(job)).job.outcome?.reason;
+    };
     assert.equal((await run()).job.outcome?.reason, "external-waiting");
     const target = { kind: "pr", ...pr.ref } as const;
     const [asked, ...more] = h.host.peekComments(target).map((posted) => posted.body);
     assert.ok(asked?.startsWith(`@review-helper review ${pr.headSha}`), asked);
     assert.deepEqual(more, []);
+    assert.notEqual(await gate(), "gate-pass", "the gate waits for the answer");
     h.clock.advance(MINUTE);
     const helper = { login: HELPER, id: "9001", isBot: true };
     h.host.addComment(target, helper, `No issues found in ${pr.headSha}.`);
@@ -74,6 +95,10 @@ describe("composeExternalReviewers", () => {
     );
     const [row] = await h.verdicts.history(h.threadKey(pr.ref));
     assert.deepEqual([row?.source, row?.verdict, row?.headSha], ["second", "pass", pr.headSha]);
+    assert.equal(await gate(), "gate-pass");
+
+    h.host.pushHead(pr.ref);
+    assert.notEqual(await gate(), "gate-pass", "the answer was for the earlier commit");
   });
 
   it("answers null for a stage that is off, and builds nothing for it", () => {
@@ -125,8 +150,7 @@ describe("composeExternalReviewers", () => {
   });
 
   it("never asks a service that is given no request to post", async () => {
-    const { summon_comment: _none, ...silent } = SERVICE;
-    const reviewer = reviewerOf(silent);
+    const reviewer = reviewerOf(without("summon_comment"));
     assert.equal(reviewer.policy.autoReviewsOnPush, true);
     const { context, calls } = recordingContext();
     await reviewer.summon(context);
@@ -153,7 +177,7 @@ describe("composeExternalReviewers", () => {
   });
 
   it("a service without an approve_pattern raises findings and never approves", () => {
-    const { approve_pattern: _none, ...mute } = SERVICE;
+    const mute = without("approve_pattern");
     const comments = [comment(HELPER, `No issues found in ${HEAD}.`, 5)];
     assert.equal(verdict(reviewerOf(mute), { comments }), "declined");
     assert.equal(
