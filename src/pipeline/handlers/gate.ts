@@ -12,7 +12,7 @@ import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome } from "./common.js";
 import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
-import type { GateDeps, GateSetup } from "./gateFacts.js";
+import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
 import { recordFailedScan } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
@@ -48,6 +48,17 @@ const WAIT_RETRY_MS = 5 * 60_000;
  */
 export const PARK_LOOK_MS = 60 * 60_000;
 
+/** The condition `host-rules` waits for people to approve the current head. */
+const APPROVALS_MISSING = "approvals-missing";
+
+/** Whether the code host names Hail's own account as the last pusher of the head. */
+function pushedBySelf({ inputs }: GateFacts): boolean {
+  const rules = inputs.checks.hostRules;
+  const pusher = rules.state === "read" ? rules.lastPusher : null;
+  const id = pusher?.ok === true ? pusher.value?.id : undefined;
+  return id !== undefined && inputs.replyAuthors.selfIds?.includes(id) === true;
+}
+
 /**
  * The job that carries out the merge the gate passed for `head`.
  *
@@ -74,6 +85,7 @@ function triggersFor(reason: string): WaitTrigger[] {
   const always: WaitTrigger[] = ["command", "push"];
   if (reason.startsWith("checks-")) return [...always, "checks"];
   if (reason.startsWith("external-")) return [...always, "review", "comment", "checks"];
+  if (reason.startsWith("approvals-")) return [...always, "review"];
   if (reason === "draft") return [...always, "label", "manual"];
   return [...always, "base-moved", "timer"];
 }
@@ -241,6 +253,7 @@ async function evaluate(
     baseTip: () => baseTipOf(target, target.pull),
     canMerge,
     scans: facts.scans,
+    pushedBySelf: pushedBySelf(facts),
     notice: (notice) => (said = setup.notice?.(notice) ?? notice),
     atLimit: ({ reason, detail }) =>
       limits.push({ predicate: "stop", reason, message: detail, stop: "park" }),
@@ -322,6 +335,8 @@ interface ActOn {
   readonly canMerge: boolean;
   readonly retryTag: string;
   readonly scans: ScanFacts;
+  /** True when Hail itself pushed the head, so earlier approvals stopped counting because of it. */
+  readonly pushedBySelf: boolean;
   readonly stages: StagePolicy;
   /** Reads the tip of the base branch. Asked only before an update. */
   baseTip(): Promise<string>;
@@ -389,6 +404,13 @@ async function act(
       for (const reason of unfinishedScan(blocker)) {
         if (await on.noticeStands(reason)) return done(`stopped: ${blocker.reason}, already told`);
       }
+      if (
+        blocker.reason === `${APPROVALS_MISSING}-expired` &&
+        (await on.noticeStands(APPROVALS_MISSING))
+      ) {
+        // The end of a wait that was announced when it began: one stop, one notice.
+        return done(`stopped: ${blocker.reason}, already told`);
+      }
       return refuse(gateBlockedNotice(on, decision.blockers));
     }
     case "park":
@@ -408,6 +430,16 @@ async function act(
       const { ask } = on.scans;
       const scan = ask === null ? [] : [ask];
       if (scan.length > 0) ctx.log.event("gate.scan-asked", { head });
+      if (
+        blocker.reason === APPROVALS_MISSING &&
+        on.pushedBySelf &&
+        !(await on.noticeStands(APPROVALS_MISSING))
+      ) {
+        // People may have approved before Hail pushed. Said once at this head; the wait above
+        // stays, so an approval still wakes the gate.
+        const notice = on.notice(gateBlockedNotice(on, [blocker]));
+        return done(`parked: ${blocker.reason}`, [...scan, stopJob(notice)]);
+      }
       if (decision.kind === "park") return done(`parked: ${blocker.reason}`, scan);
       if (awaitsScan(blocker)) {
         // The scan wakes the gate. A key of its own keeps this look from holding that job back.

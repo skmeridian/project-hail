@@ -1,8 +1,8 @@
 import type { HailConfig } from "../../config/types.js";
-import { runDueTasks, startDueWork } from "../../core/tickSchedule.js";
-import type { DueWork } from "../../core/tickSchedule.js";
-import type { Clock, Logger, WorkerMode } from "../../core/types.js";
+import { PgTickSchedule, runDueTasks, startDueWork } from "../../core/tickSchedule.js";
+import type { Clock, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import type { ProcessBase } from "./base.js";
+import { cleanHostTask } from "./cleanup.js";
 import { dueTasksOf, scheduleOf } from "./scheduled.js";
 
 /** The longest a run-once or drain worker spends on due work after its last job. */
@@ -16,6 +16,8 @@ export interface WorkerDueWorkInput extends Pick<ProcessBase, "db" | "forges"> {
   readonly clock: Clock;
   readonly log: Logger;
   readonly mode: WorkerMode;
+  readonly capabilities: ReadonlySet<JobNeed>;
+  readonly host: string;
   /** When the host ends this process. Default: never. */
   readonly endsAt?: Date;
 }
@@ -27,9 +29,26 @@ export function endingLimitMs(now: Date, endsAt: Date | undefined): number {
   return Math.min(ENDING_LIMIT_MS, Math.max(0, left));
 }
 
+type Round = (signal: AbortSignal) => Promise<void>;
+
+/** The cleaning of this host's disk. In loop mode the first pass comes at the start, due or not, when `cleanup.on_worker_start` says so. */
+function hostRound(input: WorkerDueWorkInput): Round {
+  const { config, clock, log, db, host, capabilities, mode } = input;
+  const tasks = [cleanHostTask({ config, db, host })];
+  const schedule = new PgTickSchedule(db, host);
+  let evenIfNotDue = mode === "loop" && config.cleanup.on_worker_start;
+  return async (signal) => {
+    const options = { capabilities, clock, log, signal, evenIfNotDue };
+    evenIfNotDue = false;
+    await runDueTasks(tasks, schedule, options);
+  };
+}
+
 /**
  * The scheduled work a worker does by itself, so that no installation needs a
- * timer beside its workers. In loop mode it runs beside the jobs.
+ * timer beside its workers: what the installation shares, and on a worker
+ * with workspaces the cleaning of its own disk. The two do not wait for each
+ * other. In loop mode they run beside the jobs.
  *
  * @returns a function to call once after the last job, before the database is
  *   closed. In the other modes it does what is due then, unless a stop was
@@ -37,14 +56,19 @@ export function endingLimitMs(now: Date, endsAt: Date | undefined): number {
  *   is left waits for the next worker.
  */
 export function workerDueWork(input: WorkerDueWorkInput): (stopped: boolean) => Promise<void> {
-  const { config, clock, log, mode } = input;
+  const { config, clock, log, mode, capabilities } = input;
   const tasks = dueTasksOf(config, input);
   const schedule = scheduleOf(config, input.db);
-  const round = (signal: AbortSignal): Promise<void> =>
-    runDueTasks(tasks, schedule, { capabilities: new Set(), clock, log, signal });
-  const beside: DueWork | undefined = mode === "loop" ? startDueWork(clock, round) : undefined;
+  const rounds: Round[] = [
+    (signal) => runDueTasks(tasks, schedule, { capabilities: new Set(), clock, log, signal }),
+    ...(capabilities.has("workspace") ? [hostRound(input)] : []),
+  ];
+  const beside = mode === "loop" ? rounds.map((round) => startDueWork(clock, round)) : undefined;
   return async (stopped) => {
-    if (beside !== undefined) return beside.stop();
+    if (beside !== undefined) {
+      await Promise.all(beside.map((work) => work.stop()));
+      return;
+    }
     const limitMs = endingLimitMs(clock.now(), input.endsAt);
     if (stopped || limitMs === 0) return;
     const limit = new AbortController();
@@ -52,7 +76,7 @@ export function workerDueWork(input: WorkerDueWorkInput): (stopped: boolean) => 
       limit.abort();
     }, limitMs);
     try {
-      await round(limit.signal);
+      await Promise.all(rounds.map((round) => round(limit.signal)));
     } finally {
       timer.cancel();
     }

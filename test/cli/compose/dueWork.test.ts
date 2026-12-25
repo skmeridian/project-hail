@@ -38,6 +38,8 @@ describe("the due work a worker does after its last job", () => {
         clock: new FakeClock(now),
         log: new MemoryLogger(),
         mode: "once",
+        capabilities: new Set(),
+        host: "worker-a",
         db: { query: ask, transaction: ask, retry: ask } as unknown as Db,
         forges: { defaultForgeId: "main" } as unknown as ForgeRegistry,
         ...(endsAt === undefined ? {} : { endsAt }),

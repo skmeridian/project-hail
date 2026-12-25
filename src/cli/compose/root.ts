@@ -33,6 +33,7 @@ import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
+import { claimRoots, diskGateOf } from "./cleanup.js";
 import { workerDueWork } from "./dueWork.js";
 import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
@@ -216,6 +217,9 @@ export async function composeWorker(
     ...{ config, runtime, forges, db, log, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
   }).catch(closeAndThrow);
+  if (options.capabilities.has("workspace")) {
+    await claimRoots(config, db, log).catch(closeAndThrow);
+  }
   const { root: workRoot, host_root: hostRoot } = config.workspace;
   const scans = await composeScans({
     ...{ config, db, fence, forges, clock, log },
@@ -322,6 +326,10 @@ export async function composeWorker(
           }, retryAfterMs);
         };
         renew();
+        const diskGate = options.capabilities.has("workspace")
+          ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
+          : undefined;
+        const outOfTime = window === undefined ? undefined : closing(window);
         const worker = await startWorker(
           {
             store: jobs,
@@ -334,6 +342,8 @@ export async function composeWorker(
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
+            // A full disk and the end of the time are asked together: either leaves a kind in the queue.
+            excludeKinds: async () => [...((await diskGate?.()) ?? []), ...(outOfTime?.() ?? [])],
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide,
@@ -349,7 +359,6 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
-            ...(window === undefined ? {} : { excludeKinds: closing(window) }),
             takeExpiredWaits: expiredWaitsSweep({
               ...{ decisions, waits, repos, instanceId, decide, now },
               defaultForgeId: forges.defaultForgeId,
@@ -383,6 +392,7 @@ export async function composeWorker(
         });
         const endDueWork = workerDueWork({
           ...{ config, clock, log, db, forges, mode: options.mode },
+          ...{ capabilities: options.capabilities, host: runtime.hostname },
           ...(window === undefined ? {} : { endsAt: window.endsAt }),
         });
         const summary = await worker.done.finally(() => endDueWork(stops > 0));

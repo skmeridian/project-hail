@@ -49,6 +49,7 @@ import { EMPTY_ALLOW_LIST } from "../../../src/security/allowList.js";
 import { decidePush } from "../../../src/security/gate.js";
 import { scanDiff } from "../../../src/security/scan.js";
 import { SecretValueRegistry } from "../../../src/secrets/registry.js";
+import { assertMaySend } from "../../../src/util/sendCheck.js";
 import { FakeBreakerStore } from "../../fakes/breakerStore.js";
 
 export const REVIEWER_TEMPLATE =
@@ -360,8 +361,10 @@ export class FakeFixCheckouts {
         const scripted = next?.kind === "pushed" ? next.head : "";
         return Promise.resolve(scripted === "" ? String(this.pushes + 1).repeat(40) : scripted);
       },
-      push: (mode, commit) => {
+      push: async (mode, commit) => {
         this.commits.push(commit);
+        // As the real push does, right before anything leaves.
+        if (mode === "send") await assertMaySend();
         this.calls.push(`push:${mode}`);
         if (mode === "dry-run") {
           const scripted =
