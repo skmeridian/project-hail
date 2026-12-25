@@ -19,7 +19,7 @@ import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./
 import { storeMergeState, tell, tellNotice } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
-import { entryIdentity, isFollowed } from "./queueEntry.js";
+import { claimUnanswered, entryIdentity, isFollowed } from "./queueEntry.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
@@ -90,6 +90,7 @@ export function mergeHandler(deps: GateDeps): Handler {
       return ignore(ctx, EVENT, "head-unknown", "the job names no commit");
     }
     // Before anything else: an entry already in the merge queue would merge after the stop.
+    await claimUnanswered(deps, scope, threadKey, head);
     const stopped = await leaveQueueWhenStopped(deps, ctx, scope, head);
     if (stopped !== null) return stopped;
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);

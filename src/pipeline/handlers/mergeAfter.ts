@@ -187,7 +187,7 @@ export async function entryUnknown(run: MergeJob, row: EffectRecord | null): Pro
     head: run.head,
     reason: "queue-entry-unreadable",
     what: "The pull request may still be in the merge queue.",
-    why: `${row === null ? "Somebody" : "Hail"} put the pull request into the merge queue, and Hail has not been able to read what became of it for half an hour.`,
+    why: `The pull request was in the merge queue${row === null ? ", not by a request on Hail's record" : " because Hail put it there"}, and Hail has not been able to read what became of it for half an hour.`,
     actions: ["Look at the merge queue on the code host. Hail keeps looking too."],
   });
   return ended("merge-queue-unknown", summary, [stopJob(notice), next]);

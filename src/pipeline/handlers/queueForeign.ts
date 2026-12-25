@@ -25,7 +25,9 @@ export async function followsForeign(run: MergeJob): Promise<boolean> {
 }
 
 /**
- * Somebody else queued this head. Hail remembers that and looks again: the
+ * The head is in the queue and Hail has no record that it put it there: a
+ * request of its own that was never answered is settled before the merge is
+ * planned (`claimUnanswered`). Hail remembers the entry and looks again: the
  * queue may drop the pull request without telling anybody. An entry that
  * stays longer than `queueStuckAfterMs` is told of once, like Hail's own.
  */
@@ -41,7 +43,7 @@ export async function followForeign(run: MergeRun, reason: string): Promise<Stag
     tell(
       run,
       "queue-stuck",
-      "Somebody put the pull request into the merge queue, and it has been there longer than the configured limit.",
+      "The pull request is in the merge queue, not by a request on Hail's record, and has been there longer than the configured limit.",
       ["Check the merge queue on the code host. Hail keeps watching the entry."],
     ),
     next,
@@ -90,7 +92,7 @@ export async function foreignEntryLeft(
     tell(
       run,
       reason,
-      "Somebody put the pull request into the merge queue, and it left the queue without being merged. Hail does not know why.",
+      "The pull request was in the merge queue, not by a request on Hail's record, and left it without being merged. Hail does not know why.",
       [
         "If the queue rejected it, push a fix, or merge by hand.",
         `Comment \`${scope.settings.tags.retry}\` to let Hail queue this commit.`,
