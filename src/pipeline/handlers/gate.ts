@@ -2,17 +2,18 @@ import { RateLimitedError, TransientError } from "../../core/types.js";
 import type { Handler, HandlerContext, NewJob, WaitTrigger } from "../../core/types.js";
 import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
-import { awaitsScan } from "../gate/predicates.js";
+import { awaitsScan, scanFailure } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
-import { buildNotice, gateBlockedNotice, roundBrakeNotice } from "../notices.js";
+import { buildNotice, gateBlockedNotice, noticeKey, roundBrakeNotice } from "../notices.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
-import { baseTipOf, ignore, isOutcome } from "./common.js";
+import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome } from "./common.js";
 import type { StagePolicy } from "./deps.js";
-import { recordFact, standingRow } from "./effect.js";
+import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
+import { recordFailedScan } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
@@ -128,6 +129,7 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
     const threadKey = ctx.job.threadKey;
     const target = await openStage(deps, ctx, EVENT);
     if (isOutcome(target)) return target;
+    await recordFailedScan(deps, target, threadKey, ctx.job.payload);
     const facts = await readGateFacts(deps, ctx, target);
     // Built for this decision from the facts just read: the optional rules judge this head.
     const setup = deps.gateFor(target.repo, facts.rules);
@@ -162,6 +164,10 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       canMerge: execute !== undefined,
       scans: facts.scans,
       notice: (notice) => setup.notice?.(notice) ?? notice,
+      noticeStands: (reason) => {
+        const key = noticeKey({ kind: "gate-blocked", reason, head });
+        return isDone(deps, target, { threadKey, kind: NOTICE_EFFECT, key });
+      },
     });
   };
 }
@@ -205,6 +211,8 @@ async function advise(
 interface ActOn {
   /** Applies the repository's notice templates to a stop notice. */
   notice(notice: Notice): Notice;
+  /** Whether the gate's notice with this reason was posted for this head. */
+  noticeStands(reason: string): Promise<boolean>;
   readonly threadKey: string;
   readonly head: string;
   /** False when no merge executor is registered: a pass is then recorded and nothing is queued. */
@@ -268,6 +276,10 @@ async function act(
     case "retry":
       throw new TransientError(`gate: ${blocker.reason}`);
     case "refuse":
+      // The gate may have stopped waiting for this scan before it failed: that is one stop, and it was told.
+      for (const reason of scanFailure(blocker)) {
+        if (await on.noticeStands(reason)) return done(`stopped: ${blocker.reason}, already told`);
+      }
       return refuse(gateBlockedNotice(on, decision.blockers));
     case "park":
     case "wait": {
