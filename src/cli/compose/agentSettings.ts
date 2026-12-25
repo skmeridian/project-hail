@@ -62,8 +62,8 @@ export function toRoleSettings(
 }
 
 /**
- * The review settings of a repository, or null when it names no reviewing
- * agent (nothing is run).
+ * The agent settings of a repository. `review` is null when it names no
+ * reviewing agent: no review is run, and its fixer still may.
  *
  * The configuration has no key for what happens to advisory findings, so
  * they are handed to the fixer, whose severities (`fixSeverities`) bound
@@ -73,16 +73,18 @@ export function toAgentRepoSettings(
   config: HailConfig,
   repo: RepoConfig,
   reviewerTemplate: string,
-): AgentRepoSettings | null {
+): AgentRepoSettings {
   const role = repo.roles.review;
-  if (role === undefined) return null;
   return {
-    review: toRoleSettings(
-      config,
-      toRoleAssignment("review", "read-only", role),
-      reviewerTemplate,
-      bytes(repo.review.max_diff_size),
-    ),
+    review:
+      role === undefined
+        ? null
+        : toRoleSettings(
+            config,
+            toRoleAssignment("review", "read-only", role),
+            reviewerTemplate,
+            bytes(repo.review.max_diff_size),
+          ),
     advisoryFindings: "fix",
     fixSeverities: repo.review.blocking_severities,
     distinctFromFixer: repo.review.distinct_from_fixer,
