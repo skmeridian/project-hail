@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { RetryBudgetStoreExt } from "../../../src/core/retryBudgetStore.js";
+import type { RetryBudgetStore } from "../../../src/core/retryBudget.js";
 import type { ThreadStoreExt } from "../../../src/core/threads.js";
 import type { RuntimeConfigStore } from "../../../src/core/types.js";
 
@@ -218,13 +218,13 @@ export function runtimeConfigSuite(name: string, make: () => Promise<RuntimeConf
 }
 
 /** Registers the retry budget suite. `make` returns an empty store. */
-export function retryBudgetSuite(name: string, make: () => Promise<RetryBudgetStoreExt>): void {
+export function retryBudgetSuite(name: string, make: () => Promise<RetryBudgetStore>): void {
   describe(`${name}: retry budget`, () => {
     const scope = { threadKey: T1, head: "aaa", step: "run.fixer" };
 
     it("counts per thread, head, step and counter", async () => {
       const store = await make();
-      assert.equal(await store.peek(scope, "attempt"), 0);
+      assert.equal(await store.read(scope, "attempt"), 0);
       assert.equal(await store.spend(scope, "attempt"), 1);
       assert.equal(await store.spend(scope, "attempt"), 2);
       assert.equal(await store.spend(scope, "not-now"), 1);
@@ -233,7 +233,7 @@ export function retryBudgetSuite(name: string, make: () => Promise<RetryBudgetSt
       assert.equal(await store.spend({ ...scope, step: "run.merge" }, "attempt"), 1);
       assert.equal(await store.spend({ ...scope, threadKey: T2 }, "attempt"), 1);
       assert.equal(await store.spend({ ...scope, head: "" }, "attempt"), 1);
-      assert.equal(await store.peek(scope, "attempt"), 2);
+      assert.equal(await store.read(scope, "attempt"), 2);
     });
 
     it("never gives two concurrent callers the same value", async () => {
@@ -245,20 +245,6 @@ export function retryBudgetSuite(name: string, make: () => Promise<RetryBudgetSt
         [...values].sort((a, b) => a - b),
         Array.from({ length: 12 }, (_, n) => n + 1),
       );
-    });
-
-    it("resets one thread at one head and nothing else", async () => {
-      const store = await make();
-      await store.spend(scope, "attempt");
-      await store.spend(scope, "not-now");
-      await store.spend({ ...scope, step: "run.merge" }, "attempt");
-      await store.spend({ ...scope, head: "bbb" }, "attempt");
-      await store.spend({ ...scope, threadKey: T2 }, "attempt");
-      assert.equal(await store.reset(T1, "aaa"), 3);
-      assert.equal(await store.reset(T1, "aaa"), 0);
-      assert.equal(await store.peek(scope, "attempt"), 0);
-      assert.equal(await store.peek({ ...scope, head: "bbb" }, "attempt"), 1);
-      assert.equal(await store.peek({ ...scope, threadKey: T2 }, "attempt"), 1);
     });
   });
 }

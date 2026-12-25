@@ -1,5 +1,5 @@
 import type { AdapterSpecInput } from "../spec/schema.js";
-import { afterStatus, atLineStart } from "./anchor.js";
+import { afterStatus, anyOf, atLineStart } from "./anchor.js";
 
 /**
  * Codex CLI (`codex exec`), non-interactive mode with JSONL events.
@@ -90,10 +90,12 @@ export const codex: AdapterSpecInput = {
     {
       class: "usage-exhausted",
       self_exited_only: true,
-      pattern: atLineStart(
-        "you(?:'ve| have) hit your usage limit",
-        "usage limit (?:reached|exceeded)",
-        "you exceeded your current quota",
+      pattern: anyOf(
+        atLineStart(
+          "you(?:'ve| have) hit your usage limit",
+          "usage limit (?:reached|exceeded)",
+          "you exceeded your current quota",
+        ),
         afterStatus("insufficient_quota"),
       ),
     },
@@ -119,12 +121,14 @@ export const codex: AdapterSpecInput = {
     },
     {
       class: "capacity",
-      pattern: atLineStart(
-        "exceeded retry limit, last status: (?:429|5\\d\\d)",
-        "too many requests",
-        "rate limit (?:reached|exceeded)",
-        "(?:the )?(?:server|model|service) is (?:overloaded|at capacity)",
-        "stream disconnected",
+      pattern: anyOf(
+        atLineStart(
+          "exceeded retry limit, last status: (?:429|5\\d\\d)",
+          "too many requests",
+          "rate limit (?:reached|exceeded)",
+          "(?:the )?(?:server|model|service) is (?:overloaded|at capacity)",
+          "stream disconnected",
+        ),
         afterStatus("server_error|rate_limit_exceeded"),
       ),
     },

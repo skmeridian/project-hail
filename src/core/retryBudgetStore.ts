@@ -1,10 +1,8 @@
 import type { Db } from "./db.js";
 import type { RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
 
-/** {@link RetryBudgetStore} plus reading and resetting, for operators and for a trusted retry command. */
+/** {@link RetryBudgetStore} plus resetting, for a trusted retry command. */
 export interface RetryBudgetStoreExt extends RetryBudgetStore {
-  /** The counter's current value without spending; 0 when never used. */
-  peek(scope: RetryScope, counter: RetryCounter): Promise<number>;
   /**
    * Forgets the counters of one thread at one head (every step), so a
    * trusted human retry starts a fresh budget. @returns how many counters were removed.
@@ -40,7 +38,7 @@ export class PgRetryBudgetStore implements RetryBudgetStoreExt {
     return row.used;
   }
 
-  async peek(scope: RetryScope, counter: RetryCounter): Promise<number> {
+  async read(scope: RetryScope, counter: RetryCounter): Promise<number> {
     const result = await this.db.retry("replay-safe", () =>
       this.db.query<{ used: number }>(
         `SELECT used FROM retry_budget

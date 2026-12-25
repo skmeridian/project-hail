@@ -33,7 +33,7 @@ const HINT_READ = new RegExp(
 
 describe("webhook payload hints", () => {
   it("names the author and the body as hints", () => {
-    assert.deepEqual([...HINT_FIELDS], ["author", "body"]);
+    assert.deepEqual([...HINT_FIELDS], ["author", "authorId", "body"]);
   });
 
   it("recognises the ways a hint can be read", () => {
@@ -42,6 +42,7 @@ describe("webhook payload hints", () => {
       "if (event.payload?.body) {}",
       'const b = job.payload["body"];',
       "const c = claimed.job.payload?.['author'];",
+      'const d = job.payload["authorId"];',
     ]) {
       assert.match(line, HINT_READ, line);
     }

@@ -75,8 +75,18 @@ describe("resolveCommand", () => {
   });
 
   it("skips PATH entries that are not absolute on Windows", () => {
-    const fs = disk({ "C:\\work\\bin\\widget.exe": "", "bin\\widget.exe": "" });
-    const relative = { ...env, Path: "bin;.;;.\\bin" };
+    const fs = disk({
+      "C:\\work\\bin\\widget.exe": "",
+      "bin\\widget.exe": "",
+      "\\work\\bin\\widget.exe": "",
+      "\\\\server\\share\\widget.exe": "",
+    });
+    assert.equal(
+      findOnWindowsPath("widget", "C:\\work", { ...env, Path: "\\\\server\\share" }, fs),
+      "\\\\server\\share\\widget.exe",
+    );
+    // "\\work\\bin" and "/work/bin" have no drive: they are relative to the current drive.
+    const relative = { ...env, Path: "bin;.;;.\\bin;\\work\\bin;/work/bin;C:bin" };
     assert.equal(findOnWindowsPath("widget", "C:\\work", relative, fs), null);
     assert.equal(
       resolveCommand(

@@ -133,11 +133,17 @@ When a tool's output does not fit its mapping, the scan fails closed; it does no
 
 Rules over changed paths, decided by pattern alone:
 
-| Default rule          | Matches                                                                      | Action                 |
-| --------------------- | ---------------------------------------------------------------------------- | ---------------------- |
-| `ci-definition`       | CI definitions of GitHub, GitLab, Azure DevOps, Bitbucket, Gitea and Forgejo | Require human approval |
-| `lockfile-only`       | A lockfile changed and no dependency manifest did                            | Finding                |
-| `dependency-manifest` | A dependency manifest changed                                                | Finding                |
+| Default rule          | Matches                                                                                                 | Action                 |
+| --------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------- |
+| `ci-definition`       | CI definitions of GitHub, GitLab, Azure DevOps, Bitbucket, Gitea and Forgejo, and the scripts they call | Require human approval |
+| `lockfile-only`       | A lockfile changed and its own manifest did not                                                         | Finding                |
+| `dependency-manifest` | A dependency manifest changed                                                                           | Finding                |
+
+Three details keep these rules from being stepped around:
+
+- **A lockfile is excused only by its own manifest:** one of the same ecosystem (`Cargo.lock` with `Cargo.toml`, `pnpm-lock.yaml` with `package.json`), in the lockfile's directory or below it. A manifest of another ecosystem, or in an unrelated directory, excuses nothing.
+- **A renamed file is judged at both paths.** Moving a workflow out of `.github/workflows/` is a change to the CI definitions.
+- **The CI rule covers what CI runs.** `scriptsCalledByCi` lists the script paths written in the CI definitions on the base branch, and the task file behind `make`, `just` or a package manager; the host passes that list with the changed paths. It reads text and does not run a workflow engine, so it may list a file that is never called and cannot see a path built at run time. A configured rule gets this when one of its `paths` is a CI definition location.
 
 These three are the module's `DEFAULT_RISK_RULES`. The configuration schema's own default is an empty list, so nothing applies until rules are configured:
 

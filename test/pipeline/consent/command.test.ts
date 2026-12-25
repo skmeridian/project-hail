@@ -39,6 +39,7 @@ describe("deriveCommandConsent", () => {
       threadKey: THREAD,
       state: "on",
       by: "alice",
+      byId: "1001",
       commentId: on.id,
       at: on.createdAt,
     });
@@ -51,6 +52,15 @@ describe("deriveCommandConsent", () => {
     const on = comment("alice", "bot:on");
     // An untrusted bot:off is data too: it cannot stop someone else's loop.
     assert.equal(derive([on, comment("mallory", "bot:off")])?.commentId, on.id);
+  });
+
+  it("ignores a command whose author carries a trusted login but not the trusted account id", () => {
+    const on = comment("alice", "bot:on");
+    assert.equal(derive([{ ...on, author: { login: "alice" } }]), null);
+    assert.equal(derive([{ ...on, author: { login: "alice", id: "9999" } }]), null);
+    // A renamed trusted account still commands, and the record keeps its id.
+    const renamed = derive([{ ...on, author: { login: "alice-renamed", id: "1001" } }]);
+    assert.equal(renamed?.byId, "1001");
   });
 
   it("reads bodies as they are now, so an edited-out command is gone", () => {

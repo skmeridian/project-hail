@@ -15,12 +15,12 @@ import { isEnqueueReplay, kindArray, releasing, upsertJob, upsertJobs } from "./
 import { DEFAULT_MAX_ABANDONED_CLAIMS, DEFAULT_MAX_ATTEMPTS } from "./storeTypes.js";
 import { DEFAULT_MAX_REQUEUES } from "./storeTypes.js";
 import type { ExhaustedReason, JobStoreExt, JobStoreOptions, OnExhausted } from "./storeTypes.js";
-import type { FailOptionsWithFollowUps, RequeueResult } from "./storeTypes.js";
+import type { RequeueResult } from "./storeTypes.js";
 import { JOB_KINDS } from "./types.js";
 import type { ClaimOptions, ClaimedJob, EnqueueResult, IngestResult } from "./types.js";
 import type { Job, JobFilter, JobKind, JobState, Lease, NewDelivery, NewJob } from "./types.js";
 import type { Outcome, PayloadMergers, QueueStats, ReapResult, RequeueOptions } from "./types.js";
-import type { SupersedeGuard } from "./types.js";
+import type { FailOptions, SupersedeGuard } from "./types.js";
 
 /** How often one claim call tries again after another claimer won the same thread. */
 const MAX_CLAIM_RACES = 12;
@@ -33,6 +33,12 @@ const MAX_LIST_LIMIT = 1_000;
 
 /** Options for {@link PgJobStore}. */
 export interface PgJobStoreOptions extends JobStoreOptions {
+  /**
+   * Builds the notice job(s) for a job that a claim stops for good. Required:
+   * a job stopped at the claim cap never reached a handler, so nothing else
+   * will tell a human; without a notice job it would stop silently.
+   */
+  readonly onExhausted: OnExhausted;
   /** Source of lease tokens and enqueue ids; must be unique and unguessable. Injected so tests can be deterministic. */
   readonly newToken?: () => string;
 }
@@ -50,12 +56,12 @@ export class PgJobStore implements JobStoreExt {
   private readonly maxRequeues: number;
   private readonly maxAttempts: number;
   private readonly maxAbandonedClaims: number;
-  private readonly onExhausted: OnExhausted | undefined;
+  private readonly onExhausted: OnExhausted;
   private readonly newToken: () => string;
 
   constructor(
     private readonly db: Db,
-    options: PgJobStoreOptions = {},
+    options: PgJobStoreOptions,
   ) {
     this.merges = options.payloadMerge ?? {};
     this.maxRequeues = Math.max(0, Math.floor(options.maxRequeues ?? DEFAULT_MAX_REQUEUES));
@@ -216,7 +222,7 @@ export class PgJobStore implements JobStoreExt {
     if (fence === null) return;
     const limit = reason === REASON_ATTEMPTS_EXHAUSTED ? this.maxAttempts : this.maxAbandonedClaims;
     const outcome = exhaustedOutcome(reason, limit);
-    const notices = this.onExhausted?.(claimed.job, reason) ?? [];
+    const notices = this.onExhausted(claimed.job, reason);
     await this.db.retry("replay-safe", () =>
       this.db.transaction(async (tx) => {
         const ended = await countReleased(tx, STOP_SQL, [
@@ -286,7 +292,7 @@ export class PgJobStore implements JobStoreExt {
     return this.finish(lease, outcome, followUps);
   }
 
-  fail(lease: Lease, options: FailOptionsWithFollowUps): Promise<boolean> {
+  fail(lease: Lease, options: FailOptions): Promise<boolean> {
     const error = clipError(options.error);
     if (!options.retry) {
       const outcome = options.outcome ?? { kind: "failed", summary: error };

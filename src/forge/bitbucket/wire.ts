@@ -59,20 +59,41 @@ export function needId(value: unknown, what: string): number {
   return value;
 }
 
+/** A UUID without braces, in any case. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * The stable account id (`Actor.id`) for an account UUID: lower case, no
+ * braces, so one account has exactly one spelling in role lists. Undefined
+ * for anything that is not a UUID; an account without an id holds no role.
+ */
+export function accountIdOf(uuid: string | null): string | undefined {
+  if (uuid === null) return undefined;
+  const bare = bareUuid(uuid);
+  return UUID_RE.test(bare) ? bare : undefined;
+}
+
 /**
  * Maps an account. Bitbucket Cloud has no unique user name any more, so the
  * login is the account UUID in the braces Bitbucket uses: it is the one stable,
  * unique identifier, and allowlists must name it. Display names and nicknames
  * are neither unique nor stable and are never used for identity.
+ *
+ * `id` is the same UUID in canonical form (see {@link accountIdOf}). It is
+ * set only from `uuid`, the one identifier every account object documents;
+ * an account that reports only an `account_id` gets a login and no id.
  */
 export function toActor(value: unknown, what: string): Actor {
   const account = needRecord(value, what);
-  const login = asString(account["uuid"]) ?? asString(account["account_id"]);
+  const uuid = asString(account["uuid"]);
+  const login = uuid ?? asString(account["account_id"]);
   if (login === null || login === "") throw unexpected(`${what} has no uuid`);
+  const accountId = accountIdOf(uuid);
+  const id = accountId === undefined ? {} : { id: accountId };
   const type = asString(account["type"]);
-  if (type === "app_user") return { login, isBot: true };
-  if (type === "user") return { login, isBot: false };
-  return { login };
+  if (type === "app_user") return { login, ...id, isBot: true };
+  if (type === "user") return { login, ...id, isBot: false };
+  return { login, ...id };
 }
 
 /** An account, or null when the field is absent (a deleted account). */
@@ -100,7 +121,11 @@ export function toPrState(value: unknown): PrState {
   }
 }
 
-/** Maps a pull request comment to a conversation comment. */
+/**
+ * Maps a pull request comment to a conversation comment. The API has no edit
+ * flag and names no editor, only `updated_on`; a comment without it is in an
+ * unknown edit state and is never a command.
+ */
 export function toComment(raw: Wire): Comment {
   const author = toActorOrNull(raw["user"], "comment.user");
   const updatedAt = asString(raw["updated_on"]);
@@ -115,16 +140,40 @@ export function toComment(raw: Wire): Comment {
 }
 
 /**
+ * The commit a build status says it is for: the last path segment of its
+ * `links.commit.href` when that is a full commit id. Undefined otherwise, and
+ * the check is then never current: the commit that was asked about is not
+ * substituted for one the status does not name.
+ */
+export function statusCommitOf(raw: Wire): string | undefined {
+  const href = digString(raw, "links", "commit", "href");
+  if (href === null) return undefined;
+  const path = href.split(/[?#]/u)[0] ?? "";
+  const last = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  return /^[0-9a-f]{40}$/u.test(last) ? last : undefined;
+}
+
+/**
  * Maps a build status to a check. The check name is the status `key`: the
  * documentation calls it the identifier that distinguishes one status from
  * another on the same commit, while `name` identifies a single build.
  * An undocumented state is `unknown`, which is never success.
+ *
+ * `headSha` is the commit the status itself links to. No `sourceId` is set:
+ * the API does not say which account or integration posted a status, and a
+ * producer identity is never invented from the `key`, which the poster chooses.
  */
 export function toCheckRun(raw: Wire): CheckRun {
   const name = needString(raw["key"], "commitstatus.key");
   const url = asString(raw["url"]);
   const updated = asString(raw["updated_on"]);
-  const extras = url === null || url === "" ? {} : { url };
+  const headSha = statusCommitOf(raw);
+  const createdAt = asString(raw["created_on"]);
+  const extras = {
+    ...(url === null || url === "" ? {} : { url }),
+    ...(headSha === undefined ? {} : { headSha }),
+    ...(createdAt === null ? {} : { createdAt }),
+  };
   const state = asString(raw["state"]);
   if (state === "INPROGRESS") return { name, status: "in_progress", ...extras };
   const conclusion =

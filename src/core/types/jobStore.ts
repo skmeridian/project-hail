@@ -31,6 +31,13 @@ export interface FailOptions {
   readonly delaySeconds?: number;
   /** Typed outcome stored for a terminal failure. Defaults to `{kind: "failed"}` with the error as summary. */
   readonly outcome?: Outcome;
+  /**
+   * Jobs enqueued in the SAME transaction as a terminal failure: the job that
+   * posts the one notice. A failed job with no notice behind it leaves a
+   * thread with no job, no wait and no notice, so the two are one write.
+   * Enqueued only when `retry` is false and the lease still holds.
+   */
+  readonly followUps?: readonly NewJob[];
 }
 
 /** Preconditions for {@link JobStore.supersede}; every given field must match the row. */
@@ -93,6 +100,16 @@ export interface JobFilter {
  */
 export interface JobStore {
   /**
+   * True when {@link finish} and a terminal {@link fail} store their
+   * `followUps` in the same transaction as the ending. A store written
+   * against contract v1 accepts the extra argument and silently drops it, so
+   * the worker asks for this declaration and refuses to start without it:
+   * enqueueing follow-ups in a separate call can leave the follow-ups of a
+   * superseded job queued, or a finished job with nothing behind it.
+   */
+  readonly transactionalFollowUps?: true;
+
+  /**
    * Records a delivery and enqueues its jobs in one transaction. Idempotent on
    * `delivery.deliveryId`: a repeat returns `duplicate: true` and changes nothing.
    */
@@ -132,7 +149,11 @@ export interface JobStore {
    */
   finish(lease: Lease, outcome: Outcome, followUps?: readonly NewJob[]): Promise<boolean>;
 
-  /** Ends the attempt as failed, retrying or not per `options`. @returns false when the lease is lost. */
+  /**
+   * Ends the attempt as failed, retrying or not per `options`. A terminal
+   * failure enqueues `options.followUps` in the same transaction; a retry and
+   * a lost lease enqueue nothing. @returns false when the lease is lost.
+   */
   fail(lease: Lease, options: FailOptions): Promise<boolean>;
 
   /**

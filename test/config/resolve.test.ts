@@ -99,6 +99,7 @@ describe("forges and repositories", () => {
     kind: "gitlab",
     base_url: "https://git.example.test",
     auth: { type: "token", token: "${env:HAIL_SECOND_TOKEN}" },
+    bot_id: "5000",
     webhook: { enabled: false },
     polling: { enabled: true },
   };

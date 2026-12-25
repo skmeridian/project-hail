@@ -18,6 +18,7 @@ import {
   threadStoreSuite,
 } from "./suites/stateStores.suite.js";
 import { waitStoreSuite } from "./suites/waitStore.suite.js";
+import { stopNotice } from "./support/stopNotice.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
@@ -62,7 +63,7 @@ effectLedgerSuite(
     await reset();
     return {
       ledger: new PgEffectLedger(testDb.db, { staleReservationSeconds: STALE_SECONDS }),
-      jobs: new PgJobStore(testDb.db),
+      jobs: new PgJobStore(testDb.db, { onExhausted: stopNotice }),
       age: async (seconds: number) => {
         await testDb.db.query(
           `UPDATE effect SET updated_at = updated_at - make_interval(secs => $1),
@@ -81,7 +82,7 @@ waitStoreSuite(
     await reset();
     return {
       waits: new PgWaitStore(testDb.db, { defaultExpirySeconds: WAIT_EXPIRY_SECONDS }),
-      jobs: new PgJobStore(testDb.db),
+      jobs: new PgJobStore(testDb.db, { onExhausted: stopNotice }),
       now: () => new Date(),
     };
   },
@@ -91,6 +92,24 @@ waitStoreSuite(
 holdStoreSuite("PgHoldStore", async () => {
   await reset();
   return new PgHoldStore(testDb.db);
+});
+
+describe("PgRetryBudgetStore: reset", () => {
+  it("resets one thread at one head and nothing else", async () => {
+    await reset();
+    const store = new PgRetryBudgetStore(testDb.db);
+    const scope = { threadKey: "octo-org/widgets#1", head: "aaa", step: "run.fixer" };
+    await store.spend(scope, "attempt");
+    await store.spend(scope, "not-now");
+    await store.spend({ ...scope, step: "run.merge" }, "attempt");
+    await store.spend({ ...scope, head: "bbb" }, "attempt");
+    await store.spend({ ...scope, threadKey: "octo-org/widgets#2" }, "attempt");
+    assert.equal(await store.reset(scope.threadKey, "aaa"), 3);
+    assert.equal(await store.reset(scope.threadKey, "aaa"), 0);
+    assert.equal(await store.read(scope, "attempt"), 0);
+    assert.equal(await store.read({ ...scope, head: "bbb" }, "attempt"), 1);
+    assert.equal(await store.read({ ...scope, threadKey: "octo-org/widgets#2" }, "attempt"), 1);
+  });
 });
 
 describe("PgHoldStore: stored text", () => {
@@ -111,7 +130,7 @@ describe("PgThreadStore: a renamed repository", () => {
     const threads = new PgThreadStore(testDb.db);
     const waits = new PgWaitStore(testDb.db);
     const holds = new PgHoldStore(testDb.db);
-    const jobs = new PgJobStore(testDb.db);
+    const jobs = new PgJobStore(testDb.db, { onExhausted: stopNotice });
     const budget = new PgRetryBudgetStore(testDb.db);
     const oldKey = "octo-org/widgets#7";
     const newKey = "octo-org/gizmos#7";
@@ -135,7 +154,7 @@ describe("PgThreadStore: a renamed repository", () => {
     assert.equal((await holds.active(newKey)).length, 1, "a rename must not lift a hold");
     assert.deepEqual(await holds.active(oldKey), []);
     assert.equal(
-      await budget.peek({ threadKey: newKey, head: "aaa", step: "run.fixer" }, "attempt"),
+      await budget.read({ threadKey: newKey, head: "aaa", step: "run.fixer" }, "attempt"),
       1,
     );
     const effects = await testDb.db.query(`SELECT 1 FROM effect WHERE thread_key = $1`, [newKey]);
@@ -178,7 +197,7 @@ describe("PgWaitStore: atomic hand-over", () => {
   it("hands expired waits to exactly one of several concurrent sweepers", async () => {
     await reset();
     const waits = new PgWaitStore(testDb.db);
-    const jobs = new PgJobStore(testDb.db);
+    const jobs = new PgJobStore(testDb.db, { onExhausted: stopNotice });
     const past = new Date(Date.now() - 1_000);
     for (let n = 1; n <= 20; n += 1) {
       await waits.wait(`octo-org/widgets#${String(n)}`, "aaa", "checks-pending", ["checks"], past, {

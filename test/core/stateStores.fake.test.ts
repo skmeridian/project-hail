@@ -1,4 +1,5 @@
 import { FakeClock } from "../fakes/clock.js";
+import type { Lease } from "../../src/core/types.js";
 import { MemoryEffectLedger } from "../fakes/memoryEffectLedger.js";
 import { MemoryHoldStore } from "../fakes/memoryHoldStore.js";
 import { MemoryJobStore } from "../fakes/memoryJobStore.js";
@@ -35,7 +36,9 @@ effectLedgerSuite(
   () => {
     const clock = new FakeClock();
     const jobs = new MemoryJobStore(clock);
-    const ledger = new MemoryEffectLedger(clock, (lease) => jobs.holds(lease), {
+    // A heartbeat succeeds exactly while the lease holds, token included.
+    const holds = (lease: Lease): Promise<boolean> => jobs.heartbeat(lease);
+    const ledger = new MemoryEffectLedger(clock, holds, {
       staleReservationSeconds: STALE_SECONDS,
     });
     return Promise.resolve({

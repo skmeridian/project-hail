@@ -5,7 +5,7 @@
 --
 -- Actors are recorded by the forge's stable account id. The login is kept for
 -- display only.
-CREATE TABLE hold (
+CREATE TABLE IF NOT EXISTS hold (
   thread_key      text        NOT NULL,
   id              text        NOT NULL,
   reason          text        NOT NULL,
@@ -20,4 +20,4 @@ CREATE TABLE hold (
 );
 
 -- The gate reads the holds in force on one thread.
-CREATE INDEX hold_active ON hold (thread_key) WHERE lifted_at IS NULL;
+CREATE INDEX IF NOT EXISTS hold_active ON hold (thread_key) WHERE lifted_at IS NULL;

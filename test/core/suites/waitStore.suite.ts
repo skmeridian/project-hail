@@ -10,7 +10,7 @@ export interface WaitHarness {
   readonly waits: WaitStore;
   readonly jobs: JobStore;
   /** The store's current time. */
-  now(): Date;
+  readonly now: () => Date;
 }
 
 const T1 = "octo-org/widgets#1";

@@ -39,16 +39,36 @@ export function statusName(status: WireStatus): string {
   return genre === "" ? status.context.name : `${genre}/${status.context.name}`;
 }
 
-/** One commit status or pull request status as a check. */
-export function statusCheckOf(status: WireStatus, source: string): CheckRun {
+/**
+ * The producer of a status: the identity that created it, as `user:<id>`.
+ * Undefined when the status names none; such a status never satisfies a
+ * requirement that is bound to a producer.
+ */
+export function statusProducer(status: WireStatus): string | undefined {
+  const id = (status.createdBy?.id ?? "").trim().toLowerCase();
+  return id === "" ? undefined : `user:${id}`;
+}
+
+/**
+ * One commit status or pull request status as a check. `headSha` is the
+ * commit the caller established the status is for (the commit a commit
+ * status was posted on, or the source commit of the iteration a pull request
+ * status names); it is left out when there is none, and the check is then
+ * never current.
+ */
+export function statusCheckOf(status: WireStatus, source: string, headSha?: string): CheckRun {
   const progress = statusProgress(status.state);
   const at = status.updatedDate ?? status.creationDate;
+  const sourceId = statusProducer(status);
   return {
     name: statusName(status),
     ...progress,
     source,
     ...(status.targetUrl == null ? {} : { url: status.targetUrl }),
     ...(progress.status === "completed" && at != null ? { completedAt: at } : {}),
+    ...(headSha === undefined ? {} : { headSha }),
+    ...(status.creationDate == null ? {} : { createdAt: status.creationDate }),
+    ...(sourceId === undefined ? {} : { sourceId }),
   };
 }
 
@@ -58,16 +78,18 @@ function stamp(status: WireStatus): number {
 }
 
 /**
- * The newest status per name. A status list holds every posting, so an old
- * success must not outlive a newer failure with the same name; on equal
- * times the later entry in the list wins.
+ * The newest status per producer and name. A status list holds every
+ * posting, so an old success must not outlive a newer failure with the same
+ * name; on equal times the later entry in the list wins. Statuses from
+ * different producers are kept apart, so a status posted under a known name
+ * by another account cannot replace the real one.
  */
 export function latestStatuses(statuses: readonly WireStatus[]): WireStatus[] {
   const latest = new Map<string, WireStatus>();
   for (const status of statuses) {
-    const name = statusName(status);
-    const known = latest.get(name);
-    if (known === undefined || stamp(status) >= stamp(known)) latest.set(name, status);
+    const key = JSON.stringify([statusProducer(status) ?? null, statusName(status)]);
+    const known = latest.get(key);
+    if (known === undefined || stamp(status) >= stamp(known)) latest.set(key, status);
   }
   return [...latest.values()];
 }
@@ -107,6 +129,13 @@ function policyName(evaluation: WirePolicyEvaluation): string {
  * `policy-optional`, so configuration can ignore the optional ones. Two
  * evaluations that would share a name get their configuration id appended,
  * because collapsing them could hide a failing policy behind a passing one.
+ *
+ * `sourceId` is the policy configuration (`policy:<id>`), which only a
+ * project administrator can create. No `headSha` is set: an evaluation
+ * record names the pull request, not a commit, and a build policy can be
+ * configured to stay satisfied after a push. Hail therefore never counts a
+ * policy evaluation as a current result for a head; the service enforces its
+ * own policies when the pull request is completed.
  */
 export function policyChecksOf(evaluations: readonly WirePolicyEvaluation[]): CheckRun[] {
   const enabled = evaluations.filter((e) => e.configuration.isEnabled !== false);
@@ -120,6 +149,7 @@ export function policyChecksOf(evaluations: readonly WirePolicyEvaluation[]): Ch
       name: unique ? `${base}#${String(e.configuration.id ?? index)}` : base,
       ...progress,
       source: e.configuration.isBlocking === false ? "policy-optional" : "policy",
+      ...(e.configuration.id == null ? {} : { sourceId: `policy:${String(e.configuration.id)}` }),
       ...(progress.status === "completed" && e.completedDate != null
         ? { completedAt: e.completedDate }
         : {}),

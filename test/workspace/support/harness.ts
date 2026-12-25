@@ -14,6 +14,7 @@ import type { Exec, ExecResult, ExecSpec } from "../../../src/workspace/exec.js"
 import { NodeExec } from "../../../src/workspace/exec.js";
 import type { CommitIdentity } from "../../../src/workspace/git.js";
 import { GitRunner } from "../../../src/workspace/git.js";
+import type { AdvisoryLock } from "../../../src/workspace/lock.js";
 import { removeTree } from "../../../src/workspace/remove.js";
 
 /** An invented identity for commits made by tests. */
@@ -28,6 +29,25 @@ export const systemClock: Clock = {
     return { cancel: () => clearTimeout(timer) };
   },
 };
+
+/**
+ * A stand-in for the cross-process lock: exclusive per key within this
+ * process, and it counts how often it was taken.
+ */
+export function memoryAdvisory(): AdvisoryLock & { taken: string[] } {
+  const held = new Set<string>();
+  const taken: string[] = [];
+  const lock: AdvisoryLock = (key) => {
+    if (held.has(key)) return Promise.reject(new Error(`advisory lock ${key} is already held`));
+    held.add(key);
+    taken.push(key);
+    return Promise.resolve(() => {
+      held.delete(key);
+      return Promise.resolve();
+    });
+  };
+  return Object.assign(lock, { taken });
+}
 
 /** An in-memory resource ledger that records the order of calls. */
 export class MemoryTracker implements ResourceTracker {

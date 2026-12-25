@@ -230,7 +230,11 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
     });
 
     it("reports an empty queue when every runnable job is used up", async () => {
-      const harness = await make({ maxAttempts: 1, maxAbandonedClaims: 100 });
+      const harness = await make({
+        maxAttempts: 1,
+        maxAbandonedClaims: 100,
+        onExhausted: () => [],
+      });
       const { store } = harness;
       await store.enqueue(job(T1, "run.fixer"));
       await store.enqueue(job(T2, "run.fixer"));

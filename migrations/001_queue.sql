@@ -4,7 +4,7 @@
 -- A delivery is identified by the forge instance it came from and that
 -- forge's delivery id; the unique pair is what makes a redelivery a no-op and
 -- keeps two forges from colliding. forge_id '' is the default forge.
-CREATE TABLE delivery (
+CREATE TABLE IF NOT EXISTS delivery (
   id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   forge_id      text        NOT NULL DEFAULT '',
   delivery_guid text        NOT NULL,
@@ -17,7 +17,7 @@ CREATE TABLE delivery (
 );
 
 -- Retention sweeps delete old deliveries in batches by age.
-CREATE INDEX delivery_received_at ON delivery (received_at);
+CREATE INDEX IF NOT EXISTS delivery_received_at ON delivery (received_at);
 
 -- job: the durable queue. A retry is a queued row with a later available_at.
 --
@@ -38,7 +38,7 @@ CREATE INDEX delivery_received_at ON delivery (received_at);
 --
 -- kind is deliberately not constrained here: a new kind ships with the code
 -- that handles it, and a worker only claims the kinds it knows.
-CREATE TABLE job (
+CREATE TABLE IF NOT EXISTS job (
   id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   kind             text        NOT NULL,
   dedupe_key       text        NOT NULL,
@@ -65,27 +65,27 @@ CREATE TABLE job (
 );
 
 -- At most one queued row per dedupe key. A claimed job may have one queued twin.
-CREATE UNIQUE INDEX job_queued_dedupe_key ON job (dedupe_key) WHERE state = 'queued';
+CREATE UNIQUE INDEX IF NOT EXISTS job_queued_dedupe_key ON job (dedupe_key) WHERE state = 'queued';
 
 -- At most one claimed row per thread. This index, not caller discipline, is
 -- the authority: a claimer that loses a race gets a unique violation.
-CREATE UNIQUE INDEX job_claimed_thread_key ON job (thread_key) WHERE state = 'claimed';
+CREATE UNIQUE INDEX IF NOT EXISTS job_claimed_thread_key ON job (thread_key) WHERE state = 'claimed';
 
 -- The claim scan: queued rows in first-in, first-out order.
-CREATE INDEX job_queued_fifo ON job (id) WHERE state = 'queued';
+CREATE INDEX IF NOT EXISTS job_queued_fifo ON job (id) WHERE state = 'queued';
 
 -- Listing and superseding the jobs of one thread.
-CREATE INDEX job_thread_state ON job (thread_key, state);
+CREATE INDEX IF NOT EXISTS job_thread_state ON job (thread_key, state);
 
 -- Finding the row a claim call produced, when its answer was lost.
-CREATE INDEX job_lease_token ON job (lease_token) WHERE state = 'claimed';
+CREATE INDEX IF NOT EXISTS job_lease_token ON job (lease_token) WHERE state = 'claimed';
 
 -- An enqueue is applied at most once, and is found again by its key and id.
-CREATE UNIQUE INDEX job_enqueue_id ON job (enqueue_id) WHERE enqueue_id IS NOT NULL;
-CREATE INDEX job_dedupe_key ON job (dedupe_key);
+CREATE UNIQUE INDEX IF NOT EXISTS job_enqueue_id ON job (enqueue_id) WHERE enqueue_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS job_dedupe_key ON job (dedupe_key);
 
 -- Retention sweeps delete finished jobs in batches by age.
-CREATE INDEX job_finished_at ON job (finished_at) WHERE state IN ('done', 'failed');
+CREATE INDEX IF NOT EXISTS job_finished_at ON job (finished_at) WHERE state IN ('done', 'failed');
 
 -- retry_budget: counters per (thread, head, step). A budget belongs to a step
 -- of the workflow at one head commit, not to a job row: a new job for the
@@ -97,7 +97,7 @@ CREATE INDEX job_finished_at ON job (finished_at) WHERE state IN ('done', 'faile
 -- What stays spent is therefore the number of claims that ended without a
 -- word from the holder (a crashed or hung worker), which is what stops a job
 -- that kills its worker from being claimed for ever.
-CREATE TABLE retry_budget (
+CREATE TABLE IF NOT EXISTS retry_budget (
   thread_key text        NOT NULL,
   head       text        NOT NULL DEFAULT '',
   step       text        NOT NULL,
@@ -108,4 +108,4 @@ CREATE TABLE retry_budget (
 );
 
 -- Retention sweeps delete old counters in batches by age.
-CREATE INDEX retry_budget_updated_at ON retry_budget (updated_at);
+CREATE INDEX IF NOT EXISTS retry_budget_updated_at ON retry_budget (updated_at);

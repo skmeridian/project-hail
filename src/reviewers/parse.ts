@@ -7,7 +7,8 @@ import {
   type NativeReviewOptions,
   type NativeReviewSpec,
 } from "./nativeReview.js";
-import { ReviewerSpecError } from "./shared.js";
+import { isAccountId, ReviewerSpecError } from "./shared.js";
+import type { ReviewerAccount } from "./shared.js";
 import { createStatusCheckReviewer, type StatusCheckSpec } from "./statusCheck.js";
 import type { ExternalReviewer, ReviewerChain, ReviewerPolicy } from "./types.js";
 
@@ -51,13 +52,38 @@ const policySchema = z
 
 const conclusion = z.enum(["success", "skipped", "neutral"]);
 
+const ACCOUNT_HELP =
+  "an account is { id, login?, bot? } where id is the account's stable id as a quoted string (digits or a UUID); a login alone is refused because it can be renamed or registered again by someone else";
+const account = z.strictObject(
+  {
+    id: z.string(ACCOUNT_HELP).refine(isAccountId, ACCOUNT_HELP),
+    login: text.optional(),
+    bot: z.boolean().optional(),
+  },
+  ACCOUNT_HELP,
+);
+
+function accountsOf(
+  entries: readonly z.infer<typeof account>[] | undefined,
+): ReviewerAccount[] | undefined {
+  return entries?.map((e) => ({
+    id: e.id,
+    ...(e.login === undefined ? {} : { login: e.login }),
+    bot: e.bot === true,
+  }));
+}
+
 const specSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("comment-summoned"),
     id: text,
-    actors: z.array(text).min(1),
+    actors: z.array(account).min(1),
     summon: z
-      .strictObject({ comment: text.optional(), request_review: z.array(text).optional() })
+      .strictObject({
+        comment: text.optional(),
+        request_review: z.array(text).optional(),
+        marker: z.enum(["hidden", "none"]).optional(),
+      })
       .optional(),
     approved: z.strictObject({
       in: z.array(z.enum(["comment", "review"])).min(1),
@@ -82,7 +108,7 @@ const specSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("native-review"),
     id: text,
-    users: z.array(text).optional(),
+    users: z.array(account).optional(),
     teams: z.array(text).optional(),
     min_approvals: z.number().int().min(1).optional(),
     request_review: z.array(text).optional(),
@@ -93,11 +119,16 @@ const specSchema = z.discriminatedUnion("kind", [
     kind: z.literal("status-check"),
     id: text,
     check: text,
-    source: text.optional(),
+    source: text,
     accept: z.array(conclusion).min(1).optional(),
     policy: policySchema,
   }),
-  z.strictObject({ kind: z.literal("agent"), id: text, policy: policySchema }),
+  z.strictObject({
+    kind: z.literal("agent"),
+    id: text,
+    independence: z.enum(["allow", "different-runner"]).optional(),
+    policy: policySchema,
+  }),
 ]);
 
 const chainSchema = z.discriminatedUnion("mode", [
@@ -153,10 +184,11 @@ export function parseReviewerSpec(input: unknown): ReviewerSpec {
       return compact({
         kind: raw.kind,
         id: raw.id,
-        actors: raw.actors,
+        actors: accountsOf(raw.actors) ?? [],
         summon: compact({
           comment: raw.summon?.comment,
           requestReview: raw.summon?.request_review,
+          marker: raw.summon?.marker,
         }),
         approved: compact({
           in: raw.approved.in,
@@ -178,7 +210,7 @@ export function parseReviewerSpec(input: unknown): ReviewerSpec {
       return compact({
         kind: raw.kind,
         id: raw.id,
-        users: raw.users,
+        users: accountsOf(raw.users),
         teams: raw.teams,
         minApprovals: raw.min_approvals,
         requestReview: raw.request_review,
@@ -196,7 +228,13 @@ export function parseReviewerSpec(input: unknown): ReviewerSpec {
         policy: { ...policy, autoReviewsOnPush: true },
       });
     case "agent":
-      return { kind: raw.kind, id: raw.id, policy };
+      // Unless configuration says otherwise, a runner may not review its own change.
+      return {
+        kind: raw.kind,
+        id: raw.id,
+        independence: raw.independence ?? "different-runner",
+        policy,
+      };
   }
 }
 

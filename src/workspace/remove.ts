@@ -84,15 +84,24 @@ const LOCK_NAMES = ["index.lock", "HEAD.lock", "config.lock", "packed-refs.lock"
 
 /**
  * Removes lock and temporary files a killed `git` left in a git directory:
- * the well-known `*.lock` files, `refs/**.lock` and unfinished packs. Call it
- * only while holding the directory's lock, when no git process of ours can
- * be running there: any lock file found is then stale by construction.
+ * the well-known `*.lock` files, `refs/**.lock` and unfinished packs.
+ *
+ * Two conditions keep it from deleting a lock that is in use. The caller
+ * holds the directory's lock, and a file is removed only when it has not
+ * been modified for `minAgeMs`: a git process that outlived its killed
+ * parent may still own a fresh lock file, and that one is left alone.
  * These files live inside a registered resource, so the ledger covers them.
  */
-export async function clearStaleGitLocks(gitDir: string): Promise<number> {
+export async function clearStaleGitLocks(
+  gitDir: string,
+  now: Date,
+  minAgeMs = 10 * 60_000,
+): Promise<number> {
   let removed = 0;
   const drop = async (file: string): Promise<void> => {
     try {
+      const info = await lstat(file);
+      if (!info.isFile() || now.getTime() - info.mtimeMs < minAgeMs) return;
       await unlink(file);
       removed += 1;
     } catch {

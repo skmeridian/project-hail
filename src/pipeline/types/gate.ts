@@ -25,6 +25,18 @@ export interface Blocker {
   readonly stop: StopKind;
   /** Set exactly when `stop` is `route`. */
   readonly routeTo?: JobKind;
+  /**
+   * For `park` and `wait`: when this stop stops being quiet. The handler
+   * registers its wait with this expiry; a blocker evaluated after it comes
+   * back as a `refuse`, so no wait is unbounded and each ends in one notice.
+   */
+  readonly expiresAt?: Date;
+  /**
+   * For a `wait` on a rate limit: when the code host said to come back. Such
+   * a wait has no expiry and never becomes a refusal: a rate limit says
+   * nothing about the pull request, so there is nothing to tell a person.
+   */
+  readonly retryAt?: Date;
 }
 
 /**
@@ -57,7 +69,11 @@ export interface GatePredicate<Config = unknown> {
   check(snapshot: PrSnapshot, config: Config): "pass" | Blocker;
   readonly onUnreadable: "refuse" | "wait" | "pass";
   readonly onFail: OnFail;
-  /** True: evaluated again, on a new snapshot, immediately before the merge is written. */
+  /**
+   * Kept for compatibility. Every predicate of the evaluated list is checked
+   * again, on a new snapshot, immediately before the merge is written; this
+   * flag no longer narrows that re-check.
+   */
   readonly recheckAtMerge?: boolean;
 }
 

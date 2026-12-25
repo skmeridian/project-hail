@@ -90,6 +90,7 @@ describe("bitbucket webhook normalisation", () => {
       headBranch: "feature/widget",
       baseBranch: "main",
       author: ALICE,
+      authorId: ALICE.slice(1, -1),
     });
     assert.equal(jobOf(event).threadKey, "octo-org/widgets#7@bb");
   });

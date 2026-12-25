@@ -67,17 +67,16 @@ export function isSelf(account: Account | null | undefined, policy: TrustPolicy)
 /**
  * True when the account's pull requests may be opted in.
  *
- * Invariant: fails closed. An entry that carries an id matches only an
- * account with that same id, so renaming an account, or registering a
- * trusted account's old name, grants nothing. An entry without an id
- * matches by login. An unknown account, an empty login or an empty
- * allowlist is not trusted.
+ * Invariant: fails closed, and decides on the forge's stable account id
+ * alone. An entry matches only an account with that same id, so renaming an
+ * account, or registering a trusted account's old name, grants nothing. An
+ * entry without an id matches nobody, and an account the forge reported
+ * without an id is trusted by no entry: a login is never the basis of trust.
+ * An unknown account or an empty allowlist is not trusted.
  */
 export function isTrustedAuthor(account: Account | null | undefined, policy: TrustPolicy): boolean {
   if (account === null || account === undefined) return false;
-  return policy.trustedAuthors.some((entry) =>
-    entry.id !== undefined && entry.id !== "" ? sameId(entry, account) : sameLogin(entry, account),
-  );
+  return policy.trustedAuthors.some((entry) => sameId(entry, account));
 }
 
 /**

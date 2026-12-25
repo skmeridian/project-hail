@@ -10,8 +10,8 @@ import type {
   OnceResult,
 } from "../../src/core/types.js";
 
-/** Tells the fake whether a lease still holds; `MemoryJobStore.holds` fits. */
-export type LeaseCheck = (lease: Lease) => boolean;
+/** Tells the fake whether a lease still holds. */
+export type LeaseCheck = (lease: Lease) => boolean | Promise<boolean>;
 
 /**
  * The effect ledger in memory. It shares `runOnce` with the Postgres ledger
@@ -76,12 +76,17 @@ export class MemoryEffectLedger implements EffectLedger {
     return Promise.resolve({ reserved: true });
   }
 
-  markAttempted(threadKey: string, kind: string, key: string, lease?: Lease): Promise<boolean> {
+  async markAttempted(
+    threadKey: string,
+    kind: string,
+    key: string,
+    lease?: Lease,
+  ): Promise<boolean> {
+    if (lease !== undefined && !(await this.leaseHolds(lease))) return false;
     const existing = this.rows.get(id(threadKey, kind, key));
-    if (existing?.state !== "reserved") return Promise.resolve(false);
-    if (lease !== undefined && !this.leaseHolds(lease)) return Promise.resolve(false);
+    if (existing?.state !== "reserved") return false;
     this.put(threadKey, kind, key, { ...existing, state: "attempted" });
-    return Promise.resolve(true);
+    return true;
   }
 
   confirm(threadKey: string, kind: string, key: string, detail?: JsonObject): Promise<void> {

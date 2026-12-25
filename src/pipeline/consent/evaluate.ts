@@ -2,6 +2,9 @@ import type { ConsentMode, ConsentPolicy } from "../../forge/types.js";
 import type { Readable } from "../types.js";
 import { compileBranchPattern } from "./branchPattern.js";
 import type { ConsentContext, ConsentDecision, ConsentFacts, ConsentReason } from "./types.js";
+import { isSelfAccount, isTrustedAccount, selfIds } from "./types.js";
+
+const NO_SELF_ID = "the bot's account id is not configured, so the bot cannot be recognised";
 
 function no(mode: ConsentMode, reason: ConsentReason, detail?: string): ConsentDecision {
   const base = { mode, granted: false, authorTrusted: true, reason };
@@ -25,13 +28,17 @@ function signal(mode: ConsentMode, present: boolean): ConsentDecision {
     : no(mode, "not-opted-in");
 }
 
-/** The role check for a grant: never the bot itself, never an account without a stable id. */
+/**
+ * The role check for a grant, decided on the stable account id alone: never
+ * the bot itself, never an account without an id. No login is consulted, with
+ * or without a role check supplied by the installation.
+ */
 function mayOptIn(
   ctx: ConsentContext,
   actor: { readonly id: string; readonly login: string },
 ): boolean {
-  if (actor.id === "" || ctx.isSelf(actor.login)) return false;
-  return ctx.mayOptIn === undefined ? ctx.isTrustedAuthor(actor.login) : ctx.mayOptIn(actor);
+  if (typeof actor.id !== "string" || actor.id === "" || isSelfAccount(ctx, actor)) return false;
+  return ctx.mayOptIn === undefined ? ctx.isTrustedAuthor(actor) : ctx.mayOptIn(actor);
 }
 
 /**
@@ -47,6 +54,10 @@ function mayOptIn(
  *   An unreadable fact, an unusable policy and an unknown mode are all "no".
  * - Under `command`, the stored grant counts only while the person who gave
  *   it is still trusted.
+ * - Every identity question is answered on the forge's stable account id. An
+ *   author, granter or commander without an id is not trusted, and where a
+ *   mode has to recognise the bot (`label`, `reviewer`, `command`) a missing
+ *   bot account id is "no", never "nobody is the bot".
  */
 export function evaluateConsent(
   policy: ConsentPolicy,
@@ -55,8 +66,11 @@ export function evaluateConsent(
 ): ConsentDecision {
   const mode = policy.mode;
   if (!facts.author.ok) return unread(mode, "author", facts.author, false);
-  if (!ctx.isTrustedAuthor(facts.author.value)) {
+  if (!isTrustedAccount(ctx, facts.author.value)) {
     return { mode, granted: false, authorTrusted: false, reason: "author-untrusted" };
+  }
+  if (policy.mode !== "branch" && selfIds(ctx).length === 0) {
+    return no(mode, "policy-invalid", NO_SELF_ID);
   }
   switch (policy.mode) {
     case "label": {
@@ -83,7 +97,7 @@ export function evaluateConsent(
       if (!reviewers.ok) return unread(mode, "requested reviewers", reviewers, true);
       return signal(
         mode,
-        reviewers.value.some((actor) => ctx.isSelf(actor.login)),
+        reviewers.value.some((actor) => isSelfAccount(ctx, actor)),
       );
     }
     case "command": {
@@ -91,7 +105,7 @@ export function evaluateConsent(
       const record = facts.command.value;
       if (record === null) return no(mode, "not-opted-in");
       if (record.state !== "on") return no(mode, "opted-out");
-      if (ctx.isSelf(record.by) || !ctx.isTrustedAuthor(record.by)) {
+      if (!isTrustedAccount(ctx, { login: record.by, id: record.byId })) {
         return no(mode, "not-opted-in", "the account that opted in is no longer trusted");
       }
       return signal(mode, true);

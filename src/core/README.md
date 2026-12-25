@@ -1,6 +1,6 @@
 # core
 
-**Responsibility:** the durable heart of Hail: the Postgres job queue (claim, lease, heartbeat, retry), the per-pull-request thread state machine, the resource ledger, and typed configuration loading and validation.
+**Responsibility:** the durable heart of Hail: the Postgres job queue (claim, lease, heartbeat, retry), the per-pull-request thread state machine, and the resource ledger. Typed configuration loading and validation live in [`src/config`](../config/README.md), not here; core keeps only the few settings that change at run time (`RuntimeConfigStore`).
 
 **Allowed dependencies:** `src/util` and third-party libraries (`pg`, `zod`, `yaml`). Core depends on nothing else in this repository: it knows nothing about code hosts, agent CLIs, reviewers, webhooks or the command line.
 
@@ -9,22 +9,35 @@
 - State transitions are pure functions (`state + event -> state + effects`); SQL and clocks sit behind interfaces.
 - Anything touching claim or lease SQL has an integration test against real Postgres (`*.dbtest.ts`).
 
-Status: the contracts for every store are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)). Implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, thread coverage checks and logging. Not in the tree yet: the verdict and agent run stores and the worker loop. Typed configuration lives in `src/config`, not here.
+Status: the interfaces are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)). Implemented so far:
 
-The core store on Postgres, so far:
+| File                         | What it does                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worker.ts`                  | Starts a worker in `loop`, `once` or `drain` mode: start-up reap, capability-based claiming, graceful shutdown.                                                                                                                                                                                                                                         |
+| `workerLoop.ts`              | The claim loop: caps read before every claim, a separate long lane, overload hold, drain request, claim deadline.                                                                                                                                                                                                                                       |
+| `jobRunner.ts`               | Runs one claimed job: heartbeat, handler dispatch, and exactly one lease-fenced write for the result. A failure and the `run.notice` job that reports it are one write. A notice builder that throws yields a generic notice in that same write; a re-plan carries the freshly read head, and a re-plan builder that throws is a failure with a notice. |
+| `jobEndings.ts`              | The jobs stored with an ending: the failure notice, its generic fallback, and the re-plan built on a freshly read head. Pure.                                                                                                                                                                                                                           |
+| `followUps.ts`               | Follow-up jobs returned with an outcome, stored by `finish` in the same transaction as the ending.                                                                                                                                                                                                                                                      |
+| `retry.ts`, `retryBudget.ts` | Pure retry decision by error class (an agent step gets one retry per head); budgets counted per `(thread, head, step)`, the head read from the snapshot, spent after the fenced write.                                                                                                                                                                  |
+| `tick.ts`                    | Runs `TickTask`s once for `hail tick`; includes the `queue.reap` task.                                                                                                                                                                                                                                                                                  |
+| `coverage.ts`                | Pure liveness assertion: every opted-in open pull request has a job, a wait with an expiry, or a terminal notice.                                                                                                                                                                                                                                       |
+| `selfEvents.ts`              | Ends events caused by the bot's own writes before any handler runs.                                                                                                                                                                                                                                                                                     |
+| `handlers.ts`, `log.ts`      | Handler registry; JSON-lines logger that redacts every value.                                                                                                                                                                                                                                                                                           |
+| `ownership*.ts`              | The repository ownership lease: one instance per repository, takeover only after expiry, and the pure `mayActOn` decision that fails closed. Not called by the worker yet.                                                                                                                                                                              |
+| `memoryGate.ts`              | Pure overload decision from a memory sample; an unreadable sample holds a busy worker.                                                                                                                                                                                                                                                                  |
 
-| File                                      | What it provides                                                                                                                          |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `db.ts`, `dbErrors.ts`                    | The database boundary (`Db`), connection-error classification, and `withDbRetry` (replays only what is replay-safe)                       |
-| `migrate.ts`                              | The migration runner: every file in `migrations/`, numeric order, one transaction per file, safe to run concurrently                      |
-| `queue.ts`, `queueSql.ts`, `queueReap.ts` | `PgJobStore`: idempotent ingest, dedupe while queued, one claimed job per thread, fenced leases, reaping                                  |
-| `jobRow.ts`, `storeTypes.ts`              | Row mapping and typed outcomes; additive store types not yet in the shared contracts                                                      |
-| `threads.ts`                              | `PgThreadStore`: per-pull-request state; a hand-back advances the cycle exactly once per head                                             |
-| `effects.ts`                              | `PgEffectLedger` and `runOnce`: an outward write happens at most once; an attempted effect is settled by its probe, never re-sent blindly |
-| `waits.ts`                                | `PgWaitStore`: parked threads; every wait expires, and a resume or expiry enqueues the follow-up job in the same transaction              |
-| `holds.ts`                                | `PgHoldStore`: merge holds that live in the database, not in the pull request text                                                        |
-| `runtimeConfig.ts`                        | `PgRuntimeConfigStore`: operator settings with an audit trail                                                                             |
-| `retryBudgetStore.ts`                     | `PgRetryBudgetStore`: counters per thread, head and step                                                                                  |
+The worker refuses to start on a job store that does not declare `transactionalFollowUps`. The worker is tested against the in-memory fake; the fake and the Postgres job store (see the end of this page) pass the same conformance suite in `test/core/jobStoreConformance.ts`.
+
+Also implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, ingest deduplication by object version with its Postgres store (`processedEvents.ts`, `processedEventsPg.ts`: a comment or review delivered by webhook and by polling is enqueued once), thread coverage checks and logging. Not in the tree yet: the Postgres thread, effect, wait and verdict stores and their migrations. Nothing composes the worker into a `hail` command. Typed configuration lives in `src/config`, not here.
+
+## Postgres job store
+
+| File                                      | What it provides                                                                                                     |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `db.ts`, `dbErrors.ts`                    | The database boundary (`Db`), connection-error classification, and `withDbRetry` (replays only what is replay-safe)  |
+| `migrate.ts`                              | The migration runner: every file in `migrations/`, numeric order, one transaction per file, safe to run concurrently |
+| `queue.ts`, `queueSql.ts`, `queueReap.ts` | `PgJobStore`: idempotent ingest, dedupe while queued, one claimed job per thread, fenced leases, reaping             |
+| `jobRow.ts`, `storeTypes.ts`              | Row mapping and typed outcomes; additive store types not yet in the shared contracts                                 |
 
 Queue rules worth knowing before changing the SQL:
 
@@ -40,3 +53,14 @@ Queue rules worth knowing before changing the SQL:
 - Every enqueue carries a caller-generated id. An enqueue whose answer was lost looks the id up before it is sent again, so it is never applied twice.
 - A claim spends one unit of the job's `(thread, head, step)` claim budget in the claim statement itself; any write by the holder that gives the lease up hands it back. What stays spent is the number of claims that ended without a word. A claim that finds the attempts or that budget used up ends the job as failed and enqueues its notice jobs in the same transaction, so a job that kills its worker cannot loop.
 - An enqueue that merges into a queued job keeps the later of the two run times.
+
+## Postgres state stores
+
+| File                  | What it provides                                                                                                                          |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `threads.ts`          | `PgThreadStore`: per-pull-request state; a renamed repository keeps its thread; cycle and head move only by compare-and-set               |
+| `holds.ts`            | `PgHoldStore`: merge holds that live in the database, not in the pull request text                                                        |
+| `effects.ts`          | `PgEffectLedger` and `runOnce`: an outward write happens at most once; an attempted effect is settled by its probe, never re-sent blindly |
+| `waits.ts`            | `PgWaitStore`: every wait expires; resume and expiry enqueue the follow-up job in the same transaction; stale-head waits are dropped      |
+| `runtimeConfig.ts`    | `PgRuntimeConfigStore`: operator settings with an audit trail                                                                             |
+| `retryBudgetStore.ts` | `PgRetryBudgetStore`: counters per thread, head and step                                                                                  |

@@ -26,7 +26,7 @@ Line endings may be `\n`, `\r\n` or `\r`.
 
 ### Nonce
 
-A prompt may give the agent a per-run token to put on both marker lines:
+Every prompt gives the agent a per-run token to put on both marker lines:
 
 ```text
 HAIL-RESULT-BEGIN r7Qx-21
@@ -34,7 +34,7 @@ HAIL-RESULT-BEGIN r7Qx-21
 HAIL-RESULT-END r7Qx-21
 ```
 
-When the host expects a nonce, only marker lines that carry exactly that token count. Reviewed material is untrusted and may itself contain a block (this page does); with a nonce, an echoed or planted block is plain text rather than a result or a `multiple` failure. A nonce is 1 to 64 characters from `A-Z a-z 0-9 _ -`.
+The nonce is mandatory: only marker lines that carry exactly the run's token count, and the host has no way to read a block without one. Reviewed material is untrusted and may itself contain a block (this page does); an echoed or planted block is plain text rather than a result or a `multiple` failure. A nonce is 1 to 64 characters from `A-Z a-z 0-9 _ -`.
 
 ## Common rules for all schemas
 
@@ -87,7 +87,7 @@ A pass has to rest on the whole change: every changed file must have been in the
 
 ### Fingerprints
 
-The host gives each finding a fingerprint from its source (the internal reviewer or a named external reviewer), its file and its normalised title. The line is left out because code moves between rounds; two findings are the same finding when the fingerprints match and the lines, if both are known, lie within a small window. Fingerprints let the host recognise a finding that keeps coming back. Because the source is part of the fingerprint, a finding from the internal reviewer and one from an external reviewer are never merged, however alike they read.
+The host gives each finding a fingerprint (`FindingFingerprint`): its source (`internal` or `external`), its file, its reported line and a hash of its normalised title. Two findings are the same finding (`sameFinding`) when source, file and title hash match and the lines lie within a small window; a finding with a line and one without are not the same. Fingerprints let the host recognise a finding that keeps coming back. Because the source is part of the fingerprint, a finding from the internal reviewer and one from an external reviewer are never merged, however alike they read. There is one fingerprint type and one comparison, both in the pipeline contract.
 
 ## Fix
 
@@ -110,7 +110,7 @@ A disposition is one of:
 
 Everything in a fix result is a claim. The fixer cannot post, resolve a thread, label, push or merge; it can only ask through this block, and the host checks before it acts:
 
-- **`fixed` is verified by running it.** The commit must be on the pushed branch, a named test must exist, at least one test must actually have run (a filter that matches nothing exits cleanly and proves nothing), and the run must pass at that commit. A repository can also require that a test is named and that it fails without the fix. An infrastructure error (the suite failed to load, a timeout) is a third outcome: the finding stays open and the fixer is neither failed nor re-run because of it. Anything the host could not determine is inconclusive, never verified.
+- **`fixed` is verified by running it.** The commit must be on the pushed branch, a named test must exist, at least one test must actually have run (a filter that matches nothing exits cleanly and proves nothing), and the run must pass at that commit. A repository can also require that a test is named and that it fails without the fix. An infrastructure error (the suite failed to load, a timeout) is a third outcome: the finding stays open and the fixer is neither failed nor re-run because of it. Anything the host could not determine is reported the same way, never as verified. The outcome is the contract's `FixClaimCheck`: `verified`, `refuted` (with one of `sha-not-on-branch`, `test-missing`, `no-tests-ran`, `test-failed`) or `infra-error`. A claim that names no test where one is required, or whose test also passes without the fix, is `test-missing`: no test that proves the fix exists.
 - **`declined` needs authority.** The host accepts a decline only when `specRef` matches an instruction line it took itself from a trusted pull request body. A line's id is derived from its text (`S-` and eight hex digits of a hash), never from its position, so an id cannot come to mean a different instruction when the body is edited: a changed line has a new id and the old one cites nothing. The fixer's `reason` is prose and carries no authority.
 - **`deferred` needs a place to live.** A deferral without a tracking reference is invalid.
 - **Silence is not an answer.** A `BLOCKER` or `MAJOR` finding with no disposition is unanswered, not fixed, and a disposition for a finding the host never handed over is reported, not trusted.
@@ -129,5 +129,5 @@ Everything in a fix result is a claim. The fixer cannot post, resolve a thread, 
 ## For runner authors
 
 - A runner needs no structured-output feature: the block works with any model that can write text. A runner that does have native structured output may hand the object to `validateResult(role, value)` directly; the same schemas apply.
-- `formatResultBlock(value, nonce?)` writes a block that `parseResult` reads back, which is useful for fakes and tests.
+- `formatResultBlock(value, nonce)` writes a block that `parseResult` reads back, which is useful for fakes and tests.
 - Do not post-process an agent's answer to "help" it parse. Tolerances belong in the protocol, where they are tested, or nowhere.

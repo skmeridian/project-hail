@@ -11,10 +11,13 @@ import { chainProblems, createReviewerRegistry } from "../../src/reviewers/regis
 import { ReviewerSpecError } from "../../src/reviewers/shared.js";
 import { FakeAgentReviewLauncher } from "../fakes/agentReviewLauncher.js";
 
+const HELPER = { id: "9001", login: "review-helper[bot]", bot: true };
+const ALICE = { id: "101", login: "alice" };
+
 const minimal = {
   kind: "comment-summoned",
   id: "helper",
-  actors: ["review-helper[bot]"],
+  actors: [HELPER],
   summon: { comment: "/review-helper review" },
   approved: { in: ["comment"], match: "all clear", commit: "commit ([0-9a-f]{7,40})" },
 };
@@ -25,7 +28,7 @@ describe("parseReviewerSpec", () => {
     assert.deepEqual(spec, {
       kind: "comment-summoned",
       id: "helper",
-      actors: ["review-helper[bot]"],
+      actors: [HELPER],
       summon: { comment: "/review-helper review" },
       approved: { in: ["comment"], match: "all clear", commit: "commit ([0-9a-f]{7,40})" },
       changes: { unresolvedThreads: true, changesRequestedReviews: true },
@@ -43,8 +46,8 @@ describe("parseReviewerSpec", () => {
   it("time-bound approval is off for every kind unless asked for", () => {
     const specs = [
       parseReviewerSpec(minimal),
-      parseReviewerSpec({ kind: "native-review", id: "humans", users: ["alice"] }),
-      parseReviewerSpec({ kind: "status-check", id: "check", check: "build" }),
+      parseReviewerSpec({ kind: "native-review", id: "humans", users: [ALICE] }),
+      parseReviewerSpec({ kind: "status-check", id: "check", check: "build", source: "app:7" }),
       parseReviewerSpec({ kind: "agent", id: "second" }),
     ];
     for (const spec of specs) assert.equal(spec.policy.allowTimeBoundApproval, false, spec.id);
@@ -53,12 +56,13 @@ describe("parseReviewerSpec", () => {
   });
 
   it("people are not chased and a check is never summoned", () => {
-    const humans = parseReviewerSpec({ kind: "native-review", id: "humans", users: ["alice"] });
+    const humans = parseReviewerSpec({ kind: "native-review", id: "humans", users: [ALICE] });
     assert.equal(humans.policy.silenceMinutes, 0);
     const check = parseReviewerSpec({
       kind: "status-check",
       id: "check",
       check: "build",
+      source: "app:7",
       policy: { auto_reviews_on_push: false },
     });
     assert.equal(check.policy.autoReviewsOnPush, true);
@@ -69,12 +73,17 @@ describe("parseReviewerSpec", () => {
     ["an unknown kind", { ...minimal, kind: "telepathy" }],
     ["an unknown key", { ...minimal, aproved: {} }],
     ["an unknown policy key", { ...minimal, policy: { allow_time_bound_aproval: true } }],
-    ["a missing approval rule", { kind: "comment-summoned", id: "x", actors: ["a"] }],
+    ["a missing approval rule", { kind: "comment-summoned", id: "x", actors: [HELPER] }],
+    ["a login in place of an account", { ...minimal, actors: ["review-helper[bot]"] }],
+    ["an account whose id is a login", { ...minimal, actors: [{ id: "review-helper" }] }],
+    ["a native reviewer listed by login", { kind: "native-review", id: "h", users: ["alice"] }],
+    ["a status check without a source", { kind: "status-check", id: "c", check: "build" }],
+    ["an unknown independence rule", { kind: "agent", id: "second", independence: "whatever" }],
     ["an empty actor list", { ...minimal, actors: [] }],
     ["a negative budget", { ...minimal, policy: { max_summons_per_head: -1 } }],
     [
       "a failing conclusion as acceptable",
-      { kind: "status-check", id: "c", check: "build", accept: ["failure"] },
+      { kind: "status-check", id: "c", check: "build", source: "app:7", accept: ["failure"] },
     ],
     ["a blank id", { ...minimal, id: "" }],
   ];
@@ -107,7 +116,38 @@ describe("buildReviewer", () => {
     );
     const team = parseReviewerSpec({ kind: "native-review", id: "humans", teams: ["maintainers"] });
     assert.throws(() => buildReviewer(team), /not resolved/u);
-    assert.equal(buildReviewer(team, { teamMembers: { maintainers: ["alice"] } }).id, "humans");
+    assert.equal(
+      buildReviewer(team, { teamMembers: { maintainers: [{ id: "101", bot: false }] } }).id,
+      "humans",
+    );
+  });
+
+  it("an agent reviewer must be independent of the fixer unless configuration says otherwise", () => {
+    const strict = parseReviewerSpec({ kind: "agent", id: "second" });
+    assert.equal(strict.kind === "agent" && strict.independence, "different-runner");
+    const lax = parseReviewerSpec({ kind: "agent", id: "second", independence: "allow" });
+    assert.equal(lax.kind === "agent" && lax.independence, "allow");
+  });
+
+  it("a summon carries the hidden marker unless configuration switches it off", () => {
+    const usual = parseReviewerSpec(minimal);
+    assert.equal(usual.kind === "comment-summoned" && usual.summon.marker, undefined);
+    const free = parseReviewerSpec({
+      ...minimal,
+      summon: { comment: "/review-helper review", marker: "none" },
+    });
+    assert.equal(free.kind === "comment-summoned" && free.summon.marker, "none");
+    assert.throws(
+      () => parseReviewerSpec({ ...minimal, summon: { comment: "x", marker: "visible" } }),
+      ReviewerSpecError,
+    );
+  });
+
+  it("an account is a person unless it is marked as a bot", () => {
+    const spec = parseReviewerSpec({ kind: "native-review", id: "humans", users: [ALICE] });
+    assert.deepEqual(spec.kind === "native-review" && spec.users, [
+      { id: "101", login: "alice", bot: false },
+    ]);
   });
 
   it("refuses an agent reviewer when the host supplies no launcher", () => {
@@ -123,7 +163,9 @@ describe("buildReviewer", () => {
 describe("chains and the registry", () => {
   const registry = createReviewerRegistry([
     buildReviewer(parseReviewerSpec(minimal)),
-    buildReviewer(parseReviewerSpec({ kind: "status-check", id: "check", check: "build" })),
+    buildReviewer(
+      parseReviewerSpec({ kind: "status-check", id: "check", check: "build", source: "app:7" }),
+    ),
   ]);
 
   it("looks reviewers up by id and refuses a duplicate id", () => {

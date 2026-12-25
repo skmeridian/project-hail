@@ -8,7 +8,7 @@
 
 const PLACEHOLDER = /\{([a-z_]+)(?::([^{}]*))?\}/gu;
 
-/** Placeholders an argument template may use. `profile` and `auth` splice in a list and must stand alone. */
+/** Placeholders an argument template may use. `profile`, `auth` and `option:<name>` splice in a list and must stand alone. */
 export const PLACEHOLDER_NAMES = [
   "model",
   "effort",
@@ -19,6 +19,7 @@ export const PLACEHOLDER_NAMES = [
   "file",
   "profile",
   "auth",
+  "option",
 ] as const;
 
 /** One placeholder occurrence in a template. */

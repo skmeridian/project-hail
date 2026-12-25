@@ -133,7 +133,8 @@ export function usageLedgerContract(name: string, make: () => Promise<UsageLedge
       assert.equal((await ledger.get("old"))?.state, "settled");
       assert.equal(await ledger.settle("new", settlement(1, 1), now), true);
       const after = await ledger.totals({});
-      assert.deepEqual([after.tokens, after.costUsd], [4, 0]);
+      // It reported no cost, so the 0.75 it held stands rather than zero.
+      assert.deepEqual([after.tokens, after.costUsd, after.estimated], [4, 0.75, true]);
     });
 
     it("holds a reservation's estimated cost until it settles", async () => {
@@ -148,6 +149,67 @@ export function usageLedgerContract(name: string, make: () => Promise<UsageLedge
       });
       await ledger.settle("r1", paid, at("2026-03-01T10:01:00Z"));
       assert.equal((await ledger.totals({})).costUsd, 0.25);
+    });
+
+    it("settles a run that reported no cost at the cost it held, marked estimated", async () => {
+      await ledger.reserve(reservation("r1", { estimatedCostUsd: 1.5 }));
+      // Real token counts, but the runner has no prices: not zero dollars.
+      await ledger.settle("r1", settlement(300, 40), at("2026-03-01T10:01:00Z"));
+      const row = await ledger.get("r1");
+      assert.deepEqual(
+        [row?.state, row?.inputTokens, row?.outputTokens, row?.costUsd, row?.estimated],
+        ["settled", 300, 40, 1.5, true],
+      );
+      const totals = await ledger.totals({});
+      assert.deepEqual([totals.costUsd, totals.estimated], [1.5, true]);
+    });
+
+    it("settles an unpriced run that held nothing at the unpriced ceiling", async () => {
+      await ledger.reserve(reservation("r1"));
+      await ledger.reserve(reservation("r2", { estimatedCostUsd: 1.5 }));
+      await ledger.reserve(reservation("r3"));
+      await ledger.reserve(reservation("r4"));
+      const when = at("2026-03-01T10:01:00Z");
+      await ledger.settle("r1", settlement(1, 1, { unpricedCostUsd: 2 }), when);
+      // What the reservation held wins over the ceiling.
+      await ledger.settle("r2", settlement(1, 1, { unpricedCostUsd: 2 }), when);
+      // A reported cost wins over both, and is not an estimate; zero is a report.
+      const free = settlement(1, 1, {
+        usage: { inputTokens: 1, outputTokens: 1, costUsd: 0, estimated: false },
+        unpricedCostUsd: 2,
+      });
+      await ledger.settle("r3", free, when);
+      // Nothing held and no ceiling: the cost stays unknown.
+      await ledger.settle("r4", settlement(1, 1), when);
+      const rows = await Promise.all(["r1", "r2", "r3", "r4"].map((id) => ledger.get(id)));
+      assert.deepEqual(
+        rows.map((row) => [row?.costUsd, row?.estimated]),
+        [
+          [2, true],
+          [1.5, true],
+          [0, false],
+          [undefined, false],
+        ],
+      );
+      assert.equal((await ledger.totals({})).costUsd, 3.5);
+    });
+
+    it("drops an expired reservation when its run turns out never to have started", async () => {
+      const expiresAt = at("2026-03-01T11:00:00Z");
+      await ledger.reserve(reservation("late", { expiresAt, estimatedCostUsd: 0.75 }));
+      await ledger.reserve(reservation("done", { expiresAt }));
+      await ledger.settle("done", settlement(5, 5), at("2026-03-01T10:01:00Z"));
+      assert.equal(await ledger.expireReservations(expiresAt), 1);
+      assert.equal((await ledger.get("late"))?.state, "expired");
+      assert.equal((await ledger.totals({})).costUsd, 0.75);
+      // The release arrives after the tick marked the row expired.
+      assert.equal(await ledger.release("late"), true);
+      assert.equal(await ledger.release("late"), false);
+      assert.equal(await ledger.get("late"), null);
+      // A settled run is still never dropped.
+      assert.equal(await ledger.release("done"), false);
+      const totals = await ledger.totals({});
+      assert.deepEqual([totals.tokens, totals.costUsd, totals.agentRuns], [10, 0, 1]);
     });
 
     it("releases an unsettled reservation, and only that", async () => {

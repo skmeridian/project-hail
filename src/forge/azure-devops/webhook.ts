@@ -8,6 +8,7 @@ import { actorOf, commentIdOf } from "./mappers.js";
 import type { AdoLoginSource } from "./mappers.js";
 import { branchOfRef, formatAdoSlug } from "./slug.js";
 import { decode, identitySchema } from "./wire.js";
+import type { WireIdentity } from "./wire.js";
 import { assertWebhookSecrets, verifyAdoWebhook } from "./webhookAuth.js";
 import type { AdoWebhookSecrets } from "./webhookAuth.js";
 
@@ -191,10 +192,7 @@ export class AdoWebhookSource implements WebhookSource {
   ): NormalisedEvent {
     const repo = this.repoRef(base.organization, pr.repository);
     const threadKey = threadKeyFor({ repo, number: pr.pullRequestId }, this.config.defaultForgeId);
-    const author =
-      kind === "pr.opened" && pr.createdBy != null
-        ? { author: actorOf(pr.createdBy, this.config.loginSource).login }
-        : {};
+    const author = kind === "pr.opened" && pr.createdBy != null ? this.authorOf(pr.createdBy) : {};
     return {
       deliveryId: this.deliveryId(base.id),
       event: base.eventType,
@@ -245,7 +243,7 @@ export class AdoWebhookSource implements WebhookSource {
       "created",
       {
         ...(commentId === undefined ? {} : { commentId }),
-        author: actorOf(comment.author, this.config.loginSource).login,
+        ...this.authorOf(comment.author),
         body: comment.content ?? "",
       },
       commentId ?? base.id,
@@ -270,9 +268,18 @@ export class AdoWebhookSource implements WebhookSource {
       payload: {
         ref: update.name,
         ...(update.newObjectId == null ? {} : { sha: update.newObjectId }),
-        author: actorOf(push.pushedBy, this.config.loginSource).login,
+        ...this.authorOf(push.pushedBy),
       },
     };
+  }
+
+  /** The login and the stable account id of one identity, as the `author` and `authorId` hints. */
+  private authorOf(identity: WireIdentity | null | undefined): {
+    author: string;
+    authorId?: string;
+  } {
+    const actor = actorOf(identity, this.config.loginSource);
+    return { author: actor.login, ...(actor.id === undefined ? {} : { authorId: actor.id }) };
   }
 
   private buildCompleted(base: EventBase, resource: unknown): NormalisedEvent | null {

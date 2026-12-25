@@ -73,8 +73,11 @@ export interface HandlerRegistry {
 export type WorkerMode = "loop" | "once" | "drain";
 
 /**
- * Called when a job ends as failed, so the pipeline can post exactly one
- * notice. Not called for superseded or ignored jobs.
+ * Called after a job was durably recorded as failed, for metrics and logs.
+ * Not called for superseded or ignored jobs. The one notice of a failure is
+ * NOT posted from here: it is a job the store enqueues in the same
+ * transaction as the failure (`FailOptions.followUps`), because a hook that
+ * runs after the write is lost by a crash between the two.
  */
 export type JobErrorHook = (claimed: ClaimedJob, outcome: Outcome, error: unknown) => Promise<void>;
 

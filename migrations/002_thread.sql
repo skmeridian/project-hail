@@ -3,7 +3,7 @@
 -- cycle only moves by compare-and-set. phase is a cache of derived state for
 -- dashboards and routing hints, never the authority for a guard, and is
 -- deliberately not constrained: a new phase ships with the code that uses it.
-CREATE TABLE thread (
+CREATE TABLE IF NOT EXISTS thread (
   thread_key text        PRIMARY KEY CHECK (thread_key <> ''),
   repo       text        NOT NULL,
   pr         integer     NOT NULL,
@@ -20,8 +20,8 @@ CREATE TABLE thread (
 );
 
 -- Listing threads, most recently updated first, optionally for one repository.
-CREATE INDEX thread_updated_at ON thread (updated_at DESC);
-CREATE INDEX thread_repo_updated_at ON thread (repo, updated_at DESC);
+CREATE INDEX IF NOT EXISTS thread_updated_at ON thread (updated_at DESC);
+CREATE INDEX IF NOT EXISTS thread_repo_updated_at ON thread (repo, updated_at DESC);
 
 -- One thread per pull request of one repository, whatever the repository is called today.
-CREATE UNIQUE INDEX thread_identity ON thread (forge, repo_id, pr) WHERE repo_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS thread_identity ON thread (forge, repo_id, pr) WHERE repo_id IS NOT NULL;

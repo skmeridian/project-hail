@@ -5,7 +5,7 @@
 -- that never comes cannot strand a thread. follow_up names the job to enqueue
 -- when the wait ends; the store enqueues it in the same transaction that
 -- removes the row.
-CREATE TABLE thread_wait (
+CREATE TABLE IF NOT EXISTS thread_wait (
   thread_key text        NOT NULL,
   head       text        NOT NULL,
   reason     text        NOT NULL,
@@ -18,4 +18,4 @@ CREATE TABLE thread_wait (
 );
 
 -- The expiry sweep takes the oldest due waits first.
-CREATE INDEX thread_wait_expires_at ON thread_wait (expires_at) WHERE expires_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS thread_wait_expires_at ON thread_wait (expires_at) WHERE expires_at IS NOT NULL;

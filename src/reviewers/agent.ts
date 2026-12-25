@@ -1,6 +1,12 @@
 import type { PrRef, Sha } from "../forge/types.js";
 import { assertPolicy, isAfter, timeOf, windowElapsed } from "./shared.js";
-import type { ExternalReviewer, ReviewerPolicy } from "./types.js";
+import type {
+  ExternalReviewer,
+  IndependencePolicy,
+  IndependenceRecord,
+  ReviewedAuthor,
+  ReviewerPolicy,
+} from "./types.js";
 
 /**
  * A second local agent acting as a reviewer. PLACEHOLDER: the shape is fixed
@@ -10,6 +16,13 @@ import type { ExternalReviewer, ReviewerPolicy } from "./types.js";
 export interface AgentReviewerSpec {
   readonly kind: "agent";
   readonly id: string;
+  /**
+   * `different-runner` (the default when configuration says nothing): the
+   * review must be run by a runner other than the one that wrote the change.
+   * `allow`: the same runner may review its own change. Stated explicitly
+   * here so that the weaker choice is always a written decision.
+   */
+  readonly independence: IndependencePolicy;
   readonly policy: ReviewerPolicy;
 }
 
@@ -19,6 +32,8 @@ export interface AgentReviewRequest {
   readonly pr: PrRef;
   readonly head: Sha;
   readonly attempt: number;
+  /** The rule the host must honour when it picks the runner; when it cannot, it records `unavailable`. */
+  readonly independence: IndependencePolicy;
 }
 
 /**
@@ -31,17 +46,54 @@ export interface AgentReviewLauncher {
   launch(request: AgentReviewRequest): Promise<void>;
 }
 
+const UNAVAILABLE = "the host could not run this review as configured";
+const SAME_RUNNER =
+  "the review was run by the runner that wrote the change, and this reviewer requires a different one";
+const UNKNOWN_RUNNER = "the review does not say which runner performed it";
+const UNKNOWN_AUTHOR =
+  "the host could not establish who wrote the head commit, so the review cannot be shown to be independent";
+
+/**
+ * Why a recorded review does not meet the independence rule, or null when it
+ * does. Pure. Runner ids compare exactly.
+ *
+ * Under `different-runner` everything that is not known fails closed: a
+ * missing reviewer runner, an author the host recorded as `unknown`, an
+ * author runner without an id and a record with no author at all are
+ * problems. Only an explicit `human` author, or a named runner that differs
+ * from the reviewing one, is independence.
+ */
+export function independenceProblem(record: IndependenceRecord): string | null {
+  if (record.policy === "allow") return null;
+  if (typeof record.reviewerRunner !== "string" || record.reviewerRunner.trim() === "") {
+    return UNKNOWN_RUNNER;
+  }
+  const author = record.author as ReviewedAuthor | null | undefined;
+  if (author === null || author === undefined) return UNKNOWN_AUTHOR;
+  if (author.kind === "human") return null;
+  if (author.kind !== "runner") return UNKNOWN_AUTHOR;
+  if (typeof author.runner !== "string" || author.runner.trim() === "") return UNKNOWN_AUTHOR;
+  return author.runner === record.reviewerRunner ? SAME_RUNNER : null;
+}
+
 /**
  * Builds an agent reviewer. Its verdict is the newest recorded result for
  * this reviewer and this head (after the summon, when a receipt is given). No
  * record means no verdict: an agent run that crashed, timed out or returned
  * nothing parseable is never a pass.
+ *
+ * Independence is checked here again, on the stored record, whatever the
+ * launcher did: under `different-runner` a result counts only when the record
+ * names a reviewing runner that differs from the runner that wrote the change.
+ * A record from the same runner, one that does not name its runner, or one
+ * whose author the host could not establish is `unavailable`. That is never a pass and is not asked again. The rule and
+ * both runner ids are returned with the verdict.
  */
 export function createAgentReviewer(
   spec: AgentReviewerSpec,
   launcher: AgentReviewLauncher,
 ): ExternalReviewer {
-  const { id, policy } = spec;
+  const { id, policy, independence } = spec;
   assertPolicy(id, policy);
 
   const verdictAt: ExternalReviewer["verdictAt"] = (activity, head, since) => {
@@ -53,11 +105,29 @@ export function createAgentReviewer(
       .at(-1);
     if (newest === undefined) return { kind: "none" };
     const result = newest.result;
-    if (result.kind === "approved") {
-      return { kind: "approved", at: head, evidenceId: `agent:${newest.id}`, binding: "commit" };
+    if (result.kind === "declined") {
+      return { kind: "declined", reason: result.reason, retryable: result.retryable };
     }
-    if (result.kind === "changes") return { kind: "changes", at: head, findings: result.findings };
-    return { kind: "declined", reason: result.reason, retryable: result.retryable };
+    const record: IndependenceRecord = {
+      policy: independence,
+      reviewerRunner: newest.runner,
+      author: newest.author,
+    };
+    if (result.kind === "unavailable") {
+      return { kind: "unavailable", reason: UNAVAILABLE, independence: record };
+    }
+    const problem = independenceProblem(record);
+    if (problem !== null) return { kind: "unavailable", reason: problem, independence: record };
+    if (result.kind === "approved") {
+      return {
+        kind: "approved",
+        at: head,
+        evidenceId: `agent:${newest.id}`,
+        binding: "commit",
+        independence: record,
+      };
+    }
+    return { kind: "changes", at: head, findings: result.findings, independence: record };
   };
 
   return {
@@ -70,6 +140,7 @@ export function createAgentReviewer(
         pr: context.pr,
         head: context.head,
         attempt: context.attempt,
+        independence,
       });
       return { head: context.head, attempt: context.attempt, at: context.now.toISOString() };
     },

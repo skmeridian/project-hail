@@ -15,7 +15,9 @@ import {
 import type { AgentReviewRecord, ExternalVerdict, PrActivity } from "../../src/reviewers/types.js";
 import { FakeAgentReviewLauncher } from "../fakes/agentReviewLauncher.js";
 import {
+  account,
   activity,
+  actor,
   at,
   HEAD,
   OLD,
@@ -32,7 +34,7 @@ describe("native-review reviewer", () => {
   const spec = (overrides: Partial<NativeReviewSpec> = {}): NativeReviewSpec => ({
     kind: "native-review",
     id: "humans",
-    users: ["alice", "bob"],
+    users: [account("alice"), account("bob")],
     policy: policy({ silenceMinutes: 0 }),
     ...overrides,
   });
@@ -149,7 +151,10 @@ describe("native-review reviewer", () => {
       {
         reviews: [
           review("alice", "approved", 5, { commit: HEAD }),
-          review("Alice", "approved", 6, { commit: HEAD }),
+          {
+            ...review("alice", "approved", 6, { commit: HEAD }),
+            author: { ...actor("alice"), login: "alice-renamed" },
+          },
         ],
       },
       "none",
@@ -226,7 +231,7 @@ describe("native-review reviewer", () => {
   it("counts resolved team members and refuses an unresolved team", () => {
     const teamSpec = spec({ users: [], teams: ["maintainers"] });
     const reviewer = createNativeReviewReviewer(teamSpec, {
-      teamMembers: { maintainers: ["carol"] },
+      teamMembers: { maintainers: [account("carol")] },
     });
     const got = reviewer.verdictAt(
       activity({ reviews: [review("carol", "approved", 5, { commit: HEAD })] }),
@@ -244,7 +249,13 @@ describe("native-review reviewer", () => {
   it("refuses a requirement nobody could meet", () => {
     assert.throws(() => createNativeReviewReviewer(spec({ minApprovals: 3 })), ReviewerSpecError);
     assert.throws(
-      () => createNativeReviewReviewer(spec({ users: ["alice", "ALICE"], minApprovals: 2 })),
+      () =>
+        createNativeReviewReviewer(
+          spec({
+            users: [account("alice"), { ...account("alice"), login: "alice-renamed" }],
+            minApprovals: 2,
+          }),
+        ),
       ReviewerSpecError,
     );
     assert.throws(() => createNativeReviewReviewer(spec({ minApprovals: 0 })), ReviewerSpecError);
@@ -280,6 +291,7 @@ describe("status-check reviewer", () => {
     kind: "status-check",
     id: "analysis",
     check: "static-analysis",
+    source: "app:4242",
     policy: policy({ autoReviewsOnPush: true, silenceMinutes: 30 }),
     ...overrides,
   });
@@ -287,6 +299,8 @@ describe("status-check reviewer", () => {
     name: "static-analysis",
     status: "completed",
     conclusion: "success",
+    sourceId: "app:4242",
+    headSha: HEAD,
     ...extra,
   });
 
@@ -295,8 +309,8 @@ describe("status-check reviewer", () => {
     ["another check's success", {}, [run({ name: "build" })], "none"],
     ["a name differing in case", {}, [run({ name: "Static-Analysis" })], "none"],
     ["success", {}, [run()], "approved"],
-    ["queued", {}, [{ name: "static-analysis", status: "queued" }], "pending"],
-    ["in progress", {}, [{ name: "static-analysis", status: "in_progress" }], "pending"],
+    ["queued", {}, [{ ...run(), status: "queued" }], "pending"],
+    ["in progress", {}, [{ ...run(), status: "in_progress" }], "pending"],
     ["failure", {}, [run({ conclusion: "failure" })], "changes"],
     ["action required", {}, [run({ conclusion: "action_required" })], "changes"],
     ["cancelled", {}, [run({ conclusion: "cancelled" })], "declined", true],
@@ -307,7 +321,7 @@ describe("status-check reviewer", () => {
     [
       "completed with no conclusion is not a pass",
       {},
-      [{ name: "static-analysis", status: "completed" }],
+      [{ name: "static-analysis", status: "completed", sourceId: "app:4242", headSha: HEAD }],
       "declined",
       false,
     ],
@@ -317,24 +331,50 @@ describe("status-check reviewer", () => {
       [run({ conclusion: "skipped" })],
       "approved",
     ],
+    ["the right name from another producer", {}, [run({ sourceId: "app:1" })], "none"],
     [
-      "a matching source",
-      { source: "analysis-service" },
-      [run({ source: "analysis-service" })],
+      "the right name and display source but no producer id",
+      {},
+      [
+        {
+          name: "static-analysis",
+          status: "completed",
+          conclusion: "success",
+          source: "app:4242",
+          headSha: HEAD,
+        },
+      ],
+      "none",
+    ],
+    ["a result for another commit", {}, [{ ...run(), headSha: OLD }], "none"],
+    [
+      "a pull request's own workflow reporting the required name does not approve",
+      {},
+      [run({ conclusion: "failure" }), run({ sourceId: "app:15368", runAttempt: 9 })],
+      "changes",
+    ],
+    [
+      "a passing re-run replaces the earlier failure",
+      {},
+      [run({ conclusion: "failure", runAttempt: 1 }), run({ runAttempt: 2 })],
       "approved",
     ],
     [
-      "the right name from another source",
-      { source: "analysis-service" },
-      [run({ source: "someone-else" })],
-      "none",
-    ],
-    ["the right name with no source", { source: "analysis-service" }, [run()], "none"],
-    ["one failure among several results", {}, [run(), run({ conclusion: "failure" })], "changes"],
-    [
-      "one unfinished among several results",
+      "a failing re-run replaces the earlier pass",
       {},
-      [run(), { name: "static-analysis", status: "queued" }],
+      [run({ conclusion: "failure", runAttempt: 2 }), run({ runAttempt: 1 })],
+      "changes",
+    ],
+    [
+      "without attempts the later-created run decides",
+      {},
+      [run({ conclusion: "failure", createdAt: at(1) }), run({ createdAt: at(5) })],
+      "approved",
+    ],
+    [
+      "a queued re-run replaces the earlier pass",
+      {},
+      [run({ runAttempt: 1 }), { ...run({ runAttempt: 2 }), status: "queued" }],
       "pending",
     ],
   ];
@@ -371,7 +411,7 @@ describe("status-check reviewer", () => {
     const { context, calls } = recordingContext();
     await reviewer.summon(context);
     assert.deepEqual(calls, []);
-    assert.equal(reviewer.isMine({ login: "static-analysis" }), false);
+    assert.equal(reviewer.isMine({ login: "static-analysis", id: "1", isBot: true }), false);
   });
 
   it("a check that never appears or never finishes becomes silence", () => {
@@ -379,11 +419,7 @@ describe("status-check reviewer", () => {
     const late = new Date(at(31));
     assert.equal(reviewer.isSilent(activity(), receipt(0), late), true);
     assert.equal(
-      reviewer.isSilent(
-        activity({ checks: [{ name: "static-analysis", status: "queued" }] }),
-        receipt(0),
-        late,
-      ),
+      reviewer.isSilent(activity({ checks: [{ ...run(), status: "queued" }] }), receipt(0), late),
       true,
     );
     assert.equal(reviewer.isSilent(activity(), receipt(0), new Date(at(29))), false);
@@ -400,6 +436,7 @@ describe("status-check reviewer", () => {
     );
     assert.throws(() => createStatusCheckReviewer(spec({ accept: [] })), ReviewerSpecError);
     assert.throws(() => createStatusCheckReviewer(spec({ check: " " })), ReviewerSpecError);
+    assert.throws(() => createStatusCheckReviewer(spec({ source: " " })), ReviewerSpecError);
   });
 });
 
@@ -413,20 +450,30 @@ describe("agent reviewer (placeholder)", () => {
     head: HEAD,
     at: at(minute),
     id: `run-${String(minute)}`,
+    runner: "runner-b",
+    author: A,
     result,
     ...extra,
   });
-  const build = (): {
+  const build = (
+    independence: "allow" | "different-runner" = "different-runner",
+  ): {
     reviewer: ReturnType<typeof createAgentReviewer>;
     launcher: FakeAgentReviewLauncher;
   } => {
     const launcher = new FakeAgentReviewLauncher();
     const reviewer = createAgentReviewer(
-      { kind: "agent", id: "second-opinion", policy: policy({ silenceMinutes: 60 }) },
+      {
+        kind: "agent",
+        id: "second-opinion",
+        independence,
+        policy: policy({ silenceMinutes: 60 }),
+      },
       launcher,
     );
     return { reviewer, launcher };
   };
+  const A = { kind: "runner", runner: "runner-a" } as const;
   const finding = { source: "comment" as const, id: "f1", body: "missing null check" };
 
   const table: [string, AgentReviewRecord[], Kind][] = [
@@ -456,6 +503,93 @@ describe("agent reviewer (placeholder)", () => {
       assert.equal(verdict.kind, expected, JSON.stringify(verdict));
     });
   }
+
+  it("a review by the runner that wrote the change is unavailable, never a pass", () => {
+    const same = { runner: "runner-a", author: A };
+    const own = activity({ agentReviews: [record(5, { kind: "approved" }, same)] });
+    const strict = build().reviewer.verdictAt(own, HEAD, null);
+    assert.equal(strict.kind, "unavailable", JSON.stringify(strict));
+    assert.deepEqual(strict.kind === "unavailable" && strict.independence, {
+      policy: "different-runner",
+      reviewerRunner: "runner-a",
+      author: A,
+    });
+    // Its findings are not the configured review either.
+    const ownFindings = activity({
+      agentReviews: [record(5, { kind: "changes", findings: [finding] }, same)],
+    });
+    assert.equal(build().reviewer.verdictAt(ownFindings, HEAD, null).kind, "unavailable");
+    // A record that does not name its runner cannot show independence.
+    const blank = activity({ agentReviews: [record(5, { kind: "approved" }, { runner: " " })] });
+    assert.equal(build().reviewer.verdictAt(blank, HEAD, null).kind, "unavailable");
+    // The host saying it could not run an independent review is the same answer.
+    const refused = activity({
+      agentReviews: [record(5, { kind: "unavailable", reason: "no other runner" })],
+    });
+    assert.equal(build().reviewer.verdictAt(refused, HEAD, null).kind, "unavailable");
+    assert.equal(build().reviewer.isSilent(own, receipt(0), new Date(at(500))), false);
+  });
+
+  it("an author the host could not establish is not independence", () => {
+    const unknowns: unknown[] = [
+      { kind: "unknown" },
+      // What a careless host might store instead of saying "human".
+      null,
+      undefined,
+      { kind: "runner", runner: "" },
+      { kind: "runner" },
+      { kind: "somebody" },
+    ];
+    for (const author of unknowns) {
+      const stored = { ...record(5, { kind: "approved" }), author } as AgentReviewRecord;
+      const verdict = build().reviewer.verdictAt(activity({ agentReviews: [stored] }), HEAD, null);
+      assert.equal(verdict.kind, "unavailable", JSON.stringify(author));
+      // Under `allow` the question is not asked.
+      const lax = build("allow").reviewer.verdictAt(
+        activity({ agentReviews: [stored] }),
+        HEAD,
+        null,
+      );
+      assert.equal(lax.kind, "approved", JSON.stringify(author));
+    }
+  });
+
+  it("records the rule and both runners with the verdict", () => {
+    const independent = activity({ agentReviews: [record(5, { kind: "approved" })] });
+    const strict = build().reviewer.verdictAt(independent, HEAD, null);
+    assert.deepEqual(strict.kind === "approved" && strict.independence, {
+      policy: "different-runner",
+      reviewerRunner: "runner-b",
+      author: A,
+    });
+    // The host recorded that a person pushed the head: any runner is independent of it.
+    const human = activity({
+      agentReviews: [
+        record(5, { kind: "approved" }, { runner: "runner-a", author: { kind: "human" } }),
+      ],
+    });
+    const byHuman = build().reviewer.verdictAt(human, HEAD, null);
+    assert.equal(byHuman.kind, "approved");
+    assert.deepEqual(byHuman.kind === "approved" && byHuman.independence?.author, {
+      kind: "human",
+    });
+    // Allowing the same runner is an explicit choice and is recorded as such.
+    const same = activity({
+      agentReviews: [record(5, { kind: "approved" }, { runner: "runner-a", author: A })],
+    });
+    const lax = build("allow").reviewer.verdictAt(same, HEAD, null);
+    assert.deepEqual(lax.kind === "approved" && lax.independence, {
+      policy: "allow",
+      reviewerRunner: "runner-a",
+      author: A,
+    });
+  });
+
+  it("tells the launcher which independence rule to honour", async () => {
+    const { reviewer, launcher } = build();
+    await reviewer.summon(recordingContext(1).context);
+    assert.equal(launcher.launched[0]?.independence, "different-runner");
+  });
 
   it("considers only records after the summon, and reports silence", () => {
     const { reviewer } = build();

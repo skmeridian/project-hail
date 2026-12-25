@@ -11,7 +11,7 @@ export interface EffectHarness {
   readonly ledger: EffectLedger;
   readonly jobs: JobStore;
   /** Makes every stored time `seconds` older. */
-  age(seconds: number): Promise<void>;
+  readonly age: (seconds: number) => Promise<void>;
 }
 
 const T1 = "octo-org/widgets#1";
