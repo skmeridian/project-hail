@@ -105,7 +105,7 @@ describe("fair claims", () => {
   });
 
   it("never exceeds a limit while claimers race", async () => {
-    const store = new PgJobStore(testDb.db, { onExhausted: stopNotice });
+    const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
     const total = 60;
     for (const repo of ["octo-org/gadgets", "octo-org/tools", "octo-org/widgets"]) {
       for (const entry of jobsOf(repo, total / 3, "run.internal-review")) {
