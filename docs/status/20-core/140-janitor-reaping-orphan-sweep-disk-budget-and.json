@@ -1,12 +1,12 @@
 {
   "item": "Janitor (reaping, orphan sweep, disk budget) and data retention",
   "level": "integration",
-  "wired": "no",
+  "wired": "partly",
   "date": "2026-12-24",
   "evidence": [
     "test/core/retention.dbtest.ts",
     "test/core/janitorRun.test.ts",
     "test/core/janitor.test.ts"
   ],
-  "limits": "Retention SQL runs on a real Postgres; the janitor's planning and run are tested with fakes and a temporary directory. Only `hail gc --dry-run` runs them, so nothing is removed in operation yet."
+  "limits": "Retention SQL runs on a real Postgres; the janitor's planning and run are tested with fakes and a temporary directory. A worker and `hail tick` apply retention. Only `hail gc --dry-run` runs the janitor, so nothing is removed from the disk in operation yet."
 }
