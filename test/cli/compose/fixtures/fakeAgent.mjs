@@ -4,7 +4,7 @@
 //
 //   node fakeAgent.mjs <mode> <record file>
 //
-// Modes: `review` answers with one finding; `exhausted` reports a used-up
+// Modes: `review` answers with one finding; `pass` with none; `exhausted` reports a used-up
 // allowance; `hang` prints nothing until it is killed.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -33,21 +33,23 @@ if (mode === "hang") {
 } else {
   const nonce = /HAIL-RESULT-BEGIN ([A-Za-z0-9_-]{16,64})\s*$/mu.exec(prompt)?.[1] ?? "none";
   const head = /\b[0-9a-f]{40}\b/u.exec(prompt)?.[0] ?? "";
+  const findings = [
+    {
+      id: "F1",
+      severity: "MAJOR",
+      category: "correctness",
+      title: "The widget is not closed",
+      body: "Close it.",
+      file,
+      line: 1,
+    },
+  ];
+  const passes = mode === "pass";
   const result = {
-    verdict: "changes",
+    verdict: passes ? "pass" : "changes",
     head,
-    summary: "One problem.",
-    findings: [
-      {
-        id: "F1",
-        severity: "MAJOR",
-        category: "correctness",
-        title: "The widget is not closed",
-        body: "Close it.",
-        file,
-        line: 1,
-      },
-    ],
+    summary: passes ? "No problem." : "One problem.",
+    findings: passes ? [] : findings,
   };
   console.log(`HAIL-RESULT-BEGIN ${nonce}\n${JSON.stringify(result)}\nHAIL-RESULT-END ${nonce}`);
 }

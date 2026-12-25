@@ -206,6 +206,8 @@ export interface RepoSettings {
   readonly tags: CommandTagSet;
   /** Hidden-marker namespace, or null where the forge strips or shows HTML comments. */
   readonly markerNamespace: string | null;
+  /** Who is mentioned when a notice waits for a person, as the operator wrote the names. Empty lists: nobody. */
+  readonly mentions: { readonly people: readonly string[]; readonly teams: readonly string[] };
 }
 
 /**

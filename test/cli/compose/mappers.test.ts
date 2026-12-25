@@ -200,6 +200,16 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.deepEqual(checks.flaky, ["test-browser"]);
     assert.equal(checks.onFailure, "fix");
     assert.equal(toChecksConfig(gadgets).allowNoChecks, true);
+    const bound = parseConfig(
+      minimal({
+        repos: {
+          "octo-org/widgets": { checks: { required: [{ name: "build", source: "app:4242" }] } },
+        },
+      }),
+    );
+    const repo = configFor(bound, "octo-org/widgets");
+    assert.ok(repo);
+    assert.deepEqual(toChecksConfig(repo).required, [{ name: "build", sourceId: "app:4242" }]);
   });
 
   it("maps merge settings, with windows at the zone's offset on the day of the decision", () => {

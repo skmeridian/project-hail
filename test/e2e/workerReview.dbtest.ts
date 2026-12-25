@@ -9,13 +9,17 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { runtimeOf } from "../../src/cli/commands/worker.js";
+import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../src/cli/compose/root.js";
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { runCli } from "../../src/cli/run.js";
 import { loadConfig } from "../../src/config/load.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
 import { connectDb } from "../../src/core/db.js";
+import { PgJobStore } from "../../src/core/queue.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
 import { readMigrations } from "../../src/core/migrate.js";
+import { executeJob } from "../../src/pipeline/handlers/gate.js";
 import { testContext } from "../cli/support.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
@@ -52,6 +56,17 @@ describe("hail worker with an agent, in shadow mode", () => {
       base: { ref: "main", sha: base, repo },
       labels: [{ name: "hail" }],
     });
+    const build = {
+      id: 1,
+      name: "build",
+      head_sha: head,
+      status: "completed",
+      conclusion: "success",
+      started_at: "2026-01-02T00:00:00Z",
+      completed_at: "2026-01-02T00:01:00Z",
+      app: { id: 4242, slug: "example-ci", name: "Example CI" },
+      check_suite: { id: 2 },
+    };
     const file = { filename: "src/widget.ts", status: "added", additions: 1, deletions: 0 };
     const patch = "@@ -0,0 +1 @@\n+const widget = 1;";
     const diff = `diff --git a/src/widget.ts b/src/widget.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/widget.ts\n${patch}\n`;
@@ -64,10 +79,22 @@ describe("hail worker with an agent, in shadow mode", () => {
           [`/repos/${SLUG}/pulls/7`]: accept.includes("diff") ? diff : pull,
           [`/repos/${SLUG}/pulls/7/files`]: [{ ...file, changes: 1, patch }],
           [`/repos/${SLUG}/pulls/7/reviews`]: [],
+          [`/repos/${SLUG}/commits/${head}/check-runs`]: { total_count: 1, check_runs: [build] },
+          [`/repos/${SLUG}/commits/${head}/statuses`]: [],
+          [`/repos/${SLUG}/actions/runs`]: { total_count: 0, workflow_runs: [] },
         })[requested],
       graphql: (query) => ({
         repository: {
-          pullRequest: { reviewThreads: { pageInfo: PAGE, nodes: [] } },
+          pullRequest: {
+            headRefOid: head,
+            isDraft: false,
+            mergeable: "MERGEABLE",
+            mergeStateStatus: "CLEAN",
+            isInMergeQueue: false,
+            reviewDecision: null,
+            latestOpinionatedReviews: { pageInfo: PAGE, nodes: [] },
+            reviewThreads: { pageInfo: PAGE, nodes: [] },
+          },
           issueOrPullRequest: {
             __typename: "PullRequest",
             comments: { pageInfo: PAGE, nodes: [] },
@@ -128,6 +155,7 @@ describe("hail worker with an agent, in shadow mode", () => {
           trust: { maintainers: [{ id: "101", login: "alice" }] },
           roles: { review: { agents: ["helper"] } },
           fix: { enabled: false },
+          checks: { required: [{ name: "build", source: "app:4242" }] },
           consent: { mode: "label", label: "hail" },
         },
         repos: { [SLUG]: { mode: "shadow" } },
@@ -135,7 +163,9 @@ describe("hail worker with an agent, in shadow mode", () => {
     );
   });
   beforeEach(async () => {
-    await scratch.db.query("TRUNCATE job, delivery, processed_event, poll_cursor, thread CASCADE");
+    await scratch.db.query(
+      "TRUNCATE job, delivery, processed_event, poll_cursor, verdict, effect, thread_wait, thread CASCADE",
+    );
     await writeFile(record, "");
     github.seen.splice(0);
   });
@@ -222,9 +252,8 @@ describe("hail worker with an agent, in shadow mode", () => {
     }
   });
 
-  it("with a governor that lets the round start, a review runs once and posts nothing", async () => {
-    // The one replaced part besides the outside world, until the real governor is composed.
-    assert.equal((await hail("poll", "--once")).code, 0);
+  /** Drains the queue with the one replaced part besides the outside world, until the real governor is composed. */
+  const drainGoverned = async (): Promise<string> => {
     const { context, out, err } = contextOf();
     const { config } = await loadConfig({
       env: context.env,
@@ -240,7 +269,12 @@ describe("hail worker with an agent, in shadow mode", () => {
       loopGovernor: () => Promise.resolve({ action: "continue" }),
     });
     await worker.run();
-    const text = out() + err();
+    return out() + err();
+  };
+
+  it("with a governor that lets the round start, a review runs once and posts nothing", async () => {
+    assert.equal((await hail("poll", "--once")).code, 0);
+    const text = await drainGoverned();
     // Each job ends once and the step it planned runs: the fence reaches the ending of a job.
     const [opened, review] = await jobs();
     assert.deepEqual(
@@ -261,5 +295,62 @@ describe("hail worker with an agent, in shadow mode", () => {
     assert.deepEqual(held.rows, []);
     assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
     assertNothingWritten(text);
+  });
+
+  it("a review that passes reaches the gate, whose wait for the scans ends in one notice", async () => {
+    const adapter = path.join(root.dir, "helper.json");
+    const reviewing = await readFile(adapter, "utf8");
+    try {
+      await writeFile(adapter, reviewing.replace('"review"', '"pass"'));
+      assert.equal((await hail("poll", "--once")).code, 0);
+      const first = await drainGoverned();
+      const asked = [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        { kind: "run.internal-review", state: "done", attempts: 1, reason: "review-pass" },
+        { kind: "run.merge", state: "done", attempts: 1, reason: "secrets-clean-unreadable" },
+      ];
+      const again = { kind: "run.merge", state: "queued", attempts: 0, reason: null };
+      assert.deepEqual(await jobs(), [...asked, again], first);
+      assertNothingWritten(first);
+
+      // Nobody answers for the scans: move the start of the wait past any limit and look again.
+      await scratch.db.query(
+        `UPDATE effect SET detail = '{"since":"2026-01-01T00:00:00.000Z"}' WHERE kind = 'gate-wait'`,
+      );
+      await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
+      const { text } = await hail("worker", "--mode", "drain");
+      assert.deepEqual(
+        await jobs(),
+        [
+          ...asked,
+          { ...again, state: "done", attempts: 1, reason: "secrets-clean-unreadable-expired" },
+          { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
+        ],
+        text,
+      );
+      const would = eventsOf(text).filter((line) => line["event"] === "effect.would");
+      assert.equal(would.length, 1, "exactly one notice, and only logged");
+      assert.match(JSON.stringify(would), /\(1 more: vulns-within-policy-unreadable\)/u);
+      assertNothingWritten(text);
+
+      // The job a passing gate queues is the merge executor's. It asks the gate again and is stopped by it.
+      const queue = new PgJobStore(scratch.db, {
+        fence: unfenced("no worker runs now"),
+        onExhausted: exhaustedNotice,
+      });
+      const { jobId } = await queue.enqueue(executeJob(`${SLUG}#7`, head));
+      const merge = await hail("worker", "--mode", "once");
+      const { rows } = await scratch.db.query("SELECT state FROM job WHERE id = $1", [jobId]);
+      assert.deepEqual(rows, [{ state: "done" }], merge.text);
+      const blocked = eventsOf(merge.text).filter((line) => line["event"] === "gate.blocked");
+      assert.deepEqual(
+        blocked.map((line) => [line["at"], line["reason"], line["head"]]),
+        [["merge", "secrets-clean-unreadable", head]],
+        "only the executor says `at: merge`",
+      );
+      assertNothingWritten(merge.text);
+    } finally {
+      await writeFile(adapter, reviewing);
+    }
   });
 });

@@ -15,7 +15,7 @@ Hail's loop of review and fix rounds always ends. This page lists every limit th
 - **Every limit has a default and a hard ceiling.** No value means "unbounded". Zero, and anything above the ceiling, is refused when the configuration loads.
 - **Past a hard ceiling the answer is always stop,** whatever limit and action are configured and whatever was granted. Not a warning, and not a wait for an extension that could never be granted. The one figure this does not apply to is a file that was already too long and that the pull request did not make longer: that is advice only.
 - **A size finding is never given to a fixer.** A fixer cannot make a pull request smaller, so a size limit stops, parks or warns; it never starts a fix round.
-- **One notice per stop.** It says what stopped, why, and what a person can do.
+- **One notice per stop.** It says what stopped, why, and what a person can do. It can also mention the people who should answer: see [`mentions`](configuration.md#mentions).
 
 ## Actions
 
@@ -100,7 +100,7 @@ From the second conflict in the same file on, the normal status text of the pull
 
 When both limits are reached, one `extend` command allows the one attempt.
 
-> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. The handler of `run.resolve-conflict` names the conflicting files when it asks, records the attempt before the model starts, confirms it after the push, and gives it back to the files when the model certainly never started. The worker does not compose these two handlers yet, so nothing is counted in a running worker.
+> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. The handler of `run.resolve-conflict` names the conflicting files when it asks, records the attempt before the model starts, confirms it after the push, and gives it back to the files when the model certainly never started. The worker composes no push policy yet, so its checkout refuses both jobs before a merge, and nothing is counted in a running worker.
 
 ## Room for a fix
 
