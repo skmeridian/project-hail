@@ -6,12 +6,14 @@
 import { createHash } from "node:crypto";
 
 import type { VerdictRecord } from "../../core/types.js";
-import { currentChecks } from "../../forge/types.js";
-import type { PullRequest, ReviewThread } from "../../forge/types.js";
+import { currentChecks, wasEdited } from "../../forge/types.js";
+import type { Actor, PullRequest, ReviewThread } from "../../forge/types.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Severity } from "../types.js";
 import type { Scope } from "./common.js";
 import type { FailingCheck } from "./fixPorts.js";
+import { isAuthorsOwn } from "./fixThreads.js";
+import type { TextTrust, WrittenText } from "./fixThreads.js";
 import type { ReviewStagePolicy } from "./ports.js";
 import { newestReviewAt, OWN_SOURCES } from "./reviewAtHead.js";
 import { storedFindings } from "./reviewPrompt.js";
@@ -116,13 +118,16 @@ type Live = { readonly state: "gone" } | { readonly state: "open"; readonly text
  * counts either (a resolved or outdated thread, a comment or review that is
  * not there, a check that does not fail), so handing the head back to the
  * external stage cannot come straight back here.
+ *
+ * A text that somebody untrusted may have changed is open without text.
  */
 async function readLive(
   scope: Scope,
   pull: PullRequest,
   refs: readonly ExternalRef[],
   threads: readonly ReviewThread[],
-): Promise<(ref: ExternalRef) => Live> {
+  trust: (author: Actor | null) => Promise<TextTrust>,
+): Promise<(ref: ExternalRef) => Promise<Live>> {
   const { host, pr } = scope;
   const wanted = (source: ExternalRef["source"]): boolean =>
     refs.some((ref) => ref.source === source && ref.body === undefined);
@@ -133,17 +138,22 @@ async function readLive(
   ]);
   const gone: Live = { state: "gone" };
   const open = (text: string): Live => ({ state: "open", text: text.trim() === "" ? null : text });
-  return (ref) => {
+  /** The text, or none where an account that is not trusted may have changed it. */
+  const written = async (item: WrittenText & { readonly body: string }): Promise<Live> =>
+    open((await isAuthorsOwn(item, trust)) ? item.body : "");
+  return async (ref) => {
     if (ref.body !== undefined) return open(ref.body);
     switch (ref.source) {
       case "thread": {
         const thread = threads.find((item) => item.id === ref.id);
         if (thread === undefined || thread.resolved || thread.outdated === true) return gone;
-        return open(thread.body);
+        return written(thread);
       }
       case "comment": {
         const comment = comments.find((item) => item.id === ref.id);
-        return comment === undefined ? gone : open(comment.body);
+        if (comment === undefined) return gone;
+        const edited = wasEdited(comment);
+        return written({ ...comment, ...(edited === undefined ? {} : { edited }) });
       }
       case "review": {
         const review = reviews.find((item) => item.id === ref.id);
@@ -194,6 +204,8 @@ export interface FixWorkInput {
   readonly shadow: boolean;
   /** True when a round at this head already answered the advisory findings. */
   readonly answeredBefore: boolean;
+  /** What the fixer may read of an account's text (`fixTrust`). */
+  readonly trust: (author: Actor | null) => Promise<TextTrust>;
   /** Whether the external finding with this id was declined at this head. */
   declinedAt(findingId: string): Promise<boolean>;
   /**
@@ -277,10 +289,10 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
     const threads = refs.some((ref) => ref.source === "thread")
       ? await scope.host.threads.list(scope.pr)
       : [];
-    const live = await readLive(scope, pull, refs, threads);
+    const live = await readLive(scope, pull, refs, threads, input.trust);
     const taken = new Set(own.open.map((finding) => finding.id));
     for (const ref of refs) {
-      const now = live(ref);
+      const now = await live(ref);
       if (now.state === "gone") continue;
       const id = externalFindingId(ref);
       if (await input.declinedAt(id)) {

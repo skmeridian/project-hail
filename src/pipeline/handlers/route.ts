@@ -24,6 +24,7 @@ import type { HandlerDeps } from "./deps.js";
 import { isDone } from "./effect.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
+import { forgetHead, noteHead } from "./commandTime.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import {
   firstStage,
@@ -275,10 +276,13 @@ async function routeConsented(
   const moved = thread.headSha !== head;
   if (moved) {
     await allowed();
+    await forgetHead(deps, threadKey, head);
     if (!(await deps.threads.setHead(threadKey, head, thread.headSha))) {
       throw new TransientError("the recorded head changed while routing");
     }
   }
+  // A command given later can then be placed after this head.
+  await noteHead(deps, scope, threadKey, pr, allowed);
 
   // A wait decided on another head is void. The store drops it (without its follow-up) when one
   // of its triggers is resumed at the current head; a wait at this head hands its follow-up over.

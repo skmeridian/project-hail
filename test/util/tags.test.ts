@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defangTags, mentionsTag, scanProse } from "../../src/util/tags.js";
+import { defangTags, mentionsTag, scanProse, wordsAfterTag } from "../../src/util/tags.js";
 
 describe("mentionsTag", () => {
   it("matches a tag that opens a line", () => {
@@ -214,5 +214,24 @@ describe("scanProse", () => {
         .join(""),
       text,
     );
+  });
+});
+
+describe("wordsAfterTag", () => {
+  it("reads the word after each tag that is a command, and no other", () => {
+    const body = [
+      "bot:approve 1a2b3c4 because it is right",
+      "> bot:approve quoted",
+      "",
+      "  bot:approve\tsecond",
+      "bot:approve",
+      "bot:approved third",
+      "see bot:approve fourth",
+      "```",
+      "bot:approve fenced",
+      "```",
+    ].join("\r\n");
+    assert.deepEqual(wordsAfterTag(body, "bot:approve"), ["1a2b3c4", "second"]);
+    assert.deepEqual(wordsAfterTag(body, ""), []);
   });
 });

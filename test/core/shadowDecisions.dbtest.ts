@@ -88,8 +88,12 @@ describe("PgShadowDecisionStore", () => {
     assert.equal(await count(), 2);
   });
 
-  it("is removed by retention with the effects, by its last decision", async () => {
+  it("is removed by retention with the effects, by its last decision, long after the closing", async () => {
     const old = new Date(NOW.getTime() - 181 * 86_400_000);
+    await testDb.db.query(
+      "INSERT INTO thread (thread_key, repo, pr, closed_at) VALUES ($1, 'octo-org/widgets', 1, $2)",
+      [KEY, old],
+    );
     await store.record(WAITING, old);
     await store.record({ ...WAITING, headSha: sha("c") }, old);
     await store.record({ ...WAITING, headSha: sha("c"), outcome: "would-merge" }, NOW);

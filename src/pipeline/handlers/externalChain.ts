@@ -2,7 +2,7 @@ import type { EffectLedger, EffectProbe, HandlerContext } from "../../core/types
 import { currentChecks } from "../../forge/types.js";
 import type { CodeHost, Comment, PullRequest, Target } from "../../forge/types.js";
 import { isShadowId, writeModeOf } from "../../forge/writeGuard.js";
-import { evaluateChain } from "../../reviewers/chain.js";
+import { evaluateChain, noVerdictReason } from "../../reviewers/chain.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import { canSummonAgain, decideSummon } from "../../reviewers/summonBudget.js";
 import { createSummonContext } from "../../reviewers/summonContext.js";
@@ -230,6 +230,8 @@ export interface ChainReading {
   readonly unasked: readonly string[];
   /** Reviewer ids with an answer at the head although Hail, in shadow mode, never asked them. */
   readonly unrequested: readonly string[];
+  /** Reviewers whose newest answer is no verdict, each with the host's reason: `<id>: <reason>`. */
+  readonly uncounted: readonly string[];
   /** When the next reviewer falls silent, or null when none is being timed. */
   readonly nextSilenceAt: Date | null;
 }
@@ -266,6 +268,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const unanswered: string[] = [];
   const unasked: string[] = [];
   const unrequested: string[] = [];
+  const uncounted: string[] = [];
   const shadow = writeModeOf(target.host, target.repo) === "shadow";
   let nextSilenceAt: Date | null = null;
   const retries = await retriesGranted(deps.effects, threadKey, head);
@@ -282,14 +285,17 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     const implicit: SummonReceipt = { head, attempt: 0, at: run.headSince.toISOString() };
     const newest = (): SummonReceipt | null =>
       receipts.at(-1) ?? (reviewer.policy.autoReviewsOnPush ? implicit : null);
-    const judge = (): { verdict: MemberState["verdict"]; silent: boolean } => {
+    const judge = (): Pick<MemberState, "verdict" | "silent"> & { reason: string | null } => {
       if (heldBack) {
         const said = reviewer.verdictAt(activity, head, null);
-        return { verdict: isAnswer(said) ? said : { kind: "none" }, silent: false };
+        // Somebody else's answer is not held against the reviewer, but people are told why it did not count.
+        const reason = noVerdictReason(said);
+        return { verdict: isAnswer(said) ? said : { kind: "none" }, silent: false, reason };
       }
       const since = newest();
       const verdict = reviewer.verdictAt(activity, head, since);
-      return { verdict, silent: since !== null && reviewer.isSilent(activity, since, now) };
+      const silent = since !== null && reviewer.isSilent(activity, since, now);
+      return { verdict, silent, reason: noVerdictReason(verdict) };
     };
 
     let state = judge();
@@ -309,7 +315,10 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
       receipts = [...receipts, receipt];
       state = judge();
     }
-    members.push({ id, ...state, canSummonAgain: canSummonAgain(policy, receipts, head) });
+    const { verdict: said, silent, reason } = state;
+    const again = canSummonAgain(policy, receipts, head);
+    members.push({ id, verdict: said, silent, canSummonAgain: again });
+    if (reason !== null) uncounted.push(`${id}: ${reason}`);
     if (heldBack && isAnswer(state.verdict)) unrequested.push(id);
     else if (heldBack && receipts.length > 0) unasked.push(id);
 
@@ -322,7 +331,17 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     }
   }
   const verdict = evaluateChain(setup.chain, members, head);
-  return { verdict, members, summoned, due, unanswered, unasked, unrequested, nextSilenceAt };
+  return {
+    verdict,
+    members,
+    summoned,
+    due,
+    unanswered,
+    unasked,
+    unrequested,
+    uncounted,
+    nextSilenceAt,
+  };
 }
 
 /**
