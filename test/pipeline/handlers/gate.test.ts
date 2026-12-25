@@ -314,16 +314,20 @@ describe("run.merge handler: the gate", () => {
     assert.deepEqual(s.h.host.writes(), []);
   });
 
-  const scansOf = (s: Scene) => s.h.log.events.filter((entry) => entry.name === "gate.scans");
+  const scansOf = (s: Scene) =>
+    s.h.log.events.filter((entry) => entry.name === "gate.scan").map((entry) => entry.fields);
 
   it("scans: a scan that is off passes, and the record says not-scanned, never clean", async () => {
     const s = scene((h) => (h.world.vulnerabilities = "not-scanned"));
     const { job } = await s.run();
     assert.equal(job.outcome?.reason, "gate-pass");
-    const [record] = scansOf(s);
-    assert.equal(record?.fields["head"], s.pr.headSha);
-    assert.equal(record.fields["secrets"], "clean");
-    assert.equal(record.fields["vulnerabilities"], "not-scanned");
+    assert.deepEqual(
+      scansOf(s).map((fields) => [fields["head"], fields["scan"], fields["outcome"]]),
+      [
+        [s.pr.headSha, "secrets", "clean"],
+        [s.pr.headSha, "vulnerabilities", "not-scanned"],
+      ],
+    );
   });
 
   it("scans: are asked for with the running job, so that what they create has an owner", async () => {
