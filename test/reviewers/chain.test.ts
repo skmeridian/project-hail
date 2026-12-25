@@ -26,6 +26,7 @@ const changes: ExternalVerdict = {
 const retry: ExternalVerdict = { kind: "declined", reason: "busy", retryable: true };
 const never: ExternalVerdict = { kind: "declined", reason: "not enabled", retryable: false };
 const pending: ExternalVerdict = { kind: "pending" };
+const unavailable: ExternalVerdict = { kind: "unavailable", reason: "no independent runner" };
 const none: ExternalVerdict = { kind: "none" };
 
 function member(
@@ -58,6 +59,18 @@ describe("evaluateChain", () => {
       "all: one out for good",
       all,
       [member("a", approved), member("b", never), member("c", approved)],
+      "stalled",
+    ],
+    [
+      "all: an unavailable reviewer stalls the chain and is never counted as approving",
+      all,
+      [member("a", approved), member("b", unavailable), member("c", approved)],
+      "stalled",
+    ],
+    [
+      "any: an unavailable reviewer alone cannot approve",
+      { mode: "any", reviewers: ["a"] },
+      [member("a", unavailable)],
       "stalled",
     ],
     [
@@ -262,6 +275,13 @@ describe("decideSummon", () => {
     assert.equal(decideSummon(state(retry, spent)).action, "exhausted");
     assert.equal(decideSummon(state(none, spent, true)).action, "exhausted");
     assert.deepEqual(decideSummon(state(none, spent)), { action: "wait" });
+  });
+
+  it("stops at once when the review is unavailable, whatever the budget", () => {
+    assert.deepEqual(decideSummon(state(unavailable)), {
+      action: "exhausted",
+      reason: "no independent runner",
+    });
   });
 
   it("stops at once on a permanent decline", () => {

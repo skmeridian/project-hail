@@ -76,6 +76,12 @@ export interface UsageSettlement {
   readonly durationMs: number;
   /** Model the run actually used, when known; `null` keeps the reserved one. */
   readonly model: string | null;
+  /**
+   * The cost to record when the runner reported none AND the reservation
+   * held none: the configured ceiling for an unpriced run. Without it such a
+   * row has no cost at all.
+   */
+  readonly unpricedCostUsd?: number;
 }
 
 /** One ledger row as stored: the usage record plus its accounting state. */
@@ -107,7 +113,11 @@ export interface UsageTotals {
   readonly tokens: number;
   readonly inputTokens: number;
   readonly outputTokens: number;
-  /** Sum of reported cost. Rows without a reported cost contribute nothing. */
+  /**
+   * Sum of cost: what runners reported, plus the held estimate of every row
+   * whose run reported none (unsettled, expired, or settled by an unpriced
+   * runner). A held estimate marks the total `estimated`.
+   */
   readonly costUsd: number;
   /** Number of agent runs (reserved, settled and expired). */
   readonly agentRuns: number;
@@ -138,6 +148,9 @@ export interface UsageRollup extends UsageTotals {
  * - `settle` replaces the estimate of a row that is `reserved` or `expired`
  *   (a run that outlived its reservation still reports real spend); settling
  *   twice, or settling a released run, changes nothing and returns `false`.
+ * - A run that reports no cost never settles at zero dollars: the row keeps
+ *   the cost it held (see {@link settledCost}) and stays `estimated`, so a
+ *   runner without prices cannot slip under a cost limit.
  * - A reservation counts as spend in `totals` (tokens and cost) until it is
  *   settled, and keeps counting after it expires: spend is never refunded on
  *   a guess.
@@ -152,8 +165,11 @@ export interface UsageLedger {
    */
   settle(runId: string, settlement: UsageSettlement, settledAt: Date): Promise<boolean>;
   /**
-   * Drops the reservation of a run that never started. Returns `false` when
-   * there was no unsettled reservation; a settled run is never dropped.
+   * Drops the reservation of a run that never started, whether it is still
+   * `reserved` or was marked `expired` in the meantime: an expired row is
+   * kept only because nobody knows what its run spent, and the caller of
+   * `release` knows it spent nothing. Returns `false` when there was no
+   * unsettled reservation; a settled run is never dropped.
    */
   release(runId: string): Promise<boolean>;
   /**
@@ -325,6 +341,24 @@ export function reservationEntry(reservation: UsageReservation): LedgerEntry {
   };
 }
 
+/**
+ * The cost a row holds once its run settled: the reported cost when there is
+ * one; otherwise what the reservation held; otherwise the unpriced ceiling;
+ * otherwise nothing. Protects cost limits from a runner that reports no
+ * cost: silence is not zero dollars. A cost that was not reported is a held
+ * estimate and the row says so (`estimated`), so no cost is passed off as
+ * reported.
+ */
+export function settledCost(
+  reportedCostUsd: number | undefined,
+  heldCostUsd: number | undefined,
+  unpricedCostUsd: number | undefined,
+): { readonly costUsd: number | null; readonly estimated: boolean } {
+  if (reportedCostUsd !== undefined) return { costUsd: reportedCostUsd, estimated: false };
+  const held = heldCostUsd ?? reservedCost(unpricedCostUsd);
+  return { costUsd: held, estimated: held !== null };
+}
+
 /** The ledger row after a run settles. Shared by the fake so it cannot drift from the SQL. */
 export function settledEntry(
   entry: LedgerEntry,
@@ -332,6 +366,8 @@ export function settledEntry(
   settledAt: Date,
 ): LedgerEntry {
   const { runId, threadKey, repo, role, runner, round, headSha, at, expiresAt } = entry;
+  const { costUsd: reported, ...usage } = settlement.usage;
+  const cost = settledCost(reported, entry.costUsd, settlement.unpricedCostUsd);
   return {
     runId,
     threadKey,
@@ -342,7 +378,9 @@ export function settledEntry(
     headSha,
     at,
     expiresAt,
-    ...settlement.usage,
+    ...usage,
+    ...(cost.costUsd === null ? {} : { costUsd: cost.costUsd }),
+    estimated: usage.estimated || cost.estimated,
     model: settlement.model ?? entry.model,
     durationMs: Math.max(0, Math.round(settlement.durationMs)),
     state: "settled",

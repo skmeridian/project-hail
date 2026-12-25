@@ -48,6 +48,15 @@ describe("wrapInWindowsJob", () => {
       "SystemRoot",
       "TEMP",
       "TMP",
+      "HOMEDRIVE",
+      "HOMEPATH",
+      "LOGONSERVER",
+      "PATH",
+      "SYSTEMDRIVE",
+      "USERDOMAIN",
+      "USERNAME",
+      "USERPROFILE",
+      "WINDIR",
       "PSModulePath",
     ]);
 
@@ -72,6 +81,16 @@ describe("wrapInWindowsJob", () => {
       "HAIL_JOB_DROP",
       "HAIL_JOB_NONCE",
       "HAIL_JOB_MODE",
+      // What the runtime would add from the host when the child's environment lacks it.
+      "HOMEDRIVE",
+      "HOMEPATH",
+      "LOGONSERVER",
+      "PATH",
+      "SYSTEMDRIVE",
+      "USERDOMAIN",
+      "USERNAME",
+      "USERPROFILE",
+      "WINDIR",
     ]);
   });
 

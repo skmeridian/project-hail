@@ -6,7 +6,9 @@
 # commit binding and therefore has to be switched on explicitly.
 kind: comment-summoned
 id: auto-review-bot
-actors: ["auto-reviewer[bot]"]
+# The account's stable id decides. The login is a note for readers and is never compared.
+actors:
+  - { id: "900001", login: "auto-reviewer[bot]", bot: true }
 summon: {}
 approved:
   in: [review]
