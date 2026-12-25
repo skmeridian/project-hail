@@ -4,12 +4,10 @@ import type { CheckLogSettings, FixSettings } from "../../pipeline/handlers/fixP
 import type { AgentRepoSettings, RoleSettings } from "../../pipeline/handlers/ports.js";
 import type { CapabilityProfile, RoleAssignment } from "../../runners/types.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
-import { securitySettingsFromConfig } from "../../security/fromConfig.js";
-import { decidePush } from "../../security/gate.js";
-import { scanDiff } from "../../security/scan.js";
 import { parseDuration } from "../../util/duration.js";
 import { ownAccountIds } from "./access.js";
 import { bytes } from "./host.js";
+import { scanPushFor } from "./scans.js";
 
 /** Output tokens held for a run before it starts, on top of the largest prompt it may get. */
 export const ESTIMATED_OUTPUT_TOKENS = 8_000;
@@ -130,7 +128,6 @@ export function toFixSettings(
 ): FixSettings | null {
   const role = repo.roles.fix;
   if (!repo.fix.enabled || role === undefined) return null;
-  const { secrets } = securitySettingsFromConfig(repo.security);
   const own = ownAccountIds(config.forges[repo.forge]);
   return {
     fix: toRoleSettings(
@@ -139,7 +136,7 @@ export function toFixSettings(
       fixerTemplate,
       bytes(repo.review.max_diff_size),
     ),
-    scanPush: (diff) => decidePush(scanDiff(diff, secrets)),
+    scanPush: scanPushFor(repo.security),
     // The configuration has no key for either: a claim that names no test, or a test that also
     // passes without the fix, is unproven and stays open for a person. It is never verified.
     claimPolicy: { requireTest: false, requireFailFirst: false },
