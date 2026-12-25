@@ -99,8 +99,7 @@ export function prOf(deps: HandlerDeps, job: Pick<Job, "threadKey">): PrRef | nu
  * call and before any write to Hail's own state. The seam fails closed: a
  * throw is "not owned". When the repository is only not held right now, the
  * job goes back to the queue ({@link ownershipLost}): ended here, its work
- * would be lost without a word. The write mode
- * is read here, once, and pinned.
+ * would be lost without a word. The write mode is read here, once, and pinned.
  *
  * A repository that sends events but is not configured is told apart from
  * one another instance owns, and is never silent: each event is logged as
