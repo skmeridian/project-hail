@@ -1,0 +1,1 @@
+Fixed: `workspace.min_free_disk` and `workspace.max_disk` now hold a worker back. While a machine's disk is too full or cannot be read, jobs that need a checkout stay in the queue instead of failing half way, and the log says so once (`disk.blocked`, `disk.recovered`).

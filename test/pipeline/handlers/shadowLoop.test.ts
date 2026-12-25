@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { NewJob } from "../../../src/core/types.js";
+import { RunnersPausedError } from "../../../src/core/types.js";
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { answeredAt, FIX_CLAIMS_EFFECT } from "../../../src/pipeline/handlers/fixClaims.js";
@@ -326,6 +327,23 @@ test("every round on a stored commit keeps its own judgement, apart from live ro
   assert.equal(await answered(), true);
   w.harness.mode = "live";
   assert.equal(await answered(), false);
+});
+
+test("a pause only a person can end is told about a stored commit too, at the head they can see", async () => {
+  const w = await shadowWorld();
+  const again = review("changes");
+  w.agents.script(review("changes"), fixes(), (runner, request) => {
+    const pause = { reason: "auth", until: null, nextProbeAt: null, detail: {} };
+    void w.breakers.open({ scope: "runner", scopeId: "alpha", ...pause });
+    return again(runner, request);
+  });
+  await assert.rejects(loop(w), RunnersPausedError);
+  const told = w.log.events.filter(({ name }) => name === "notice.waiting");
+  assert.deepEqual(
+    told.map(({ fields }) => [fields?.["head"], fields?.["result"]]),
+    [[w.head(), "shadowed"]],
+  );
+  assert.deepEqual(w.posted(), []);
 });
 
 test("a finding about size alone goes to a person", async () => {

@@ -2,7 +2,7 @@
 
 Project Hail is one codebase that runs in three shapes: on a virtual machine, as containers, or with serverless webhook ingest. This page explains the roles, which role can run where, and the files under [`deploy/`](../deploy/README.md) for each shape.
 
-> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. `hail worker --mode loop|once|drain` runs, in shadow mode only (see [What the worker can do today](#what-the-worker-can-do-today)). `hail poll --once` queues jobs for changes it finds by polling (see [Installations without inbound webhooks](#installations-without-inbound-webhooks)). `hail serve` receives webhooks and queues jobs (see [Receiving webhooks](#receiving-webhooks)). `hail tick` runs the scheduled work once (see [Scheduled work](#scheduled-work-hail-tick)). `hail gc`, named below, is **not implemented yet**; names, flags and settings may change before v0.1. Nothing here has been run in production.
+> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. `hail worker --mode loop|once|drain` runs, in shadow mode only (see [What the worker can do today](#what-the-worker-can-do-today)). `hail poll --once` queues jobs for changes it finds by polling (see [Installations without inbound webhooks](#installations-without-inbound-webhooks)). `hail serve` receives webhooks and queues jobs (see [Receiving webhooks](#receiving-webhooks)). `hail tick` runs the scheduled work once (see [Scheduled work](#scheduled-work-hail-tick)). `hail gc` cleans the host it runs on ([cleanup.md](cleanup.md#running-it)). Names, flags and settings may change before v0.1. Nothing here has been run in production.
 
 ## The simplest set-up
 
@@ -12,7 +12,7 @@ One worker and a Postgres database are a whole installation:
 2. Run `hail migrate`.
 3. Run `hail worker --mode loop --capabilities agent`. It takes short jobs and agent jobs, and needs `git`, a workspace and the agent CLIs you configured (see [What the worker can do today](#what-the-worker-can-do-today)).
 
-By itself the worker asks the code host for changes every `polling.interval`, takes back the jobs of dead workers, and deletes old rows from the database. **It needs no timer, no public address and no webhook.** In this build it runs in shadow mode only and does not clean the disk.
+By itself the worker asks the code host for changes every `polling.interval`, takes back the jobs of dead workers, and deletes old rows from the database. **It needs no timer, no public address and no webhook.** It also cleans the disk of its own host. In this build it runs in shadow mode only.
 
 Add a part when you need it:
 
@@ -76,9 +76,11 @@ What it is not yet:
 - **GitHub only.** A served repository on another forge kind is refused at start.
 - **Few handlers.** The notice step (`run.notice`) is real. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
 - **Reviews and fixes run in shadow mode only.** A worker with `--capabilities agent` measures a pull request, then reviews and fixes it within the `limits` section. A fix is made and checked, and the log says what would have been pushed.
-- **The object cache is not cleaned.** Measuring and the review share one bare copy per repository under `workspace.host_root`. It is recorded with an expiry, but no janitor runs in this build, so neither the expiry nor `workspace.cache.max_size` is enforced. Set `workspace.cache.enabled: false` to keep none.
-- **No metrics export and no cleaning of the disk.** Metrics are recorded in memory; `hail gc` does not exist.
+- **The object cache is cleaned.** Measuring and the review share one bare copy per repository under `workspace.host_root`. It is recorded with an expiry that each use extends (`workspace.ttl`). A cleaning pass removes one that has expired, or that must go for `workspace.cache.max_size` or `workspace.max_disk`, and never one in use. Set `workspace.cache.enabled: false` to keep none.
+- **No metrics export.** Metrics are recorded in memory.
+- **Cleaning needs no timer.** A worker removes what its own jobs made when they end. What a crashed worker left goes when a worker runs on that host again, or with `hail gc` there ([cleanup.md](cleanup.md#running-it)). In a container that means the same container or volume; the files of a container that is gone went with it.
 - A worker started with `--capabilities agent` needs `workspace.root` and `workspace.host_root` and reads every configured agent at start. It refuses to start, naming the agent, when an adapter file cannot be read or a setting cannot be honoured. A relative `adapter` path is relative to the configuration file.
+- It makes its directories in those two and marks each as this installation's (`.hail-root`). It refuses to start when one belongs to another installation or is itself a link ([cleanup.md](cleanup.md)).
 - It also checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
 
 The manifests under `deploy/` still show the target command lines (`--loop`, `--once`, `--drain`); they are marked as not runnable yet.
@@ -106,7 +108,7 @@ Where each can run:
 Two notes on the agent worker:
 
 - A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
-- The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. The janitor that removes what a crash left behind (`hail gc`) is not built yet.
+- The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. A worker cleans it by itself ([cleanup.md](cleanup.md#running-it)).
 
 ### Memory
 
