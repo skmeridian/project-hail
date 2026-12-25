@@ -104,6 +104,8 @@ export interface CheckoutRequest {
   readonly jobId: string;
   readonly profile: CapabilityProfile;
   readonly signal: AbortSignal;
+  /** Called when host work in the checkout, such as a claimed test, shows progress. */
+  readonly onActivity?: () => void;
 }
 
 /**
