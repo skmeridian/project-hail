@@ -3,6 +3,7 @@ import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/type
 
 import { commandHandler } from "./command.js";
 import type { HandlerDeps } from "./deps.js";
+import { createFixHandler } from "./fix.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
@@ -54,7 +55,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   check_suite: routeHandler,
   workflow_run: routeHandler,
 
-  "run.fixer": notImplemented("run.fixer"),
+  "run.fixer": createFixHandler,
 
   "run.internal-review": createReviewHandler,
 
