@@ -29,6 +29,12 @@ const PAGE_SIZE = 100;
 /** Configuration of {@link GitHubApi}. */
 export interface GitHubApiOptions {
   readonly transport: HttpTransport;
+  /**
+   * A transport whose credentials can only read. When given, every GET and
+   * every GraphQL query goes through it, so a read never carries a token that
+   * could write. Mutations and other methods use `transport`.
+   */
+  readonly readTransport?: HttpTransport;
   /** REST base URL without a trailing slash. */
   readonly apiUrl?: string;
   /** GraphQL endpoint. Defaults to `<apiUrl>/graphql`; a self-hosted instance uses `https://<host>/api/graphql`. */
@@ -108,12 +114,14 @@ export class GitHubApi {
   readonly apiUrl: string;
   readonly graphqlUrl: string;
   private readonly transport: HttpTransport;
+  private readonly readTransport: HttpTransport;
   private readonly apiVersion: string;
   private readonly maxPages: number;
   private readonly now: () => Date;
 
   constructor(options: GitHubApiOptions) {
     this.transport = options.transport;
+    this.readTransport = options.readTransport ?? options.transport;
     this.apiUrl = (options.apiUrl ?? DEFAULT_API_URL).replace(/\/+$/u, "");
     this.graphqlUrl = options.graphqlUrl ?? `${this.apiUrl}/graphql`;
     this.apiVersion = options.apiVersion ?? DEFAULT_API_VERSION;
@@ -134,7 +142,8 @@ export class GitHubApi {
   }
 
   private send(call: RestCall, url: string): Promise<HttpResponse> {
-    return this.transport.request({
+    const transport = call.method === "GET" ? this.readTransport : this.transport;
+    return transport.request({
       method: call.method,
       url,
       headers: this.headers(call.accept),
@@ -209,7 +218,9 @@ export class GitHubApi {
     variables: Readonly<Record<string, unknown>>,
     context: CallContext = {},
   ): Promise<JsonRecord> {
-    const response = await this.transport.request({
+    // A query reads; only a mutation needs a credential that can write.
+    const transport = /^\s*query\b/u.test(query) ? this.readTransport : this.transport;
+    const response = await transport.request({
       method: "POST",
       url: this.graphqlUrl,
       headers: this.headers(undefined),

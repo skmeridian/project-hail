@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { isSelfCaused } from "../../../src/core/selfEvents.js";
 import { commandEffectKey, deliveryOf, jobOf } from "../../../src/forge/types.js";
-import type { NormalisedEvent } from "../../../src/forge/types.js";
+import type { NormalisedEvent, Review } from "../../../src/forge/types.js";
 import { diffRepo, needsActivity, parseRepoCursor } from "../../../src/pipeline/poll/index.js";
 import type { RepoCursor, RepoObservation } from "../../../src/pipeline/poll/index.js";
 import { DEFAULT_FORGE, SHA_A, SHA_B, at, comment, observe, pull, review } from "./support.js";
@@ -166,12 +166,16 @@ describe("diffRepo: comments and reviews", () => {
     );
     const versions = result.events
       .filter((event) => event.kind === "comment" || event.kind === "review")
-      .map((event) => [event.kind, event.action, event.payload.editVersion]);
+      .map((event) => [
+        event.kind,
+        event.action,
+        event.payload.editVersion?.replace(/:[0-9a-f]{16}$/u, ":<digest>"),
+      ]);
     assert.deepEqual(versions, [
       ["comment", "created", at(40)],
       ["comment", "edited", at(45)],
-      // State and time: a later dismissal of the same review is another version.
-      ["review", "submitted", "changes_requested:2026-03-01T10:42:00.000Z"],
+      // State, time and text: a later dismissal or edit of the same review is another version.
+      ["review", "submitted", "changes_requested:2026-03-01T10:42:00.000Z:<digest>"],
     ]);
   });
 
@@ -272,6 +276,47 @@ describe("diffRepo: comments and reviews", () => {
       [["review", "octo-org/widgets#7:review:r1", "changes_requested"]],
     );
     assert.equal(result.events[0]?.payload.headSha, SHA_A);
+  });
+
+  it("reports a review dismissed or edited between polls once, though its time did not move", () => {
+    const poll = (cursor: RepoCursor, minute: number, patch: Partial<Review>) =>
+      diff(
+        cursor,
+        observe([
+          seen(pull(7, { updatedAt: at(minute) }), {
+            // A later review moves the time mark past r1.
+            reviews: [review("r1", at(21), patch), review("r2", at(22))],
+          }),
+        ]),
+      );
+    const reviewsOf = (result: ReturnType<typeof poll>) =>
+      result.events.map((event) => [event.dedupeKey, event.action, event.payload.reviewState]);
+    const r1 = "octo-org/widgets#7:review:r1";
+
+    const submitted = poll(base(), 23, { state: "approved" });
+    assert.equal(submitted.events.length, 2);
+    const edited = poll(stored(submitted.cursor), 24, { state: "approved", body: "Changed." });
+    assert.deepEqual(reviewsOf(edited), [[r1, "edited", "approved"]]);
+    const dismissed = poll(stored(edited.cursor), 25, { state: "dismissed", body: "Changed." });
+    assert.deepEqual(reviewsOf(dismissed), [[r1, "dismissed", "dismissed"]]);
+    const ids = [submitted, edited, dismissed].map((result) => result.events[0]?.deliveryId);
+    assert.equal(new Set(ids).size, 3);
+    const again = poll(stored(dismissed.cursor), 26, { state: "dismissed", body: "Changed." });
+    assert.deepEqual(again.events, []);
+  });
+
+  it("reports a dismissed review older than the first read once, and no other old review", () => {
+    // A cursor written before versions were kept, or a review from before the first pass.
+    const reviews = [review("r1", at(0), { state: "dismissed" }), review("r2", at(0))];
+    const old = base();
+    assert.equal(old.prs["7"]?.reviewVersions, undefined);
+    const first = diff(old, observe([seen(pull(7, { updatedAt: at(21) }), { reviews })]));
+    assert.deepEqual(
+      first.events.map((event) => [event.dedupeKey, event.action]),
+      [["octo-org/widgets#7:review:r1", "dismissed"]],
+    );
+    const next = observe([seen(pull(7, { updatedAt: at(22) }), { reviews })]);
+    assert.deepEqual(diff(stored(first.cursor), next).events, []);
   });
 
   it("skips an id that cannot be part of a key, and counts it", () => {
