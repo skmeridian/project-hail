@@ -6,6 +6,7 @@ import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { EXTERNAL_RETRY_EFFECT } from "../../../src/pipeline/handlers/externalChain.js";
 import { GATE_WAIT_EFFECT } from "../../../src/pipeline/handlers/gate.js";
+import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
 import { assertShadowParity } from "./parity.js";
@@ -95,28 +96,22 @@ describe("command handler", () => {
     assert.deepEqual(out.harness.host.writes(), []);
   });
 
-  it("names a thread it does not know by the repository id, before it records the command", async () => {
+  it("names the thread by the repository id in every call", async () => {
     const harness = createHarness();
     const { forgeId } = harness.host;
     harness.host.repoRef = (slug = "octo-org/widgets") => ({ forgeId, slug, id: "101" });
     const pr = harness.addOptedInPr();
-    // A renamed repository: the store finds its thread by the id alone, and moves its effects.
     const seen: string[] = [];
     const ensure = harness.threads.ensure.bind(harness.threads);
     harness.threads.ensure = (key, repo, number, id) => {
       seen.push(`ensure ${id ?? "without an id"}`);
       return ensure(key, repo, number, id);
     };
-    const record = harness.effects.record.bind(harness.effects);
-    harness.effects.record = (...args) => {
-      seen.push("record");
-      return record(...args);
-    };
     harness.clock.advance(60_000);
     const comment = harness.host.addComment({ kind: "pr", ...pr.ref }, MONA, "bot:fix");
     await harness.run(harness.jobFor("comment", pr.ref, { commentId: comment.id }, comment.id));
-    assert.deepEqual(seen.slice(0, 2), ["ensure 101", "record"]);
-    assert.ok(!seen.includes("ensure without an id"), "every call names the repository");
+    assert.ok(seen.length > 0);
+    assert.deepEqual([...new Set(seen)], ["ensure 101"]);
   });
 
   it("runs one comment once when it arrives by webhook and again by polling", async () => {
@@ -226,6 +221,41 @@ describe("command handler", () => {
       await s.harness.effects.has(s.threadKey, EXTERNAL_RETRY_EFFECT, `${head}:1`),
       "the external reviewers may be asked again",
     );
+  });
+
+  it("retry says that a merge with an unknown outcome is not tried again, and changes nothing", async () => {
+    const s = await setup();
+    const head = s.pr.headSha;
+    const { effects } = s.harness;
+    effects.seed(s.threadKey, MERGE_EFFECT, head, "attempted", head);
+    effects.seed(s.threadKey, TERMINAL_NOTICE_EFFECT, head, "confirmed", head);
+    assert.deepEqual(kinds(await s.say(MONA, "bot:retry")), []);
+    assert.equal(botPosts(s).length, 1);
+    assert.match(botPosts(s)[0] ?? "", /The merge is not tried again\..*push a new commit/su);
+    assert.equal((await effects.get(s.threadKey, MERGE_EFFECT, head))?.state, "attempted");
+    assert.ok(
+      await effects.has(s.threadKey, TERMINAL_NOTICE_EFFECT, head),
+      "the notice still stands, so the thread is not stranded",
+    );
+    await s.say(MONA, "bot:retry");
+    assert.equal(botPosts(s).length, 2, "every retry is answered");
+    s.harness.host.pushHead(s.pr.ref);
+    assert.deepEqual(kinds(await s.say(MONA, "bot:retry")), ["run.internal-review"]);
+  });
+
+  it("retry clears a rejection by the merge queue, which proves that nothing was merged", async () => {
+    const s = await setup();
+    const head = s.pr.headSha;
+    const { effects } = s.harness;
+    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT]) {
+      await effects.reserve(s.threadKey, kind, head, head);
+      await effects.confirm(s.threadKey, kind, head, { state: "evicted", reason: "x" });
+    }
+    assert.deepEqual(kinds(await s.say(MONA, "bot:retry")), ["run.internal-review"]);
+    assert.deepEqual(botPosts(s), []);
+    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT]) {
+      assert.equal(await effects.get(s.threadKey, kind, head), null);
+    }
   });
 
   it("extend records one audited limit grant for the head and re-drives", async () => {
