@@ -63,16 +63,19 @@ export class PgTickSchedule implements TickSchedule {
  * Runs the tasks that are due, one after the other. Never rejects: a task
  * that fails is logged as `tick.failed` and comes again when it is next due,
  * and a schedule that cannot be read ends this round (`tick.not-scheduled`).
+ *
+ * With `evenIfNotDue` every task runs, and counts as begun now.
  */
 export async function runDueTasks(
   tasks: readonly ScheduledTask[],
   schedule: TickSchedule,
-  options: TickOptions & { readonly signal: AbortSignal },
+  options: TickOptions & { readonly signal: AbortSignal; readonly evenIfNotDue?: boolean },
 ): Promise<void> {
   for (const { task, everyMs } of tasks) {
     if (options.signal.aborted) return;
     try {
-      if (!(await schedule.take(task.id, everyMs))) continue;
+      if (options.evenIfNotDue === true) await schedule.record([task.id]);
+      else if (!(await schedule.take(task.id, everyMs))) continue;
       await runTick([task], options);
     } catch (error) {
       options.log.event("tick.not-scheduled", { task: task.id, error: errorText(error) });

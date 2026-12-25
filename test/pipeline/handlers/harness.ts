@@ -18,6 +18,7 @@ import type {
 } from "../../../src/pipeline/handlers/deps.js";
 import type { RepoSettings, StagePolicy } from "../../../src/pipeline/handlers/deps.js";
 import type { GateFactSources } from "../../../src/pipeline/handlers/gateFacts.js";
+import { unreadable } from "../../../src/pipeline/types.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import { MemoryAuditStore, MemoryCommandSpendStore } from "../../fakes/authzStores.js";
@@ -42,7 +43,10 @@ export const MONA: Actor = { login: "mona", id: "u-mona" };
 /** An outsider with no role. */
 /** Fact sources of a harness without a gate: whatever is asked cannot be read. */
 const UNREAD_FACTS: GateFactSources = {
-  checks: (pr) => Promise.resolve({ head: pr.headSha, verdict: "unreadable" }),
+  checks: (pr) => {
+    const hostRules = { state: "unread", cause: unreadable() } as const;
+    return Promise.resolve({ head: pr.headSha, verdict: "unreadable", hostRules });
+  },
   scans: (pr) => {
     const scan = { head: pr.headSha, outcome: "unreadable" } as const;
     return Promise.resolve({ secrets: scan, vulnerabilities: scan });

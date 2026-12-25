@@ -125,6 +125,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "limit-reached": "Stopped at a limit",
   "limit-parked": "Parked at a limit",
   "runner-unavailable": "No agent runner available",
+  "runner-paused": "Waiting: agent paused",
   "config-invalid": "Configuration invalid",
   "job-failed": "Job failed",
   "wait-expired": "Waiting ended without an answer",
@@ -212,14 +213,19 @@ export function usualActions(kind: NoticeKind, retryTag: string): readonly strin
 /**
  * The notice for a blocked merge gate. The first blocker decides, so it gives
  * the notice its reason; every blocker is listed. Blocker messages are
- * host-written and hold no untrusted text.
+ * host-written and hold no untrusted text. What several conditions say in the
+ * same words is said once.
  *
  * @throws {TypeError} if `blockers` is empty: a gate that is not blocked posts nothing.
  */
 export function gateBlockedNotice(context: NoticeContext, blockers: readonly Blocker[]): Notice {
   const first = blockers[0];
   if (first === undefined) throw new TypeError("a gate-blocked notice needs a blocker");
-  const others = blockers.length - 1;
+  const said = new Set<string>();
+  const others = blockers.filter(({ reason, message }) => {
+    const words = JSON.stringify([reason, message]);
+    return !said.has(words) && said.add(words).size > 1;
+  });
   return buildNotice({
     kind: "gate-blocked",
     threadKey: context.threadKey,
@@ -227,10 +233,9 @@ export function gateBlockedNotice(context: NoticeContext, blockers: readonly Blo
     reason: first.reason,
     what: "The pull request was not merged.",
     why:
-      others === 0
+      others.length === 0
         ? first.message
-        : `${first.message} (${String(others)} more: ${blockers
-            .slice(1)
+        : `${first.message} (${String(others.length)} more: ${others
             .map((blocker) => blocker.reason)
             .join(", ")})`,
     actions: [`Resolve the condition above. ${retryAction(context)}`],

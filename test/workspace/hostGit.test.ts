@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { LeaseLostError, LeaseUnreadableError } from "../../src/core/types.js";
+import { LeaseLostError, LeaseUnreadableError, RunnersPausedError } from "../../src/core/types.js";
 import { withSendCheck } from "../../src/util/sendCheck.js";
 import { applyPreservedWork, captureWork } from "../../src/workspace/capture.js";
 import type { Exec } from "../../src/workspace/exec.js";
@@ -714,7 +714,12 @@ describe("GitHost", () => {
     }
   });
 
-  for (const reason of [new LeaseLostError(), new LeaseUnreadableError()]) {
+  const refusals = [
+    new LeaseLostError(),
+    new LeaseUnreadableError(),
+    new RunnersPausedError("the repository's ownership changed during the job"),
+  ];
+  for (const reason of refusals) {
     it(`${reason.name} right before the push: nothing is sent and nothing is judged`, async () => {
       const topic = await freshBranch({ "src/topic.txt": "v1\n" });
       const lease = await rig.checkout(topic.name, topic.sha);

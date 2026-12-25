@@ -31,6 +31,16 @@ export function mayWriteTo(runner: ResourceRecord, target: ResourceRecord): bool
   );
 }
 
+/**
+ * Locators of the live path resources of EVERY host. Several workers may
+ * share one volume, so a path another host registered is not untracked here.
+ */
+export function pathLocators(resources: readonly ResourceRecord[]): string[] {
+  return resources
+    .filter((row) => row.state !== "released" && PATH_KINDS.has(row.kind) && row.locator !== "")
+    .map((row) => row.locator);
+}
+
 /** Working state of one planning pass. */
 export class Planning {
   readonly now: number;

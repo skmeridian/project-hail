@@ -49,9 +49,10 @@ export function releaseRetryDelayMs(attempts: number, baseMs: number): number {
 }
 
 /**
- * Judges the disk on what is measured now. An unreadable measurement does
- * not block work (this is a protective budget, not a consent gate); the plan
- * reports it as a warning instead.
+ * Judges the disk on what is measured now. Free space that could not be read
+ * refuses while a floor is set: a full disk must not go unseen because it
+ * could not be asked. Over budget comes first, because it holds until the
+ * next cleaning pass; free space is read again before every claim.
  */
 export function evaluateDisk(
   disk: DiskSpace | null,
@@ -60,11 +61,14 @@ export function evaluateDisk(
 ): DiskVerdict {
   const freeBytes = disk?.freeBytes ?? null;
   const facts = { freeBytes, usedBytes };
-  if (limits.minFreeBytes !== null && freeBytes !== null && freeBytes < limits.minFreeBytes) {
-    return { acceptAgentJobs: false, reason: "min-free-disk", ...facts };
-  }
   if (limits.maxBytes !== null && usedBytes !== null && usedBytes > limits.maxBytes) {
     return { acceptAgentJobs: false, reason: "max-disk", ...facts };
+  }
+  if (limits.minFreeBytes !== null && freeBytes === null) {
+    return { acceptAgentJobs: false, reason: "disk-unreadable", ...facts };
+  }
+  if (limits.minFreeBytes !== null && freeBytes !== null && freeBytes < limits.minFreeBytes) {
+    return { acceptAgentJobs: false, reason: "min-free-disk", ...facts };
   }
   return { acceptAgentJobs: true, reason: null, ...facts };
 }
@@ -182,7 +186,10 @@ export function planJanitor(input: JanitorInput): JanitorPlan {
       ? null
       : readableRoots.reduce((sum, listing) => sum + listing.totalBytes, 0);
   if (input.disk === null && input.policy.disk.minFreeBytes !== null) {
-    plan.warn("disk-unreadable", "free disk space could not be read; the free-space limit is off");
+    plan.warn(
+      "disk-unreadable",
+      "free disk space could not be read; jobs that need a checkout wait until it can be",
+    );
   }
   const sweepableRoots = input.roots.filter((listing) => sweepable(plan, listing));
 

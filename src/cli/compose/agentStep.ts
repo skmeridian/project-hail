@@ -301,7 +301,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const executor = createAgentExecutor({
     ...{ host, ledger: tracker, runs: stores.runs, hostName: hostname, clock, log },
     ...{ hostEnv: env, fs: nodeScratchFs, gitVersion, agentGitIdentity: identity },
-    hostScratchRoot: path.join(layout.hostRoot, "runs"),
+    hostScratchRoot: layout.hostRuns,
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
   });
   /** How the operator's commands are run, for the checks and for claims. */
