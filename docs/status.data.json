@@ -949,14 +949,14 @@
         },
         {
           "item": "Update-branch handler",
-          "level": "not-built",
+          "level": "unit",
           "wired": "no",
-          "date": "2026-12-24",
+          "date": "2026-12-25",
           "evidence": [
-            "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts"
+            "test/pipeline/handlers/updateBranch.test.ts",
+            "test/cli/compose/checkouts.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled. It is the one that must record `update-clean`, so `limits.update` cannot apply.",
+          "limits": "The host merges the base and pushes, with no model; a conflict is handed on. Tested with in-memory fakes, and the checkout with real git against a local repository. The worker composes neither the gate that queues this job nor the push policy, so it cannot run in a real installation yet. An approval is not carried to the new head: it is reviewed again.",
           "covers": ["job:run.update-branch"]
         },
         {

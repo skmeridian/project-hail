@@ -34,7 +34,7 @@ export const UNANSWERED_STEP = "external-unanswered";
 /**
  * The step under which the host records an update from the base branch that it
  * made by itself, with no conflict and no model call, at the head the update
- * MADE. The handler of `run.update-branch` must record it; none does yet.
+ * MADE. The handler of `run.update-branch` records it (`updateBranch.ts`).
  * It costs nothing, so it is no round of its own: the governor counts
  * it as an update only when that head was reviewed.
  */
