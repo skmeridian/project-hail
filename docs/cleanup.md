@@ -2,7 +2,7 @@
 
 Project Hail creates things outside its database while it works: checkouts, temporary directories, transcripts, child processes, branches. A bot that forgets them fills the disk. Hail's rule is that nothing is created without a record, and that one component, the janitor, can always remove everything.
 
-**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. A running worker applies database retention every hour, and so does `hail tick`. `hail gc` runs the janitor and retention, once per call. **Nothing cleans the disk for you yet:** no worker runs the janitor, so start `hail gc` from a timer on every host that takes agent jobs. A shared store (the git object cache) is removed only under the lock that workers take to use it; one that is in use is reported as `in use` and left for the next pass.
+**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. **A running worker does both by itself**, see [Running it](#running-it); `hail gc` does them on demand. A shared store (the git object cache) is removed only under the lock that workers take to use it; one that is in use is reported as `in use` and left for the next pass.
 
 ## The three rules
 
@@ -81,7 +81,7 @@ Deletion itself (`src/util/fsRemove.ts`, with the confinement checks in `src/uti
 
 ## Disk budget
 
-Two limits: a budget for everything under the managed directories together, and a floor for free space on the file system. When either is broken the janitor evicts what is safe to evict. If that is not enough, the machine leaves every job that needs a checkout (reviews, fixes, measuring, scans) in the queue, where another machine can take it, while short jobs keep flowing. A worker reads the free space itself before it claims, at most every ten seconds, on the disks of both roots; the fuller one counts. When either cannot be read, the free space is unknown and such jobs wait as well (`disk-unreadable`). How much the directories use is measured only by a cleaning pass, so a machine that is over `workspace.max_disk` takes such jobs again after the next `hail gc` that finds it below the limit. The refusal is stored per host and logged exactly once as `disk.blocked`, and once as `disk.recovered` when it clears, however many workers notice.
+Two limits: a budget for everything under the managed directories together, and a floor for free space on the file system. When either is broken the janitor evicts what is safe to evict. If that is not enough, the machine leaves every job that needs a checkout (reviews, fixes, measuring, scans) in the queue, where another machine can take it, while short jobs keep flowing. A worker reads the free space itself before it claims, at most every ten seconds, on the disks of both roots; the fuller one counts. When either cannot be read, the free space is unknown and such jobs wait as well (`disk-unreadable`). How much the directories use is measured only by a cleaning pass, so a machine that is over `workspace.max_disk` takes such jobs again after the next pass that finds it below the limit. The refusal is stored per host and logged exactly once as `disk.blocked`, and once as `disk.recovered` when it clears, however many workers notice.
 
 ## Database retention
 
@@ -112,7 +112,16 @@ In shadow mode a fix is not pushed. The commit it would have pushed is kept in P
 
 ## Running it
 
-The janitor is idempotent and safe to run late, twice, or on several machines at once. It is meant to run when a worker starts, periodically, and on demand.
+The janitor is idempotent and safe to run late, twice, or on several machines at once.
+
+**Workers run it by themselves.** A worker with the `workspace` capability cleans its own host:
+
+- In loop mode when it starts (`cleanup.on_worker_start`, on by default) and every 15 minutes after that, beside its jobs.
+- In run-once and drain mode after its last job, when 15 minutes have passed since the last pass on this host, and for at most a minute. What is left waits for the next pass.
+
+The time of the last pass stands in the database for each host name (`scheduled_task`), so several workers on one host share one pass. With `cleanup.on_worker_start: false` a starting worker cleans only when that is due. Database retention has its own schedule and does not wait for the disk.
+
+You need `hail gc` for a host where no worker runs any more, to clean at once, and to look first (`--dry-run`).
 
 `hail gc` does one pass over this host's directories and the database, and prints each removal with its reason and byte count. `hail gc --dry-run` performs every read, changes nothing (not even a heartbeat) and prints what would go:
 

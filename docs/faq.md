@@ -101,7 +101,7 @@ Native Windows is a supported host for the worker by design, and the unit tests 
 
 ### Will it fill my disk?
 
-Preventing that is a core requirement, because the earlier system did. Everything Hail creates is registered in a ledger before it is created and released when the job ends. Workspaces last for one job by default. `hail gc` removes leftovers from crashes and enforces a disk budget and data retention. Run it from a timer on every host that takes agent jobs; no worker starts it by itself yet.
+Preventing that is a core requirement, because the earlier system did. Everything Hail creates is registered in a ledger before it is created and released when the job ends. Workspaces last for one job by default. `hail gc` removes leftovers from crashes and enforces a disk budget and data retention. A worker does this for its own host by itself, when it starts and every 15 minutes.
 
 ### What if my code host cannot reach my network with webhooks?
 

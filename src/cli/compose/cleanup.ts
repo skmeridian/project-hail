@@ -18,6 +18,7 @@ import { PgResourceStore } from "../../core/resourcesPg.js";
 import type { Queryable } from "../../core/resourcesPg.js";
 import { retentionRules, runRetention } from "../../core/retention.js";
 import type { RetentionResult } from "../../core/retention.js";
+import type { ScheduledTask } from "../../core/tickSchedule.js";
 import type { Clock, JobKind, Logger } from "../../core/types.js";
 import { createProcessControl } from "../../runners/process/processControl.js";
 import { createTreeKiller } from "../../runners/process/tree.js";
@@ -127,10 +128,7 @@ export function diskGateOf(input: {
   const { config, db, log, clock, host } = input;
   const { root, host_root: hostRoot } = config.workspace;
   if (root === undefined || hostRoot === undefined) return undefined;
-  const store = new PgResourceStore(
-    { query: (text, values = []) => db.query(text, values as readonly SqlParam[]) },
-    () => clock.now(),
-  );
+  const store = new PgResourceStore(rowsOf(db), () => clock.now());
   const readDisk = () => fullerDisk([root, hostRoot], input.readDisk);
   const policy = toJanitorPolicy(config);
   return createDiskGate(
@@ -146,7 +144,7 @@ export interface CleanupOptions {
   readonly dryRun: boolean;
 }
 
-/** What {@link cleanUp} stands on. */
+/** What a cleaning pass stands on. */
 interface CleanupInput {
   readonly config: HailConfig;
   readonly db: Db;
@@ -158,8 +156,13 @@ interface CleanupInput {
   readonly signal: AbortSignal;
 }
 
+// The stores only pass text, numbers, dates and null, which is what the driver accepts.
+const rowsOf = (db: Db): Queryable => ({
+  query: (text, values = []) => db.query(text, values as readonly SqlParam[]),
+});
+
 /**
- * One cleaning pass over this host's directories and the database.
+ * One pass of the janitor over the directories of this host.
  *
  * Invariants:
  * - It takes no ownership lease and decides nothing about a pull request.
@@ -170,54 +173,74 @@ interface CleanupInput {
  *   only a real pass may end one; what that run and its job own is therefore
  *   not in a dry run's report.
  *
+ * @returns null when this host has no workspace roots.
  * @throws {ComposeError} when a root is unusable.
  */
-export async function cleanUp(input: CleanupInput): Promise<CleanupReport> {
+async function cleanHost(input: CleanupInput): Promise<JanitorReport | null> {
   const { config, db, log, clock, host, dryRun, signal } = input;
   const now = (): Date => clock.now();
-  // The stores only pass text, numbers, dates and null, which is what the driver accepts.
-  const rows: Queryable = {
-    query: (text, values = []) => db.query(text, values as readonly SqlParam[]),
-  };
+  const rows = rowsOf(db);
   const roots = await rootsOf(config);
   const { root, host_root: hostRoot } = config.workspace;
-  const hostDisk =
-    root === undefined || hostRoot === undefined
-      ? {}
-      : { readHostDisk: () => fullerDisk([root, hostRoot]) };
+  if (roots === null || root === undefined || hostRoot === undefined) return null;
   try {
-    const janitor =
-      roots === null
-        ? null
-        : await runJanitor(
-            {
-              ...{ host, roots, log, now, installation: await readInstallationId(db) },
-              store: new PgResourceStore(rows, now),
-              leases: new PgLeaseReader(rows),
-              // Only `markLost` is used, which is not fenced; starting a run from here is refused.
-              runs: new PgAgentRunStore(db, {
-                fence: ownershipWriteFence(() => null),
-                isShadow: () => true,
-              }),
-              policy: toJanitorPolicy(config),
-              ...hostDisk,
-              removers: {
-                process: processRemover(createProcessControl({ killer: createTreeKiller() })),
-              },
-              // The lock workers hold while they use the object cache (`MirrorCache`): same key, the path.
-              lockStore: createTryAdvisoryLock(db),
-            },
-            { dryRun, signal },
-          );
-    const retention = await runRetention(rows, retentionRules(toRetentionDays(config)), {
-      ...{ now, log, dryRun, signal },
-      batchSize: config.cleanup.batch_size,
-    });
-    return { host, dryRun, janitor, retention };
+    return await runJanitor(
+      {
+        ...{ host, roots, log, now, installation: await readInstallationId(db) },
+        store: new PgResourceStore(rows, now),
+        leases: new PgLeaseReader(rows),
+        // Only `markLost` is used, which is not fenced; starting a run from here is refused.
+        runs: new PgAgentRunStore(db, {
+          fence: ownershipWriteFence(() => null),
+          isShadow: () => true,
+        }),
+        policy: toJanitorPolicy(config),
+        readHostDisk: () => fullerDisk([root, hostRoot]),
+        removers: {
+          process: processRemover(createProcessControl({ killer: createTreeKiller() })),
+        },
+        // The lock workers hold while they use the object cache (`MirrorCache`): same key, the path.
+        lockStore: createTryAdvisoryLock(db),
+      },
+      { dryRun, signal },
+    );
   } catch (error) {
     if (error instanceof RootConfigError) throw new ComposeError(error.message);
     throw error;
   }
+}
+
+/** How often a host is cleaned while workers run on it. */
+const CLEAN_EVERY_MS = 15 * 60_000;
+
+/**
+ * The cleaning of one host's disk as scheduled work of its workers. It is due
+ * for each host apart, because no other host can do it.
+ */
+export function cleanHostTask(input: Pick<CleanupInput, "config" | "db" | "host">): ScheduledTask {
+  return {
+    everyMs: CLEAN_EVERY_MS,
+    task: {
+      id: "host.clean",
+      needs: ["workspace"],
+      async run(context) {
+        const report = await cleanHost({ ...input, ...context, dryRun: false });
+        if (report === null) return { summary: "this host has no workspace roots" };
+        return { summary: report.summary, counts: report.counts };
+      },
+    },
+  };
+}
+
+/** One cleaning pass over this host's directories ({@link cleanHost}) and the database. */
+export async function cleanUp(input: CleanupInput): Promise<CleanupReport> {
+  const { config, db, log, clock, host, dryRun, signal } = input;
+  const janitor = await cleanHost(input);
+  const retention = await runRetention(rowsOf(db), retentionRules(toRetentionDays(config)), {
+    ...{ now: () => clock.now(), log, dryRun, signal },
+    batchSize: config.cleanup.batch_size,
+  });
+  return { host, dryRun, janitor, retention };
 }
 
 /**

@@ -366,7 +366,10 @@ export async function composeWorker(
           // The first request lets in-flight jobs finish; a second one interrupts them.
           worker.stop(stops > 1 ? { abortInFlight: true } : {});
         });
-        const endDueWork = workerDueWork({ config, clock, log, db, forges, mode: options.mode });
+        const endDueWork = workerDueWork({
+          ...{ config, clock, log, db, forges, mode: options.mode },
+          ...{ capabilities: options.capabilities, host: runtime.hostname },
+        });
         const summary = await worker.done.finally(() => endDueWork(stops > 0));
         return { ...summary, failed };
       } finally {

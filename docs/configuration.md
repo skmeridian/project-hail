@@ -323,7 +323,7 @@ A list must end with `pause` or `stop`. `failover` and `downgrade` may have nowh
 | `ttl`                   | `24h`       | How long a `per-thread` checkout is kept.                                                                                                                                |
 | `host_root`             | none        | Where Hail keeps what agents must never write (the git object cache, seals, transcripts). It must not be the work root, inside it or around it. Checked at worker start. |
 | `accept_detection_only` | `false`     | `true` accepts running write roles although the start-up check could not show that agents are kept out of the host root: a change there is then detected, not prevented. |
-| `max_disk`              | `20GB`      | The most disk Hail's directories may use. Over it, as measured by the last `hail gc`, no job that needs a checkout is started.                                           |
+| `max_disk`              | `20GB`      | The most disk Hail's directories may use. Over it, as measured by the last cleaning, no job that needs a checkout is started.                                            |
 | `min_free_disk`         | `2GB`       | With less free disk than this, no job that needs a checkout is started; it waits in the queue.                                                                           |
 | `cache.enabled`         | `true`      | Keep a shared git object cache so fresh checkouts are fast.                                                                                                              |
 | `cache.max_size`        | `5GB`       | The most disk the cache may use.                                                                                                                                         |
@@ -332,15 +332,15 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 
 ## `cleanup`
 
-| Key                          | Default | Meaning                                                                                                                                     |
-| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `on_worker_start`            | `true`  | Run the janitor when a worker starts. **No effect yet.**                                                                                    |
-| `orphan_grace`               | `1h`    | Anything under the work root that Hail has no record of is removed once it is this old.                                                     |
-| `transcripts.max_file_size`  | `20MB`  | The most one transcript may grow to.                                                                                                        |
-| `transcripts.max_age`        | `14d`   | Transcripts older than this are removed.                                                                                                    |
-| `transcripts.max_total_size` | `1GB`   | The most disk all transcripts may use; the oldest go first.                                                                                 |
-| `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. **No effect yet.** |
-| `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                                         |
+| Key                          | Default | Meaning                                                                                                                                           |
+| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on_worker_start`            | `true`  | A long-running worker cleans its host when it starts. `false`: only when cleaning is due, every 15 minutes ([cleanup.md](cleanup.md#running-it)). |
+| `orphan_grace`               | `1h`    | Anything under the work root that Hail has no record of is removed once it is this old.                                                           |
+| `transcripts.max_file_size`  | `20MB`  | The most one transcript may grow to.                                                                                                              |
+| `transcripts.max_age`        | `14d`   | Transcripts older than this are removed.                                                                                                          |
+| `transcripts.max_total_size` | `1GB`   | The most disk all transcripts may use; the oldest go first.                                                                                       |
+| `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. **No effect yet.**       |
+| `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                                               |
 
 ## `retention`
 

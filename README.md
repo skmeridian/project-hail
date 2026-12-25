@@ -92,7 +92,7 @@ These are the invariants the implementation is held to. They are restated as har
 
 - Every resource the bot creates (workspaces, temporary directories, transcripts, processes, containers, branches) is registered in a ledger before it is created and released when the job ends, whether it succeeded or failed.
 - Workspaces are ephemeral per job by default.
-- A janitor (`hail gc`) reaps anything whose owner is gone, sweeps orphans, and enforces a disk budget and data retention. A running worker deletes old database rows by itself; for the disk you run `hail gc` on each host, or from a timer.
+- A janitor (`hail gc`) reaps anything whose owner is gone, sweeps orphans, and enforces a disk budget and data retention. A running worker does this by itself, for its own host and the database.
 
 ## Where it runs
 
