@@ -79,6 +79,21 @@ async function count(): Promise<number> {
 }
 
 describe("PgAgentRunStore", () => {
+  it("keeps the open tool call until it is told otherwise, and why the run ended", async () => {
+    const { id } = await store().start(run());
+    const since = new Date("2031-03-04T12:00:00Z");
+    await store().touch(id, { state: "running", idleLimitMs: 600_000 });
+    await store().touch(id, { tool: { name: "bash", since } });
+    await store().touch(id, { lastActivityAt: since });
+    const busy = await store().get(id);
+    assert.deepEqual([busy?.tool, busy?.idleLimitMs], [{ name: "bash", since }, 600_000]);
+    assert.equal(busy?.ended, null);
+    await store().touch(id, { tool: null });
+    assert.equal((await store().get(id))?.tool, null);
+    await store().finish(id, { ...EXITED, ended: "silent" });
+    assert.equal((await store().get(id))?.ended, "silent");
+  });
+
   it("records a run before it is spawned and returns the stored row", async () => {
     const runs = store();
     const input = run({ model: "m-1", resultPath: "C:\\scratch\\r.json", transcriptPath: "/t/1" });
@@ -93,6 +108,9 @@ describe("PgAgentRunStore", () => {
       finishedAt: null,
       exitCode: null,
       failure: null,
+      tool: null,
+      idleLimitMs: null,
+      ended: null,
     });
     assert.deepEqual(await runs.get(id), started);
     assert.equal(await runs.get("no-such-run"), null);
