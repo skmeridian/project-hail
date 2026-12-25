@@ -543,15 +543,6 @@ export function lacksScan({ reason }: Blocker): boolean {
   return scanReasons([SCAN_PENDING, SCAN_UNREADABLE]).includes(reason);
 }
 
-/**
- * The reasons of every stop that says a security scan did not finish: one
- * notice tells all of them. Empty when `blocker` is not such a stop.
- */
-export function unfinishedScan({ reason }: Blocker): readonly string[] {
-  const all = scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
-  return all.includes(reason) ? all : [];
-}
-
 function scanPredicate(
   id: string,
   name: string,
@@ -614,6 +605,13 @@ export const vulnsWithinPolicy: Predicate = scanPredicate(
   "vulns-blocked",
   "The pull request introduces a vulnerability above the allowed severity.",
 );
+
+/** The reasons of every stop that says a security scan did not finish: one notice tells all of them. */
+export const UNFINISHED_SCAN: readonly string[] = scanReasons([
+  SCAN_FAILED,
+  `${SCAN_PENDING}-expired`,
+  `${SCAN_UNREADABLE}-expired`,
+]);
 
 /**
  * The pull request merges cleanly. A conflict routes to the resolver; a

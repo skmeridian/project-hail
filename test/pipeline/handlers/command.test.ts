@@ -254,6 +254,73 @@ describe("command handler", () => {
     );
   });
 
+  /** Makes the role of a team member who gives a command depend on a read of the code host. */
+  const teamRole = (s: Setup): void => {
+    const team = "octo-org/core";
+    const { settings } = s.harness;
+    assert.ok(settings !== null);
+    const sources = { ...settings.authz.sources, teams: [{ team, role: "maintainer" as const }] };
+    s.harness.settings = { ...settings, authz: { ...settings.authz, sources } };
+    s.harness.permissions.setTeamMember(team, BOB.id ?? "", true);
+  };
+
+  it("tries a command again whose giver's role could not be read, and then runs it", async () => {
+    const s = await setup();
+    teamRole(s);
+    s.harness.permissions.failTransiently();
+    const first = await s.say(BOB, "bot:fix");
+    assert.equal(first.job.state, "queued");
+    assert.deepEqual(kinds(first), ["comment"], "nothing runs meanwhile");
+    assert.deepEqual(await s.harness.audit.list(), []);
+    assert.deepEqual(botPosts(s), []);
+    s.harness.permissions.failWith = null;
+    const { kind, threadKey, dedupeKey, payload, availableAt } = first.job;
+    s.harness.clock.advance(availableAt.getTime() - s.harness.clock.now().getTime());
+    const again = await s.harness.run({ kind, threadKey, dedupeKey, payload });
+    assert.equal(again.result, "done");
+    assert.deepEqual(kinds(again), ["run.fixer"]);
+  });
+
+  it("answers at the last try when the role stays unreadable", async () => {
+    const s = await setup();
+    teamRole(s);
+    s.harness.permissions.failTransiently();
+    let report = await s.say(BOB, "bot:fix");
+    let tries = 1;
+    while (report.job.state === "queued") {
+      const { kind, threadKey, dedupeKey, payload, availableAt } = report.job;
+      s.harness.clock.advance(availableAt.getTime() - s.harness.clock.now().getTime());
+      report = await s.harness.run({ kind, threadKey, dedupeKey, payload });
+      tries += 1;
+    }
+    assert.equal(tries, 6);
+    assert.equal(report.job.outcome?.reason, "denied");
+    assert.deepEqual(report.queued, []);
+    assert.match(botPosts(s).join("\n"), /the account's role could not be read/u);
+  });
+
+  for (const what of ["consent", "the opt-in"])
+    it(`tries a command again while ${what} cannot be read`, async () => {
+      const s = await setup();
+      const { readConsent } = s.harness.deps;
+      const { optIns } = s.harness;
+      const deps = s.harness.deps as { readConsent: typeof readConsent };
+      if (what === "consent") {
+        deps.readConsent = () => Promise.resolve({ granted: false, reason: "unreadable" });
+      } else {
+        optIns.get = () => Promise.reject(new Error("invented store failure"));
+      }
+      const first = await s.say(MONA, "bot:fix");
+      assert.equal(first.job.state, "queued");
+      assert.deepEqual(kinds(first), ["comment"]);
+      deps.readConsent = readConsent;
+      Reflect.deleteProperty(optIns, "get");
+      const { kind, threadKey, dedupeKey, payload, availableAt } = first.job;
+      s.harness.clock.advance(availableAt.getTime() - s.harness.clock.now().getTime());
+      const again = await s.harness.run({ kind, threadKey, dedupeKey, payload });
+      assert.deepEqual(kinds(again), ["run.fixer"]);
+    });
+
   it("retry says that a merge with an unknown outcome is not tried again, and changes nothing", async () => {
     const s = await setup();
     const head = s.pr.headSha;

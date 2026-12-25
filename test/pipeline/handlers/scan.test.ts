@@ -10,7 +10,7 @@ import {
   SCAN_ENDED_EFFECT,
   SCAN_TRY_EFFECT,
 } from "../../../src/pipeline/handlers/scan.js";
-import { NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -220,6 +220,63 @@ describe("run.scan: the scans as a job of their own", () => {
     assert.equal(woken.job.outcome?.reason, "secrets-clean-failed");
     assert.deepEqual(await s.queued("run.notice"), []);
     assert.equal(s.h.host.writes().length, posted);
+  });
+
+  /** Posts the notice that is queued, and answers its reason. */
+  const post = async (s: Scene): Promise<unknown> => {
+    const [notice, ...more] = await s.queued("run.notice");
+    assert.ok(notice);
+    assert.deepEqual(more, []);
+    const { kind, threadKey, payload, dedupeKey } = notice;
+    await s.h.run({ kind, threadKey, payload, dedupeKey: dedupeKey ?? "" });
+    return payload["reason"];
+  };
+
+  it("takes the notice back, once, when the scans finish clean after it", async () => {
+    const s = scene();
+    const key = s.h.threadKey(s.pr.ref);
+    const terminal = () => s.h.effects.has(key, TERMINAL_NOTICE_EFFECT, s.pr.headSha);
+    await s.gate();
+    s.h.clock.advance(60 * MINUTE);
+    await s.gate();
+    assert.equal(await post(s), "secrets-clean-pending-expired");
+    assert.equal(await terminal(), true);
+
+    await s.scan();
+    const passed = await s.gate();
+    assert.equal(passed.job.outcome?.reason, "gate-pass");
+    assert.equal(await terminal(), false, "nobody has to act any more");
+    assert.equal(await post(s), "scans-finished");
+    const target = { kind: "pr" as const, ...s.pr.ref };
+    assert.match(s.h.host.peekComments(target).at(-1)?.body ?? "", /no longer applies/u);
+    await s.gate();
+    assert.deepEqual(await s.queued("run.notice"), []);
+
+    // The result grows too old and no worker is there any more: that is said, once, and is then the last word.
+    moveBase(s, "base-2");
+    await s.gate();
+    s.h.clock.advance(60 * MINUTE);
+    await s.gate();
+    assert.equal(await post(s), "secrets-clean-pending-expired-again");
+    await s.gate();
+    assert.deepEqual(await s.queued("run.notice"), []);
+  });
+
+  it("takes nothing back when a late scan finds something, or when nobody was told", async () => {
+    const late = scene();
+    late.h.scanFinds = { secrets: "blocked", vulnerabilities: "clean" };
+    await late.gate();
+    late.h.clock.advance(60 * MINUTE);
+    await late.gate();
+    await post(late);
+    await late.scan();
+    await late.gate();
+    assert.notEqual(await post(late), "scans-finished");
+    const quiet = scene();
+    await quiet.gate();
+    await quiet.scan();
+    await quiet.gate();
+    assert.deepEqual(await quiet.queued("run.notice"), []);
   });
 
   it("a used-up scan says nothing about a newer head, or while another scan is queued", async () => {

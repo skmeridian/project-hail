@@ -2,19 +2,21 @@ import { RateLimitedError, TransientError } from "../../core/types.js";
 import type { Handler, HandlerContext, NewJob, WaitTrigger } from "../../core/types.js";
 import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
-import { awaitsScan, lacksScan, unfinishedScan } from "../gate/predicates.js";
+import { UNFINISHED_SCAN, awaitsScan, lacksScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
-import { buildNotice, gateBlockedNotice, noticeKey, roundBrakeNotice } from "../notices.js";
+import { buildNotice, gateBlockedNotice, roundBrakeNotice } from "../notices.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
-import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome } from "./common.js";
+import { baseTipOf, ignore, isOutcome } from "./common.js";
 import type { StagePolicy } from "./deps.js";
-import { isDone, recordFact, standingRow } from "./effect.js";
+import { recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import { recordFailedScan } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
+import { scanStopReason, scanStory, scansFinished } from "./scanNotice.js";
+import type { ScanStory } from "./scanNotice.js";
 import { postOnce } from "./post.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
 import { gateMissing, openStage, stopJob } from "./stageKit.js";
@@ -182,7 +184,8 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       ctx.log.event("gate.scan", { head, scan, outcome: facts.inputs[scan].outcome });
     }
     if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
-    return act(deps, ctx, decision, {
+    const tell = await scansFinished(deps, target, threadKey, head, facts.scans);
+    const outcome = await act(deps, ctx, decision, {
       threadKey,
       head,
       retryTag: target.settings.tags.retry,
@@ -191,11 +194,9 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       canMerge: execute !== undefined,
       scans: facts.scans,
       notice: (notice) => setup.notice?.(notice) ?? notice,
-      noticeStands: (reason) => {
-        const key = noticeKey({ kind: "gate-blocked", reason, head });
-        return isDone(deps, target, { threadKey, kind: NOTICE_EFFECT, key });
-      },
+      scanStory: () => scanStory(deps, target, threadKey, head),
     });
+    return { ...outcome, followUps: [...tell, ...(outcome.followUps ?? [])] };
   };
 }
 
@@ -238,8 +239,8 @@ async function advise(
 interface ActOn {
   /** Applies the repository's notice templates to a stop notice. */
   notice(notice: Notice): Notice;
-  /** Whether the gate's notice with this reason was posted for this head. */
-  noticeStands(reason: string): Promise<boolean>;
+  /** What people were told about the scans of this head. */
+  scanStory(): Promise<ScanStory>;
   readonly threadKey: string;
   readonly head: string;
   /** False when no merge executor is registered: a pass is then recorded and nothing is queued. */
@@ -307,8 +308,12 @@ async function act(
       throw new TransientError(`gate: ${blocker.reason}`);
     case "refuse":
       // That the scans of this head did not finish is one stop, whichever scan it is and however it showed.
-      for (const reason of unfinishedScan(blocker)) {
-        if (await on.noticeStands(reason)) return done(`stopped: ${blocker.reason}, already told`);
+      if (UNFINISHED_SCAN.includes(blocker.reason)) {
+        const story = await on.scanStory();
+        if (story.stopped) return done(`stopped: ${blocker.reason}, already told`);
+        const [, ...others] = decision.blockers;
+        const first = { ...blocker, reason: scanStopReason(blocker.reason, story) };
+        return refuse(gateBlockedNotice(on, [first, ...others]));
       }
       return refuse(gateBlockedNotice(on, decision.blockers));
     case "park":
