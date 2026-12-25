@@ -73,7 +73,7 @@ export interface FixScene {
   readonly pull: PullRequest;
   readonly findings: readonly StoredFinding[];
   readonly specLines: readonly string[];
-  /** The ids of the unresolved review threads: a disposition may answer one of these too. */
+  /** The unresolved review threads the fixer could read: a disposition may answer one of these too. */
   readonly threadIds: readonly string[];
 }
 
