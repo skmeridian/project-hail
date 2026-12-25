@@ -232,6 +232,8 @@ async function routeConsented(
     resumed += (await deps.waits.resume(threadKey, trigger, head)).length;
   }
 
+  const at = { threadKey, head };
+  const finished = (await isFinished(deps, scope, at)) ? [at] : [];
   const covered = async (planned: readonly NewJob[]): Promise<string> => {
     const jobs = [
       ...(await otherLiveJobs(deps, ctx.job)),
@@ -248,6 +250,7 @@ async function routeConsented(
       jobs,
       waits: await deps.waits.list(threadKey),
       notices: terminal ? [{ threadKey, head, terminal: true }] : [],
+      finished,
       now: deps.clock.now(),
     });
     return report.threads[0]?.state ?? "uncovered";
@@ -255,17 +258,17 @@ async function routeConsented(
 
   let followUps: NewJob[] = [];
   const before = await covered([]);
-  // A new head or a new opt-in always starts the loop; otherwise only a thread nothing carries.
-  if (moved || fresh || before === "uncovered") {
+  // A new head or a new opt-in always starts the loop; otherwise only a thread nothing carries, or
+  // one that is finished and to which something just happened.
+  if (moved || fresh || before === "uncovered" || before === "finished") {
     // The gate passed here before and nothing was left to do. Only something else that changed can
     // matter now, and the gate finds that out without a model; it repeats neither review nor comment.
-    const settled = await isFinished(deps, scope, { threadKey, head });
-    const stage = settled ? "run.merge" : firstStage(deps.stages(scope.repo));
+    const stage = finished.length > 0 ? "run.merge" : firstStage(deps.stages(scope.repo));
     followUps = await planStep(deps, ctx, threadKey, head, stage, allowed);
   }
   const state = await covered(followUps);
   if (state === "uncovered") {
-    // Every opted-in open pull request is carried by a job, a wait with an expiry or a terminal notice.
+    // Every opted-in open pull request is carried by a job, a wait with an expiry or a terminal notice, or finished.
     throw new Error("routing left an opted-in pull request with no job, wait or notice");
   }
   // The follow-ups are stored with this job's ending: the last look before they exist.
@@ -296,7 +299,8 @@ async function routeConsented(
  *   unreadable answer enqueues nothing and the job is retried.
  * - The head is the one the forge reports now, never the payload's.
  * - After routing, an opted-in open pull request is in exactly one state:
- *   a job, a wait with an expiry, or a terminal notice at its head. The
+ *   a job, a wait with an expiry, a terminal notice at its head, or finished
+ *   there. The
  *   handler asserts it and fails loudly rather than leave a thread stranded.
  * - A duplicated or late event is harmless: it finds the thread covered and
  *   enqueues nothing. At a head whose gate already passed it asks the gate
