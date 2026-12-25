@@ -64,6 +64,23 @@ describe("a JUnit report", () => {
       assert.equal(parseReport("junit", text), null);
     }
   });
+
+  it("refuses a report that is cut short in a comment, character data or an instruction", () => {
+    const whole = `<testsuite><testcase name="a"/></testsuite>`;
+    assert.equal(parseReport("junit", whole)?.length, 1);
+    for (const part of ["<!-- a", "<![CDATA[ a", "<?a"]) {
+      assert.equal(parseReport("junit", whole + part), null, part);
+    }
+  });
+
+  it("reads a report in time that grows with its length", () => {
+    for (const unit of ["<!--", "<![CDATA[", "<?", "<a ", '<a b="', '<a b="c" ', " "]) {
+      const text = `<testsuite>${unit.repeat(Math.ceil(400_000 / unit.length))}`;
+      const began = performance.now();
+      assert.equal(parseReport("junit", text), null);
+      assert.ok(performance.now() - began < 5_000, unit);
+    }
+  });
 });
 
 describe("a Jest report", () => {
