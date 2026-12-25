@@ -1,4 +1,5 @@
 import type { JobKind } from "../../core/types.js";
+import { retryAtOf } from "../types/snapshot.js";
 import type { Blocker, GatePredicate, GateResult, PrSnapshot, StopKind } from "../types.js";
 import { DEFAULT_GATE_CONFIG, DEFAULT_PARK_EXPIRY_MS, DEFAULT_WAIT_EXPIRY_MS } from "./inputs.js";
 import type { GateContext, GateInputs } from "./inputs.js";
@@ -57,11 +58,13 @@ function unreadableBlocker(
   }
   if (rateLimited) {
     // A rate limit is "not now": it is never an answer in either direction.
+    const retryAt = retryAtOf(missing.map((field) => snapshot[field]));
     return {
       predicate: predicate.id,
       reason: "rate-limited",
       message: `Could not read ${names}: the code host is rate limiting.`,
       stop: "wait",
+      ...(retryAt === null ? {} : { retryAt }),
     };
   }
   const policy = unreadablePolicy(predicate, context);
@@ -73,6 +76,10 @@ function unreadableBlocker(
     stop: policy,
   };
 }
+
+const RATE_LIMITED = "rate-limited";
+/** When to look again after a rate limit that named no time: one minute. */
+const RATE_LIMIT_RETRY_MS = 60_000;
 
 /** `wait` reasons that await something the code host computes for the head, not a read that failed. */
 const HEAD_BOUND_WAITS: ReadonlySet<string> = new Set(["mergeability-unknown"]);
@@ -88,10 +95,17 @@ const HEAD_BOUND_WAITS: ReadonlySet<string> = new Set(["mergeability-unknown"]);
  * head). Other stops are returned unchanged.
  *
  * Invariant: no `park` or `wait` leaves the gate without an expiry, so
- * nothing waits unbounded and in silence.
+ * nothing waits unbounded and in silence. The one exception is a rate
+ * limit, which carries the time to come back (`retryAt`) instead and never
+ * turns into a refusal.
  */
 export function boundStop(blocker: Blocker, snapshot: PrSnapshot, context: GateContext): Blocker {
   if (blocker.stop !== "park" && blocker.stop !== "wait") return blocker;
+  if (blocker.reason === RATE_LIMITED) {
+    // The code host said when to come back. Waiting for that is not a problem a person can fix.
+    const retryAt = blocker.retryAt ?? new Date(snapshot.takenAt.getTime() + RATE_LIMIT_RETRY_MS);
+    return { ...blocker, retryAt };
+  }
   const general =
     blocker.stop === "park"
       ? (context.config.parkExpiryMs ?? DEFAULT_PARK_EXPIRY_MS)
@@ -203,16 +217,17 @@ export function universalGate(
  *   head ends the attempt quietly: the push that moved it starts its own
  *   review.
  * - The predicates are the SAME list the gate evaluated, all of them. A
- *   predicate a policy added is checked here exactly as it was at the gate;
- *   callers pass the list they gave {@link universalGate}, or use
- *   {@link createGate}, which binds one list to both.
+ *   predicate a policy added is checked here exactly as it was at the gate.
+ *   There is no default list and no default configuration: the caller
+ *   passes what the gate was given, or uses {@link createGate}, which binds
+ *   one list to both.
  */
 export function recheckAtMerge(
   snapshot: PrSnapshot,
   inputs: GateInputs,
   expectedHead: string,
-  config: GateContext["config"] = DEFAULT_GATE_CONFIG,
-  predicates: readonly AnyPredicate[] = UNIVERSAL_PREDICATES,
+  config: GateContext["config"],
+  predicates: readonly AnyPredicate[],
 ): GateResult {
   if (snapshot.pr.ok && snapshot.pr.value.headSha !== expectedHead) {
     return {

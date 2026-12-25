@@ -88,6 +88,11 @@ export interface MergeConfig {
    * record" is not a pass.
    */
   readonly externalReviewRequired: boolean;
+  /**
+   * `merge.allow_unreviewed`: with both review stages off, Hail may still
+   * merge by itself. Default false; without it such a merge is refused.
+   */
+  readonly allowUnreviewed?: boolean;
 }
 
 /** What the forge and the repository allow. */

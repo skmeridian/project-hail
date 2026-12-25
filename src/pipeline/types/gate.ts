@@ -31,6 +31,12 @@ export interface Blocker {
    * back as a `refuse`, so no wait is unbounded and each ends in one notice.
    */
   readonly expiresAt?: Date;
+  /**
+   * For a `wait` on a rate limit: when the code host said to come back. Such
+   * a wait has no expiry and never becomes a refusal: a rate limit says
+   * nothing about the pull request, so there is nothing to tell a person.
+   */
+  readonly retryAt?: Date;
 }
 
 /**

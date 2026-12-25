@@ -9,7 +9,7 @@ import type {
 } from "../../../src/pipeline/merge/index.js";
 import type { GateResult, PrSnapshot, Readable } from "../../../src/pipeline/types.js";
 import type { ReviewThread } from "../../../src/forge/types/domain.js";
-import { passingInputs, passingSnapshot } from "../gate/fixtures.js";
+import { ALICE_ID, passingInputs, passingSnapshot } from "../gate/fixtures.js";
 
 /** Invented values. */
 export const HEAD = "a".repeat(40);
@@ -46,7 +46,7 @@ export function thread(over: Partial<ReviewThread> = {}): ReviewThread {
     author: { login: "bob" },
     body: "Please look at this.",
     createdAt: null,
-    replies: [{ author: { login: "alice" }, body: "Done.", published: true }],
+    replies: [{ author: { login: "alice", id: ALICE_ID }, body: "Done.", published: true }],
     ...over,
   };
 }

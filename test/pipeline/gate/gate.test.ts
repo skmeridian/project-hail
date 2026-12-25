@@ -14,9 +14,21 @@ import {
 import type { AnyPredicate, GateContext, GateInputs } from "../../../src/pipeline/gate/index.js";
 import { readable, unreadable } from "../../../src/pipeline/types.js";
 import type { GateResult, PrSnapshot, SnapshotField } from "../../../src/pipeline/types.js";
-import { HEAD, OTHER, context, passingInputs, passingSnapshot } from "./fixtures.js";
+import {
+  ALICE_ID,
+  BOT_ID,
+  HEAD,
+  OTHER,
+  context,
+  passingInputs,
+  passingSnapshot,
+} from "./fixtures.js";
 
-const reply = (published = true) => ({ author: { login: "alice" }, body: "Done.", published });
+const reply = (published = true) => ({
+  author: { login: "alice", id: ALICE_ID },
+  body: "Done.",
+  published,
+});
 
 /** A review thread; resolved ones carry a published reply unless told otherwise. */
 const thread = (resolved: boolean, replies: readonly ReturnType<typeof reply>[] = [reply()]) => ({
@@ -44,10 +56,14 @@ function gate(
   config: Partial<GateContext["config"]> = {},
 ): string {
   // A test that says something about the external verdict is about a repository with a reviewer chain.
-  const chain = "externalVerdict" in snapshot ? { externalReviewRequired: true } : {};
+  const chain = "externalVerdict" in snapshot ? { externalReview: "required" as const } : {};
   const ctx = context(inputs, { ...chain, ...config });
   return outcome(universalGate(ctx.inputs, ctx.config)(passingSnapshot(snapshot)));
 }
+
+/** The check at the merge point, given what the default gate was given. */
+const recheck = (snapshot: PrSnapshot, inputs: GateInputs, expectedHead: string): GateResult =>
+  recheckAtMerge(snapshot, inputs, expectedHead, DEFAULT_GATE_CONFIG, UNIVERSAL_PREDICATES);
 
 const mergeEligibility = (snapshot: PrSnapshot, inputs: GateInputs): GateResult =>
   universalGate(inputs)(snapshot);
@@ -319,7 +335,7 @@ describe("universalGate", () => {
     assert.equal(gate({ mergeability: transient }), "retry:read-transient");
     assert.equal(gate({ threads: transient }), "retry:read-transient");
     assert.equal(
-      gate({ externalVerdict: transient }, {}, { externalReviewRequired: true }),
+      gate({ externalVerdict: transient }, {}, { externalReview: "required" as const }),
       "retry:read-transient",
     );
     assert.equal(gate({}, { pendingInstruction: transient }), "retry:read-transient");
@@ -327,7 +343,7 @@ describe("universalGate", () => {
 });
 
 describe("external review is required by configuration, never by the verdict's absence", () => {
-  const chain = { externalReviewRequired: true };
+  const chain = { externalReview: "required" as const };
 
   it("asks for the review when a chain is configured and no verdict exists", () => {
     assert.equal(gate({}, {}, chain), "route:run.external-review:external-missing");
@@ -342,7 +358,7 @@ describe("external review is required by configuration, never by the verdict's a
   });
 
   it("ignores the verdict, readable or not, when no chain is configured", () => {
-    const off = { externalReviewRequired: false };
+    const off = { externalReview: "off" as const };
     assert.equal(gate({ externalVerdict: unreadable() }, {}, off), "merge");
     const stalled = readable({ kind: "stalled", reason: "silent" } as const);
     assert.equal(gate({ externalVerdict: stalled }, {}, off), "merge");
@@ -576,7 +592,7 @@ describe("evaluation order", () => {
     const hostile = "zq-untrusted-text";
     const base = passingSnapshot().pr;
     assert.ok(base.ok);
-    const chain = context({}, { externalReviewRequired: true });
+    const chain = context({}, { externalReview: "required" as const });
     const result = universalGate(
       chain.inputs,
       chain.config,
@@ -634,12 +650,12 @@ describe("decideStop", () => {
 
 describe("recheckAtMerge", () => {
   it("re-evaluates every universal predicate on the new snapshot", () => {
-    assert.deepEqual(recheckAtMerge(passingSnapshot(), passingInputs(), HEAD), {
+    assert.deepEqual(recheck(passingSnapshot(), passingInputs(), HEAD), {
       kind: "pass",
       head: HEAD,
     });
     const revoked = passingSnapshot({ consent: readable({ granted: false, authorTrusted: true }) });
-    assert.equal(outcome(recheckAtMerge(revoked, passingInputs(), HEAD)), "skip:no-consent");
+    assert.equal(outcome(recheck(revoked, passingInputs(), HEAD)), "skip:no-consent");
     const held = passingSnapshot({
       bodyTrust: readable({
         trusted: true,
@@ -649,18 +665,15 @@ describe("recheckAtMerge", () => {
         requiredEvidence: [],
       }),
     });
-    assert.equal(outcome(recheckAtMerge(held, passingInputs(), HEAD)), "refuse:hold");
+    assert.equal(outcome(recheck(held, passingInputs(), HEAD)), "refuse:hold");
   });
 
   it("ends quietly when the head moved after the gate passed", () => {
-    assert.equal(
-      outcome(recheckAtMerge(passingSnapshot(), passingInputs(), OTHER)),
-      "skip:head-moved",
-    );
+    assert.equal(outcome(recheck(passingSnapshot(), passingInputs(), OTHER)), "skip:head-moved");
   });
 
   it("does not merge when the head cannot be re-read", () => {
-    const result = recheckAtMerge(passingSnapshot({ pr: unreadable() }), passingInputs(), HEAD);
+    const result = recheck(passingSnapshot({ pr: unreadable() }), passingInputs(), HEAD);
     assert.equal(decideStop(result).kind, "wait");
   });
 
@@ -686,7 +699,7 @@ describe("recheckAtMerge", () => {
     );
     assert.equal(
       outcome(
-        recheckAtMerge(passingSnapshot(), passingInputs(), HEAD, undefined, [
+        recheckAtMerge(passingSnapshot(), passingInputs(), HEAD, DEFAULT_GATE_CONFIG, [
           ...UNIVERSAL_PREDICATES,
           added,
         ]),
@@ -697,5 +710,113 @@ describe("recheckAtMerge", () => {
       outcome(gateWithPolicy.recheck(passingSnapshot(), passingInputs(), OTHER)),
       "skip:head-moved",
     );
+  });
+});
+
+describe("review stages are required, advisory or off by configuration", () => {
+  const levels = ["required", "advisory", "off"] as const;
+  /** No verdict of either kind on record: only configuration can say what that means. */
+  const nothing = { internalVerdict: readable(null), externalVerdict: readable(null) };
+  const changes = (source: "internal" | "external") => {
+    const base = passingSnapshot().internalVerdict;
+    if (!base.ok || base.value === null) throw new Error("fixture");
+    return readable({ ...base.value, source, verdict: "changes" as const });
+  };
+
+  for (const internalReview of levels) {
+    for (const externalReview of levels) {
+      it(`internal ${internalReview}, external ${externalReview}`, () => {
+        const config = { internalReview, externalReview, allowUnreviewed: true };
+        const expected =
+          internalReview === "required"
+            ? "route:run.internal-review:no-review-at-head"
+            : externalReview === "required"
+              ? "route:run.external-review:external-missing"
+              : "merge";
+        assert.equal(gate(nothing, {}, config), expected);
+        // A stage that is not required never blocks, whatever its verdict says or fails to say.
+        const loud = {
+          internalVerdict:
+            internalReview === "required" ? passingSnapshot().internalVerdict : changes("internal"),
+          externalVerdict:
+            externalReview === "required"
+              ? readable({ kind: "approved" as const, at: HEAD, by: ["reviewer-a"] })
+              : readable({ kind: "changes" as const, at: HEAD, findings: [] }),
+        };
+        assert.equal(gate(loud, {}, config), "merge");
+        const unread = {
+          ...(internalReview === "required" ? {} : { internalVerdict: unreadable() }),
+          ...(externalReview === "required"
+            ? { externalVerdict: loud.externalVerdict }
+            : { externalVerdict: unreadable() }),
+        };
+        assert.equal(gate(unread, {}, config), "merge");
+        // Both off is the one combination that needs an explicit switch when Hail merges by itself.
+        const bothOff = internalReview === "off" && externalReview === "off";
+        const strict = { internalReview, externalReview };
+        assert.equal(gate(loud, {}, strict), bothOff ? "refuse:unreviewed-merge" : "merge");
+        assert.equal(gate(loud, {}, { ...strict, mergeWrites: false }), "merge");
+      });
+    }
+  }
+
+  it("requires the internal review by default and never infers otherwise from a missing verdict", () => {
+    assert.equal(DEFAULT_GATE_CONFIG.internalReview, "required");
+    assert.equal(DEFAULT_GATE_CONFIG.externalReview, "off");
+    assert.equal(
+      gate({ internalVerdict: readable(null) }),
+      "route:run.internal-review:no-review-at-head",
+    );
+  });
+});
+
+describe("a thread is answered only by the bot or a trusted account, by id", () => {
+  const by = (author: { login: string; id?: string } | null, body = "Done.") =>
+    ({ author, body, published: true }) as never;
+  const answered = (replies: readonly never[], inputs: Partial<GateInputs> = {}): string =>
+    gate({ threads: readable([thread(true, replies)]) }, inputs);
+
+  it("accepts the bot's own reply and a trusted account's", () => {
+    assert.equal(answered([by({ login: "hail-bot[bot]", id: BOT_ID })]), "merge");
+    assert.equal(answered([by({ login: "alice", id: ALICE_ID })]), "merge");
+  });
+
+  it("does not accept anyone else, a login without an id, or an empty reply", () => {
+    const unanswered = "refuse:threads-unanswered";
+    // The thread's opener, or any other account, replying to itself.
+    assert.equal(answered([by({ login: "bob", id: "2002" })]), unanswered);
+    // A trusted login with no id, and an account renamed to a trusted login.
+    assert.equal(answered([by({ login: "alice" })]), unanswered);
+    assert.equal(answered([by({ login: "alice", id: "6006" })]), unanswered);
+    assert.equal(answered([by({ login: "hail-bot[bot]" })]), unanswered);
+    assert.equal(answered([by({ login: "alice", id: ALICE_ID }, "  \r\n")]), unanswered);
+    assert.equal(answered([by({ login: "alice", id: "" })]), unanswered);
+    // With no ids configured, nothing answers a thread.
+    const none = { replyAuthors: { botId: null, trustedIds: [] } };
+    assert.equal(answered([by({ login: "alice", id: ALICE_ID })], none), unanswered);
+  });
+});
+
+describe("a rate limit is a wait until the stated time", () => {
+  it("carries retryAt, has no expiry and does not turn into a refusal", () => {
+    const retryAt = new Date(5_000_000);
+    const limited = { ok: false, why: "rate-limited", retryAt } as const;
+    const waitingSince = { reason: "rate-limited", since: new Date(0) };
+    for (const snapshot of [{ threads: limited }, { mergeability: limited }]) {
+      const result = universalGate(passingInputs({ waitingSince }), {
+        ...DEFAULT_GATE_CONFIG,
+        waitExpiryMs: 1,
+      })(passingSnapshot({ ...snapshot, takenAt: new Date(4_000_000) }));
+      assert.ok(result.kind === "blocked");
+      const blocker = result.blockers[0];
+      assert.deepEqual([blocker?.stop, blocker?.reason], ["wait", "rate-limited"]);
+      assert.deepEqual(blocker?.retryAt, retryAt);
+      assert.equal(blocker?.expiresAt, undefined);
+    }
+    const inCheck = universalGate(passingInputs({ pendingInstruction: limited }))(
+      passingSnapshot(),
+    );
+    assert.ok(inCheck.kind === "blocked");
+    assert.deepEqual(inCheck.blockers[0]?.retryAt, retryAt);
   });
 });

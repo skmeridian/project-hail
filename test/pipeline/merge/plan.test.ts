@@ -15,10 +15,12 @@ import type {
 import {
   decideBranchDeletion,
   gateConfigForMerge,
+  gateForMerge,
   MERGE_PRECONDITIONS,
   mergeEffectKey,
   mergeEligibility as MERGE_ELIGIBILITY,
   planMerge,
+  readEligibility,
 } from "../../../src/pipeline/merge/index.js";
 import { refusal } from "../../../src/pipeline/merge/refusal.js";
 import * as contract from "../../../src/pipeline/types.js";
@@ -28,6 +30,7 @@ import {
   checks,
   CONFIG,
   factsFor,
+  gateFacts,
   gateResult,
   GOOD,
   HEAD,
@@ -81,7 +84,10 @@ function refused(decision: MergeDecision): MergeRefusal {
     );
   }
   if (decision.stop === "wait" && decision.predicate !== "window") {
-    assert.ok(decision.onExpiry !== undefined, "a wait on the gate carries an expiry");
+    assert.ok(
+      decision.onExpiry !== undefined || decision.retryAt !== undefined,
+      "a wait on the gate carries an expiry, or the time the code host said to come back",
+    );
   }
   if (decision.onExpiry !== undefined) {
     assert.ok(decision.stop === "park" || decision.stop === "wait");
@@ -302,7 +308,9 @@ describe("planMerge: refusals", () => {
       "a thread whose only reply is unpublished",
       {
         threads: ok([
-          thread({ replies: [{ author: { login: "alice" }, body: "Done.", published: false }] }),
+          thread({
+            replies: [{ author: { login: "alice", id: "1001" }, body: "Done.", published: false }],
+          }),
         ]),
       },
       "threads-resolved",
@@ -971,7 +979,8 @@ describe("planMerge: a silent park always ends", () => {
     for (const facts of SCENARIOS) {
       const r = plan(facts);
       if (r.kind === "refusal" && (r.stop === "park" || r.stop === "wait")) {
-        assert.ok(r.notice !== null || r.expiresAt !== undefined, JSON.stringify(facts));
+        const bounded = r.notice !== null || r.expiresAt !== undefined || r.retryAt !== undefined;
+        assert.ok(bounded, JSON.stringify(facts));
       }
     }
   });
@@ -1062,5 +1071,49 @@ describe("planMerge: one eligibility rule, and a finished pull request comes fir
     const open = refused(plan({ ...noConsent, checks: checks("red") }));
     assert.equal(open.reason, "untrusted-author");
     assert.equal(open.notice, null);
+  });
+});
+
+describe("planMerge: a rate limit waits until the code host said to come back", () => {
+  it("is a wait to retryAt with no expiry, and never becomes a refusal", () => {
+    const retryAt = new Date(NOW.getTime() + 15 * 60_000);
+    const limited = { ok: false, why: "rate-limited", retryAt } as const;
+    // However old the head is: nothing about a rate limit is a person's problem.
+    for (const headSince of [new Date(NOW.getTime() - 60_000), new Date(0), null]) {
+      const r = refused(plan({ mergeability: limited, headSince }));
+      assert.deepEqual([r.reason, r.stop, r.notice], ["rate-limited", "wait", null]);
+      assert.deepEqual(r.retryAt, retryAt);
+      assert.equal(r.expiresAt, undefined);
+      assert.equal(r.onExpiry, undefined);
+    }
+    // With no time stated, it still names one.
+    const bare = refused(plan({ mergeability: RATE_LIMITED }));
+    assert.equal(bare.stop, "wait");
+    assert.ok(bare.retryAt !== undefined && bare.retryAt > NOW);
+  });
+});
+
+describe("planMerge: review stages are optional by configuration", () => {
+  it("merging with both stages off needs allow_unreviewed, unless a person merges", () => {
+    const off = { internalReview: "off", externalReview: "off" } as const;
+    const facts = (config: Partial<MergeConfig>) => {
+      const merged = { ...CONFIG, ...config };
+      const { snapshot, inputs } = gateFacts({ ...GOOD, review: ok(null) });
+      const gate = gateForMerge(merged, { ...DEFAULT_GATE_CONFIG, ...off });
+      const eligibility = readEligibility(gate, snapshot, inputs, HEAD);
+      return planMerge({ ...factsFor(GOOD, merged), eligibility }, merged, CAPS, NOW);
+    };
+    for (const mode of ["direct", "auto-merge", "queue"] as const) {
+      const r = refused(facts({ mode }));
+      assert.deepEqual(
+        [r.predicate, r.reason, r.stop],
+        ["review-policy", "unreviewed-merge", "refuse"],
+      );
+      assert.ok(r.notice?.actions.some((a) => a.includes("allow_unreviewed")));
+      assert.equal(facts({ mode, allowUnreviewed: true }).kind, "plan", mode);
+    }
+    for (const mode of ["manual", "dry-run"] as const) {
+      assert.equal(facts({ mode }).kind, "plan", mode);
+    }
   });
 });

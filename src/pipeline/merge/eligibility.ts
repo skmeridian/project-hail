@@ -20,6 +20,8 @@ export type MergeGatePolicy = Pick<
   MergeConfig,
   | "sync"
   | "strategy"
+  | "mode"
+  | "allowUnreviewed"
   | "externalReviewRequired"
   | "checksWaitMs"
   | "externalWaitMs"
@@ -30,8 +32,11 @@ export type MergeGatePolicy = Pick<
  * The gate settings a repository's merge policy implies.
  *
  * Invariant: it only tightens `base`. Being up to date is required when the
- * base, the sync policy or the `fast-forward` strategy requires it; an
- * external approval is required when either says a reviewer chain exists.
+ * base, the sync policy or the `fast-forward` strategy requires it. Which
+ * review stages are required is the base's (the repository's review
+ * policy); the merge policy's `externalReviewRequired` can only switch the
+ * external stage on. Merging with both stages off needs `allowUnreviewed`
+ * from either, unless the mode leaves the merge to a person.
  * The sync policy and the limits of the waits on checks, external reviewers
  * and mergeability are the merge policy's own, stated explicitly.
  */
@@ -44,7 +49,13 @@ export function gateConfigForMerge(
     requireUpToDate:
       base.requireUpToDate || config.sync.requireUpToDate || config.strategy === "fast-forward",
     sync: config.sync.policy,
-    externalReviewRequired: base.externalReviewRequired === true || config.externalReviewRequired,
+    // A chain the merge policy says exists is required unless the review policy already says more.
+    externalReview:
+      config.externalReviewRequired && base.externalReview === "off"
+        ? "required"
+        : base.externalReview,
+    allowUnreviewed: base.allowUnreviewed === true || config.allowUnreviewed === true,
+    mergeWrites: config.mode !== "manual" && config.mode !== "dry-run",
     expiryMs: {
       ...base.expiryMs,
       "checks-pending": config.checksWaitMs,
@@ -152,6 +163,10 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
   "behind-base-human": ["Merge the base branch into this branch (do not rebase), then push."],
   "required-unbound": [
     "Ask the operator to bind each required check to its producer in the checks configuration.",
+  ],
+  "unreviewed-merge": [
+    "Ask the operator to switch a review stage on, or to set merge.allow_unreviewed for this repository.",
+    "Or merge by hand.",
   ],
   draft: ["Mark the pull request ready for review when it may merge."],
   "checks-pending": [
@@ -271,6 +286,10 @@ export const eligible: MergePrecondition = {
       return decision.head === expectedHead ? null : refusal(ctx, "gate", "head-moved", "skip");
     }
     const { blocker } = decision;
+    if (decision.kind === "wait" && blocker.retryAt !== undefined) {
+      // A rate limit: wait until the code host said to come back. It never becomes a refusal.
+      return refusal(ctx, blocker.predicate, blocker.reason, "wait", { retryAt: blocker.retryAt });
+    }
     if (decision.kind === "park" || decision.kind === "wait") {
       return quietStop(ctx, blocker, decision.kind);
     }

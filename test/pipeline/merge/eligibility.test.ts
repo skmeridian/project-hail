@@ -127,7 +127,8 @@ describe("gateConfigForMerge", () => {
   it("states the sync policy, the reviewer chain and the wait limits explicitly, and only tightens", () => {
     const config = gateConfigForMerge({ ...CONFIG, externalReviewRequired: true });
     assert.equal(config.sync, CONFIG.sync.policy);
-    assert.equal(config.externalReviewRequired, true);
+    assert.equal(config.externalReview, "required");
+    assert.equal(config.internalReview, "required");
     assert.deepEqual(config.expiryMs, {
       "checks-pending": CONFIG.checksWaitMs,
       "checks-missing": CONFIG.checksWaitMs,
@@ -138,10 +139,12 @@ describe("gateConfigForMerge", () => {
       requireUpToDate: true,
       sync: "never",
       fixOnRedChecks: false,
-      externalReviewRequired: true,
+      internalReview: "advisory",
+      externalReview: "advisory",
     });
     assert.equal(base.requireUpToDate, true);
-    assert.equal(base.externalReviewRequired, true, "the merge policy cannot switch a chain off");
+    assert.equal(base.externalReview, "advisory", "the review policy's own setting stands");
+    assert.equal(base.internalReview, "advisory");
     assert.equal(base.fixOnRedChecks, false);
   });
 

@@ -34,8 +34,15 @@ function block(
  * The blocker for a value read inside `check` that could not be read: a
  * transient failure is retried quietly, anything else waits (with an expiry).
  */
-function unread(predicate: string, read: { readonly why: string }, message: string): StrictBlocker {
+function unread(
+  predicate: string,
+  read: { readonly why: string; readonly retryAt?: Date },
+  message: string,
+): StrictBlocker {
   if (read.why === "transient") return block(predicate, "read-transient", message, "retry");
+  if (read.why === "rate-limited" && read.retryAt !== undefined) {
+    return { ...block(predicate, "rate-limited", message, "wait"), retryAt: read.retryAt };
+  }
   return block(
     predicate,
     read.why === "rate-limited" ? "rate-limited" : "unreadable",
@@ -141,16 +148,49 @@ export const noHumanChangesRequested: Predicate = {
 };
 
 /**
- * The internal review passed at exactly this head. A verdict for another
- * commit says nothing about this one; no verdict routes to a review, a
- * `changes` verdict routes to the fixer.
+ * Both review stages are switched off only where that was asked for in as
+ * many words. With the internal and the external review `off`, a merge Hail
+ * would write itself has had no review at all; that needs
+ * `allowUnreviewed`. A mode in which a person merges needs no such switch.
+ */
+export const reviewPolicy: Predicate = {
+  id: "review-policy",
+  inputs: [],
+  check: (_snapshot, { config }) =>
+    config.internalReview === "off" &&
+    config.externalReview === "off" &&
+    config.mergeWrites !== false &&
+    config.allowUnreviewed !== true
+      ? block(
+          "review-policy",
+          "unreviewed-merge",
+          "Both review stages are switched off for this repository, and merging without any review has not been allowed.",
+          "refuse",
+        )
+      : "pass",
+  onUnreadable: "refuse",
+  onFail: "refuse",
+  recheckAtMerge: true,
+};
+
+/**
+ * The internal review, when configuration requires it, passed at exactly
+ * this head. Whether it is required is read from configuration and from
+ * nowhere else: `advisory` and `off` pass without looking at the verdict
+ * ("not required (config)"), and under `required` a missing verdict routes
+ * to the review, never to a pass. A verdict for another commit says nothing
+ * about this one; a `changes` verdict routes to the fixer.
  */
 export const reviewAtHead: Predicate = {
   id: "approval-at-head",
-  inputs: ["pr", "internalVerdict"],
-  check: (snapshot) => {
+  // The verdict is read inside `check`: it is not an input unless the stage is required.
+  inputs: ["pr"],
+  check: (snapshot, context) => {
+    if (context.config.internalReview !== "required") return "pass";
     const head = need(snapshot.pr).headSha;
-    const verdict = need(snapshot.internalVerdict);
+    const read = snapshot.internalVerdict;
+    if (!read.ok) return unread("approval-at-head", read, "Could not read the review verdict.");
+    const verdict = read.value;
     if (verdict === null || verdict.headSha !== head) {
       return route(
         "approval-at-head",
@@ -174,8 +214,9 @@ export const reviewAtHead: Predicate = {
 };
 
 /**
- * The external reviewer chain, when one is configured, approved exactly this
- * head. Whether one is configured is read from the gate's configuration and
+ * The external reviewer chain, when configuration requires it, approved
+ * exactly this head. `advisory` and `off` pass without looking at the
+ * verdict. Whether it is required is read from the gate's configuration and
  * from nowhere else: a missing verdict never means "not required", so a
  * facts gatherer that returns nothing cannot open the gate on the internal
  * review alone. With a chain configured, no verdict asks for the review and
@@ -186,7 +227,7 @@ export const externalReview: Predicate = {
   // The verdict is read inside `check`: it is not an input when no chain is configured.
   inputs: ["pr"],
   check: (snapshot, context) => {
-    if (context.config.externalReviewRequired !== true) return "pass";
+    if (context.config.externalReview !== "required") return "pass";
     const head = need(snapshot.pr).headSha;
     const read = snapshot.externalVerdict;
     if (!read.ok) {
@@ -241,17 +282,24 @@ export const externalReview: Predicate = {
 
 /**
  * Every review thread is resolved, and every current thread was answered. A
- * thread is answered by a qualifying reply: one that is published (visible
- * to everyone, not pending) and has a known author. A thread somebody
- * clicked "resolve" on without a word is not answered. A thread the forge
+ * thread is answered by a qualifying reply: published (visible to everyone,
+ * not pending), with text, and written by the bot's own account or a
+ * trusted account, matched by the code host's account id and never by
+ * login. A reply from anyone else, the thread's opener included, answers
+ * nothing; nor does a thread somebody clicked "resolve" on without a word. A thread the forge
  * marks as outdated (its code has since changed) needs no reply, only to be
  * resolved. An unreadable thread list counts as unresolved.
  */
 export const threadsResolved: Predicate = {
   id: "threads-resolved",
   inputs: ["threads"],
-  check: (snapshot) => {
+  check: (snapshot, context) => {
     const threads = need(snapshot.threads);
+    const { botId, trustedIds } = context.inputs.replyAuthors;
+    const qualifies = (author: { readonly id?: string } | null): boolean =>
+      author?.id !== undefined &&
+      author.id !== "" &&
+      (author.id === botId || trustedIds.includes(author.id));
     const open = threads.filter((thread) => !thread.resolved).length;
     if (open > 0) {
       return block(
@@ -264,14 +312,16 @@ export const threadsResolved: Predicate = {
     const silent = threads.filter(
       (thread) =>
         thread.outdated !== true &&
-        !thread.replies.some((reply) => reply.published && reply.author !== null),
+        !thread.replies.some(
+          (reply) => reply.published && reply.body.trim() !== "" && qualifies(reply.author),
+        ),
     ).length;
     return silent === 0
       ? "pass"
       : block(
           "threads-resolved",
           "threads-unanswered",
-          `${String(silent)} review thread(s) were resolved without a published reply.`,
+          `${String(silent)} review thread(s) were resolved without a published reply from Hail or a trusted account.`,
           "refuse",
         );
   },
@@ -521,6 +571,7 @@ export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   hold,
   noHumanChangesRequested,
   budgetAvailable,
+  reviewPolicy,
   reviewAtHead,
   noPendingInstruction,
   externalReview,
