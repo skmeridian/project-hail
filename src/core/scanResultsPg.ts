@@ -39,6 +39,11 @@ export interface ScanResultStore {
    */
   find(subject: ScanSubject, maxAgeMs?: number): Promise<ScanResult | null>;
   /**
+   * When the scan behind the stored result for exactly this subject started,
+   * whatever its age, as an opaque text; null when there is no result.
+   */
+  scannedAt(subject: ScanSubject): Promise<string | null>;
+  /**
    * Remembers a result in place of the pull request's older one of the same
    * kind. `elapsedMs` is how long ago the scan started. `threadKey` names
    * the thread the ownership fence is checked for; it is not stored.
@@ -96,6 +101,18 @@ export class PgScanResultStore implements ScanResultStore {
     );
     const row = rows[0];
     return row === undefined ? null : { outcome: row.outcome, findings: row.findings };
+  }
+
+  async scannedAt(subject: ScanSubject): Promise<string | null> {
+    const { rows } = await this.db.retry("replay-safe", () =>
+      this.db.query<{ at: string }>(
+        `SELECT extract(epoch FROM scanned_at)::text AS at FROM scan_result
+          WHERE repo_id = $1 AND pr = $2 AND kind = $3
+            AND head_sha = $4 AND base_sha = $5 AND config_hash = $6`,
+        keyOf(subject),
+      ),
+    );
+    return rows[0]?.at ?? null;
   }
 
   async save(
