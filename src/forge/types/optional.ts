@@ -53,8 +53,15 @@ export interface CiPipelines {
     repo: RepoRef,
     filter: { headSha?: Sha; ref?: string; key?: string },
   ): Promise<PipelineRun[]>;
-  /** Log text of the failed part of a run, already bounded in size by the adapter. */
-  failedLog(repo: RepoRef, runId: string, maxBytes: number): Promise<string>;
+  /**
+   * Log text of the failed part of a run (`runId` is `PipelineRun.id`, the
+   * same id as `CheckRun.pipelineId`), already bounded in size by the
+   * adapter: the end of the log, from a line start. Untrusted text that can
+   * hold credentials: redact it before it is stored or enters a prompt.
+   * Empty when there is no log. An adapter may ignore `signal`, so a caller
+   * that needs a time limit must not wait for the answer beyond it.
+   */
+  failedLog(repo: RepoRef, runId: string, maxBytes: number, signal?: AbortSignal): Promise<string>;
 }
 
 /**

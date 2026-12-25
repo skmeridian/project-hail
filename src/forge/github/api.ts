@@ -58,6 +58,9 @@ export interface RestCall {
   readonly identity?: ForgeIdentity;
   /** Media type, when not the default JSON one. */
   readonly accept?: string;
+  readonly signal?: AbortSignal;
+  /** Keep only the end of the body. See `HttpRequest.tailBytes`. */
+  readonly tailBytes?: number;
 }
 
 /** Who a GraphQL call runs as and for which repository. */
@@ -150,6 +153,8 @@ export class GitHubApi {
       ...(call.body === undefined ? {} : { body: call.body }),
       ...(call.repo === undefined ? {} : { repo: call.repo }),
       ...(call.identity === undefined ? {} : { identity: call.identity }),
+      ...(call.signal === undefined ? {} : { signal: call.signal }),
+      ...(call.tailBytes === undefined ? {} : { tailBytes: call.tailBytes }),
     });
   }
 

@@ -301,6 +301,59 @@ describe("FetchTransport retry", () => {
   });
 });
 
+describe("FetchTransport reading the end of a body", () => {
+  const streamed = (parts: readonly string[], taken: string[] = []) => ({
+    status: 200,
+    headers: {
+      forEach: (each: (value: string, name: string) => void) => {
+        each("application/json", "content-type");
+        each('"v1"', "etag");
+      },
+    },
+    text: () => Promise.reject(new Error("the body must not be read whole")),
+    body: (async function* () {
+      for (const part of parts) {
+        await Promise.resolve();
+        taken.push(part);
+        yield Buffer.from(part, "utf8");
+      }
+    })(),
+  });
+  const get = (parts: readonly string[], tailBytes: number) => {
+    const { transport } = setup({ fetch: () => Promise.resolve(streamed(parts)) });
+    return transport.request({ method: "GET", path: "log", tailBytes });
+  };
+
+  it("keeps only the last bytes, says so, and parses nothing", async () => {
+    for (const [limit, text, truncated] of [
+      [4, "ghij", true],
+      [7, "defghij", true],
+      [10, "abcdefghij", false],
+      [99, "abcdefghij", false],
+      [0, "", true],
+    ] as const) {
+      const answer = await get(["abc", "def", "", "ghij"], limit);
+      assert.deepEqual([answer.text, answer.truncated], [text, truncated], String(limit));
+      assert.equal(answer.json, undefined);
+    }
+  });
+
+  it("never puts such a body into the response cache", async () => {
+    const cache = new MemoryEtagCache({ maxEntries: 5 });
+    let sent: Record<string, string> = {};
+    const { transport } = setup({
+      etagCache: cache,
+      fetch: (_url, init) => {
+        sent = init.headers;
+        return Promise.resolve(streamed(["{}"]));
+      },
+    });
+    await transport.request({ method: "GET", path: "log", tailBytes: 10 });
+    await transport.request({ method: "GET", path: "log", tailBytes: 10 });
+    assert.equal(sent["if-none-match"], undefined);
+  });
+});
+
 describe("FetchTransport aborted writes", () => {
   it("reports a write aborted after it was sent as outcome unknown, keeping the reason", async () => {
     const { stub, transport } = setup();
