@@ -148,6 +148,30 @@ describe("hail poll --once, end to end", () => {
     assert.ok(requests.every((request) => request.read));
   });
 
+  it("reads an unchanged pull request again after an hour, only when it is opted in", async () => {
+    const rereads = async (): Promise<number> => {
+      const age = `UPDATE poll_cursor SET cursor = jsonb_set(cursor, '{prs,7,activityAt}', '"2026-01-01T00:00:00.000Z"')`;
+      await scratch.db.query(age);
+      requests.length = 0;
+      assert.equal((await poll()).code, 0);
+      return requests.filter((request) => request.line.endsWith("/pulls/7/reviews")).length;
+    };
+    const optIn = (shadow: boolean) =>
+      scratch.db.query(
+        "INSERT INTO opt_in (thread_key, shadow, opted_in_at) VALUES ('octo-org/widgets#7', $1, now())",
+        [shadow],
+      );
+    assert.equal(await rereads(), 0);
+    await optIn(false);
+    assert.equal(
+      await rereads(),
+      0,
+      "the repository runs in shadow mode; a live opt-in is not its own",
+    );
+    await optIn(true);
+    assert.equal(await rereads(), 1);
+  });
+
   it("exits 1 when a repository could not be read", async () => {
     status = 404;
     const result = await poll();
