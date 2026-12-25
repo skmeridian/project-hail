@@ -344,9 +344,9 @@ export class PgJobStore implements JobStoreExt {
           this.db,
           releasing(`UPDATE job
            SET state = 'queued', error = $4, available_at = now() + make_interval(secs => $5),
-               updated_at = now()
+               wait_reason = $6, updated_at = now()
            WHERE ${FENCE}`),
-          [...(fenceParams(lease) ?? NO_ROW), error, delay],
+          [...(fenceParams(lease) ?? NO_ROW), error, delay, options.reason ?? null],
         ),
       ),
     );
@@ -373,7 +373,8 @@ export class PgJobStore implements JobStoreExt {
           this.db,
           releasing(`UPDATE job
            SET state = 'queued', attempts = GREATEST(attempts - 1, 0), requeues = requeues + 1,
-               error = $4, available_at = $5::timestamptz, updated_at = now()
+               error = $4, wait_reason = $4, available_at = $5::timestamptz,
+               updated_at = now()
            WHERE ${FENCE} AND requeues < $6`),
           [...fence, reason, options.availableAt, this.maxRequeues],
         ),
@@ -647,7 +648,8 @@ const NO_ROW = ["0", "", ""] as const;
 
 const END_SQL = releasing(`
   UPDATE job
-  SET state = $4, outcome = $5::jsonb, error = $6, finished_at = now(), updated_at = now()
+  SET state = $4, outcome = $5::jsonb, wait_reason = $5::jsonb ->> 'waitedFor', error = $6,
+      finished_at = now(), updated_at = now()
   WHERE ${FENCE}`);
 
 /** Ends a job that a claim found used up; the claim's own count is taken back off `attempts`. */

@@ -137,7 +137,9 @@ describe("storeGovernor", () => {
   });
 
   it("refuses to answer for a change nobody could measure, and stops one that is too large", async () => {
-    const s = await setup({ measure: () => Promise.resolve(null) });
+    const totals = { changedLines: null, files: null };
+    const unmeasured = { unmeasured: "checkout-unreadable", totals } as const;
+    const s = await setup({ measure: () => Promise.resolve(unmeasured) });
     s.grants.add(THREAD, "c1", "h1", START);
     await assert.rejects(s.may("review", "h1"), TransientError);
     assert.equal(s.grants.rows[0]?.use, null);

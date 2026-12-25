@@ -4,7 +4,11 @@ Hail's loop of review and fix rounds always ends. This page lists every limit th
 
 > **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), `storeGovernor` answers from the stores, and the `limits` section loads from the configuration file. They are **not yet wired** into a running worker. The `extend` command records a grant, and `storeGovernor` spends it.
 >
-> Two inputs have no source yet: nothing measures a real pull request yet, and an unmeasured change never lets a round start; and nothing stores what the fixer claimed to have fixed, so `no_progress.max_repeated_findings` cannot trip.
+> What the size limits have to go on:
+>
+> - **`pr.max_changed_lines`, `pr.max_files`, `file.max_lines`:** `measurePullRequest` measures them from the code host's file list and the host's own checkout. Tested with real `git` and a fake code host; no worker calls it yet.
+> - **`fix.max_changed_lines_per_round`, `fix.max_growth`:** the rules exist, but nothing measures a fixer's change or records the size at opt-in, so **neither limit can trip**.
+> - **`no_progress.max_repeated_findings`:** nothing reads what the fixer claimed to have fixed, so it cannot trip.
 
 ## Principles
 
@@ -61,6 +65,16 @@ A file is left out of every size figure only when one of these holds. None of th
 - **The base branch marks it generated** (`linguist-generated` in the base branch's `.gitattributes`). Attributes from the pull request itself are not read.
 
 What was left out is reported beside the counted figures.
+
+## When a change cannot be measured
+
+The code host may refuse to list every file of a very large pull request, or a checkout may fail. Such a change is **unmeasured**, and an unmeasured change is never taken for a small one:
+
+- When the code host's own totals are past a hard ceiling (20000 changed lines or 1000 files), the loop stops with one notice, whatever limits and actions are configured. Nothing is left out of these totals, lockfiles and generated files included, because there is no file list to judge them by.
+- When the code host lists only part of the files, the loop stops with one notice at once. Trying again would get the same list, so only a smaller change helps. The same holds when the code host lists changed files that the branch itself does not show as changed: then the notice asks for a merge of the base branch.
+- Otherwise (the code host or the checkout failed) no round starts. The job is retried, and if the change still cannot be measured it ends with one failure notice.
+
+A file that git takes for binary counts as one file with no lines, here as on the code hosts.
 
 ## Extending a limit for one pull request
 

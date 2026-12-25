@@ -13,6 +13,12 @@ export interface Halt {
   readonly atCeiling: boolean;
   readonly progress?: Extract<Progress, { kind: "no-progress" }>;
   readonly finding?: SizeFinding;
+  /**
+   * Set when the change could not be measured file by file. `total`: the
+   * figure is the code host's own total. Otherwise there is no figure, for
+   * the reason named, and no later attempt would find one.
+   */
+  readonly unmeasured?: "total" | "file-list-truncated" | "sources-disagree";
 }
 
 /** Longest part of a file path quoted in a notice, so a path cannot push the advice out of the capped text. */
@@ -32,6 +38,28 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
       what: "The loop is not converging, so no further round was started.",
       why: `${NOT_CONVERGING[halt.progress.reason] ?? "no progress"} (${halt.progress.reason}).`,
       first: ["Read the open findings and resolve or dismiss them by hand."],
+    };
+  }
+  if (halt.unmeasured === "file-list-truncated" || halt.unmeasured === "sources-disagree") {
+    const truncated = halt.unmeasured === "file-list-truncated";
+    const cause = truncated
+      ? "The code host lists only part of the files this pull request changes"
+      : "The code host lists changed files that the branch itself does not show as changed";
+    return {
+      what: "The size of the change cannot be checked, so no round was started.",
+      why: `${cause}, and an unmeasured change is never taken for a small one.`,
+      first: [
+        truncated
+          ? "Split the change into smaller pull requests."
+          : "Merge the base branch into this branch and push, so that both sides agree again.",
+      ],
+    };
+  }
+  if (halt.unmeasured === "total") {
+    return {
+      what: "The change is too large to be measured file by file, so no round was started.",
+      why: `The code host's own total is ${halt.actual} against a hard ceiling of ${halt.max} (limits.${halt.limit}). Nothing is left out of that total, lockfiles and generated files included.`,
+      first: ["Split the change into smaller pull requests."],
     };
   }
   if (halt.finding !== undefined) {
@@ -80,6 +108,10 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
  */
 export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
   const { what, why, first } = describe(halt);
+  if (halt.unmeasured !== undefined && halt.unmeasured !== "total") {
+    const actions = [...first, "No command can skip this check."];
+    return { reason: "size-unmeasurable", what, why, actions };
+  }
   const extend = halt.atCeiling
     ? "This limit is at its hard ceiling and cannot be extended."
     : `A maintainer can comment ${extendCommand} to extend this limit once for this pull request.`;
