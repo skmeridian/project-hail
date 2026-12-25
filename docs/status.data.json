@@ -1131,7 +1131,7 @@
             "test/security/allowList.test.ts",
             "test/security/scanCommand.test.ts"
           ],
-          "limits": "Also run by CI over this repository's tree and each pull request's added lines (the `secret-scan` job). Not run on any other repository."
+          "limits": "Also run by CI over this repository's tree and each pull request's added lines (the `secret-scan` job). Not run on any other repository. A history is scanned commit by commit; that was tested on temporary repositories on Linux and in CI only."
         },
         {
           "item": "Vulnerability audit format `pnpm-audit`",
