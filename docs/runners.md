@@ -300,6 +300,18 @@ What was seen with the arguments the adapter passes now:
 - **The model is not in the CLI's events.** Set `model` for the agent if you want it recorded with each run.
 - An older CLI that lacks one of the flags exits at once. Hail classifies that as `outdated`, which pauses the agent with a notice.
 
+#### What an agent can read outside its checkout
+
+Tried on 2026-12-25 on Linux, in the write profile, with an invented file outside the checkout:
+
+| Tool        | Shell command | The tool's own file tools                    | Another way that worked                                                     |
+| ----------- | ------------- | -------------------------------------------- | --------------------------------------------------------------------------- |
+| `codex`     | **reads it**  | none were offered                            | not needed                                                                  |
+| Claude Code | refused       | refused, also through a link in the checkout | `git commit -F <file>` copies the file's text into the new commit's message |
+| Grok        | refused       | **read it**                                  | not needed                                                                  |
+
+The home directory that Hail gives an agent is an empty one of its own, so a tool that looks for a sign-in in `$HOME` finds nothing, and no code-host token is in its environment. The files of the worker's user are still at their usual path. Two of the three tools can open them there, a `gh` sign-in or the private key of a GitHub App included, and Claude Code can copy one into a commit message. Hail looks for secrets in what a commit changes, not in its message (see [security-gate.md](security-gate.md)). So run the worker as a user of its own, keep other sign-ins out of that user's reach, and give the App's key to Hail in a way that the agent's user cannot read, where your system offers one.
+
 ### Auth modes per adapter
 
 | Adapter       | `subscription`                                                                                                                                                               | `api-key`                                                                                                    |
