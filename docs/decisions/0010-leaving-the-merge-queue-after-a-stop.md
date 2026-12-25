@@ -12,7 +12,8 @@ Hail re-reads consent before every side effect and writes nothing without it. In
 Hail may make **one write** after the permission to merge has ended: take **its own** entry out of the merge queue.
 
 - It applies when consent is gone (label removed, `off` command, author no longer allowed), when the repository is in shadow mode, and when the kill switch is on.
-- An entry is Hail's only when two sources agree: Hail's own record of a live request for that commit, and the account id the code host names as the one that queued it. Any other entry, and one whose origin the code host does not state, is left alone.
+- Consent or a kill switch that cannot be read counts as a stop. Hail reads it three times, two seconds apart, before it acts on that. After a rate limit it waits for the reset the code host names, but five minutes at most: one burst must not empty the queue, and five minutes is the time between two regular looks at an entry. When it can be read again and nothing stops the merge, the gate may queue the same commit again.
+- An entry is Hail's only when Hail's record of a live request for that commit agrees with what the code host reports directly before the write: the account id that queued it, and the entry itself, by its id or, where an id is missing, by the time it was queued (within two minutes). The account alone is not enough, because a person may share it. Any other entry, and one that is not certain, is left alone.
 - Nothing else is written to the code host because of it. After withdrawn consent Hail posts nothing.
 - The instance must still hold the repository's lease, read directly before the write.
 - In shadow mode the write guard has a single named function for it, `leaveQueueAfterStop`. The operation is fixed in that function, it demands the record of the request, and it logs `effect.after_stop`. It gives no access to any other write.

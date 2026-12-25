@@ -19,6 +19,8 @@ import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./
 import { storeMergeState, tell, tellNotice } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
+import { entryIdentity } from "./queueEntry.js";
+import { leaveQueueWhenHeld } from "./queueHold.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { stepJob } from "./stages.js";
 import { consentStop, gateMissing, writesOff } from "./stageKit.js";
@@ -71,6 +73,8 @@ export function mergeHandler(deps: GateDeps): Handler {
     const stopped = await leaveQueueWhenStopped(deps, ctx, scope, head);
     if (stopped !== null) return stopped;
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
+    const outOfQueue = await leaveQueueWhenHeld({ deps, ctx, scope, threadKey, head });
+    if (outOfQueue !== null) return outOfQueue;
     // Every fact is read in this job, and the gate (its rule predicates included) is rebuilt from them.
     const fresh = await readGateFacts(deps, scope, threadKey);
     const setup = deps.gateFor(scope.repo, fresh.rules);
@@ -246,6 +250,7 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
       await storeMergeState(run, mode, "requested", {
         enqueuedAt: deps.clock.now().toISOString(),
         absent: 0,
+        ...(mode === "queue" ? await entryIdentity(deps, run.scope) : {}),
       });
       return ended(
         `merge-${outcome.what}`,

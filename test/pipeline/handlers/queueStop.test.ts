@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Job, JsonObject } from "../../../src/core/types.js";
-import type { PullRequest } from "../../../src/forge/types.js";
+import type { ConsentPolicy, PullRequest } from "../../../src/forge/types.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
@@ -19,15 +19,23 @@ interface Scene {
   sent(op: string): number;
 }
 
+function say(h: StageHarness, pr: PullRequest, body: string): Promise<RunReport> {
+  h.clock.advance(60_000);
+  const { id } = h.host.addComment({ kind: "pr", ...pr.ref }, MONA, body);
+  return h.run(h.jobFor("comment", pr.ref, { commentId: id }, id));
+}
+
 /** A pull request that Hail put into the merge queue a minute ago. */
-async function inQueue(epoch?: () => number): Promise<Scene> {
-  const h = createStageHarness({ stages: { internal: "off", external: "off" } }, (own) => ({
+async function inQueue(epoch?: () => number, consent?: ConsentPolicy): Promise<Scene> {
+  const settings = consent === undefined ? {} : { settings: { consent } };
+  const off = { internal: "off", external: "off" } as const;
+  const h = createStageHarness({ stages: off, ...settings }, (own) => ({
     mayAct: () => Promise.resolve({ allowed: true, epoch: epoch?.() ?? own.epoch }),
   }));
   h.mergeConfig = { ...h.mergeConfig, mode: "queue" };
   const pr = h.addOptedInPr();
   h.host.enableMergeQueue(pr.ref.repo, pr.baseBranch);
-  await h.run(h.jobFor("pr.labeled", pr.ref));
+  await (consent === undefined ? h.run(h.jobFor("pr.labeled", pr.ref)) : say(h, pr, "bot:on"));
   const key = h.threadKey(pr.ref);
   const s: Scene = {
     h,
@@ -45,6 +53,14 @@ async function inQueue(epoch?: () => number): Promise<Scene> {
   assert.equal((await s.look()).job.outcome?.reason, "merge-enqueued");
   h.clock.advance(60_000);
   return s;
+}
+
+/** Asserts that the only queued job looks at the entry now. */
+async function looksNow(s: Scene): Promise<void> {
+  const [job, ...others] = await s.h.store.list({ states: ["queued"] });
+  assert.deepEqual([job?.kind, others.length], ["run.merge", 0]);
+  assert.equal(job?.payload["headSha"], s.pr.headSha);
+  assert.ok((job?.availableAt.getTime() ?? Infinity) <= s.h.clock.now().getTime());
 }
 
 const unlabel = (s: Scene): unknown => s.h.host.editPr(s.pr.ref, { labels: [] });
@@ -78,9 +94,14 @@ describe("Hail's entry in the merge queue after a stop", () => {
     });
 
     it(`${reason}: somebody else's entry and one of unknown origin stay`, async () => {
-      for (const enqueuedBy of [{ login: "bob", id: "u-bob" }, { login: "hail-bot[bot]" }, null]) {
+      for (const change of [
+        { enqueuedBy: { login: "bob", id: "u-bob" } },
+        { enqueuedBy: { login: "hail-bot[bot]" } },
+        { enqueuedBy: undefined },
+        { id: "entry-other" },
+      ]) {
         const s = await inQueue();
-        s.h.host.setEnqueuer(s.pr.ref, enqueuedBy);
+        s.h.host.editQueueEntry(s.pr.ref, change);
         await stop(s);
         await s.look();
         assert.equal(s.sent("mergeQueue.dequeue"), 0);
@@ -121,6 +142,71 @@ describe("Hail's entry in the merge queue after a stop", () => {
     });
   }
 
+  /** Makes consent or the kill switch unreadable, and returns what makes it readable again. */
+  const UNREADABLE: Readonly<Record<string, (s: Scene) => () => void>> = {
+    consent: (s) => {
+      s.h.host.fail("prs.get", "transient");
+      return () => s.h.host.clearFailures();
+    },
+    "the kill switch": (s) => {
+      const broken = (): never => {
+        throw new Error("connection refused");
+      };
+      Object.defineProperty(s.h.world, "killSwitch", { get: broken, configurable: true });
+      return () => Object.defineProperty(s.h.world, "killSwitch", { value: false });
+    },
+  };
+  for (const [what, breakIt] of Object.entries(UNREADABLE)) {
+    it(`${what} that cannot be read counts as a stop after a few reads within seconds`, async () => {
+      const s = await inQueue();
+      const repair = breakIt(s);
+      let more: JsonObject = {};
+      for (const read of [1, 2]) {
+        const { job, queued } = await s.look(more);
+        assert.equal(job.outcome?.reason, "stop-unreadable");
+        assert.equal(await s.queued(), true, "still there while it is read again");
+        const [next] = queued;
+        assert.equal(next?.payload["unreadCount"], read);
+        const wait = (next?.availableAt.getTime() ?? Infinity) - s.h.clock.now().getTime();
+        assert.ok(wait <= 5_000, "within seconds");
+        more = next?.payload ?? {};
+      }
+      await s.look(more);
+      assert.equal(await s.queued(), false);
+      assert.equal(s.sent("mergeQueue.dequeue"), 1);
+
+      repair();
+      // Where the pull request itself was unreadable, one more look proves that it was not merged.
+      if (await row(s)) assert.equal((await s.look()).job.outcome?.reason, "lifted");
+      assert.equal(await row(s), null);
+      assert.equal((await s.look({ execute: false })).job.outcome?.reason, "gate-pass");
+      assert.equal((await s.look()).job.outcome?.reason, "merge-enqueued");
+    });
+
+    it(`${what} that can be read again in time leaves the entry where it is`, async () => {
+      const s = await inQueue();
+      const repair = breakIt(s);
+      const { queued } = await s.look();
+      repair();
+      const { job } = await s.look(queued[0]?.payload);
+      assert.equal(job.outcome?.reason, "merge-queued");
+      assert.equal(await s.queued(), true);
+    });
+  }
+
+  it("a rate limit on consent is waited for, but no longer than five minutes", async () => {
+    const s = await inQueue();
+    const start = s.h.clock.now().getTime();
+    s.h.host.rateLimit("prs.get", new Date(start + 3_600_000));
+    const { job, queued } = await s.look();
+    assert.equal(job.outcome?.reason, "stop-unreadable");
+    assert.equal(queued[0]?.availableAt.getTime(), start + 5 * 60_000);
+    assert.equal(await s.queued(), true);
+    s.h.clock.advance(5 * 60_000);
+    await s.look(queued[0]?.payload);
+    assert.equal(await s.queued(), false);
+  });
+
   it("an instance that lost the repository writes nothing", async () => {
     let epoch = 1;
     let reads = 0;
@@ -144,21 +230,19 @@ describe("Hail's entry in the merge queue after a stop", () => {
     assert.equal(s.sent("mergeQueue.dequeue"), 0);
   });
 
-  it("a removed label and an `off` command look at once, whatever the head is by then", async () => {
-    for (const how of ["label", "label and push", "comment"] as const) {
+  it("a removed label looks at once, whatever the head is by then", async () => {
+    for (const push of [false, true]) {
       const s = await inQueue();
-      if (how === "label and push") s.h.host.pushHead(s.pr.ref);
+      if (push) s.h.host.pushHead(s.pr.ref);
       unlabel(s);
-      if (how === "comment") {
-        const { id } = s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:off");
-        await s.h.run(s.h.jobFor("comment", s.pr.ref, { commentId: id }));
-      } else {
-        await s.h.run(s.h.jobFor("pr.unlabeled", s.pr.ref));
-      }
-      const left = await s.h.store.list({ states: ["queued"] });
-      assert.deepEqual(kinds(left), ["run.merge"], how);
-      assert.equal(left[0]?.payload["headSha"], s.pr.headSha, how);
-      assert.ok((left[0]?.availableAt.getTime() ?? Infinity) <= s.h.clock.now().getTime(), how);
+      await s.h.run(s.h.jobFor("pr.unlabeled", s.pr.ref));
+      await looksNow(s);
     }
+  });
+
+  it("an `off` command looks at once", async () => {
+    const s = await inQueue(undefined, { mode: "command", on: "bot:on", off: "bot:off" });
+    await say(s.h, s.pr, "bot:off");
+    await looksNow(s);
   });
 });

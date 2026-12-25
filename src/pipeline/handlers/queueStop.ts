@@ -1,21 +1,22 @@
-import { EffectNotSentError, LeaseLostError } from "../../core/types.js";
+import {
+  EffectNotSentError,
+  LeaseLostError,
+  RateLimitedError,
+  TransientError,
+} from "../../core/types.js";
 import type { EffectRecord, HandlerContext, NewJob } from "../../core/types.js";
 import { isHostError } from "../../forge/types.js";
-import type { MergeQueueEntry } from "../../forge/types.js";
 import { leaveQueueAfterStop, writeModeOf } from "../../forge/writeGuard.js";
 import type { QueueStop } from "../../forge/writeGuard.js";
 import { buildNotice } from "../notices.js";
 
 import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
-import type { HandlerDeps } from "./deps.js";
 import { liveKeyOf } from "./effect.js";
 import type { GateDeps } from "./gateFacts.js";
-import { attempt } from "./gateFacts.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue } from "./mergeRun.js";
-import { readConsentOrRetry } from "./post.js";
-import { isFollowed } from "./queueHold.js";
+import { isFollowed, isGone, readAgain, readOwner, unreadSoFar } from "./queueEntry.js";
 import { stepJob } from "./stages.js";
 import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
@@ -29,42 +30,62 @@ const WHY: Readonly<Record<QueueStop, string>> = {
   "no-consent": "The pull request is no longer opted in",
   shadow: "The repository was switched to shadow mode",
   "kill-switch": "An operator stopped all merging",
+  unreadable: "Hail could not read whether it may still merge",
+  lifted: "Hail had begun to take the pull request out of the merge queue",
 };
 
-/** True only for an entry that the code host says Hail's own account made. By account id. */
-export function madeByHail(
-  deps: Pick<HandlerDeps, "self">,
-  forgeId: string,
-  entry: Pick<MergeQueueEntry, "enqueuedBy">,
-): boolean {
-  const id = entry.enqueuedBy?.id;
-  return id !== undefined && id !== "" && deps.self(forgeId).accountIds.includes(id);
+type Read<T> = { readonly value: T } | { readonly error: unknown };
+
+/** Reads and never throws: here every failure means "not known", and what follows depends on which. */
+async function tryRead<T>(read: () => Promise<T>): Promise<Read<T>> {
+  try {
+    return { value: await read() };
+  } catch (error) {
+    return { error };
+  }
 }
 
-/** What ended the permission to merge, read now, or null. `unreadable`: nobody knows. */
-async function stopOf(deps: GateDeps, scope: Scope): Promise<QueueStop | "unreadable" | null> {
-  if (!(await readConsentOrRetry(deps, scope.pr)).granted) return "no-consent";
-  if (writeModeOf(scope.host, scope.repo) === "shadow") return "shadow";
-  const killSwitch = await attempt(() => deps.facts.killSwitch());
-  if (!killSwitch.ok) return "unreadable";
-  return killSwitch.value ? "kill-switch" : null;
+/** Consent, read now. A rate limit is thrown as one also when the code host names no reset. */
+async function consentGiven(deps: GateDeps, scope: Scope): Promise<boolean> {
+  const { granted, reason, retryAt } = await deps.readConsent(scope.pr);
+  if (reason === "rate-limited") {
+    const soon = new Date(deps.clock.now().getTime() + RECHECK_MS);
+    throw new RateLimitedError("consent could not be read: rate limited", retryAt ?? soon);
+  }
+  if (reason === "unreadable") throw new TransientError("consent could not be read");
+  return granted;
+}
+
+/** What ended the permission to merge, read now, null when nothing did, or why that is not known. */
+async function stopOf(deps: GateDeps, scope: Scope): Promise<Read<QueueStop | null>> {
+  const consent = await tryRead(() => consentGiven(deps, scope));
+  if ("value" in consent && !consent.value) return { value: "no-consent" };
+  if (writeModeOf(scope.host, scope.repo) === "shadow") return { value: "shadow" };
+  const killSwitch = await tryRead(() => deps.facts.killSwitch());
+  if ("value" in killSwitch && killSwitch.value) return { value: "kill-switch" };
+  if ("error" in consent) return consent;
+  return "error" in killSwitch ? killSwitch : { value: null };
 }
 
 /**
  * Takes Hail's own entry of `head` out of the merge queue when the permission
  * to merge ended after the head was queued: consent is gone, the repository
- * is in shadow mode, or the kill switch is on. Null when Hail follows no
- * entry of this head or nothing ended.
+ * is in shadow mode, or the kill switch is on. Consent or a kill switch that
+ * cannot be read counts as a stop too, once a few reads within seconds, or
+ * a few minutes of rate limit, have failed (`readAgain`). Null when Hail follows no entry of this head or nothing ended.
  *
  * This is the one write Hail makes without consent (ADR 0010): the queue
  * would otherwise merge after a person said stop.
  *
  * Invariants:
  * - Only an entry that Hail's record of this head and the code host's own
- *   answer (who queued it) both call Hail's. Any other is left alone.
+ *   answer (who queued it, and which entry it is) both call Hail's
+ *   (`ownerOfEntry`). Any other is left alone.
  * - The repository's ownership is read immediately before the write, under
  *   the epoch the job started with; an instance that lost it writes nothing.
  * - A repository that is off is refused: this instance gave up its lease.
+ * - A removal that was asked for is carried through, also when the stop was
+ *   lifted meanwhile; the gate then decides again.
  * - Nothing else is written to the code host here. A removal that failed or
  *   cannot be confirmed is tried again; the second time a person is told,
  *   once, and Hail keeps trying.
@@ -80,6 +101,7 @@ export async function leaveQueueWhenStopped(
 ): Promise<StageOutcome | null> {
   const { threadKey } = ctx.job;
   const { host, pr } = scope;
+  const run = { deps, ctx, scope, threadKey, head };
   const queue = host.mergeQueue;
   const rowKey = await liveKeyOf(deps, { threadKey, kind: MERGE_EFFECT, key: head });
   const row = await deps.effects.get(threadKey, MERGE_EFFECT, rowKey);
@@ -89,33 +111,39 @@ export async function leaveQueueWhenStopped(
 
   const again = (reason: string, ms: number, tries: number, more: NewJob[] = []): StageOutcome => {
     const next = followQueue(deps, threadKey, head, ms);
-    const job = { ...next, payload: { ...next.payload, removals: tries } };
+    const payload = { ...next.payload, ...unreadSoFar(run), removals: tries };
+    const job = { ...next, payload };
     return ended(reason, "the merge queue is looked at again", [...more, job]);
   };
   const removals = ctx.job.payload["removals"];
   const tries = typeof removals === "number" ? removals : 0;
-  const stop = await stopOf(deps, scope);
-  if (stop === null) return null;
-  if (stop === "unreadable") return again("kill-switch-unreadable", RECHECK_MS, tries);
+  const now = await stopOf(deps, scope);
+  const asked = await deps.effects.get(threadKey, STOP_DEQUEUE_EFFECT, entryKey(row));
+  if ("error" in now && asked === null) {
+    const reread = readAgain(run, now.error, "stop-unreadable");
+    if (reread !== null) return reread;
+  }
+  if ("value" in now && now.value === null && asked === null) return null;
+  const stop = "error" in now ? "unreadable" : (now.value ?? "lifted");
 
-  const before = await attempt(() => queue.entry(pr));
-  if (before.ok && before.value !== null && !madeByHail(deps, pr.repo.forgeId, before.value)) {
-    ctx.log.event("merge.queue_foreign", { head, stop });
-    // Somebody else's decision. With consent the entry is followed as before; without, Hail is done.
-    if (stop === "kill-switch") return null;
+  const owner = await tryRead(() => readOwner(deps, scope, row.detail));
+  if ("value" in owner && (owner.value === "other" || owner.value === "unsure")) {
+    ctx.log.event("merge.queue_foreign", { head, stop, owner: owner.value });
+    // Somebody else's decision. Followed as before, unless Hail has no part in it any more.
+    if (stop !== "no-consent" && stop !== "shadow") return null;
     return { kind: "ignored", reason: stop, summary: "the queue entry is not known to be Hail's" };
   }
-  if (before.ok && before.value !== null) {
+  if ("value" in owner && owner.value === "hail") {
     const sent = await remove(deps, ctx, scope, row, stop);
     if (sent === "not-owned") {
       return { kind: "ignored", reason: sent, summary: "the repository changed owner" };
     }
   }
 
-  const gone = await attempt(async () => (await queue.entry(pr)) === null);
+  const gone = await tryRead(async () => (await queue.entry(pr)) === null);
   // Read after the entry: a queue drops an entry at the moment it merges it.
-  const pull = await attempt(() => host.prs.get(pr));
-  if (!gone.ok || !gone.value || !pull.ok) {
+  const pull = await tryRead(() => host.prs.get(pr));
+  if ("error" in gone || !gone.value || "error" in pull) {
     ctx.log.event("merge.queue_left.warn", { head, stop, tries: tries + 1 });
     if (tries !== 1)
       return again(QUEUE_NOT_LEFT, tries === 0 ? RECHECK_MS : QUEUE_POLL_MS, tries + 1);
@@ -149,6 +177,12 @@ export async function leaveQueueWhenStopped(
   );
 }
 
+/** The entry Hail made, as a ledger key: the same head may be queued again later. */
+function entryKey(row: EffectRecord): string {
+  const at = row.detail?.["enqueuedAt"];
+  return `${row.head ?? row.key}:${typeof at === "string" ? at : ""}`;
+}
+
 /** Asks for the removal, once per entry. A failure is not thrown: the caller reads what became of it. */
 async function remove(
   deps: GateDeps,
@@ -159,25 +193,27 @@ async function remove(
 ): Promise<"asked" | "not-owned"> {
   const { host, pr, repo, epoch } = scope;
   const head = row.head ?? row.key;
-  const key = `${head}:${String(row.detail?.["enqueuedAt"] ?? "")}`;
   let lost = false;
   try {
     const done = await deps.effects.once(
       ctx.job.threadKey,
       STOP_DEQUEUE_EFFECT,
-      key,
+      entryKey(row),
       async () => {
         const grant = await ownership(deps, repo);
         if (!grant.allowed || grant.epoch !== epoch) {
           lost = true;
           throw new EffectNotSentError("the repository's ownership changed before the write");
         }
+        if ((await readOwner(deps, scope, row.detail)) !== "hail") {
+          throw new EffectNotSentError("the merge queue holds no entry of Hail's");
+        }
         await leaveQueueAfterStop(host, pr, row, stop);
       },
       {
         lease: ctx.lease,
         head,
-        probe: async () => ({ happened: (await host.mergeQueue?.entry(pr)) === null }),
+        probe: async () => ({ happened: isGone(await readOwner(deps, scope, row.detail)) }),
       },
     );
     if (!done.ran && done.leaseLost === true) throw new LeaseLostError();

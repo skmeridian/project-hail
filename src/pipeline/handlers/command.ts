@@ -39,6 +39,7 @@ import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { askedFor } from "./fixAnswer.js";
 import { GATE_WAIT_EFFECT } from "./gate.js";
+import { SCAN_ENDED_EFFECT } from "./scan.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
@@ -184,6 +185,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);
+  await deps.effects.clearHead(threadKey, SCAN_ENDED_EFFECT, head);
   await retryExternal(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
@@ -327,8 +329,8 @@ async function runComment(
     // When consent does not stand after the refresh, the thread is stood down: doing less
     // needs no further authorisation.
     if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
-      const head = (await deps.threads.get(threadKey))?.headSha;
-      left.push(...(await standDown(deps, threadKey, "consent-off", head ?? undefined)));
+      const head = (await deps.threads.get(threadKey))?.headSha ?? null;
+      left.push(...(await standDown(deps, threadKey, "consent-off", head)));
       withdrawn = true;
     }
   }

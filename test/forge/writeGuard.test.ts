@@ -388,7 +388,7 @@ describe("leaveQueueAfterStop", () => {
   } as const;
   const scene = (mode: WriteMode) => {
     const { fake, host, log } = setup(mode);
-    const pr = fake.addPr({ repo: { forgeId: fake.forgeId, slug: "octo-org/widgets" } }).ref;
+    const pr = fake.addPr().ref;
     const row = { ...made, threadKey: `octo-org/widgets#${String(pr.number)}` };
     return { fake, host, log, pr, row };
   };

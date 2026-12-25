@@ -193,8 +193,12 @@ export function assertWritable(host: CodeHost, repo: RepoRef, op: string): "live
   return decideOrRefuse(op, repo, state);
 }
 
-/** Why an entry that Hail made must leave the merge queue although Hail may not write otherwise. */
-export type QueueStop = "no-consent" | "shadow" | "kill-switch";
+/**
+ * Why an entry that Hail made must leave the merge queue although Hail may not write otherwise.
+ * `unreadable`: consent or the kill switch could not be read, which counts as a stop.
+ * `lifted`: the stop is over, and the removal that had begun is carried through.
+ */
+export type QueueStop = "no-consent" | "shadow" | "kill-switch" | "unreadable" | "lifted";
 
 /** True for the ledger row of a merge that Hail really requested through the queue, for this pull request. */
 function requestedInQueue(made: EffectRecord, pr: PrRef): boolean {

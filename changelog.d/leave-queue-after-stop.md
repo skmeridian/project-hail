@@ -1,1 +1,3 @@
 Fixed: **Safety:** Hail takes its own entry out of the merge queue when consent is withdrawn, the author is no longer allowed, the repository goes to shadow mode or the kill switch is switched on. Before, the queue could merge after the stop.
+Fixed: **Safety:** Hail takes only its own entry out of the merge queue. Before, it could remove an entry that a person made for the same commit. A pull request on hold that somebody else queued gets one notice.
+Changed: A rate limit no longer counts as an unreadable hold at once: Hail waits for the reset, five minutes at most, before it takes a pull request out of the merge queue.
