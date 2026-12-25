@@ -224,13 +224,19 @@ export function fixRejectedNotice(context: NoticeContext, reason: string, detail
  * The notice for the round brake: the loop stopped going round because fix
  * rounds ran out or the same finding kept returning.
  */
-export function roundBrakeNotice(context: NoticeContext, reason: string, detail: string): Notice {
+export function roundBrakeNotice(
+  context: NoticeContext,
+  reason: string,
+  detail: string,
+  kind: "limit-reached" | "limit-parked" = "limit-reached",
+): Notice {
+  const parked = kind === "limit-parked";
   return buildNotice({
-    kind: "fix-failed",
+    kind,
     threadKey: context.threadKey,
     head: context.head,
     reason,
-    what: "The review and fix loop was parked.",
+    what: `The review and fix loop was ${parked ? "parked" : "stopped"}.`,
     why: detail,
     actions: [
       "Decide the open findings yourself: push a fix, or state the decision in the pull request body.",
