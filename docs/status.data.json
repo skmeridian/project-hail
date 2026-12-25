@@ -910,18 +910,23 @@
             "test/pipeline/handlers/review.test.ts",
             "test/pipeline/handlers/distinctReviewer.test.ts",
             "test/cli/compose/agentStep.dbtest.ts",
+            "test/cli/compose/requiredChecks.test.ts",
             "test/e2e/workerReview.dbtest.ts"
           ],
-          "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. `hail worker --capabilities agent` composes it. One end-to-end test runs a review through the command, with nothing put in place of its parts but the agent program and the code host. No model has ever produced a review for it. `review.distinct_from_fixer` is enforced here, but the fixer that records who wrote a head is not composed yet.",
+          "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. `hail worker --capabilities agent` composes it. One end-to-end test runs a review through the command, with nothing put in place of its parts but the agent program and the code host. No model has ever produced a review for it. `review.distinct_from_fixer` is enforced here.",
           "covers": ["job:run.internal-review"]
         },
         {
           "item": "Fixer handler",
           "level": "unit",
           "wired": "no",
-          "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/fix.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores, a fake agent, a fake checkout and the fake code host. The adapter to the workspace module (`src/cli/compose/checkouts.ts`) is tested on its own with real `git` against a local repository; the two have never run together, and no command runs either.",
+          "date": "2026-12-25",
+          "evidence": [
+            "test/pipeline/handlers/fix.test.ts",
+            "test/cli/compose/agentStep.dbtest.ts",
+            "test/e2e/workerReview.dbtest.ts"
+          ],
+          "limits": "Tested through the real job runner over in-memory stores, a fake agent, a fake checkout and the fake code host. `composeAgentStep` builds its ports from the configuration for repositories in shadow mode, tested with a scripted agent as a real child process, real git and Postgres; a live repository is refused. One end-to-end test runs a review and a fix through the command, and the fix is refused because it edits the test script. A claim is checked by running the test it names when `checks.claim_tests` covers it, tested through the same composition; without that setting every claim is unproven. No model has ever produced a fix for it.",
           "covers": ["job:run.fixer"]
         },
         {
@@ -1519,7 +1524,7 @@
             "test/cli/worker.test.ts",
             "test/cli/compose/root.test.ts"
           ],
-          "limits": "Shadow mode only: a live repository is refused at start. GitHub only. Claims jobs from Postgres and runs them; only the router, command, notice, internal-review, fix, external-review and gate handlers are real, and the fix role is not composed. Tested against Postgres 17 with an in-memory network; never run against github.com.",
+          "limits": "Shadow mode only: a live repository is refused at start. GitHub only. Claims jobs from Postgres and runs them; only the router, command, notice, internal-review, fix, external-review and gate handlers are real. A fix is made and checked, never pushed. Tested against Postgres 17 with an in-memory network; never run against github.com.",
           "covers": ["command:worker"]
         },
         {

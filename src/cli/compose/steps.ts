@@ -84,6 +84,7 @@ export async function composeSteps(input: StepsInput): Promise<ComposedSteps> {
         ...{ config, db, stores: state, workRoot, hostRoot, tracker, shared, forges },
         ...{ configDir: input.configDir, files: runtime.files, fence: input.fence },
         ...{ log, protect: input.protect, clock, hostname, env },
+        platform: runtime.platform,
       }),
       loopGovernor: await composeLoopGovernor({
         ...bounds,
