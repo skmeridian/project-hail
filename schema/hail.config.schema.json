@@ -107,6 +107,19 @@
       "propertyNames": { "$ref": "#/$defs/__schema13" },
       "additionalProperties": { "$ref": "#/$defs/__schema14" }
     },
+    "accounts": {
+      "default": {},
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/__schema13" },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "max_runs": { "$ref": "#/$defs/__schema9" },
+          "when_busy": { "default": "wait", "type": "string", "enum": ["wait", "failover"] }
+        },
+        "additionalProperties": false
+      }
+    },
     "reviewers": {
       "default": {},
       "type": "object",
@@ -636,6 +649,7 @@
             "extra_args": { "default": [], "type": "array", "items": { "type": "string" } },
             "model": { "$ref": "#/$defs/__schema2" },
             "auth": { "$ref": "#/$defs/__schema15" },
+            "account": { "$ref": "#/$defs/__schema2" },
             "effort": { "$ref": "#/$defs/__schema16" },
             "timeout": { "$ref": "#/$defs/__schema17" },
             "idle_timeout": { "$ref": "#/$defs/__schema18" },
