@@ -296,7 +296,10 @@ export class FakeCodeHost implements CodeHost {
   editPr(
     pr: PrRef,
     patch: Partial<
-      Pick<PullRequest, "title" | "body" | "state" | "draft" | "labels" | "baseBranch">
+      Pick<
+        PullRequest,
+        "title" | "body" | "state" | "draft" | "labels" | "baseBranch" | "requestedReviewers"
+      >
     >,
     editor?: string | Actor,
   ): void {

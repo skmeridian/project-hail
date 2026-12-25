@@ -138,7 +138,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
 
     const [activity, since, thread] = await Promise.all([
       readActivity(deps, host, pr, threadKey),
-      headSince(deps, threadKey, head),
+      headSince(deps, target, threadKey, head),
       deps.threads.ensure(threadKey, ref.repo.slug, ref.number, ref.repo.id),
     ]);
     // Consent is the last read before the first write.
