@@ -472,7 +472,15 @@ export const checksGreen: Predicate = {
       case "green":
         return "pass";
       case "pending":
-        return block(id, "checks-pending", "Required checks are still running.", "park");
+        // One reason code for both, so a check that starts late does not start a new waiting time.
+        return block(
+          id,
+          "checks-pending",
+          checks.reason === "checks-not-reported"
+            ? "A required check has not reported yet."
+            : "Required checks are still running.",
+          "park",
+        );
       case "missing":
         if (checks.reason === "required-unbound") {
           // Waiting cannot fix this: it is a configuration problem, so a person is told now.

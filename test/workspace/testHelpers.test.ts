@@ -158,9 +158,42 @@ describe("findTestHelpers", () => {
       "only-tests src/a/rates.ts < test/a/rates.test.ts",
       "only-tests src/testing/server.ts < test/a/b.test.ts",
     ]);
-    // Nothing else is read for a subject, so a limit does not matter either.
-    const few = { ...HELPER_SCAN_LIMITS, maxFiles: 1 };
-    assert.deepEqual(await find(files, ["src/a/b.ts"], few), []);
+  });
+
+  it("asks about a shared helper that has a test of its own", async () => {
+    const code = "export const start = (x) => work(x);\n";
+    const both = 'import "../src/testing/fakeClock.js";\nimport "../src/testing/matchers.js";\n';
+    const files: Record<string, string> = {
+      "src/testing/fakeClock.ts": code,
+      "src/testing/fakeClock.test.ts": 'import "./fakeClock.js";\n',
+      "src/testing/matchers.ts": code,
+      "test/testing/matchers.test.ts": 'import "../../src/testing/matchers.js";\n',
+    };
+    const changed = ["src/testing/fakeClock.ts", "src/testing/matchers.ts"];
+    assert.deepEqual(await find(files, changed), [], "only their own tests import them");
+    assert.deepEqual(await find({ ...files, "test/orders.test.ts": both }, changed), [
+      "only-tests src/testing/fakeClock.ts < test/orders.test.ts",
+      "only-tests src/testing/matchers.ts < test/orders.test.ts",
+    ]);
+    // An import of another test that may mean the file is enough to ask.
+    const computed = "await import(`../src/testing/${name}.js`);\n";
+    assert.deepEqual(await find({ ...files, "test/orders.test.ts": computed }, changed), [
+      "unclear src/testing/fakeClock.ts < test/orders.test.ts",
+      "unclear src/testing/matchers.ts < test/orders.test.ts",
+    ]);
+    // Two tests of one subject, both named after it, are its own.
+    const twice = {
+      "test/testing/fakeClock.spec.ts": 'import "../../src/testing/fakeClock.js";\n',
+    };
+    assert.deepEqual(await find({ ...files, ...twice }, changed), []);
+    // Product code that uses it makes it product code, whoever else imports it.
+    const used = {
+      "test/orders.test.ts": both,
+      "src/main.ts": `import "./testing/fakeClock.js";\n`,
+    };
+    assert.deepEqual(await find({ ...files, ...used }, changed), [
+      "only-tests src/testing/matchers.ts < test/orders.test.ts",
+    ]);
   });
 
   it("tells helpers with working code from files that may hold what a test expects", async () => {

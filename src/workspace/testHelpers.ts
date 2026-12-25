@@ -70,8 +70,9 @@ class LimitReached extends Error {}
  * Invariants:
  * - Only a resolved import by a file that is no test, or a manifest that
  *   names the file as an entry, shows that a file is product code.
- * - A file that a test of that tree is named after is the subject of that
- *   test, not a helper, unless it exports only data (see `isNamedAfter`).
+ * - The name decides last: a file is the subject of the tests named after it,
+ *   and no helper, only when no other test imports or may import it and it
+ *   exports working code (see `isNamedAfter`, `exportsCode`).
  * - An import that cannot be resolved matters only when it may mean one of
  *   the changed files.
  * - Past a limit no file is cleared: it is listed with the basis `limit`.
@@ -132,7 +133,9 @@ export async function findTestHelpers(
   /** The files with an import that may mean a changed file; a sure one is kept over a possible one. */
   const inTests = new Map<string, { readonly from: string; readonly match: Match }>();
   const inProduct = new Map<string, string>();
-  /** The changed files that are known to hold working code and nothing a test expects. */
+  /** As `inTests`, for the tests named after the changed file. */
+  const inOwnTests: typeof inTests = new Map();
+  /** The changed files that export working code and hold nothing a test expects. */
   const code = new Set<string>();
 
   try {
@@ -141,13 +144,10 @@ export async function findTestHelpers(
     await read(
       all.filter(({ path: file }) => open.has(file)),
       (file, text) => {
-        if (!SCRIPT.test(file) || !exportsCode(text)) return true;
-        if (!EXPECTATION.test(file)) code.add(file);
-        if (tests.some((test) => isNamedAfter(test.path, file))) open.delete(file);
+        if (SCRIPT.test(file) && !EXPECTATION.test(file) && exportsCode(text)) code.add(file);
         return true;
       },
     );
-    if (open.size === 0) return [];
 
     const settings = new Map<string, string>();
     await read(
@@ -189,14 +189,20 @@ export async function findTestHelpers(
       (from, text) => {
         const imports = readImports(text);
         for (const file of open) {
-          if (inTests.get(file)?.match === "sure") continue;
+          const seen = isNamedAfter(from, file) ? inOwnTests : inTests;
+          if (seen.get(file)?.match === "sure") continue;
           const match = matchOf(resolver, from, imports, file);
-          if (match !== "no") inTests.set(file, { from, match });
+          if (match !== "no") seen.set(file, { from, match });
         }
         return true;
       },
     );
-    for (const file of open) if (!inTests.has(file)) open.delete(file);
+    for (const file of open) {
+      if (inTests.has(file)) continue;
+      const own = inOwnTests.get(file);
+      if (own === undefined || code.has(file)) open.delete(file);
+      else inTests.set(file, own);
+    }
     if (open.size === 0) return [];
     await read(
       product.filter(({ path: file }) => !naming.has(file)),

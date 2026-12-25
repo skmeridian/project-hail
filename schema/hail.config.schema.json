@@ -1329,6 +1329,40 @@
                 "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
               },
               "additionalProperties": false
+            },
+            "max_unanswered_per_head": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "max": { "default": 3, "type": "integer", "minimum": 1, "maximum": 10 },
+                "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
+              },
+              "additionalProperties": false
+            },
+            "max_unanswered_per_pr": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "max": { "default": 12, "type": "integer", "minimum": 1, "maximum": 40 },
+                "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "update": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "max_rounds_per_pr": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "max": { "default": 5, "type": "integer", "minimum": 1, "maximum": 30 },
+                "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -1337,7 +1371,7 @@
           "default": {},
           "type": "object",
           "properties": {
-            "max": { "default": "2d", "$ref": "#/$defs/__schema3" },
+            "max": { "default": "12h", "$ref": "#/$defs/__schema3" },
             "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
           },
           "additionalProperties": false
