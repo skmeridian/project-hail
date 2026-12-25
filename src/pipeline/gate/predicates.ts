@@ -1,4 +1,5 @@
 import type { JobKind } from "../../core/types.js";
+import { isListedBot } from "../../forge/types.js";
 import type { ReviewThread } from "../../forge/types.js";
 import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
@@ -112,15 +113,19 @@ export const hold: Predicate = {
 
 /**
  * No human has requested changes. A person's request outranks every
- * automated approval. Bot accounts' reviews are judged by the review
- * predicates, not here.
+ * automated approval. The reviews of bots are judged by the review
+ * predicates, not here: an account the host flags as a bot, Hail's own and
+ * every other bot the installation lists.
  */
 export const noHumanChangesRequested: Predicate = {
   id: "human-review",
   inputs: ["approval"],
-  check: (snapshot) =>
+  check: (snapshot, { inputs }) =>
     need(snapshot.approval).approvers.some(
-      (record) => record.state === "changes_requested" && record.approver.isBot !== true,
+      ({ state, approver }) =>
+        state === "changes_requested" &&
+        approver.isBot !== true &&
+        !isListedBot(approver, inputs.replyAuthors.bots ?? { ids: [], logins: [] }),
     )
       ? block("human-review", "changes-requested", "A human reviewer requested changes.", "refuse")
       : "pass",

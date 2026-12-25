@@ -23,6 +23,7 @@ import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
+import { listedBots } from "./access.js";
 import { RULES } from "../../policy/rules/index.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
 import { toCheckLogSettings } from "./agentSettings.js";
@@ -245,6 +246,10 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     asksForApproval: (repo) => asksForApproval(config, listed(repo)),
     trustedIds: (repo) => listed(repo).authz.roles.maintainer.users.map(({ id }) => id),
+    bots: (repo) => {
+      const forge = config.forges[repo.forgeId];
+      return forge === undefined ? { ids: [], logins: [] } : listedBots(forge);
+    },
     queueChecks: (repo, commit, baseBranch) =>
       failingQueueChecks(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
     checkLog: (repo) => toCheckLogSettings(listed(repo), input.registry),

@@ -4,6 +4,7 @@ import type { CommandRateLimits } from "../../authz/rateLimit.js";
 import type { OutsidePrPolicy, RoleSources, TeamGrant } from "../../authz/types.js";
 import { accountOf } from "../../config/types.js";
 import type { AccountEntry, ForgeConfig, HailConfig, RepoConfig } from "../../config/types.js";
+import type { BotAccounts } from "../../forge/types.js";
 import type { TrustPolicy } from "../../pipeline/trust.js";
 import { parseDuration } from "../../util/duration.js";
 
@@ -49,6 +50,12 @@ export function botAccounts(forge: ForgeConfig): AccountEntry[] {
       ? { id: forge.bot_id }
       : { id: forge.bot_id, login: forge.bot_login };
   return [own, ...forge.foreign_bots.map(accountOf)];
+}
+
+/** {@link botAccounts} as two plain lists. A login is there only where the operator wrote one. */
+export function listedBots(forge: ForgeConfig): BotAccounts {
+  const accounts = botAccounts(forge);
+  return { ids: ids(accounts), logins: accounts.flatMap(({ login }) => login ?? []) };
 }
 
 /**
