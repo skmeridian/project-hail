@@ -29,7 +29,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Observability foundation (`src/observability`): the `hail_*` metric catalogue, an in-process metrics registry with a label cardinality guard, and a framework-free Prometheus `/metrics` handler. Documented in `docs/observability.md`. Nothing records metrics yet.
 - Contracts for every module (`src/*/types.ts`): job queue with fenced leases, code-host interface with capabilities, agent runners with subscription and API-key authentication, external reviewers, gate predicates, result shapes and the framework-free webhook handler. Interfaces only; no implementation yet.
 - Pure helpers in `src/util`: multi-forge thread keys, hidden markers, command tags, untrusted-text quoting, secret redaction, durations.
-- Repository ownership lease (`src/core/ownership.ts`, `src/core/ownershipPg.ts`, `migrations/113_repo_ownership.sql`): at most one Hail instance holds a repository, takeover only after expiry, and a pure `mayActOn` decision that refuses when the lease is missing, someone else's or unreadable. Documented in `docs/coexistence.md`. Nothing calls it yet.
 - `docs/architecture.md`.
 - Public documentation set: project history, concepts, threat model, FAQ and roadmap.
 - Decision records 0006 (policy plugins and supervised reload) and 0007 (requirements R1 to R11). These record intent; none of it is implemented yet.

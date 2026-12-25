@@ -6,7 +6,7 @@ How Hail shares a code host with another bot, how two Hail instances are kept of
 
 - The configuration keys ([`routing.owned_repos`](configuration.md#routing), a repository's `mode`, a forge's `foreign_bots`) are parsed and validated.
 - The ownership lease exists as a library: the contract, a Postgres store with its migration (`migrations/113_repo_ownership.sql`), and the pure decision `mayActOn` (`src/core/ownership.ts`). **Nothing calls it yet**, so today two instances are kept apart by configuration only.
-- The piece that makes `shadow` binding, a wrapper around the code-host client that holds every write back, is a separate change. Until it is composed into the worker, treat `mode: shadow` as a statement of intent, not a guarantee.
+- The forge write guard exists as a library too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. **Nothing composes it yet.** Until the worker wraps every client in it, treat `mode: shadow` as a statement of intent, not a guarantee.
 
 ## Three layers, each fails closed
 
