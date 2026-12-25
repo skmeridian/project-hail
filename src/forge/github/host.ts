@@ -92,7 +92,7 @@ export interface GitHubCodeHost extends CodeHost {
   readonly webhooks: WebhookSource;
   readonly labels: Labels;
   readonly branchSync: BranchSync;
-  readonly mergeQueue: MergeQueue;
+  readonly mergeQueue: Required<MergeQueue>;
   readonly ci: CiPipelines;
   readonly editHistory: Required<EditHistory>;
 }
@@ -107,6 +107,7 @@ export function githubCapabilities(botAccount: "app" | "user" = "app"): ForgeCap
     mergeHeadGuard: "native",
     mergeQueue: true,
     checks: true,
+    requiredChecks: true,
     approvals: "commit-bound",
     webhookAuth: "hmac-sha256",
     editHistory: true,

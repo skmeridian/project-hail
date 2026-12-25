@@ -4,7 +4,12 @@ import { defangTags } from "../util/tags.js";
 import type { Blocker, Notice, NoticeKind } from "./types.js";
 
 /** Notice kinds that only inform. Every other kind is a stop and must say what a human can do. */
-export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = ["budget-warning", "merged", "resumed"];
+export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = [
+  "budget-warning",
+  "limit-warning",
+  "merged",
+  "resumed",
+];
 
 /**
  * Notice kinds that are kept once per step. Each failed job is a stop of its
@@ -116,6 +121,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "external-review-stalled": "External review stalled",
   "budget-warning": "Budget warning",
   "budget-exhausted": "Budget exhausted",
+  "limit-warning": "Over a size limit that only warns",
   "limit-reached": "Stopped at a limit",
   "limit-parked": "Parked at a limit",
   "runner-unavailable": "No agent runner available",

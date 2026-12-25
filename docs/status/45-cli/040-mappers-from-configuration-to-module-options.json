@@ -1,0 +1,8 @@
+{
+  "item": "Mappers from configuration to module options",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": ["test/cli/compose/mappers.test.ts", "test/cli/compose/root.test.ts"],
+  "limits": "Tested against `examples/full.yaml`. The worker uses the authorization, consent, review-stage and retry mappers; the others have no caller. No mapper exists for the webhook server, runners, reviewers, security gate, observability or supervisor."
+}

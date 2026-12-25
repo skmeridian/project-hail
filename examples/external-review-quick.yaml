@@ -1,8 +1,8 @@
 # Project Hail: external review, quick setup. One person gives the second opinion.
 #
 # WORKS TODAY: this file loads, and `hail config check --strict` accepts it.
-# DOES NOT WORK YET: Hail is pre-alpha. External review is not connected to the
-# worker, so no reviewer is read and nothing is merged. See docs/status.md.
+# DOES NOT WORK YET: Hail is pre-alpha. The worker reads the reviewer in shadow
+# mode only: it posts nothing and merges nothing. See docs/status.md.
 #
 # All values are invented placeholders. The steps, and how to put a hosted
 # reviewer in this person's place, are in docs/reviewers.md (Quick setup).
@@ -55,6 +55,12 @@ defaults:
     reviewers: [second-opinion]
   merge:
     mode: manual
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   octo-org/widgets: { mode: shadow }

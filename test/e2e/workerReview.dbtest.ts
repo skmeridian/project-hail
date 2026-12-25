@@ -29,6 +29,31 @@ const SOURCE = "const widget = 1;\nconst size = 2;\n";
 const CREDENTIAL = "invented-bot-credential-value";
 const PAGE = { hasNextPage: false, endCursor: null };
 
+/** A comment as GraphQL returns it. */
+interface CommentNode {
+  readonly databaseId: number;
+  readonly body: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly author: {
+    readonly __typename: string;
+    readonly login: string;
+    readonly databaseId: number;
+  };
+}
+
+/** The same comments as REST returns them, by path. */
+const restComments = (comments: readonly CommentNode[]): Record<string, unknown> =>
+  Object.fromEntries(
+    comments.map(({ databaseId, body, createdAt, updatedAt, author }) => [
+      `/repos/${SLUG}/issues/comments/${String(databaseId)}`,
+      {
+        ...{ id: databaseId, body, created_at: createdAt, updated_at: updatedAt },
+        user: { login: author.login, id: author.databaseId, type: author.__typename },
+      },
+    ]),
+  );
+
 describe("hail worker with an agent, in shadow mode", () => {
   let root: TempRoot;
   let github: FakeGitHub;
@@ -36,6 +61,9 @@ describe("hail worker with an agent, in shadow mode", () => {
   let head: string;
   let record: string;
   let configFile: string;
+  /** Comments on the pull request, as GraphQL nodes. A test adds one to play the reviewer. */
+  const comments: CommentNode[] = [];
+  let pull: Record<string, unknown>;
 
   before(async () => {
     root = await makeTempRoot();
@@ -48,7 +76,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       cwd: origin.seed,
     });
     const repo = { full_name: SLUG };
-    const pull = pullJson({
+    pull = pullJson({
       user: { login: "alice", id: 101, type: "User" },
       head: { ref: BRANCH, sha: head, repo },
       base: { ref: "main", sha: base, repo },
@@ -83,7 +111,10 @@ describe("hail worker with an agent, in shadow mode", () => {
           [`/repos/${SLUG}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: base } },
           [`/repos/${SLUG}/commits/${head}/check-runs`]: { total_count: 1, check_runs: [build] },
           [`/repos/${SLUG}/commits/${head}/statuses`]: [],
+          [`/repos/${SLUG}/branches/main`]: { protected: false },
+          [`/repos/${SLUG}/rules/branches/main`]: [],
           [`/repos/${SLUG}/actions/runs`]: { total_count: 0, workflow_runs: [] },
+          ...restComments(comments),
         })[requested],
       graphql: (query) => ({
         repository: {
@@ -99,7 +130,7 @@ describe("hail worker with an agent, in shadow mode", () => {
           },
           issueOrPullRequest: {
             __typename: "PullRequest",
-            comments: { pageInfo: PAGE, nodes: [] },
+            comments: { pageInfo: PAGE, nodes: comments },
             labels: { pageInfo: PAGE, nodes: [{ name: "hail" }] },
             timelineItems: {
               pageInfo: PAGE,
@@ -308,6 +339,37 @@ describe("hail worker with an agent, in shadow mode", () => {
     }
   });
 
+  it("a pull request parked at a limit is told once, also when a later worker finds that the wait ran out", async () => {
+    const good = await readFile(configFile, "utf8");
+    try {
+      const small = `"limits":{"pr":{"max_changed_lines":{"max":1,"action":"park"}}},"roles"`;
+      await writeFile(configFile, good.replace('"roles"', small));
+      await hail("poll", "--once");
+      const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      const parked = await jobs();
+      const reasons = parked.map((job) => (job as { reason: string }).reason);
+      assert.deepEqual(reasons, ["job", "limit-pr-max-changed-lines", "shadowed"], text);
+      const waits = () =>
+        scratch.db.query("SELECT reason FROM thread_wait").then(({ rows }) => rows);
+      assert.deepEqual(await waits(), [{ reason: "limit-pr-max-changed-lines" }]);
+
+      const early = await hail("worker", "--mode", "drain");
+      assert.deepEqual(await jobs(), parked, "a wait that still runs is left alone");
+      // The wait runs out while no worker is there. The next one runs a single job and ends.
+      await scratch.db.query("UPDATE thread_wait SET expires_at = now() - interval '1 day'");
+      const late = await hail("worker", "--mode", "once");
+      const ended = { kind: "run.notice", state: "done", attempts: 1, reason: "already" };
+      assert.deepEqual(await jobs(), [...parked, ended], late.text);
+      assert.deepEqual(await waits(), []);
+      const all = text + early.text + late.text;
+      const would = eventsOf(all).filter((line) => line["event"] === "effect.would");
+      assert.equal(would.length, 1, "one notice, and only logged");
+      assertNothingWritten(all);
+    } finally {
+      await writeFile(configFile, good);
+    }
+  });
+
   it("with the fixer on, a fix that edits the test script is refused, and nothing leaves", async () => {
     const good = await readFile(configFile, "utf8");
     try {
@@ -455,7 +517,7 @@ describe("hail worker with an agent, in shadow mode", () => {
 
       // Move the start of the wait past any limit and look again.
       await scratch.db.query(
-        `UPDATE effect SET detail = '{"since":"2026-01-01T00:00:00.000Z"}' WHERE kind = 'gate-wait'`,
+        `UPDATE effect SET detail = '{"since":"2026-01-01T00:00:00.000Z"}' WHERE kind = 'scan-wait'`,
       );
       await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
       const { text } = await hail("worker", "--mode", "drain");
@@ -473,9 +535,221 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.equal(would.length, 1, "exactly one notice, and only logged");
       assertNothingWritten(text);
 
+      // The scan uses up its attempts, first after that notice and then before any.
+      const useUp = async (): Promise<string> => {
+        await scratch.db.query("UPDATE job SET attempts = 6 WHERE kind = 'run.scan'");
+        return drainAgent();
+      };
+      const failed = { ...pending, reason: "secrets-clean-failed" };
+      const usedUp = {
+        kind: "run.scan",
+        state: "failed",
+        attempts: 6,
+        reason: "attempts-exhausted",
+      };
+      const notices = (output: string) =>
+        eventsOf(output).filter((line) => line["event"] === "effect.would").length;
+      const after = await useUp();
+      const told = (await jobs()).filter((job) => !JSON.stringify(job).includes("run.notice"));
+      assert.deepEqual(told.slice(-2), [usedUp, failed], after);
+      assert.equal(notices(after), 0, "it was told already");
+      await gateAgain();
+      await hail("worker", "--mode", "drain");
+      const before = await useUp();
+      const notice = { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" };
+      assert.deepEqual((await jobs()).slice(-3), [usedUp, failed, notice], before);
+      assert.equal(notices(before), 1);
+      assertNothingWritten(before);
+
       // A worker with a workspace that starts late still scans, and the gate goes on.
+      await gateAgain();
+      await hail("worker", "--mode", "drain");
       const late = await drainAgent();
-      assert.deepEqual(scansIn(late), ["clean", "not-scanned"]);
+      assert.deepEqual(scansIn(late).slice(0, 2), ["clean", "not-scanned"]);
+    });
+  });
+
+  describe("with an external reviewer", () => {
+    // As a user configures a hosted service that is asked by comment.
+    const REVIEWER = {
+      type: "comment-pattern",
+      accounts: [{ id: "9001", login: "review-helper" }],
+      summon_comment: "@review-helper review {head}",
+      approve_pattern: "^No issues found",
+      changes_pattern: "^Found [0-9]+ issues?",
+      commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,40})",
+      silence: "30m",
+    };
+    const HELPER = { __typename: "Bot", login: "review-helper", databaseId: 9001 };
+    /** Another live bot on the same pull request. It asks the reviewer; Hail in shadow mode does not. */
+    const OTHER_BOT = { __typename: "Bot", login: "other-bot", databaseId: 8001 };
+    /** Somebody comments on the pull request, on the code host's clock (whole seconds). */
+    const says = (author: CommentNode["author"], body: string): void => {
+      const now = new Date().toISOString().replace(/\.\d+Z$/u, "Z");
+      comments.push({
+        ...{ databaseId: 501 + comments.length, body, createdAt: now, updatedAt: now, author },
+        ...{ lastEditedAt: null, isMinimized: false, editor: null },
+      });
+      pull["updated_at"] = now;
+    };
+    const asked = (): void => says(OTHER_BOT, `@review-helper review ${head}`);
+    const approval = (commit: string): string => `No issues found.\n\nReviewed commit: ${commit}`;
+    /** How each step of the loop ended, oldest first, without the events that started one. */
+    const steps = async (): Promise<string[]> =>
+      ((await jobs()) as { kind: string; reason: string | null }[])
+        .filter(({ kind, reason }) => kind.startsWith("run.") && reason !== null)
+        .map(({ reason }) => String(reason));
+    /** From an approval on: the gate asks for a scan, passes, and only says what it would merge. */
+    const toTheMerge = ["secrets-clean-pending", "scanned", "gate-pass", "merge-shadowed"];
+    /** What Hail would have sent, by operation. */
+    const wouldDo = (text: string): unknown[] =>
+      eventsOf(text)
+        .filter((line) => line["event"] === "effect.would")
+        .map((line) => line["op"]);
+    /**
+     * Configures the reviewer and lets the internal review pass; both are undone afterwards.
+     * `given` is what is on the pull request before Hail sees it for the first time.
+     */
+    const withReviewer = async (
+      run: () => Promise<void>,
+      given: () => void = () => undefined,
+    ): Promise<void> => {
+      const good = await readFile(configFile, "utf8");
+      const updated = pull["updated_at"];
+      const plain = JSON.parse(good) as { defaults: object };
+      const defaults = {
+        ...plain.defaults,
+        external_review: { reviewers: ["second-opinion"] },
+      };
+      try {
+        const reviewers = { "second-opinion": REVIEWER };
+        await writeFile(configFile, JSON.stringify({ ...plain, reviewers, defaults }));
+        given();
+        await withPassingReview(run);
+      } finally {
+        comments.splice(0);
+        pull["updated_at"] = updated;
+        await writeFile(configFile, good);
+      }
+    };
+    const wouldPost = (text: string): string[] =>
+      eventsOf(text)
+        .filter((line) => line["event"] === "effect.would")
+        .map((line) => String((line["detail"] as { body?: unknown } | undefined)?.body));
+    /** The limit of every wait passes and no worker runs. */
+    const dayPasses = async (): Promise<void> => {
+      await scratch.db.query(
+        `UPDATE effect SET detail = detail || '{"at":"2026-01-01T00:00:00.000Z"}'
+         WHERE kind IN ('external-summon', 'head-seen')`,
+      );
+      await scratch.db.query("UPDATE thread_wait SET expires_at = now() - interval '1 day'");
+    };
+    const external = { kind: "run.external-review", state: "done", attempts: 1 };
+
+    it("a reviewer that never answers ends in one notice, by workers that start after the wait ran out", async () => {
+      await withReviewer(async () => {
+        let text = await drainAgent();
+        assert.deepEqual(await jobs(), [...reviewed, { ...external, reason: "external-waiting" }]);
+        const reasons = async (): Promise<string[]> =>
+          ((await jobs()) as { reason: string }[]).map((job) => job.reason);
+        for (let start = 0; start < 5 && !(await reasons()).includes("shadowed"); start += 1) {
+          // A day passes and no worker runs. Then one starts, does what is due and ends.
+          await dayPasses();
+          text += await drainAgent();
+        }
+        const ended = await reasons();
+        assert.equal(ended.at(-1), "shadowed", text);
+        assert.equal(ended.filter((reason) => reason === "shadowed").length, 1);
+        assert.ok(!ended.includes("external-approved") && !ended.includes("gate-pass"));
+        const notices = wouldPost(text).filter((body) => body.includes("external review"));
+        assert.equal(notices.length, 1, notices.join("\n---\n"));
+        const verdicts = await scratch.db.query("SELECT source FROM verdict");
+        assert.deepEqual(verdicts.rows, [{ source: "internal" }], "no verdict of the reviewer");
+        assertNothingWritten(text);
+      });
+    });
+
+    // Hail in shadow mode asks nobody, so every answer below was asked for by the other bot.
+    it("goes from the internal review to merge-shadowed with an answer the other bot got before Hail looked", async () => {
+      await withReviewer(
+        async () => {
+          const text = await drainAgent();
+          const ended = await steps();
+          assert.deepEqual(ended, ["review-pass", "external-approved", ...toTheMerge], text);
+          // Hail's own review and the merge. It asked nobody, and would not have had to.
+          assert.deepEqual(wouldDo(text), ["comments.post", "prs.merge"]);
+          assert.match(text, /Hail did not ask second-opinion about commit [0-9a-f]{12}/u);
+          assertNothingWritten(text);
+        },
+        () => {
+          asked();
+          says(HELPER, approval(head));
+        },
+      );
+    });
+
+    it("findings of the reviewer keep the pull request from the merge, and the reason names the reviewer", async () => {
+      await withReviewer(
+        async () => {
+          const text = await drainAgent();
+          assert.deepEqual(
+            await steps(),
+            ["review-pass", "external-changes", "no-fixer", "shadowed"],
+            text,
+          );
+          assert.deepEqual(wouldDo(text), ["comments.post", "comments.post"]);
+          assert.match(wouldPost(text)[1] ?? "", /Changes were asked for by: second-opinion\./u);
+          assertNothingWritten(text);
+        },
+        () => {
+          asked();
+          says(HELPER, `Found 1 issue: the size is wrong.\n\nReviewed commit: ${head}`);
+        },
+      );
+    });
+
+    it("does not count an answer for an older commit, from another account, or a refusal", async () => {
+      await withReviewer(
+        async () => {
+          const text = await drainAgent();
+          assert.deepEqual(await steps(), ["review-pass", "external-waiting"], text);
+          const verdicts = await scratch.db.query("SELECT source FROM verdict");
+          assert.deepEqual(verdicts.rows, [{ source: "internal" }]);
+          const spent = await scratch.db.query("SELECT step FROM step_budget");
+          assert.deepEqual(spent.rows, [{ step: "review-run" }], "no external round is used up");
+          assert.match(text, /would have asked second-opinion about commit [0-9a-f]{12}/u);
+          assertNothingWritten(text);
+        },
+        () => {
+          asked();
+          says(HELPER, approval("e".repeat(40)));
+          says(OTHER_BOT, approval(head));
+          says(HELPER, "Usage limit reached.");
+        },
+      );
+    });
+
+    it("an answer after the notice about the missing one still leads to merge-shadowed", async () => {
+      await withReviewer(async () => {
+        let text = await drainAgent();
+        assert.deepEqual(await steps(), ["review-pass", "external-waiting"], text);
+        await dayPasses();
+        text += await drainAgent();
+        assert.equal((await steps()).at(-1), "shadowed", text);
+        asked();
+        says(HELPER, approval(head));
+        await dayPasses();
+        text += await drainAgent();
+        assert.deepEqual(
+          await steps(),
+          [
+            ...["review-pass", "external-waiting", "external-pending-expired", "shadowed"],
+            ...["external-approved", ...toTheMerge],
+          ],
+          text,
+        );
+        assertNothingWritten(text);
+      });
     });
   });
 });

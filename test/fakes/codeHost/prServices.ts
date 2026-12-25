@@ -273,7 +273,10 @@ export function fakeReviewThreads(world: World): ReviewThreads {
       if (thread === undefined) return Promise.resolve();
       record.threads[index] = {
         ...thread,
-        replies: [...thread.replies, { author: world.config.bot, body, published: true }],
+        replies: [
+          ...thread.replies,
+          { author: world.config.bot, body, published: true, edited: false },
+        ],
       };
       return Promise.resolve();
     },
@@ -319,6 +322,7 @@ export function fakeBranchSync(world: World): BranchSync {
 
 /** A merge queue: entries are kept per pull request and enqueue is guarded by the expected head. */
 export function fakeMergeQueue(world: World): MergeQueue {
+  let entries = 0;
   return settled<MergeQueue>({
     enabledFor: (repo, baseBranch) => {
       world.enter("mergeQueue.enabledFor", repo, baseBranch);
@@ -340,6 +344,8 @@ export function fakeMergeQueue(world: World): MergeQueue {
         headSha: expectedHead,
         state: "queued",
         enqueuedAt: world.now(),
+        id: `entry-${String((entries += 1))}`,
+        enqueuedBy: world.config.bot,
       };
       return Promise.resolve();
     },
@@ -347,6 +353,10 @@ export function fakeMergeQueue(world: World): MergeQueue {
       world.enter("mergeQueue.dequeue", ref);
       world.pr(ref).queue = null;
       return Promise.resolve();
+    },
+    lastRemoval: (ref) => {
+      world.enter("mergeQueue.lastRemoval", ref);
+      return Promise.resolve(copy(world.pr(ref).queueRemoval));
     },
   });
 }

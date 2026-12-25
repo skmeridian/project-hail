@@ -142,13 +142,13 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 9. **All state lives in Postgres.**
 10. **Ingest is stateless** and only verifies, normalises and enqueues.
 11. **No handler assumes a long-lived process.**
-12. **Scheduled work is idempotent** and driven by an external timer through `hail tick`.
+12. **Scheduled work is idempotent.** A running worker begins what is due, and an external timer can do the same through `hail tick`. What is due stands in Postgres.
 13. **Register before create, release in `finally`.**
 14. **Budgets are enforced.** Exceeding one is a stop with a notice, never a silent overrun.
 15. **An unknown outcome is not a failure.** Effects move `reserved` → `attempted` → `confirmed`, fenced by the job lease; an `attempted` effect is settled by a read before any retry.
 16. **A fix claim is verified by running it,** with "at least one test ran" as part of a pass and an infrastructure error as a third outcome.
 17. **The host applies a diff policy before every push:** ancestry from the run's starting head, no rewrite, and a list of changes that are refused or routed to a human (`PushRefusal`).
-18. **Budgets for retries and rounds are per (thread, head, step).** Rounds are derived from the verdict log and the fixer runs that handed back at each head (`fixRounds`), so a failed or hung run is not a round and a fixer that never moves the head still uses rounds up.
+18. **Budgets for retries and rounds are per (thread, head, step).** Only the loop governor (`src/pipeline/limits/`) counts rounds, from the runs that gave a final answer at each head, so a failed or hung run is not a round and a fixer that never moves the head still uses rounds up.
 19. **An opted-in open pull request is always in a job, a wait with an expiry, or a terminal notice** (`ThreadStanding`). Follow-up jobs are enqueued in the same transaction as the finish, resume or expiry.
 20. **Trust follows provenance, not login.** Bot-authored text is never a command; a command needs a trusted author and a trusted last editor (`commandAuthors`).
 21. **Hail's own writes never trigger work by themselves.**

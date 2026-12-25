@@ -1,7 +1,8 @@
 # Project Hail: the smallest useful configuration.
 #
-# One forge, one agent, one repository; review, fix and merge with every
-# default. All values are invented placeholders: replace them with your own.
+# One forge, one agent, one repository and its test command; review, fix and
+# merge with every default. All values are invented placeholders: replace them
+# with your own.
 # Hail is pre-alpha: this file validates against the schema, but the loop it
 # describes is not runnable yet.
 #
@@ -48,6 +49,12 @@ defaults:
     # With one agent, the reviewer is also the author of every fix. The default
     # (require) would stop at the first review after a fix. A second agent is better.
     distinct_from_fixer: prefer
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   octo-org/widgets: {}
