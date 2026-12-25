@@ -18,6 +18,13 @@ const ROUNDS = [1, 2, 3, 4, 5, 6, 8, 10, 15] as const;
  */
 export const METRIC_CATALOGUE = [
   {
+    name: "hail_repositories",
+    type: "gauge",
+    unit: "count",
+    help: "Repositories this process serves, by write mode (live or shadow). In shadow mode Hail writes nothing to the code host.",
+    labels: ["write_mode"],
+  },
+  {
     name: "hail_jobs_total",
     type: "counter",
     unit: "count",
@@ -187,7 +194,7 @@ export const METRIC_CATALOGUE = [
     name: "hail_security_findings_total",
     type: "counter",
     unit: "count",
-    help: "Security gate findings, by source (secret, vulnerability or risky-change), rule id and severity.",
+    help: "Security gate findings, by source (secret, vulnerability or risky-change), rule id and severity. A vulnerability has no rule id: its id comes from an outside report.",
     labels: ["source", "rule", "severity"],
   },
   {

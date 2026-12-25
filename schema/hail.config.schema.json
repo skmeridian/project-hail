@@ -385,7 +385,9 @@
               "type": "object",
               "properties": {
                 "exporter": { "type": "string", "const": "prometheus" },
-                "path": { "default": "/metrics", "$ref": "#/$defs/__schema2" }
+                "host": { "default": "127.0.0.1", "$ref": "#/$defs/__schema2" },
+                "port": { "default": 9464, "type": "integer", "minimum": 1, "maximum": 65535 },
+                "path": { "default": "/metrics", "type": "string", "pattern": "^\\/[^\\s?#]*$" }
               },
               "required": ["exporter"],
               "additionalProperties": false
