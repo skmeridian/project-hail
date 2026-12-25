@@ -142,7 +142,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 9. **All state lives in Postgres.**
 10. **Ingest is stateless** and only verifies, normalises and enqueues.
 11. **No handler assumes a long-lived process.**
-12. **Scheduled work is idempotent** and driven by an external timer through `hail tick`.
+12. **Scheduled work is idempotent.** A running worker begins what is due, and an external timer can do the same through `hail tick`. What is due stands in Postgres.
 13. **Register before create, release in `finally`.**
 14. **Budgets are enforced.** Exceeding one is a stop with a notice, never a silent overrun.
 15. **An unknown outcome is not a failure.** Effects move `reserved` → `attempted` → `confirmed`, fenced by the job lease; an `attempted` effect is settled by a read before any retry.

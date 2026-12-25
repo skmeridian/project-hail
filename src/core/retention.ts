@@ -123,6 +123,8 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       keepDays: days.effect,
     },
     { table: "runtime_config_audit", timeColumn: "at", keepDays: days.audit },
+    // One row for each kind of work; an old one belongs to an instance that is gone.
+    { table: "scheduled_task", timeColumn: "started_at", keepDays: days.resource },
     {
       table: "resource",
       timeColumn: "released_at",

@@ -8,6 +8,8 @@ import { retentionRules } from "../../core/retention.js";
 import { retentionTask } from "../../core/retentionTask.js";
 import { reapStaleLeasesTask, runTick } from "../../core/tick.js";
 import type { TickReport } from "../../core/tick.js";
+import { PgTickSchedule } from "../../core/tickSchedule.js";
+import type { ScheduledTask } from "../../core/tickSchedule.js";
 import type { ProcessedEventStore, TickTask } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import {
@@ -45,6 +47,9 @@ export function polledRepos(config: HailConfig): RepoRef[] {
   );
 }
 
+/** What scheduled work stands on. */
+type TaskBase = Pick<ProcessBase, "db" | "forges">;
+
 /** The queue of a process that runs no handler: it ingests and reaps, and any other write is refused. */
 function ingestQueueOf(config: HailConfig, db: Db): PgJobStore {
   return new PgJobStore(db, {
@@ -81,7 +86,7 @@ export function retentionTaskOf(config: HailConfig, { db }: Pick<ProcessBase, "d
  * It covers every served repository: polling loses a closing as well when its
  * cursor starts anew.
  */
-export function unseenTaskOf(config: HailConfig, { forges, db }: ProcessBase): TickTask {
+export function unseenTaskOf(config: HailConfig, { forges, db }: TaskBase): TickTask {
   const { defaultForgeId } = forges;
   return createUnseenTask({
     repos: servedRefs(config),
@@ -100,7 +105,7 @@ export function unseenTaskOf(config: HailConfig, { forges, db }: ProcessBase): T
  * enqueues jobs. It decides nothing, so it needs no ownership lease: two
  * hosts polling at once record each delivery once.
  */
-export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): TickTask {
+export function pollTaskOf(config: HailConfig, { forges, db }: TaskBase): TickTask {
   // Polling only ingests, which needs no lease; any other write from here is refused.
   const readOnly = ownershipWriteFence(() => null);
   return createPollTask({
@@ -151,7 +156,7 @@ export async function runPollOnce(
     );
   }
   const base = await composeBase(config, runtime, options);
-  return runTasks(base, runtime, [pollTaskOf(config, base), ...queueTasksOf(config, base)]);
+  return runTasks(config, base, runtime, [pollTaskOf(config, base), ...queueTasksOf(config, base)]);
 }
 
 /**
@@ -170,12 +175,35 @@ export async function runScheduled(
   options: { readonly schema?: string } = {},
 ): Promise<TickReport> {
   const base = await composeBase(config, runtime, options);
-  return runTasks(base, runtime, [
+  return runTasks(config, base, runtime, [
     ...(polledRepos(config).length === 0 ? [] : [pollTaskOf(config, base)]),
     ...queueTasksOf(config, base),
     unseenTaskOf(config, base),
     retentionTaskOf(config, base),
   ]);
+}
+
+const HOUR_MS = 60 * 60_000;
+
+/**
+ * The scheduled work a worker does by itself, with how often it is due. The
+ * worker takes back stale jobs on its own, more often than this.
+ */
+export function dueTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] {
+  const polled = polledRepos(config).map(({ forgeId }) => config.forges[forgeId]?.polling.interval);
+  const intervals = polled.flatMap((every) => (every === undefined ? [] : [parseDuration(every)]));
+  return [
+    ...(intervals.length === 0
+      ? []
+      : [{ task: pollTaskOf(config, base), everyMs: Math.min(...intervals) }]),
+    { task: unseenTaskOf(config, base), everyMs: HOUR_MS },
+    { task: retentionTaskOf(config, base), everyMs: HOUR_MS },
+  ];
+}
+
+/** The schedule this instance's workers and commands share. */
+export function scheduleOf(config: HailConfig, db: Db): PgTickSchedule {
+  return new PgTickSchedule(db, config.routing.instance_id ?? "");
 }
 
 /** True when every task did all of its work; a repository that could not be polled counts as a failure. */
@@ -185,6 +213,7 @@ export function allDone(report: TickReport): boolean {
 
 /** Runs tasks once in order and closes the database. A stop request ends the run before the next task or repository. */
 async function runTasks(
+  config: HailConfig,
   base: ProcessBase,
   runtime: HostRuntime,
   tasks: readonly TickTask[],
@@ -194,6 +223,8 @@ async function runTasks(
     stop.abort();
   });
   try {
+    // So that no worker begins the same work again right after a timer did it.
+    await scheduleOf(config, base.db).record(tasks.map(({ id }) => id));
     return await runTick(tasks, {
       capabilities: new Set(),
       clock: runtime.clock,

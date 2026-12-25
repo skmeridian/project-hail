@@ -28,16 +28,16 @@ These rules make the roles separable:
 
 ### Scheduled work: `hail tick`
 
-`hail tick [--config <file>] [--schema <name>]` runs the scheduled work once and exits. Start it from any timer (cron, a systemd timer, a scheduled container), for example every minute with polling and every hour without. Today it does, in this order:
+`hail tick [--config <file>] [--schema <name>]` runs the scheduled work once and exits. **An installation with a running worker does not need it:** every worker does the work that is due by itself. A worker in loop mode asks the database every minute; one in once or drain mode asks after its last job and spends at most about a minute on it. The database hands each piece of work to one worker (`scheduled_task`), so more workers do not repeat it. A timer is useful where no worker runs for a long time. The work, in this order:
 
-1. **Polling** (`ingest.poll`), only when a forge has `polling.enabled`: the same pass as `hail poll --once`, so an installation needs one of the two, not both.
-2. **Queue upkeep** (`queue.reap`): jobs whose worker went silent for `jobs.lease` go back in the queue, as every running worker does too.
-3. **Closings nobody saw** (`threads.unseen`): it asks the code host about open pull requests that nothing has touched for a day, at most 20 per run, and queues the closing of those that are closed or merged.
-4. **Database retention** (`retention`): finished rows older than `retention.*` are deleted, in batches of `cleanup.batch_size`. A large backlog takes several ticks. What an open pull request still needs is kept; see [cleanup](cleanup.md).
+1. **Polling** (`ingest.poll`), only when a forge has `polling.enabled`: the same pass as `hail poll --once`. A worker does it every `polling.interval` (the shortest, when several forges are polled).
+2. **Queue upkeep** (`queue.reap`): jobs whose worker went silent for `jobs.lease` go back in the queue. Every running worker does this on its own, more often.
+3. **Closings nobody saw** (`threads.unseen`): it asks the code host about open pull requests that nothing has touched for a day, at most 20 per run, and queues the closing of those that are closed or merged. A worker does it every hour.
+4. **Database retention** (`retention`): finished rows older than `retention.*` are deleted, in batches of `cleanup.batch_size`. A large backlog takes several ticks. What an open pull request still needs is kept; see [cleanup](cleanup.md). A worker does it every hour.
 
 It needs `HAIL_DATABASE_URL`, the configuration and the code-host credentials, and it never writes to the code host. It may run late, twice or on several hosts at once: every task is idempotent and the database settles who gets which row. A task that fails does not stop the others.
 
-Exit codes: 0 when every task did its work, 1 when one failed or the command could not start. The log says what was done: `tick.done`, `tick.failed` and `tick.skipped` for each task, `retention.table` for each table.
+Exit codes: 0 when every task did its work, 1 when one failed or the command could not start. A worker's own exit code does not depend on this work. `hail tick` does everything whether or not it is due, and tells the workers so. The log says what was done: `tick.done`, `tick.failed` and `tick.skipped` for each task, `retention.table` for each table.
 
 It does not clean the disk. Of the events that were lost while webhooks are in use it finds only closings.
 
@@ -166,7 +166,7 @@ Things this topology leaves to you: network reachability from the function to Po
 
 ### Installations without inbound webhooks
 
-Where the code host cannot reach any endpoint, polling ingest lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. Set `forges.<id>.polling.enabled` and run `hail poll --once` from an external timer (cron, a systemd timer, a scheduled container); it makes one pass over every served repository on such a forge and exits. It only reads the code host, and running it late, twice or on two hosts at once queues each change once. It also puts jobs whose worker went silent for `jobs.lease` back in the queue, as every running worker does. It exits 1 when a repository could not be read. `polling.interval` and `polling.lookback` are not used by it: the timer sets the interval, and the stored cursor says how far back to look. It has not been run against github.com.
+Where the code host cannot reach any endpoint, polling ingest lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. Set `forges.<id>.polling.enabled` and a running worker polls every `polling.interval`. Without one, run `hail tick` or `hail poll --once` from an external timer (cron, a systemd timer, a scheduled container). `hail poll --once` makes one pass over every served repository on such a forge and exits. It only reads the code host, and running it late, twice or on two hosts at once queues each change once. It also puts jobs whose worker went silent for `jobs.lease` back in the queue, as every running worker does. It exits 1 when a repository could not be read. `polling.interval` is not used by it, because the timer sets the interval. Nothing uses `polling.lookback`: the stored cursor says how far back to look. It has not been run against github.com.
 
 ## Configuration without a file
 

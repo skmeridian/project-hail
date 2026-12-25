@@ -73,6 +73,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `159_thread_checked.sql`       | Adds `thread.checked_at`: when `hail tick` last asked the code host about an open pull request that had been silent                                              | `src/pipeline/poll/unseen.ts`                           |
 | `160_scan_result.sql`          | `scan_result`: the newest conclusive secret and vulnerability scan of a pull request, bound to head, base and settings                                           | `src/core/scanResultsPg.ts`                             |
 | `170_shadow_commit.sql`        | `shadow_commit`: the commits a fix made in shadow mode, as git bundles                                                                                           | `src/core/shadowCommits.ts`                             |
+| `181_scheduled_task.sql`       | `scheduled_task`: when each kind of scheduled work was last begun, per instance                                                                                  | `src/core/tickSchedule.ts`                              |
 
 ## Status
 
