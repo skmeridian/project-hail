@@ -342,6 +342,7 @@ How long finished rows are kept in the database. All are durations.
 | ------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `concurrency`       | `2`     | Agent jobs one worker runs at a time.                                                                                                                           |
 | `short_concurrency` | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                           |
+| `min_free_memory`   | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).     |
 | `lease`             | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long. |
 | `heartbeat`         | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                              |
 | `max_attempts`      | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                          |
