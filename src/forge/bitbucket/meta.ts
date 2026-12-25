@@ -130,6 +130,14 @@ export function createIdentity(
         return Promise.reject(err instanceof Error ? err : new Error("bitbucket: no credential"));
       }
     },
+    // One token kind: the same token, marked for pushing. The write guard withholds it outside live.
+    pushCredentials(_repo, as = "bot") {
+      try {
+        return Promise.resolve({ ...bitbucketGitCredentials(credentials, as), use: "push" });
+      } catch (err) {
+        return Promise.reject(err instanceof Error ? err : new Error("bitbucket: no credential"));
+      }
+    },
     // Bitbucket reports a limit and a near-limit flag, never a remaining count or a reset time.
     rateBudget() {
       return Promise.resolve([]);
