@@ -105,6 +105,17 @@ describe("measurePullRequest", () => {
     assert.deepEqual(differs, { unmeasured: "sources-disagree", totals: NO_TOTALS });
   });
 
+  it("a rename the checkout pairs and the forge lists as two files is measured", async () => {
+    const files = () => Promise.resolve(changed("src/a.ts", "src/old.ts", "src/new.ts"));
+    const facts = {
+      ...FACTS,
+      files: [...FACTS.files, { ...stat("src/new.ts", 1, 1), oldPath: "src/old.ts" }],
+    };
+    const reading = await measure({ files, checkout: () => Promise.resolve(facts) }).reading;
+    assert.ok("pr" in reading);
+    assert.equal(reading.pr.files, 2);
+  });
+
   it("gives no figures about another commit", async () => {
     const pull = () => Promise.resolve({ ...PULL, headSha: "h2" });
     await assert.rejects(
