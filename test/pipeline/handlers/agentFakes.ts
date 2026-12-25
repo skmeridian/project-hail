@@ -277,7 +277,7 @@ export class FakeCheckouts {
 const VERIFIED: FixClaimObservation = {
   shaOnBranch: true,
   testExists: true,
-  run: { kind: "passed", testsRun: 3 },
+  run: { kind: "passed", testsRun: 3, failedBefore: true },
 };
 
 /** A checkout whose host git is a script. Every call is recorded in order. */
