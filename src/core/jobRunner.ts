@@ -409,7 +409,21 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
           err,
         );
       }
-      const next = again === null ? [] : [again];
+      if (again === null) {
+        // Same stall as a builder that threw: this job would end and nothing would plan the
+        // thread again, with nobody told. A stop posts one notice, never zero.
+        log.event("job.replan.not-built");
+        return recordFailure(
+          {
+            kind: "failed",
+            summary: "no job was built to plan this thread again",
+            reason: "replan-not-built",
+          },
+          "no job was built to plan this thread again",
+          undefined,
+        );
+      }
+      const next = [again];
       const written = await write(() => store.finish(lease, outcome, next));
       if (written !== "ok") return written;
       log.event("job.replan", {

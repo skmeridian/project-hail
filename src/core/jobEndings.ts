@@ -12,9 +12,13 @@ export interface FreshHead {
 
 /**
  * Builds the job that plans a thread again after `claimed` found its plan
- * stale (`replan`), or null for none. Must not do IO. `fresh` is the head
- * the runner read for this purpose; the builder never trusts the head the
- * stale payload names. A builder that throws fails the job with a notice.
+ * stale (`replan`). Must not do IO. `fresh` is the head the runner read for
+ * this purpose; the builder never trusts the head the stale payload names.
+ *
+ * Invariant: a stale plan never ends silently. A builder that throws, or
+ * that returns null because it has no job to offer, fails the job with one
+ * notice (`replan-build-failed`, `replan-not-built`): ending the job with
+ * nothing queued behind it would stall the thread with nobody told.
  */
 export type ReplanJobOf = (claimed: ClaimedJob, fresh: FreshHead) => NewJob | null;
 
