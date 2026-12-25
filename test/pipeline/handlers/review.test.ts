@@ -368,8 +368,8 @@ test("the loop governor is asked before every round and can stop it with one not
   assert.equal(notices(outcome).length, 1);
   assert.equal(notices(outcome)[0]?.["reason"], "max-review-rounds");
   assert.equal(notices(outcome)[0]?.["detail"], "Too many rounds.");
-  assert.deepEqual(w.governor.states, [
-    { threadKey: THREAD, head: w.head(), step: "internal-review", cycle: 0 },
+  assert.deepEqual(w.governor.questions, [
+    { threadKey: THREAD, headSha: w.head(), step: "review" },
   ]);
   assert.deepEqual(await w.waits(), []);
 });
@@ -402,8 +402,8 @@ test("the governor is asked again for every round, also after a retry and a new 
   w.host.pushHead(w.pr);
   w.agents.script(review("pass"));
   await run(w);
-  assert.equal(w.governor.states.length, 3);
-  assert.equal(w.governor.states[2]?.head, w.head());
+  assert.equal(w.governor.questions.length, 3);
+  assert.equal(w.governor.questions[2]?.headSha, w.head());
 });
 
 test("a governor that throws stops the job before any model call", async () => {

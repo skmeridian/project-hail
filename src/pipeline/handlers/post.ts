@@ -27,6 +27,28 @@ export async function readConsentOrRetry(deps: HandlerDeps, pr: PrRef): Promise<
   return consent;
 }
 
+/** Thrown by {@link requireConsent}: the pull request is no longer opted in. Not a failure. */
+export class ConsentWithdrawnError extends Error {
+  constructor(readonly consent: ConsentDecision) {
+    super(`the pull request is not opted in (${consent.reason})`);
+    this.name = "ConsentWithdrawnError";
+  }
+}
+
+/**
+ * The check a handler makes immediately before each state change: consent
+ * re-read from the forge, now.
+ *
+ * Invariant: returns only when consent was read and is granted. Withdrawn
+ * consent throws {@link ConsentWithdrawnError} (the caller stands the thread
+ * down); an unreadable answer throws a retryable error, as in
+ * {@link readConsentOrRetry}.
+ */
+export async function requireConsent(deps: HandlerDeps, pr: PrRef): Promise<void> {
+  const consent = await readConsentOrRetry(deps, pr);
+  if (!consent.granted) throw new ConsentWithdrawnError(consent);
+}
+
 /** One comment the host posts at most once. */
 export interface OncePost {
   readonly threadKey: string;

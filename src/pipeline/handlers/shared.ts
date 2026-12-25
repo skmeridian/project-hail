@@ -13,7 +13,7 @@ import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
-import type { LoopState } from "./deps.js";
+import type { LoopQuestion } from "./deps.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { firstStage, stageAfter } from "./stages.js";
@@ -153,22 +153,23 @@ export async function enterStep(
  *
  * Invariant: the handlers hold no loop limit of their own. The governor is
  * asked before every review and every fix round, and a governor that throws
- * stops the job (the error propagates) rather than letting the round run.
+ * stops the job (the error propagates) rather than letting the round run. It
+ * is asked with a {@link LoopQuestion}: no counter is passed from here.
  *
  * @returns null when the round may run.
  */
 export async function governRound(
   deps: AgentStepDeps,
-  state: Omit<LoopState, "cycle">,
+  question: LoopQuestion,
   log: Pick<Logger, "event">,
 ): Promise<OutcomeWithFollowUps | null> {
-  const thread = await deps.kit.threads.get(state.threadKey);
-  const decision = await deps.kit.loopGovernor({ ...state, cycle: thread?.cycle ?? 0 });
+  const { threadKey, headSha, step } = question;
+  const decision = await deps.kit.loopGovernor(question);
   if (decision.action === "continue") return null;
   const parked = decision.action === "park";
   const notice = stopNotice(
     limitNoticeKind(decision.action),
-    { threadKey: state.threadKey, head: state.head },
+    { threadKey, head: headSha },
     {
       reason: decision.reason,
       what: parked ? "The review and fix loop was parked." : "The review and fix loop was stopped.",
@@ -178,8 +179,8 @@ export async function governRound(
   );
   if (decision.action === "park") {
     await deps.kit.waits.wait(
-      state.threadKey,
-      state.head,
+      threadKey,
+      headSha,
       decision.reason,
       ["command", "push"],
       decision.until,
@@ -187,14 +188,11 @@ export async function governRound(
     );
   }
   log.event(parked ? "loop.parked" : "loop.stopped", {
-    step: state.step,
+    step,
     reason: decision.reason,
-    head: state.head,
+    head: headSha,
   });
-  return stopWith(
-    notice,
-    `the loop governor ${parked ? "parked" : "stopped"} the ${state.step} round`,
-  );
+  return stopWith(notice, `the loop governor ${parked ? "parked" : "stopped"} the ${step} round`);
 }
 
 /** The internal reviewer's records at one head, newest last. */
