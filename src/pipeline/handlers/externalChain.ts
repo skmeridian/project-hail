@@ -240,6 +240,9 @@ export interface ChainReading {
  *   repository is live: the reviewer is then asked for real.
  */
 export async function readChain(run: ChainRun): Promise<ChainReading> {
+  // `activity.headPushedAt` stays unset, so no approval is bound by time alone: no code host
+  // adapter reports when the pull request last came to this head, and `headSince` is the first
+  // time only. After a push and a force-push back it would admit an approval of the other commit.
   const { deps, target, setup, threadKey, activity, ctx } = run;
   const head = activity.head;
   const now = deps.clock.now();
