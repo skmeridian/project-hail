@@ -53,7 +53,6 @@ defaults:
     protected_paths: [".github/**"]
   merge:
     mode: manual
-    ready_label: ready-to-merge
   checks:
     # Name what must be green, and which app must have reported it.
     required:
