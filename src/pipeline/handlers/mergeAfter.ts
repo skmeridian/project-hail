@@ -13,6 +13,7 @@ import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts } from "./mergeIo.
 import { QUEUE_POLL_MS, ended, later, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
 import { readConsentOrRetry } from "./post.js";
+import { evictionText, readEviction } from "./queueEviction.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Effect kind of the head branch's deletion after a merge: key = the merged head. */
@@ -131,7 +132,8 @@ export async function finishShadowed(run: MergeRun, reason: string): Promise<Sta
  * Invariants: the decision is `nextQueueStep`; nothing is enqueued from here;
  * an unreadable or missing entry is looked at again, not taken for an
  * eviction; an eviction is recorded for its head, so that head is not fed
- * back to the queue; a dequeue needs consent like any write.
+ * back to the queue; its one notice says what failed there, or that this could
+ * not be read; a dequeue needs consent like any write.
  *
  * @param settle Reads what happened when something else merged the pull request.
  */
@@ -210,12 +212,17 @@ export async function trackQueue(
       ]);
     case "evicted": {
       const { reason } = step.failure;
+      // Read before anything is recorded: a job that ends here is run again and still tells it.
+      const why =
+        reason === "queue-evicted"
+          ? evictionText(await readEviction(run, enqueuedAt))
+          : "The merge queue rejected the pull request.";
       await deps.effects.reserve(threadKey, QUEUE_FAILURE_EFFECT, head, head);
       await deps.effects.confirm(threadKey, QUEUE_FAILURE_EFFECT, head, { reason });
       if (step.dequeue) await dequeue();
       await storeMergeState(run, "queue", "evicted");
       return ended(reason, "the merge queue rejected the pull request", [
-        tell(run, reason, "The merge queue removed or rejected the pull request.", [
+        tell(run, reason, why, [
           "Fix what the queue rejected and push a new commit, or merge by hand.",
           `Comment \`${scope.settings.tags.retry}\` to queue this commit once more.`,
         ]),

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { failingChecksAt, requiredChecksOf } from "../../../src/cli/compose/requiredChecks.js";
+import {
+  failingChecksAt,
+  failingQueueChecks,
+  requiredChecksOf,
+} from "../../../src/cli/compose/requiredChecks.js";
 import type { CheckRun, CodeHost } from "../../../src/forge/types.js";
 import { HostError } from "../../../src/forge/types.js";
 import { minimal, widgets } from "../../config/fixtures.js";
@@ -79,5 +83,43 @@ describe("the required checks that fail at a head", () => {
       ),
       /could not be judged/u,
     );
+  });
+});
+
+describe("the checks that failed on the commit of a merge queue", () => {
+  const BATCH = "b".repeat(40);
+  const at = (...runs: CheckRun[]) =>
+    failingQueueChecks(
+      hostWith(() => Promise.resolve(runs)),
+      repo,
+      pull.ref.repo,
+      BATCH,
+    );
+  const batch = (over: Partial<CheckRun> = {}): CheckRun => run({ headSha: BATCH, ...over });
+  const names = async (...runs: CheckRun[]) => (await at(...runs)).map(({ name }) => name);
+
+  it("are the required ones where one of them failed", async () => {
+    assert.deepEqual(await at(batch(), batch({ name: "optional" })), [
+      { name: "unit", pipelineId: "77", url: "https://ci.example.test/77" },
+    ]);
+  });
+
+  it("are all that failed or ran out of time where no required one did", async () => {
+    const found = await names(
+      batch({ conclusion: "success" }),
+      batch({ name: "e2e", conclusion: "timed_out" }),
+      batch({ name: "lint", conclusion: "cancelled" }),
+      batch({ name: "docs" }),
+    );
+    assert.deepEqual(found, ["e2e", "docs"]);
+  });
+
+  it("do not include a cancelled one, required or not", async () => {
+    assert.deepEqual(await names(batch({ conclusion: "cancelled" })), []);
+  });
+
+  it("are not known when nothing reported there", async () => {
+    await assert.rejects(at(), /no check reported/u);
+    await assert.rejects(at(run()), /no check reported/u, "a result for another commit");
   });
 });

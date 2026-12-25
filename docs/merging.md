@@ -182,6 +182,7 @@ In `queue` mode Hail tracks the entry it created (`nextQueueStep`):
 | Unreadable                                           | Nothing changes; look again.                                   |
 
 - **An eviction is a fact bound to the head.** Hail will not enqueue that same commit again by itself: a pull request the queue keeps rejecting is not fed back in a loop. A new head, or a person asking for a retry, clears it.
+- **The notice says what failed in the queue.** The checks of a queue run on a commit the queue builds, so they do not show on the pull request. Hail reads the last removal from the code host, the failed checks at that commit, and the first failed test or error in their logs, and names them. A queue can test several pull requests in one commit, so the notice does not say whose fault it is. What cannot be read is said to be unread. Only the GitHub adapter reads this today.
 - **Hail dequeues before it pushes.** It never pushes to a branch whose pull request sits in the queue; when it cannot tell whether it does, it does not push.
 
 ## Merge windows and freezes

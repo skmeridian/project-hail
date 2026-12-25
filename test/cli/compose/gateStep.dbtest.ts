@@ -28,6 +28,7 @@ describe("the operator's stop, as the worker's merge step reads it", { skip }, (
       ...{ config: parseConfig(minimal()), db, clock: new FakeClock() },
       forges: {} as unknown as ForgeRegistry,
       runtimeConfig: new PgRuntimeConfigStore(db),
+      registry: { spans: () => [] },
     }).facts;
 
   it("follows `hail kill-switch` at once, in both directions", async () => {

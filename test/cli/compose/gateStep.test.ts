@@ -38,7 +38,10 @@ function step(config: HailConfig) {
     get: () => ({ capabilities: capabilities() }),
   } as unknown as ForgeRegistry;
   const runtimeConfig = { get: () => Promise.reject(new Error("no test here asks for it")) };
-  return composeGateStep({ config, forges, db: {} as Db, clock: new FakeClock(), runtimeConfig });
+  const registry = { spans: () => [] };
+  return composeGateStep({
+    ...{ config, forges, db: {} as Db, clock: new FakeClock(), runtimeConfig, registry },
+  });
 }
 
 describe("uncomposedConditions", () => {
