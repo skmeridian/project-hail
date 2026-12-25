@@ -1,6 +1,6 @@
 import { RateLimited } from "../../src/forge/types.js";
 import type { Actor, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
-import type { Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
+import type { CheckAnnotation, Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
 import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
@@ -289,6 +289,11 @@ export class FakeCodeHost implements CodeHost {
     const checks = this.world.repo(repo).checks;
     const others = (checks.get(sha) ?? []).filter((entry) => entry.name !== run.name);
     checks.set(sha, [...others, { headSha: sha, ...run }]);
+  }
+
+  /** Sets the remarks of the check result with this `CheckRun.annotationsId`. */
+  setAnnotations(repo: RepoRef, id: string, annotations: readonly CheckAnnotation[]): void {
+    this.world.repo(repo).annotations.set(id, annotations);
   }
 
   /** Sets what the forge answers when asked which checks a branch requires. */

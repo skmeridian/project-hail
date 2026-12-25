@@ -1,6 +1,11 @@
+import { isHostError } from "../../forge/types.js";
 import type { QueueRemovalReason } from "../../forge/types.js";
+import { failurePlaces, withPlace } from "../checks/annotations.js";
+import type { FailurePlace } from "../checks/annotations.js";
 import { findFailingLine } from "../checks/failingLine.js";
 import type { FailingLine } from "../checks/failingLine.js";
+import { plainLogText, redactLogText } from "../checks/failureText.js";
+import type { SecretLocator } from "../checks/failureText.js";
 
 import { readCheckOutputs } from "./checkLogs.js";
 import type { FailingCheck } from "./fixPorts.js";
@@ -36,12 +41,32 @@ function code(text: string, maxChars: number): string {
   return `\`${kept === "" ? "?" : kept}\``;
 }
 
+/** What failed, its error unless left out, and where, as far as each is known. */
+function describeLine(failure: FailingLine, withError: boolean): string {
+  const { test, file, line, loadFailed } = failure;
+  const error = withError ? failure.error : undefined;
+  const place = file === undefined || line === undefined ? file : `${file}:${String(line)}`;
+  const where = place === undefined ? "" : code(place, MAX_LINE_CHARS);
+  const why = error === undefined ? "" : code(error, MAX_LINE_CHARS);
+  if (loadFailed === true) {
+    const what = where === "" ? "a test file did not load" : `${where} did not load`;
+    return why === "" ? what : `${what}: ${why}`;
+  }
+  const what = [test === undefined ? "" : code(test, MAX_LINE_CHARS), why]
+    .filter((part) => part !== "")
+    .join(": ");
+  // A runner that names the file in the test's name has said it already.
+  const known = where === "" || (line === undefined && test?.startsWith(file ?? "") === true);
+  return known ? what : what === "" ? `at ${where}` : `${what} at ${where}`;
+}
+
 /** The first failed checks by name, each with its failed test and error while there is room. */
 function describe(failed: readonly FailedInQueue[]): string {
   let room = MAX_DETAIL_CHARS;
   const named = failed.slice(0, MAX_CHECKS_NAMED).map(({ name, line }) => {
-    const said = [line?.test, line?.error].filter((part) => part !== undefined);
-    const detail = said.map((part) => code(part, MAX_LINE_CHARS)).join(": ");
+    let detail = line === null ? "" : describeLine(line, true);
+    // Without room for all of it, the place is worth more than the error.
+    if (detail.length > room && line?.file !== undefined) detail = describeLine(line, false);
     if (detail === "" || detail.length > room) return code(name, MAX_NAME_CHARS);
     room -= detail.length;
     return `${code(name, MAX_NAME_CHARS)} (${detail})`;
@@ -87,6 +112,25 @@ function lineOf(output: string | null): FailingLine | null {
   return findFailingLine(output.replace(/^=== job .*$/gmu, ""));
 }
 
+/** Where the check itself says that it failed; empty when it says nothing or cannot be read. */
+async function readPlaces(
+  { ctx, scope }: MergeRun,
+  { annotationsId }: FailingCheck,
+  locate: SecretLocator,
+): Promise<readonly FailurePlace[]> {
+  const { checks } = scope.host;
+  if (annotationsId === undefined || checks.annotations === undefined) return [];
+  try {
+    const found = await checks.annotations(scope.repo, annotationsId, ctx.signal);
+    return failurePlaces(found, (text) => redactLogText(plainLogText(text), locate));
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    const reason = isHostError(error) ? error.kind : "failed";
+    ctx.log.event("merge.queue-annotations-unavailable", { reason });
+    return [];
+  }
+}
+
 async function readFailed(
   run: MergeRun,
   batchSha: string,
@@ -115,7 +159,15 @@ async function readFailed(
           settings,
           maxBytes: settings.maxBytes,
         });
-  return failing.map(({ name }, index) => ({ name, line: lineOf(outputs[index] ?? null) }));
+  const failed: FailedInQueue[] = [];
+  for (const [index, check] of failing.entries()) {
+    const places =
+      settings === undefined || index >= MAX_CHECKS_NAMED
+        ? []
+        : await readPlaces(run, check, settings.locateSecrets);
+    failed.push({ name: check.name, line: withPlace(lineOf(outputs[index] ?? null), places) });
+  }
+  return failed;
 }
 
 /**

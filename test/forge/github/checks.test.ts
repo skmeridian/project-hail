@@ -235,3 +235,29 @@ describe("GitHub checks: workflow identity at a pull request head", () => {
     );
   });
 });
+
+describe("GitHub check run annotations", () => {
+  const url = `${R}/check-runs/7/annotations?per_page=100`;
+
+  it("reads path, line, level and text, and calls a new level unknown", async () => {
+    const { transport, host } = setup();
+    const raw = { path: "a.ts", start_line: 3, end_line: 3, title: null, message: "boom" };
+    transport.on("GET", url, {
+      json: [
+        { ...raw, annotation_level: "failure" },
+        { ...raw, annotation_level: "severe", title: "t" },
+      ],
+    });
+    assert.deepEqual(await host.checks.annotations(repo, "7"), [
+      { path: "a.ts", line: 3, level: "failure", message: "boom" },
+      { path: "a.ts", line: 3, level: "unknown", title: "t", message: "boom" },
+    ]);
+    assert.deepEqual(transport.writes, []);
+  });
+
+  it("refuses an id that is no number before a request is built", async () => {
+    const { transport, host } = setup();
+    await assert.rejects(host.checks.annotations(repo, "7/../8"));
+    assert.equal(transport.requests.length, 0);
+  });
+});

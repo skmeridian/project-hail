@@ -112,6 +112,10 @@ export function fakeChecks(world: World): Checks {
       world.enter("checks.atCommit", repo, sha);
       return Promise.resolve(copy(world.repo(repo).checks.get(sha) ?? []));
     },
+    annotations: (repo, id) => {
+      world.enter("checks.annotations", repo, id);
+      return Promise.resolve([...copy(world.repo(repo).annotations.get(id) ?? [])]);
+    },
   };
   if (!world.config.capabilities.requiredChecks) return settled(checks);
   return settled<Checks>({
