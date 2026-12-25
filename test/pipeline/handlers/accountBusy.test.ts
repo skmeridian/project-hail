@@ -23,6 +23,7 @@ const full = (whenBusy: AgentAccount["whenBusy"], more: WorldOptions = {}): Worl
 const pass = answer((request) => ({
   ...{ verdict: "pass", head: request.headSha, summary: "Read.", findings: [] },
 }));
+const ranOn = (w: World): string[] => w.agents.calls.map((call) => call.runner);
 const review = (w: World) => createReviewHandler(w.deps)(w.context("run.internal-review"));
 
 test("a busy account makes the job wait and leaves the failover agent alone", async () => {
@@ -39,20 +40,14 @@ test("a busy account makes the job wait and leaves the failover agent alone", as
   w.agent.fullAccounts.clear();
   w.agents.script(pass);
   await review(w);
-  assert.deepEqual(
-    w.runs.started.map((run) => run.runner),
-    ["alpha"],
-  );
+  assert.deepEqual(ranOn(w), ["alpha"]);
 });
 
 test("the failover agent takes the run where the operator chose that", async () => {
   const w = full("failover");
   w.agents.script(pass);
   await review(w);
-  assert.deepEqual(
-    w.runs.started.map((run) => run.runner),
-    ["beta"],
-  );
+  assert.deepEqual(ranOn(w), ["beta"]);
 });
 
 test("with every agent's account busy, or the failover agent paused, the job still only waits", async () => {

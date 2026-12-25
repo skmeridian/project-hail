@@ -159,5 +159,7 @@ export const codex: AdapterSpecInput = {
         afterStatus("server_error|rate_limit_exceeded"),
       ),
     },
+    // Still an ordinary failure, but the notice can say what to correct.
+    { class: "failed", pattern: atLineStart("the '[^'\\n]{1,80}' model is not supported") },
   ],
 };

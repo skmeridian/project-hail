@@ -39,7 +39,9 @@ function isDiffSubcommand(subcommand: string): boolean {
  * {@link CLAUDE_CODE_GIT_SAFE_DIFF}. The rule names the subcommand as the FIRST word after `git`, so
  * an option placed before it (`git -c …`, `git -C …`, `git --exec-path=…`),
  * an alias and every other subcommand match no rule. With
- * `--permission-prompts none`, what matches no allow rule is denied.
+ * `--permission-prompts none`, what matches no allow rule is denied, EXCEPT
+ * the commands the CLI itself takes for read-only (`id`, a plain `git diff`,
+ * `cat` inside the checkout): it runs those without a rule.
  */
 export const CLAUDE_CODE_GIT_ALLOW: readonly string[] = CLAUDE_CODE_GIT_SUBCOMMANDS.flatMap(
   (subcommand) => {
@@ -52,9 +54,9 @@ export const CLAUDE_CODE_GIT_ALLOW: readonly string[] = CLAUDE_CODE_GIT_SUBCOMMA
 
 /**
  * Deny rules for the known escapes. They repeat what the allow list already
- * implies. The CLI's documentation gives a deny rule precedence over an
- * allow rule, so they are meant to hold even if an allow rule from another
- * settings source is wider than ours; that precedence was not observed here.
+ * implies. A deny rule wins over an allow rule (observed with version
+ * 2.1.358), so they hold even if an allow rule from another settings source
+ * is wider than ours.
  */
 export const CLAUDE_CODE_GIT_DENY: readonly string[] = [
   "Bash(git -c *)",
@@ -89,11 +91,9 @@ export const CLAUDE_CODE_GIT_DENY: readonly string[] = [
  * of that name, may be written by `Edit` or `Write`, at the top of the
  * checkout or anywhere inside it.
  *
- * ASSUMED, not verified: the path form `Tool(pattern)` with gitignore-style
- * patterns is taken from the vendor's published documentation. The CLI's
- * `--help` (2.1.358) shows only the forms `Bash(git *)` and a bare tool
- * name, and no session was started to watch one of these rules deny a
- * write. docs/runners.md lists the check an operator must run.
+ * The path form `Tool(pattern)` is not in the CLI's `--help`. With version
+ * 2.1.358 on Linux it was seen to hold in the `workspace-write` profile:
+ * every write under a `.git`, by either file tool or by the shell, was denied.
  */
 export const CLAUDE_CODE_GIT_DIR_DENY: readonly string[] = ["Edit", "Write"].flatMap((tool) => [
   `${tool}(.git)`,
@@ -105,9 +105,10 @@ export const CLAUDE_CODE_GIT_DIR_DENY: readonly string[] = ["Edit", "Write"].fla
 /**
  * Claude Code (`claude`), non-interactive print mode with a JSON event stream.
  *
- * Flags were checked against `claude --help`; event shapes and failure
- * wording follow the vendor's published documentation and are not exercised
- * against a live session. See docs/runners.md for the verification record.
+ * Run in live sessions through Hail with version 2.1.358 on Linux; what was
+ * seen and what was not is recorded in docs/runners.md. The wording of a
+ * used-up allowance, of an outdated client and of a busy service still
+ * follows the vendor's documentation.
  *
  * A `read-only` run is confined by tool policy: `--tools` limits which
  * built-in tools exist for the run and `--permission-prompts none` denies
@@ -118,14 +119,14 @@ export const CLAUDE_CODE_GIT_DIR_DENY: readonly string[] = ["Edit", "Write"].fla
  *
  * A `workspace-write` run is given permission rules that allow file edits
  * and only the `git` subcommands in {@link CLAUDE_CODE_GIT_SUBCOMMANDS}.
- * The profile is nevertheless declared `prompt-only`: whether those rules
- * hold depends on how the CLI matches them (exact rules, deny over allow,
- * compound shell commands, a `*` in the middle of a rule), which was read
- * in its help and never observed. And `git commit` is a way to run code:
+ * The profile is declared `prompt-only`. In live sessions the deny rules
+ * held, but the allow list is not closed: the CLI also runs commands it takes
+ * for read-only, and what is on that list is its own decision, version by
+ * version. And `git commit` is a way to run code:
  * it executes the hooks under `.git/hooks`, and `git status` and `git diff`
  * start the program `core.fsmonitor` names in `.git/config`. Both profiles
  * therefore deny the file tools everything under `.git`
- * ({@link CLAUDE_CODE_GIT_DIR_DENY}); that rule form is assumed, see there.
+ * ({@link CLAUDE_CODE_GIT_DIR_DENY}).
  *
  * The allowed `git` rules do NOT require `-c core.fsmonitor=false -c
  * core.hooksPath=<null device>` in front of the subcommand, on purpose. An
@@ -167,7 +168,7 @@ export const claudeCode: AdapterSpecInput = {
       args: ["--tools", "Read,Grep,Glob", "--disallowedTools", ...CLAUDE_CODE_GIT_DIR_DENY],
     },
     "workspace-write": {
-      // Not `tool-policy`: the rules below were never observed in a live session. See the note above.
+      // Not `tool-policy`: the CLI also runs commands that match no rule below. See the note above.
       enforcement: "prompt-only",
       args: [
         "--permission-mode",
@@ -187,7 +188,7 @@ export const claudeCode: AdapterSpecInput = {
     api_key_env: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
     config_home_env: "CLAUDE_CONFIG_DIR",
     // The signed-in session, with every user customisation switched off.
-    subscription: { args: ["--safe-mode"], inherit: ["CLAUDE_CODE_OAUTH_TOKEN"] },
+    subscription: { args: ["--safe-mode"], token_env: "CLAUDE_CODE_OAUTH_TOKEN" },
     // Bare mode reads the key variable only; the sign-in and the keychain are never consulted.
     "api-key": { args: ["--bare"], isolate_config_home: true },
   },
@@ -227,7 +228,9 @@ export const claudeCode: AdapterSpecInput = {
         when: { type: "result" },
         emit: "usage",
         fields: {
-          inputTokens: "usage.input_tokens",
+          // `input_tokens` alone leaves out everything that touched the cache: most of a run.
+          inputTokens:
+            "usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens",
           outputTokens: "usage.output_tokens",
           cachedInputTokens: "usage.cache_read_input_tokens",
           costUsd: "total_cost_usd",
@@ -293,5 +296,7 @@ export const claudeCode: AdapterSpecInput = {
         afterStatus("overloaded_error|rate_limit_error"),
       ),
     },
+    // Still an ordinary failure, but the notice can say what to correct.
+    { class: "failed", pattern: atLineStart("there's an issue with the selected model") },
   ],
 };

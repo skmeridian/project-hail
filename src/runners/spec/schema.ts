@@ -45,6 +45,13 @@ const authModeSchema = z.strictObject({
   args: z.array(z.string()).default([]),
   /** Extra variable names the child inherits in this mode. */
   inherit: z.array(envName).default([]),
+  /**
+   * The one variable that holds this CLI's own sign-in token in this mode.
+   * Only a name given here reaches the child although it looks like a
+   * credential, and only the child of this adapter. A code-host credential
+   * and a host secret stay refused whatever is named.
+   */
+  token_env: envName.optional(),
   /** Fixed child environment values in this mode. `{scratch}` and `{scratch:<path>}` expand. */
   set: z.record(envName, z.string()).default({}),
   /**
