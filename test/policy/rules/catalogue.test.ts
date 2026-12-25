@@ -15,6 +15,7 @@ import { pullRequest } from "./support.js";
 const REQUIRED: Readonly<Record<string, unknown>> = {
   "required-labels": { labels: ["ready"] },
   "branch-naming": { patterns: ["feature/*"] },
+  "forbidden-paths": { paths: ["infra/**"] },
 };
 
 const ALL: Required<RuleFactValues> = {
@@ -67,7 +68,7 @@ describe("the rules catalogue", () => {
       assert.throws(() => evaluateRule(rule.id, params, ALL), rule.id);
     }
     assert.throws(() => evaluateRule("human-approvals", { count: 0 }, ALL));
-    assert.throws(() => evaluateRule("branch-naming", {}, ALL));
+    assert.throws(() => evaluateRule("forbidden-paths", {}, ALL));
   });
 
   it("runs every rule on exactly the facts it declares", () => {
@@ -87,8 +88,8 @@ describe("the rules catalogue", () => {
         assert.deepEqual(outcome, { kind: "unreadable", missing: [need] }, rule.id);
       }
     }
-    const none: readonly RuleNeed[] = ["pr", "approval"];
-    assert.deepEqual(evaluateRule("human-approvals", {}, { botLogins: [] }), {
+    const none: readonly RuleNeed[] = ["pr", "approval", "files"];
+    assert.deepEqual(evaluateRule("dependency-added-needs-approval", {}, { botLogins: [] }), {
       kind: "unreadable",
       missing: none,
     });

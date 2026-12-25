@@ -5,6 +5,7 @@ import { ConfigError, formatPath } from "./errors.js";
 import type { ConfigIssue } from "./errors.js";
 import { isPlainObject } from "./merge.js";
 import { parseConfig, readYaml } from "./parse.js";
+import { reviewStagesOf } from "./reviewStages.js";
 import type { HailConfig } from "./types.js";
 
 /** One effective setting: its path and its value as text. */
@@ -99,6 +100,29 @@ function secretWarnings(config: HailConfig): ConfigIssue[] {
   }));
 }
 
+const STAGE_WARNING = {
+  advisory: "is advisory: the review runs and its verdict is posted, but it does not block a merge",
+  off: "is off: this review never runs",
+} as const;
+
+/** One warning per review stage that does not block a merge, so a weakened loop is never silent. */
+function reviewStageWarnings(config: HailConfig): ConfigIssue[] {
+  const warnings: ConfigIssue[] = [];
+  for (const repo of Object.values(config.repos)) {
+    if (repo.mode === "off") continue;
+    const stages = reviewStagesOf(repo);
+    for (const stage of ["internal", "external"] as const) {
+      const mode = stages[stage];
+      if (mode === "required") continue;
+      warnings.push({
+        path: formatPath(["repos", repo.slug, "review", stage]),
+        message: STAGE_WARNING[mode],
+      });
+    }
+  }
+  return warnings;
+}
+
 /**
  * The logic of `hail config check`: validates a configuration exactly as the
  * loader does (unknown keys are refused) and, when it loads, reports the
@@ -120,7 +144,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     return { ok: false, problems: error.issues, warnings: [], installation: [], effective: {} };
   }
   const { repos, ...installation } = config;
-  const warnings = secretWarnings(config);
+  const warnings = [...secretWarnings(config), ...reviewStageWarnings(config)];
   for (const repo of Object.values(repos)) {
     if (!repo.owned) {
       warnings.push({
