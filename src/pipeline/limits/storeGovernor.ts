@@ -1,17 +1,19 @@
 import { TransientError } from "../../core/types.js";
 import type { Clock, EffectLedger, Logger, VerdictLog } from "../../core/types.js";
+import type { WorkLog } from "../../core/workLog.js";
 import type { StagePolicy, LoopQuestion, LoopVerdict, OptInStore } from "../handlers/deps.js";
 import { liveKeyOf } from "../handlers/effect.js";
+import { FIX_CLAIMS_EFFECT } from "../handlers/fix.js";
 import { FIX_PUSH_EFFECT } from "../handlers/fixPush.js";
 import type { StepLedger } from "../handlers/ports.js";
 import type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "../stores/limitGrants.js";
-import type { FindingFingerprint } from "../types.js";
 import { decideLoop } from "./governor.js";
-import { reviewHistory, roundCount } from "./loopFacts.js";
+import { fixAnswers, reviewHistory, reviewedUpdates, roundCount } from "./loopFacts.js";
+import type { FixAnswers } from "./loopFacts.js";
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { FixedHead, LoopState, LoopStep } from "./loopTypes.js";
-import { ROUND_STEPS } from "./roundSteps.js";
+import { CLEAN_UPDATE_STEP, ROUND_STEPS, UNANSWERED_STEP } from "./roundSteps.js";
 import type { SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
@@ -24,6 +26,8 @@ export interface ThreadLimits {
   readonly blockingSeverities: readonly string[];
   /** Which reviews the repository runs: they decide what must be left before a fix may start. */
   readonly stages: StagePolicy;
+  /** Whether the repository names commands (`checks.commands`) that can test a claimed fix. */
+  readonly checksConfigured: boolean;
 }
 
 /** The stores and readers behind the governor. Each is read afresh for every question. */
@@ -32,13 +36,13 @@ export interface StoreGovernorDeps {
   limitsFor(threadKey: string): ThreadLimits;
   readonly verdicts: Pick<VerdictLog, "history">;
   readonly steps: Pick<StepLedger, "byHead">;
-  /** Read for the fixer's own pushes: which head answered which reviewed head. */
+  /** Read for what the fixer pushed and claimed: which head answered which reviewed head. */
   readonly effects: Pick<EffectLedger, "get">;
   readonly optIns: Pick<OptInStore, "get">;
+  /** When the thread's jobs were running: the time `max_elapsed` counts. */
+  readonly workLog: WorkLog;
   readonly grants: Pick<LimitGrantLog, "list" | "use">;
-  /** Per head, the findings the fixer claimed to have fixed in answer to the review of that head. */
-  fixClaims(threadKey: string): Promise<Readonly<Record<string, readonly FindingFingerprint[]>>>;
-  /** The measured change at the head, or why there is none: see `measurePullRequest`. */
+  /** The measured change at the head, or why there is none: see `sizeReader`. */
   measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeReading>;
   readonly clock: Clock;
   readonly log: Pick<Logger, "event">;
@@ -84,6 +88,24 @@ async function fixedHeads(
   return found;
 }
 
+/**
+ * Per head the fixer ran at, what the host judged of its answers. The fix
+ * handler keeps one row per head, that of the first round it finished there.
+ */
+async function answersByHead(
+  effects: StoreGovernorDeps["effects"],
+  threadKey: string,
+  heads: readonly string[],
+): Promise<Record<string, FixAnswers>> {
+  const byHead: Record<string, FixAnswers> = {};
+  for (const head of heads) {
+    const effect = { threadKey, kind: FIX_CLAIMS_EFFECT, key: head, head };
+    const row = await effects.get(threadKey, effect.kind, await liveKeyOf({ effects }, effect));
+    byHead[head] = fixAnswers(row?.detail ?? null);
+  }
+  return byHead;
+}
+
 /** How far one grant raises a limit: one round, or for size and time as much again as is configured. */
 function amountFor(decision: Extract<LoopDecision, { limit: LimitId }>, limits: LoopLimitsConfig) {
   if (decision.finding !== undefined) return decision.finding.max;
@@ -97,6 +119,7 @@ function toExtendGrant(grant: StoredLimitGrant, use: GrantUseRecord, used: numbe
     limit: use.limit as LimitId, // An unknown name matches no limit and so extends nothing.
     amount: use.amount,
     used,
+    grantedAt: grant.grantedAt,
     expiresAt: new Date(grant.grantedAt.getTime() + ttlMs),
     headSha: grant.head,
     grantedBy: grant.grantedBy.id,
@@ -142,6 +165,20 @@ export function decideWithGrants(
 }
 
 /**
+ * The answer to every conflict resolution. Nothing bounds yet how often a
+ * model may resolve conflicts with one state of the base branch, so none
+ * starts. A question that does not say what kind of update it is about gets
+ * this answer too.
+ */
+const UNBOUNDED_CONFLICT: LoopVerdict = {
+  action: "stop",
+  reason: "conflict-resolution-unbounded",
+  detail:
+    "Hail does not resolve conflicts yet: there is no limit on repeated attempts, and nothing runs without one. " +
+    "Merge the base branch into this branch by hand, resolve the conflict and push.",
+};
+
+/**
  * The loop governor over the stores: builds the whole {@link LoopState} for
  * a question, decides, records the grants a `continue` used, and answers.
  *
@@ -163,23 +200,38 @@ export function storeGovernor(
 ): (question: LoopQuestion) => Promise<LoopVerdict> {
   return async (question) => {
     const { threadKey, headSha, step } = question;
-    const { limits, blockingSeverities, stages } = deps.limitsFor(threadKey);
-    const [log, reviews, fixes, externals, optIn, grants, claims, size] = await Promise.all([
-      deps.verdicts.history(threadKey),
-      deps.steps.byHead(threadKey, ROUND_STEPS.review),
-      deps.steps.byHead(threadKey, ROUND_STEPS.fix),
-      deps.steps.byHead(threadKey, ROUND_STEPS.external),
-      deps.optIns.get(threadKey),
-      deps.grants.list(threadKey),
-      deps.fixClaims(threadKey),
-      deps.measure(question, limits),
-    ]);
+    if (step === "update" && question.conflict !== false) return UNBOUNDED_CONFLICT;
+    const { limits, blockingSeverities, stages, checksConfigured } = deps.limitsFor(threadKey);
+    const [log, reviews, fixes, externals, updates, clean, unanswered, optIn, work, grants, size] =
+      await Promise.all([
+        deps.verdicts.history(threadKey),
+        deps.steps.byHead(threadKey, ROUND_STEPS.review),
+        deps.steps.byHead(threadKey, ROUND_STEPS.fix),
+        deps.steps.byHead(threadKey, ROUND_STEPS.external),
+        deps.steps.byHead(threadKey, ROUND_STEPS.update),
+        deps.steps.byHead(threadKey, CLEAN_UPDATE_STEP),
+        deps.steps.byHead(threadKey, UNANSWERED_STEP),
+        deps.optIns.get(threadKey),
+        deps.workLog.spans(threadKey),
+        deps.grants.list(threadKey),
+        deps.measure(question, limits),
+      ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
+    const resolved = roundCount(updates, headSha);
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
       review: roundCount(reviews, headSha),
       fix: roundCount(fixes, headSha),
       external: roundCount(externals, headSha),
+      update: {
+        atHead: resolved.atHead,
+        forPr: resolved.forPr + reviewedUpdates(clean, [reviews, externals]),
+      },
     };
+    const answers = await answersByHead(deps.effects, threadKey, Object.keys(fixes));
+    const unknown = Object.values(answers).reduce((sum, answer) => sum + answer.unknown, 0);
+    if (unknown > 0) {
+      deps.log.event("limit.unknown-judgement", { threadKey, head: headSha, count: unknown });
+    }
     const fixed = await fixedHeads(deps.effects, question, grants, {
       review: reviews,
       external: externals,
@@ -194,9 +246,11 @@ export function storeGovernor(
         review: stages.internal === "off" ? null : rounds.review.forPr,
         external: stages.external === "required" ? rounds.external.forPr : null,
       },
+      unanswered: roundCount(unanswered, headSha),
       fixedHeads: fixed,
-      history: reviewHistory(log, claims, blockingSeverities),
+      history: reviewHistory(log, answers, blockingSeverities, checksConfigured),
       size,
+      work,
       loopStartedAt: new Date(optIn.at),
       now,
     };
