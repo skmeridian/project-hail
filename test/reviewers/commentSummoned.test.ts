@@ -262,6 +262,30 @@ const cases: Case[] = [
   },
 ];
 
+describe("comment-summoned reviewer without an approval wording", () => {
+  const { kind, id, actors, summon, changes, declined, pending, policy: rules } = spec();
+  const reviewer = createCommentSummonedReviewer({
+    ...{ kind, id, actors, summon, changes, declined, policy: rules },
+    ...(pending === undefined ? {} : { pending }),
+  });
+  const verdictOf = (body: string) =>
+    reviewer.verdictAt(activity({ comments: [comment(BOT, body, 5)] }), HEAD, null);
+
+  it("never approves, and is not asked again after an answer without findings", () => {
+    const verdict = verdictOf(ok(HEAD));
+    assert.equal(verdict.kind, "declined");
+    assert.equal(verdict.kind === "declined" && verdict.retryable, false);
+  });
+
+  it("still raises findings, declines and reports progress", () => {
+    const open = activity({ threads: [thread(BOT, "Please check this.")] });
+    assert.equal(reviewer.verdictAt(open, HEAD, null).kind, "changes");
+    const declined = verdictOf("could not finish");
+    assert.equal(declined.kind === "declined" && declined.retryable, true);
+    assert.equal(verdictOf("review in progress").kind, "pending");
+  });
+});
+
 describe("comment-summoned reviewer: verdictAt", () => {
   for (const c of cases) {
     it(c.name, () => {
