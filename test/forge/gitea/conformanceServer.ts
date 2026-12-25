@@ -340,8 +340,12 @@ export class GiteaStubServer implements HttpTransport {
         context: check.name,
         status: check.status === "completed" ? check.conclusion : "running",
         updated_at: time(index),
+        creator: { id: 41, login: "ci" },
       }));
       return this.page(atHead ? statuses : [], query);
+    }
+    if ((m = /^GET \/commits\/([0-9a-f]+)\/status$/u.exec(route)) !== null) {
+      return this.ok({ sha: m[1], state: "pending", statuses: [], total_count: 0 });
     }
     return this.fail(404, `no route for ${route}`);
   }

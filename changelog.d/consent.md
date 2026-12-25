@@ -1,0 +1,1 @@
+Added: Consent (`src/pipeline/consent`): the `label`, `reviewer`, `command` and `branch` consent modes with fail-closed evaluation, the author allow-list applied first, a default policy derived from forge capabilities and the capability table. Documented in `docs/consent.md`. The Postgres store for `command` consent is not written yet.

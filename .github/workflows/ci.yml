@@ -196,6 +196,41 @@ jobs:
       - name: Scan every tracked file
         run: pnpm exec tsx scripts/scan-secrets --all
 
+  changelog:
+    # Changelog entries are fragments under changelog.d/ (see its README), so
+    # two pull requests never edit the same lines of CHANGELOG.md. This job
+    # checks every fragment and, on a pull request, refuses a direct edit of
+    # CHANGELOG.md: the only accepted change to it also removes fragments.
+    name: changelog
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and its parents are enough to list what the pull
+          # request changes.
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Enable pnpm through corepack
+        run: npm install --global --force "corepack@${COREPACK_VERSION}" && corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Check the fragments and refuse a direct changelog edit
+        if: github.event_name == 'pull_request'
+        # The checkout is the merge of the pull request into the base branch,
+        # so its first parent is the base commit and the difference to it is
+        # exactly what this pull request changes.
+        run: |
+          base="$(git rev-parse --verify 'HEAD^1')"
+          pnpm exec tsx scripts/changelog-collect.ts --check --base "${base}"
+      - name: Check the fragments
+        if: github.event_name != 'pull_request'
+        run: pnpm exec tsx scripts/changelog-collect.ts --check
+
   # The single required status check. Branch rules require only the context
   # "ci", so jobs can be added or renamed above without touching repository
   # settings. It fails unless every job it needs succeeded.
@@ -204,7 +239,7 @@ jobs:
     # Reads job results only; it needs no token scope at all.
     permissions: {}
     if: always()
-    needs: [supply-chain, lint, test, test-windows, build, secret-scan]
+    needs: [supply-chain, lint, test, test-windows, build, secret-scan, changelog]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
