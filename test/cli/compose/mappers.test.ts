@@ -20,6 +20,7 @@ import {
   toConsentPolicy,
   toExhaustionConfig,
   toMergeConfig,
+  toMergeLinePolicy,
   utcOffsetMinutes,
 } from "../../../src/cli/compose/loop.js";
 import { formatThreadKey } from "../../../src/util/threadKey.js";
@@ -148,6 +149,21 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.deepEqual(checks.flaky, ["test-browser"]);
     assert.equal(checks.onFailure, "fix");
     assert.equal(toChecksConfig(gadgets).allowNoChecks, true);
+  });
+
+  it("orders merges only where Hail decides the order, and ignores regenerated lockfiles", () => {
+    const direct = { ...widgets, merge: { ...widgets.merge, mode: "direct" as const } };
+    const line = toMergeLinePolicy(direct);
+    assert.equal(line.order, "overlap");
+    assert.equal(line.maxWaitMs, 3_600_000);
+    assert.equal(line.ignores("pnpm-lock.yaml"), true);
+    assert.equal(line.ignores("package.json"), false);
+    for (const mode of ["queue", "manual", "dry-run"] as const) {
+      assert.equal(
+        toMergeLinePolicy({ ...widgets, merge: { ...widgets.merge, mode } }).order,
+        "off",
+      );
+    }
   });
 
   it("maps merge settings, with windows at the zone's offset on the day of the decision", () => {

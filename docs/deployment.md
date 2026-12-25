@@ -69,6 +69,24 @@ A pull request counts only while an agent job of it is running, not while it is 
 
 There is no separate limit per runner account. `jobs.max_agent_jobs` bounds them all together, and a runner that reports a usage or capacity limit is paused by its breaker (see [budgets](budgets.md)).
 
+### Order of merges
+
+Every merge can put the other open pull requests of the same base branch into conflict, and each conflict costs an agent run and another review. Pull requests of different repositories, or of different base branches, never affect each other and never wait for each other.
+
+Within one base branch, `queue.conflict_order` decides who takes turns:
+
+- `overlap` (default): pull requests that change the same files. The oldest ready one merges first and the others wait. A pull request that shares no file with another waits for nobody, which is why this is the default.
+- `serial`: all of them. For a repository where changes break each other without touching the same files.
+- `off`: none. For a repository whose pull requests rarely meet, or where another tool decides the order. A merge queue does that already, so merge mode `queue` never uses this.
+
+Advice:
+
+- List every lockfile under `sync.lockfiles`. A listed lockfile is regenerated, never merged as text, and does not count as a shared file. An unlisted one makes most dependency updates wait for each other.
+- Split files that every change touches (a changelog, a registry, one large translation file). They make unrelated pull requests take turns.
+- Prefer several small repositories or packages with their own files over raising `queue.max_working` on one busy repository.
+
+A pull request holds others back for at most `queue.conflict_wait`. The same limit applies when a file list could not be read; such a pull request counts as sharing files with every other one. While waiting, a pull request looks again every few minutes and spends no round.
+
 ## Topology 1: one VM
 
 Everything on one machine (or a few), supervised by systemd. Files: [`deploy/systemd/`](../deploy/systemd/).

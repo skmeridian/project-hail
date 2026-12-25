@@ -52,6 +52,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `152_command_consent.sql`      | `command_consent`: the newest consent command, and whether a refresh is unfinished                                                                               | `src/pipeline/stores/commandConsent.ts`                 |
 | `153_verdict.sql`              | `verdict`: the append-only log of review verdicts, each bound to a commit                                                                                        | `src/core/verdictsPg.ts`                                |
 | `154_step_budget.sql`          | `step_budget`: how often a step was spent at a head                                                                                                              | `src/pipeline/stores/stepLedger.ts`                     |
+| `155_merge_line.sql`           | `merge_line`: pull requests ready to merge and the files each changes, so overlapping ones take turns                                                            | `src/pipeline/stores/mergeLine.ts`                      |
 
 ## Status
 

@@ -191,5 +191,14 @@ export const queue = z
     max_working: positiveInt.default(4),
     /** Background jobs (bringing branches up to date, reconciling) at the same time. */
     max_sync: positiveInt.default(1),
+    /**
+     * Which pull requests for the same base branch take turns to merge and to
+     * be brought up to date, oldest ready first. `overlap`: those that change
+     * the same files. `serial`: all. `off`: none. Not used where Hail does not
+     * decide the order: merge modes `queue`, `manual` and `dry-run`.
+     */
+    conflict_order: z.enum(["off", "overlap", "serial"]).default("overlap"),
+    /** Longest time one pull request holds others back. */
+    conflict_wait: duration.default("1h"),
   })
   .prefault({});

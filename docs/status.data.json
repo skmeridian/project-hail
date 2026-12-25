@@ -745,6 +745,17 @@
           "limits": "Includes concurrent writers, lost answers and the separation of shadow rows from live ones. No job handler in the tree uses them yet, and the ownership fence is only a place to plug one in."
         },
         {
+          "item": "Merge line: overlapping pull requests of one repository take turns",
+          "level": "integration",
+          "wired": "no",
+          "date": "2026-12-24",
+          "evidence": [
+            "test/pipeline/ordering/mergeLine.test.ts",
+            "test/pipeline/stores/mergeLine.dbtest.ts"
+          ],
+          "limits": "The rule and its Postgres store. The merge gate does not call it yet."
+        },
+        {
           "item": "Agent-run store",
           "level": "not-built",
           "wired": "no",

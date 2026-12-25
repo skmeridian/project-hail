@@ -1,0 +1,1 @@
+Added: The order of merges within one repository: pull requests for the same base branch that change the same files take turns, oldest ready first. Settings `queue.conflict_order` (`overlap` by default, `serial`, `off`) and `queue.conflict_wait` (default `1h`). The merge gate does not call it yet.
