@@ -8,6 +8,7 @@ import { buildNotice, roundBrakeNotice } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
+import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { UNANSWERED_STEP, readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { DECLINE_SOURCE, INTERNAL_SOURCE } from "./reviewAtHead.js";
@@ -25,8 +26,6 @@ const EVENT = "external.skipped";
 
 /** Verdict sources Hail itself writes. A reviewer under one of these names would speak for the internal review. */
 const RESERVED_SOURCES: readonly string[] = [INTERNAL_SOURCE, DECLINE_SOURCE];
-/** The step under which a finished external round is spent; the loop governor reads its count. */
-const ROUND_STEP = "external-run";
 /** Longest stored text of an agent reviewer's finding. */
 const MAX_STORED_BODY = 10_000;
 
@@ -103,7 +102,12 @@ async function recordVerdicts(
       (row) => row.carriedFrom === undefined,
     );
     const round = earlier.filter((row) => row.headSha === head).length + 1;
-    await spendOnce(deps, target, { threadKey, head, step: ROUND_STEP, key: String(round) });
+    await spendOnce(deps, target, {
+      threadKey,
+      head,
+      step: ROUND_STEPS.external,
+      key: String(round),
+    });
     // For the reader of the log only: this reviewer's own count. No limit reads it.
     const cycle = earlier.length + 1;
     await deps.verdicts.record({

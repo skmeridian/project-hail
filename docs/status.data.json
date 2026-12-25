@@ -1072,9 +1072,10 @@
             "test/pipeline/limits/measure.test.ts",
             "test/pipeline/limits/size.test.ts",
             "test/pipeline/limits/progress.test.ts",
-            "test/pipeline/limits/governor.test.ts"
+            "test/pipeline/limits/governor.test.ts",
+            "test/pipeline/limits/storeGovernor.test.ts"
           ],
-          "limits": "Pure functions tested on invented figures. No handler builds the governor's state from the stores, so no real pull request has been measured or stopped. The `limits` configuration section loads and maps onto them."
+          "limits": "Tested on invented figures and in-memory stores. `storeGovernor` builds the governor's state from the stores, but nothing composes it and nothing measures a real change, so no real pull request has been measured or stopped. The `limits` configuration section loads and maps onto them."
         }
       ]
     },
@@ -1252,7 +1253,7 @@
         },
         {
           "item": "Status snapshot queries and the `hail status` report text",
-          "level": "unit",
+          "level": "integration",
           "wired": "no",
           "date": "2026-12-24",
           "evidence": [
@@ -1260,7 +1261,7 @@
             "test/observability/snapshot.dbtest.ts",
             "src/observability/README.md"
           ],
-          "limits": "The Postgres test runs the SQL against temporary tables in an assumed shape, not against Hail's migrations, so it does not count as integration-tested. There is no `hail status` command. To raise: point the test at the migrated schema.",
+          "limits": "The Postgres test runs every query against the migrated schema; the aggregation details run against temporary tables. There is no `hail status` command.",
           "covers": [
             "observability:snapshot.ts",
             "observability:snapshotQueries.ts",
