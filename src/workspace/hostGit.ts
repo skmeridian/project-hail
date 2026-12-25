@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lstat, readFile, rename, rm } from "node:fs/promises";
+import { lstat, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { isLeaseNotHeld } from "../core/types.js";
@@ -27,6 +27,7 @@ import { readHistory } from "./history.js";
 import { readPushFacts } from "./inspect.js";
 import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
+import { importAgentCommit } from "./quarantine.js";
 import { assertFullSha, assertSafeBranchName } from "./refs.js";
 import type {
   HostGit,
@@ -78,53 +79,28 @@ export class GitHost implements HostGit {
   }
 
   /**
-   * Reads the agent repository's head as data and, when it is a commit the
-   * host does not have yet, copies the new objects into the host's git
-   * directory. The agent's object store is only ever read as an object
-   * source: git is never run inside the agent's repository, and the copied
-   * pack is re-indexed with strict checks before the host relies on it.
+   * Reads the agent repository's head as data and, when it is not the
+   * host's own head, takes the new objects over through a copy the host
+   * makes (see `importAgentCommit`). Git is never run inside the agent's
+   * repository and never reads its object store.
    */
   private async adoptAgentHead(workspace: Workspace, signal?: AbortSignal): Promise<AgentHead> {
-    const { git } = this.options;
+    const { git, log } = this.options;
     const local = at(workspace, signal);
     const agent = await readAgentHead(workspace.path);
     const hostHead = await this.verifiedHostHead(workspace, agent, signal);
     if (agent.sha === null || agent.sha === hostHead) return agent;
-    const unreadable: AgentHead = { branch: agent.branch, sha: null };
-    const answers = { ...local, okExitCodes: [0, 1, 128] };
-    const known = await git.run(["cat-file", "-e", `${agent.sha}^{commit}`], answers);
-    if (known.exitCode !== 0) {
-      const base = path.join(workspace.hostDir, "tmp", `import-${randomBytes(6).toString("hex")}`);
-      let packName = "";
-      try {
-        const packed = await git.run(["pack-objects", "--revs", "--quiet", base], {
-          ...answers,
-          env: { GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(workspace.path, ".git", "objects") },
-          stdin: `${agent.sha}\n^${hostHead}\n`,
-        });
-        const name = packed.stdout.trim();
-        if (packed.exitCode !== 0 || !/^[0-9a-f]{40,64}$/u.test(name)) return unreadable;
-        packName = name;
-        const pack = `${base}-${packName}.pack`;
-        await rm(`${base}-${packName}.idx`, { force: true });
-        // Re-index from the raw pack: every object's id is recomputed and checked.
-        const indexed = await git.run(["index-pack", "--strict", pack], answers);
-        if (indexed.exitCode !== 0) return unreadable;
-        const target = path.join(workspace.gitDir, "objects", "pack", `pack-${packName}`);
-        await rename(pack, `${target}.pack`);
-        await rename(`${base}-${packName}.idx`, `${target}.idx`);
-      } finally {
-        if (packName !== "") {
-          await rm(`${base}-${packName}.pack`, { force: true }).catch(() => undefined);
-          await rm(`${base}-${packName}.idx`, { force: true }).catch(() => undefined);
-        }
-      }
-      // Everything the new commits need must now be present without the agent's store.
-      const connected = await git.run(
-        ["rev-list", "--objects", "--quiet", agent.sha, "--not", hostHead],
-        answers,
-      );
-      if (connected.exitCode !== 0) return unreadable;
+    const refused = await importAgentCommit(git, {
+      agentDir: path.dirname(workspace.path),
+      repoName: path.basename(workspace.path),
+      tempDir: path.join(workspace.hostDir, "tmp"),
+      host: local,
+      sha: agent.sha,
+      vouched: [hostHead, workspace.headSha],
+    });
+    if (refused !== null) {
+      log.event("workspace.commit.refused", { thread: workspace.threadKey, reason: refused });
+      return { branch: agent.branch, sha: null };
     }
     if (agent.branch === workspace.branch) {
       // Move the host's branch and index to the agent's commit; the working tree already has it.
