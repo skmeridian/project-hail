@@ -95,6 +95,7 @@ export type PushRule =
   | "wrong-branch"
   | "git-dir-changed"
   | "unreadable-head"
+  | "commit-changed"
   | "test-disabled"
   | "mode-changed"
   | "git-internal-path"

@@ -19,7 +19,8 @@ import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
-import type { FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
+import type { CheckRun, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
+import type { FailedCheck } from "./fixPrompt.js";
 import { keepAnswer } from "./fixRecovery.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -32,6 +33,8 @@ import {
   stopWith,
   withoutConsent,
 } from "./shared.js";
+import { leftBehind, stillUnpushed } from "./reviewSubject.js";
+import { unpushedFixJob } from "./shadowLoop.js";
 import { stepJob } from "./stages.js";
 
 /** The step name under which unusable fix results are counted per head. */
@@ -49,6 +52,13 @@ const JUDGED_BY: ReadonlySet<string> = new Set([
   "test-disabled",
   "test-expectation-changed",
 ]);
+
+/** Why the checks could not be carried out, for the notice. */
+const NOT_CHECKED: Readonly<Record<Extract<CheckRun, { kind: "unknown" }>["why"], string>> = {
+  "not-started": "could not be started",
+  stopped: "did not finish within its limits",
+  "setup-failed": "is a setup command and failed",
+};
 
 /** A path as inline code: untrusted, so nothing in it can end the code or the line. */
 const shownPath = (path: string): string =>
@@ -93,6 +103,11 @@ export interface Pushed {
   readonly kept?: "kept" | "too-large";
 }
 
+/** A configured check failed on the fixer's commits: nothing was pushed, and the fixer may correct them. */
+export interface ChecksFailed {
+  readonly failedCheck: FailedCheck;
+}
+
 /** What the fix handler knows about the job it runs for. */
 export interface FixScene {
   readonly ctx: HandlerContext;
@@ -101,6 +116,8 @@ export interface FixScene {
   readonly settings: AgentStepSettings;
   readonly fix: FixSettings;
   readonly pull: PullRequest;
+  /** The commit the round starts from: the head of `pull`, or in shadow mode a commit built on it. */
+  readonly startSha: string;
   readonly findings: readonly StoredFinding[];
   readonly specLines: readonly string[];
   /** The finding ids of the internal review. */
@@ -164,6 +181,11 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  * - Consent, ownership and the head are read again before the push. Without
  *   consent, under another ownership epoch or on a moved head, nothing
  *   leaves the host.
+ * - One commit is read once and is the one scanned, checked and pushed: the
+ *   push refuses any other.
+ * - The operator's checks run on it, and only a
+ *   pass (or nothing configured) goes on to the push. They take time, so
+ *   consent, ownership, the head and the holds are read again after them.
  * - Before every push the diff that would leave is scanned for secrets, and
  *   the host's diff policy runs inside `push`. A hit refuses the push.
  * - The holds are read again before the push. A hold, or holds that cannot
@@ -174,6 +196,8 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   shadow mode the same checks run as a dry run, `effect.would` is logged
  *   and the step goes on against the local head, so what follows a push is
  *   exercised as held-back effects too.
+ * - A round that starts from a commit of shadow mode never sends, whatever the
+ *   mode is by then.
  * - A run with a rejected decline is never "answered".
  * - Before a push is sent, the agents that worked in the checkout are
  *   recorded as the authors of the commit it sends, and the round's answer is
@@ -190,11 +214,12 @@ export async function finishInCheckout(
   parsed: ParsedResult<CheckedFixResult>,
   keep: { work: boolean },
   authors: readonly string[],
-): Promise<OutcomeWithFollowUps | Pushed> {
+): Promise<OutcomeWithFollowUps | Pushed | ChecksFailed> {
   const { ctx, scope, threadKey, settings, fix, pull } = scene;
   const { host, pr } = scope;
-  const headSha = pull.headSha;
-  const at = { threadKey, head: headSha };
+  const headSha = scene.startSha;
+  const unpushed = headSha !== pull.headSha;
+  const at = { threadKey, head: pull.headSha };
   const context = { ...at, retryTag: settings.retryTag };
   const usable = parsed.ok && parsed.value.startHead === headSha;
   if (!parsed.ok || !usable) {
@@ -207,7 +232,11 @@ export async function finishInCheckout(
         kind: "done",
         reason: "fix-unusable-retry",
         summary: "the fixer handed back no usable result; it runs once more",
-        followUps: [stepJob("run.fixer", threadKey, headSha)],
+        followUps: [
+          unpushed
+            ? unpushedFixJob(threadKey, pull.headSha, headSha)
+            : stepJob("run.fixer", threadKey, headSha),
+        ],
       };
     }
     const notice = stopNotice("fix-failed", at, {
@@ -225,15 +254,9 @@ export async function finishInCheckout(
   };
   // An agent may be unable to commit in its sandbox: the host commits what it left in the tree.
   await checkout.commitLeftovers();
+  /** What is scanned, checked, recorded and pushed. A head that is another commit by then is refused. */
+  const commit = await checkout.head();
 
-  const consent = await readConsentOrRetry(deps.kit, pr);
-  if (!consent.granted) return withoutConsent(consent);
-  // A push is a write: it is sent only under the ownership epoch the job started with.
-  const grant = await ownership(deps.kit, scope.repo);
-  if (!grant.allowed || grant.epoch !== scope.epoch) {
-    throw ownershipLost();
-  }
-  const fresh = await host.prs.get(pr);
   const replan = (head: string | null): OutcomeWithFollowUps => ({
     kind: "superseded",
     reason: "head-moved",
@@ -241,8 +264,21 @@ export async function finishInCheckout(
     followUps:
       head === null ? [] : [stepJob(nextStageKind("fix", settings.stages), threadKey, head)],
   });
-  if (fresh.state !== "open") return replan(null);
-  if (fresh.headSha !== headSha) return replan(fresh.headSha);
+  /** The outcome that ends the job here, or null while the push is still wanted. */
+  const noLongerWanted = async (): Promise<OutcomeWithFollowUps | null> => {
+    const consent = await readConsentOrRetry(deps.kit, pr);
+    if (!consent.granted) return withoutConsent(consent);
+    // A push is a write: it is sent only under the ownership epoch the job started with.
+    const grant = await ownership(deps.kit, scope.repo);
+    if (!grant.allowed || grant.epoch !== scope.epoch) throw ownershipLost();
+    const fresh = await host.prs.get(pr);
+    if (fresh.state !== "open") return replan(null);
+    // Read after the run: a commit of shadow mode is never sent, also not once the repository is live.
+    if (unpushed && !stillUnpushed(scene, fresh, pull.headSha)) return leftBehind(scene, fresh);
+    return fresh.headSha === pull.headSha ? null : replan(fresh.headSha);
+  };
+  const unwanted = await noLongerWanted();
+  if (unwanted !== null) return unwanted;
 
   const secrets = fix.scanPush(await checkout.pendingDiff());
   if (!secrets.push) {
@@ -257,25 +293,48 @@ export async function finishInCheckout(
     return stopWith(notice, "the secret scan refused the push");
   }
 
-  // Last, because the scan takes time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
+  const checks = await checkout.runChecks(commit);
+  if (checks.kind !== "none") {
+    ctx.log.event("fix.checks", {
+      ...{ outcome: checks.kind, head: headSha },
+      ...("name" in checks ? { command: checks.name } : {}),
+    });
+    const since = await noLongerWanted();
+    if (since !== null) return since;
+  }
+  if (checks.kind === "failed") return { failedCheck: checks };
+  if (checks.kind === "unknown") {
+    const notice = stopNotice(
+      "fix-rejected",
+      at,
+      {
+        reason: "checks-not-run",
+        what: "The fix could not be checked, so it was not pushed.",
+        why: `The configured command "${checks.name}" ${NOT_CHECKED[checks.why]}. The fix could not be checked, so it was not pushed; this says nothing about the fix itself.`,
+      },
+      ["Repair the command (checks.setup, checks.commands) or the host it runs on."],
+    );
+    return stopWith(notice, "the checks could not be run; nothing was pushed");
+  }
+
+  // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
   const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
   if (held !== null) return held;
 
   // The host's push asks the write guard too; asked here first, so shadow mode is a plain dry run.
-  const live = writeModeOf(host, pr.repo) === "live";
+  const live = !unpushed && writeModeOf(host, pr.repo) === "live";
   if (live) {
     await leaveMergeQueue(deps, scene);
-    const head = await checkout.head();
     // Nothing committed: the head is still somebody else's.
-    if (head !== headSha) {
-      await recordAuthors(deps, scope, threadKey, head, authors);
+    if (commit !== headSha) {
+      await recordAuthors(deps, scope, threadKey, commit, authors);
       const { unanswered } = dispositionCoverage(answerable(scene), result);
       const { internalIds, threadIds } = scene;
       const kept = { result, internalIds, threadIds, unanswered };
-      await keepAnswer(deps, scope, threadKey, head, kept);
+      await keepAnswer(deps, scope, threadKey, commit, kept);
     }
   }
-  const push = await checkout.push(live ? "send" : "dry-run");
+  const push = await checkout.push(live ? "send" : "dry-run", commit);
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
   switch (push.kind) {
     case "would-push": {
@@ -291,6 +350,8 @@ export async function finishInCheckout(
       // Only here: the secret scan and the push policy have both accepted this commit.
       const kept = await checkout.keepCommit();
       ctx.log.event("fix.shadow-commit", { outcome: kept, head: push.head });
+      // The reviewer of this commit is chosen as after a push, so its authors are known too.
+      await recordAuthors(deps, scope, threadKey, push.head, authors);
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
       return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept };
