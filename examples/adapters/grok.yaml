@@ -2,7 +2,7 @@
 # Verify it on your own host before use.
 #
 # WRITTEN FROM DOCUMENTATION. The flags were compared with the output of
-# `grok --help` (version 1.0.116) and the vendor's documentation on
+# `grok --help` (version 1.0.116) and Grok's documentation on
 # 2026-12-25 (https://docs.grok.com/build/cli/headless-scripting, and the user
 # guide installed with the command line). No session was ever started with it.
 #

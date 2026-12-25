@@ -74,7 +74,7 @@ An **internal review** is done by an agent Hail runs. An **external review** is 
 
 **Keep at least one stage `required`** (`review.internal`, `review.external`). With none, nothing checks the agent's work except your tests, and Hail refuses to merge by itself unless you set `merge.allow_unreviewed`.
 
-**Silence is not approval.** A reviewer that is out of quota, times out or declines has not reviewed anything. Hail never reads that as a pass. Do not work around it by asking again without limit (`max_summons_per_head`, `silence`). See [reviewers.md](reviewers.md).
+**Silence is not approval.** A reviewer that is out of quota, times out or declines has not reviewed anything. Hail never reads that as a pass. Do not work around it by asking again without limit (`max_summons_per_head`, `silence`). [reviewers.md](reviewers.md) is the setup guide: which reviewers exist, a [quick setup](reviewers.md#quick-setup) and a [full one](reviewers.md#full-setup).
 
 The [security gate](security-gate.md) is separate and needs no model. Leave the secret scan on, add a vulnerability source, and ask for a person's approval on sensitive paths (`security.risky_changes`).
 

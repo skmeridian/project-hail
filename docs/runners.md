@@ -317,7 +317,7 @@ A runner uses a bundled adapter by name, or carries a whole spec of its own. To 
 
 A new CLI needs no code: name a spec file as the agent's `adapter`, by its path relative to the configuration file. [`examples/adapters/grok.yaml`](../examples/adapters/grok.yaml) does this for the Grok command line. It is an example, not a bundled adapter.
 
-It is **written from documentation** (2026-12-25): the flags were compared with `grok --help` (version 1.0.116), the output format was taken from the vendor's [documentation](https://docs.grok.com/build/cli/headless-scripting) and the user guide installed with the command, and no session was started. What that leaves open:
+It is **written from documentation** (2026-12-25): the flags were compared with `grok --help` (version 1.0.116), the output format was taken from Grok's [documentation](https://docs.grok.com/build/cli/headless-scripting) and the user guide installed with the command, and no session was started. What that leaves open:
 
 - Both profiles are declared `prompt-only`, although the arguments ask for read tools only and the CLI's own sandbox. Nobody has watched them hold.
 - The wording of a used-up allowance is not documented. Such a run counts as an ordinary failure, and the agent is not paused.

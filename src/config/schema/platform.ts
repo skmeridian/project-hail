@@ -162,6 +162,23 @@ export const routing = z
     owned_repos: z
       .array(z.string().refine(isValidRepoSlug, "must be a repository path such as owner/name"))
       .optional(),
+    /**
+     * This instance's name in the repository ownership lease. It must be the
+     * same after a restart (or the instance waits out its own old lease) and
+     * different from every other instance that shares the database. Required
+     * to run a worker; there is no default, because a generated id would
+     * change on every start.
+     */
+    instance_id: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9._-]{0,62}$/u, "must be lowercase letters, digits, '.', '_' or '-'")
+      .optional(),
+    /**
+     * How long an ownership lease lasts without renewal. A worker renews at a
+     * third of it. After a crash another instance can take the repository
+     * over only once this has passed, so it must exceed the slowest write.
+     */
+    lease_ttl: duration.default("5m"),
   })
   .prefault({});
 
