@@ -74,6 +74,7 @@ function unanswered(s: Scene, from: WriteMode, modes: readonly WriteMode[]): voi
   effects.markAttempted = async (...args) => {
     const marked = await mark(...args);
     if (args[1] === MERGE_EFFECT) {
+      effects.markAttempted = mark;
       left = [...modes];
       host.fail("prs.get", "transient", { times: 1 });
     }
@@ -115,9 +116,18 @@ describe("run.merge handler: a call with an unknown outcome", () => {
     s.h.mode = "shadow";
     assert.equal((await s.merge()).job.outcome?.reason, "merge-shadowed");
     // Shadow again, about to turn live inside a call: the row stands, so there is no call to turn.
-    unanswered(s, "shadow", ["shadow", "live"]);
+    const calls = s.h.host.callsTo("prs.merge").length;
+    let attempts = 0;
+    const { effects } = s.h;
+    const mark = effects.markAttempted.bind(effects);
+    effects.markAttempted = (...args) => {
+      attempts += 1;
+      s.h.mode = "live";
+      return mark(...args);
+    };
     assert.equal((await s.merge()).job.outcome?.reason, "merge-already-done");
-    assert.equal(s.sent(), 0);
+    assert.deepEqual([attempts, s.h.host.callsTo("prs.merge").length], [0, calls]);
+    effects.markAttempted = mark;
 
     unanswered(s, "live", ["live"]);
     await s.merge();
