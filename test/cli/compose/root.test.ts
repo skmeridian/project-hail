@@ -284,7 +284,9 @@ describe("composeWorker refusals", () => {
   });
 
   it("needs the database URL and names only the variable", async () => {
-    const { HAIL_DATABASE_URL: _url, ...env } = ENV;
+    const env = Object.fromEntries(
+      Object.entries(ENV).filter(([name]) => name !== "HAIL_DATABASE_URL"),
+    );
     assert.equal(await refusal(compose(config("shadow"), env).run), "HAIL_DATABASE_URL is not set");
   });
 
