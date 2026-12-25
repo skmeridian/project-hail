@@ -1,6 +1,6 @@
 /**
  * Why the loop is telling a human something. Each kind is a stop that needs a
- * person, except the informational `budget-warning` and `merged`.
+ * person, except the informational `budget-warning`, `limit-warning` and `merged`.
  */
 export type NoticeKind =
   | "gate-blocked"
@@ -11,6 +11,7 @@ export type NoticeKind =
   | "external-review-stalled"
   | "budget-warning"
   | "budget-exhausted"
+  | "limit-warning"
   | "limit-reached"
   | "limit-parked"
   | "runner-unavailable"

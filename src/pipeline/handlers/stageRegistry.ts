@@ -13,6 +13,7 @@ import type { StageDeps } from "./stageKit.js";
  */
 export function stageFactories(deps: StageDeps): Partial<Record<JobKind, HandlerFactory>> {
   return {
-    "run.external-review": () => externalReviewHandler(deps),
+    // The governor is the registry's, which also announces its warnings.
+    "run.external-review": ({ loopGovernor }) => externalReviewHandler({ ...deps, loopGovernor }),
   };
 }

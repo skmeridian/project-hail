@@ -4,7 +4,11 @@ import { defangTags } from "../util/tags.js";
 import type { Blocker, Notice, NoticeKind } from "./types.js";
 
 /** Notice kinds that only inform. Every other kind is a stop and must say what a human can do. */
-export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = ["budget-warning", "merged"];
+export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = [
+  "budget-warning",
+  "limit-warning",
+  "merged",
+];
 
 const REASON_RE = /^[a-z][a-z0-9-]{0,63}$/u;
 
@@ -91,6 +95,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "external-review-stalled": "External review stalled",
   "budget-warning": "Budget warning",
   "budget-exhausted": "Budget exhausted",
+  "limit-warning": "Over a size limit that only warns",
   "limit-reached": "Stopped at a limit",
   "limit-parked": "Parked at a limit",
   "runner-unavailable": "No agent runner available",

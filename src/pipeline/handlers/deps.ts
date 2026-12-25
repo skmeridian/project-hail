@@ -63,6 +63,8 @@ export type LoopVerdict =
        * stop it. The fixer is told, and the host checks it before the push.
        */
       readonly lineAllowance?: number;
+      /** A size limit set to `warn` was passed: host-written text for the one notice this commit gets. */
+      readonly warning?: string;
     }
   | { readonly action: "stop"; readonly reason: string; readonly detail: string }
   | {

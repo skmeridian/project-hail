@@ -28,6 +28,23 @@ export interface Halt {
 /** Longest part of a file path quoted in a notice, so a path cannot push the advice out of the capped text. */
 const MAX_PATH_CHARS = 200;
 
+/** Most limits named in one warning. The rest are counted. */
+const MAX_WARNED = 5;
+
+/** A path as a notice quotes it: capped, and escaped, because a file name is untrusted. */
+const quoted = (path: string): string => JSON.stringify(path.slice(0, MAX_PATH_CHARS));
+
+/** The text of the one warning a commit gets, about every size limit that only warns; undefined when none does. */
+export function warningText(findings: readonly SizeFinding[]): string | undefined {
+  if (findings.length === 0) return undefined;
+  const lines = findings.slice(0, MAX_WARNED).map(({ actual, max, limit, path }) => {
+    const where = path === undefined ? "" : ` in ${quoted(path)}`;
+    return `${actual} against a limit of ${max} (limits.${limit})${where}`;
+  });
+  const more = findings.length - lines.length;
+  return `${lines.join("; ")}${more > 0 ? `; and ${more} more` : ""}.`;
+}
+
 const NOT_CONVERGING: Readonly<Record<string, string>> = {
   oscillation: "a fix brought back something an earlier fix had removed",
   "repeated-finding": "the same finding came back after the fixer reported it as fixed or declined",
@@ -76,10 +93,7 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     };
   }
   if (halt.finding !== undefined) {
-    const where =
-      halt.finding.path === undefined
-        ? ""
-        : ` in ${JSON.stringify(halt.finding.path.slice(0, MAX_PATH_CHARS))}`;
+    const where = halt.finding.path === undefined ? "" : ` in ${quoted(halt.finding.path)}`;
     return {
       what: "The change is over a size limit. A fixer cannot make a change smaller, so none was started.",
       why: `${figures}${where}.`,
