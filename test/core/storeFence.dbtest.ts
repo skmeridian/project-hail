@@ -202,6 +202,7 @@ const CASES: Readonly<Record<string, Case>> = {
     },
     write: (s) => s.threads.handBackCycle(KEY, 1),
   },
+  "threads.setClosed": { seed: thread, write: (s) => s.threads.setClosed(KEY, true) },
   "threads.setPhase": { seed: thread, write: (s) => s.threads.setPhase(KEY, "fixing") },
   "threads.setHead": { seed: thread, write: (s) => s.threads.setHead(KEY, HEAD, null) },
   "waits.wait": { write: parked },
