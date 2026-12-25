@@ -2,7 +2,7 @@
 
 How to set up Project Hail (HAIL: Human AI Loop) so that it helps, for people who have never run a loop of AI agents before.
 
-**Where this advice comes from.** Before Hail we ran an earlier internal bot of this kind every day for months ([HISTORY.md](HISTORY.md)). This page is what we took from that, plus a review of Hail's defaults. It is experience, not a benchmark. Every figure is a rounded rule of thumb from one team's work. Start from it, then watch your own pull requests.
+**Where this advice comes from.** Before Hail we ran an earlier internal bot of this kind every day for months ([HISTORY.md](HISTORY.md)). This page is what we took from that, plus a review of Hail's defaults. It is experience, not a benchmark. The figures are rounded rules of thumb from one team's work, or our own choice of a starting point. Start from them, then watch your own pull requests.
 
 **Hail itself is pre-alpha.** You cannot run this loop with Hail yet; [status.md](status.md) says what works. The settings named here load and are checked today. Three marks are used:
 
