@@ -161,7 +161,7 @@ function world(): StubTransport {
     })
     .on("GET", new RegExp(`^${REPO_PATH}\\?`, "u"), {
       json: {
-        id: "4e900000-0000-4000-8000-000000000005",
+        id: "4E900000-0000-4000-8000-000000000005",
         name: "widgets",
         defaultBranch: `refs/heads/${CONFORMANCE.defaultBranch}`,
         project: { id: PROJECT_ID, name: "widgets-project" },
@@ -257,6 +257,7 @@ function subject(): ConformanceSubject {
 }
 
 describeCodeHostConformance({
+  repoId: "4e900000-0000-4000-8000-000000000005",
   name: "Azure DevOps over a stub transport",
   capabilities: azureDevOpsCapabilities(SECRETS),
   create: subject,

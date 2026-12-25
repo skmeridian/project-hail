@@ -5,7 +5,7 @@ import type { GitLabApi } from "./api.js";
 import { approvalSummaryOf, reviewsOf } from "./approvals.js";
 import { actorOf, changedFileOf, checkRunsOf, commentOf, commentsOfDiscussions } from "./map.js";
 import { isTokenBotUsername, mergeabilityOf, pullRequestOf, threadsOfDiscussions } from "./map.js";
-import { asObject, optStr, str } from "./wire.js";
+import { asObject, int, optStr, str } from "./wire.js";
 
 /** The read half of `PullRequests`. */
 export type PullRequestReads = Pick<
@@ -19,7 +19,7 @@ export type ReviewReads = Pick<Reviews, "list" | "approvals">;
 /** The read half of `ReviewThreads`. */
 export type ThreadReads = Pick<ReviewThreads, "list">;
 /** The read half of `RepoMeta`. */
-export type RepoReads = Omit<RepoMeta, "deleteBranch">;
+export type RepoReads = Omit<RepoMeta, "deleteBranch"> & Required<Pick<RepoMeta, "stableId">>;
 
 const LIST_STATE = { open: "opened", closed: "closed", merged: "merged", all: "all" } as const;
 
@@ -171,13 +171,11 @@ export function gitlabRepoReads(api: GitLabApi): RepoReads {
     api.project(repo);
     return `${api.instance}/${repo.slug}${rest}`;
   };
+  const project = async (repo: RepoRef) =>
+    asObject(await api.json({ path: api.project(repo), repo }), "project");
   return {
-    defaultBranch: async (repo) =>
-      str(
-        asObject(await api.json({ path: api.project(repo), repo }), "project"),
-        "default_branch",
-        "project",
-      ),
+    stableId: async (repo) => String(int(await project(repo), "id", "project")),
+    defaultBranch: async (repo) => str(await project(repo), "default_branch", "project"),
     branchHead: async (repo, branch) => {
       const path = api.project(repo, `/repository/branches/${encodeURIComponent(branch)}`);
       try {
