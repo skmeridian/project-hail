@@ -97,7 +97,7 @@ A review with "Request changes" by any person blocks the merge. It stands until 
 
 - the same account approves (matched by account id);
 - somebody who may use `bot:unhold` dismisses the review on the code host;
-- somebody who may use `bot:unhold` comments `bot:clear-review <review id>`. The command clears that one review and never a hold. It is audited. Write one line per review to clear several.
+- somebody who may use `bot:unhold` comments `bot:clear-review <review id>`. The command clears that one review and never a hold. It is audited. Write one line per review to clear several. `bot:clear-review account:<account id>` clears every request that account made before the comment. A later one stands.
 
 The person who wrote the pull request can clear a request on it too, when they may use `bot:unhold`. A hold works the same way.
 

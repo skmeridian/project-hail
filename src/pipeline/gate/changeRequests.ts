@@ -1,20 +1,44 @@
 import type { Review, ReviewDismissal } from "../../forge/types.js";
 
+/** What is known about the role of a reviewer. */
+export interface ReviewerRole {
+  /** True when a source of roles could not be read, so the account may be more than this says. */
+  readonly unread: boolean;
+  /** Whether the account may start the fixer, so whether it is on the trusted side. */
+  readonly trusted: boolean;
+  /** True only when the code host said that the account cannot write to the repository. */
+  readonly noWriteAccess: boolean;
+}
+
 /** One review by a person that asks for changes and still blocks the merge. */
-export interface ChangeRequest {
+export interface ChangeRequest extends ReviewerRole {
   readonly reviewId: string;
   /** The reviewer's account id, or null when the code host does not give one. */
   readonly accountId: string | null;
-  /** Whether the account may start the fixer, so whether it is on the trusted side. */
-  readonly trusted: boolean;
-  /** True only when the code host said that the account cannot write to the repository. It decides nothing. */
-  readonly noWriteAccess: boolean;
+  readonly submittedAt: string;
+}
+
+/** Whose request for changes blocks: every person's. */
+const everyone = (): boolean => true;
+
+/**
+ * Whether a request that stands counts, by the role of who made it. Pure, and
+ * the only place that decides this: the gate, the merge queue and the command
+ * that clears a request all go by it.
+ *
+ * Invariant: a role that could not be read always counts, whatever `rule` says.
+ */
+export function requestCounts(
+  role: ReviewerRole,
+  rule: (role: ReviewerRole) => boolean = everyone,
+): boolean {
+  return role.unread || rule(role);
 }
 
 /** The requests that block a merge, with the command that clears one of them. */
 export interface ChangeRequests {
   readonly standing: readonly ChangeRequest[];
-  /** The command tag; followed by a review id it clears that review. */
+  /** The command tag. It is followed by a review id, or by {@link ACCOUNT_PREFIX} and an account id. */
   readonly clearTag: string;
 }
 
@@ -49,7 +73,7 @@ export function isPersonsReview(review: Review, selfIds: readonly string[]): boo
  *   review went stale), by an account that may not, or by nobody the code
  *   host names lifts nothing either.
  * - A dismissed review whose earlier state is not known counts as a request.
- * - Who the reviewer is does not matter: a stranger's request stands as well.
+ * - Who the reviewer is does not matter here: `requestCounts` decides about that.
  */
 export function standingReviews(input: StandingInput): Review[] {
   const last = new Map(input.dismissals.map((dismissal) => [dismissal.reviewId, dismissal]));
@@ -70,6 +94,9 @@ export function standingReviews(input: StandingInput): Review[] {
   return standing;
 }
 
+/** Before an account id after the clear command: all requests of that account up to the command. */
+export const ACCOUNT_PREFIX = "account:";
+
 const MAX_NAMED = 5;
 const PLAIN_ID = /^[A-Za-z0-9_-]{1,64}$/u;
 const plain = (id: string | null): string =>
@@ -89,10 +116,18 @@ export function describeChangeRequests({ standing, clearTag }: ChangeRequests): 
     return `${who} requested changes. To clear only that review: \`${clearTag} ${plain(request.reviewId)}\`.`;
   });
   const more = standing.length - named.length;
+  const ids = standing.flatMap(({ accountId: id }) =>
+    id !== null && PLAIN_ID.test(id) ? [id] : [],
+  );
+  const repeated = [...new Set(ids.filter((id, at) => ids.indexOf(id) !== at))];
+  const all = repeated
+    .slice(0, MAX_NAMED)
+    .map((id) => `To clear all by ${id} so far: \`${clearTag} ${ACCOUNT_PREFIX}${id}\`.`);
   return [
     `${String(standing.length)} review(s) by people request changes.`,
     ...named,
     ...(more > 0 ? [`${String(more)} more stand.`] : []),
+    ...all,
     "A request stands until the same reviewer approves, or somebody who may lift a hold clears it with that command or dismisses the review. New commits do not lift it, and neither does the code host when it dismisses a review as stale.",
   ].join(" ");
 }

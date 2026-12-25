@@ -58,14 +58,19 @@ type Held = "held" | "requested";
  * stands. `over` when the pull request is no longer open at the tracked head,
  * and the error when any of it cannot be read.
  */
-async function holdNow(run: MergeJob): Promise<Held | "free" | "over" | { error: unknown }> {
+async function holdNow(
+  run: MergeJob,
+  enqueuedAt: string,
+): Promise<Held | "free" | "over" | { error: unknown }> {
   const { deps, scope, threadKey, head } = run;
   try {
     const pull = await scope.host.prs.get(scope.pr);
     if (pull.state !== "open" || pull.headSha !== head) return "over";
     const { byCommand, inBody } = await holdsInForce(deps, scope, threadKey, pull);
     if (byCommand.length + inBody.length > 0) return "held";
-    return (await readChangeRequests(deps, scope, threadKey)).length > 0 ? "requested" : "free";
+    const kept = { threadKey, head, enqueuedAt };
+    const requests = await readChangeRequests(deps, scope, threadKey, kept);
+    return requests.length > 0 ? "requested" : "free";
   } catch (error) {
     return { error };
   }
@@ -149,7 +154,7 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
   const asked = await standingRow(deps, scope, dequeueKey(threadKey, head, enqueuedAt));
   // Hail asked for the removal already, and what became of it was not established.
   const leaving = asked !== null && asked.detail?.[SHADOW_FLAG] !== true;
-  const hold = await holdNow(run);
+  const hold = await holdNow(run, enqueuedAt);
   if (typeof hold === "string") await stopClock(run, HOLD_UNREAD_CLOCK);
   if (hold === "over" || (hold === "free" && !leaving)) return null;
   if (typeof hold === "object" && !leaving) {
