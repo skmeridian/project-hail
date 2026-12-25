@@ -1,0 +1,1 @@
+Added: a fix that touches what runs the tests (`fix.harness_paths`) or removes lines from an existing test (`fix.test_paths`) is refused by default and handed to a person with one notice. `fix.allow` lifts either rule for a repository.

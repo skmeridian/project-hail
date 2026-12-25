@@ -69,6 +69,10 @@ export interface PushPolicy {
   readonly protectedPaths: readonly string[];
   /** Where tests live. Deleting one, or removing lines from an existing one, needs a human. */
   readonly testPaths: readonly string[];
+  /** What decides which tests run and how. Changing any of it needs a human. Empty: no such rule. */
+  readonly harnessPaths: readonly string[];
+  /** True: lines of an existing test may be removed. Deleting or disabling a test still needs a human. */
+  readonly mayChangeTests?: boolean;
   readonly lockfiles: readonly LockfileRule[];
   readonly maxFiles: number;
   readonly maxFileBytes: number;
@@ -87,6 +91,7 @@ export type PushRule =
   | "git-internal-path"
   | "secret-literal"
   | "protected-path"
+  | "harness-changed"
   | "test-deleted"
   | "test-expectation-changed"
   | "lockfile-without-manifest"
@@ -124,7 +129,7 @@ const nameOf = (file: string): string => file.slice(file.lastIndexOf("/") + 1);
  * - nothing an agent could use to run code on the host or weaken a gate:
  *   git directory changes, protected paths;
  * - nothing that hides a failing test: deleted tests, removed lines in
- *   existing tests;
+ *   existing tests, a change to what runs the tests;
  * - no lockfile change without a manifest change, no secret-shaped
  *   literal, no oversized change.
  */
@@ -156,6 +161,7 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
 
   const isProtected = pathMatcher(policy.protectedPaths);
   const isTest = pathMatcher(policy.testPaths);
+  const isHarness = pathMatcher(policy.harnessPaths);
   const changedNames = facts.files.map((file) => file.path);
   for (const marker of facts.disableMarkers) {
     if (!isTest(marker.path)) continue;
@@ -187,6 +193,14 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
         detail: "a protected path was changed",
       });
     }
+    if (isHarness(file.path)) {
+      found.push({
+        rule: "harness-changed",
+        action: "needs-human",
+        ...at,
+        detail: "a file that decides which tests run was changed",
+      });
+    }
     if (isTest(file.path)) {
       if (file.status === "deleted") {
         found.push({
@@ -195,7 +209,11 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
           ...at,
           detail: "a test file was deleted",
         });
-      } else if (file.status !== "added" && (file.deletedLines ?? 1) > 0) {
+      } else if (
+        policy.mayChangeTests !== true &&
+        file.status !== "added" &&
+        (file.deletedLines ?? 1) > 0
+      ) {
         found.push({
           rule: "test-expectation-changed",
           action: "needs-human",
