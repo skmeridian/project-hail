@@ -170,6 +170,22 @@ export type NewAgentRun = Pick<
   "jobId" | "threadKey" | "role" | "runner" | "model" | "host" | "resultPath" | "transcriptPath"
 >;
 
+/**
+ * A place in an account: one vendor sign-in that several runs share.
+ * `account` names it and never holds a path or a credential.
+ */
+export interface AccountPlace {
+  readonly account: string;
+  /** How many of its runs may be unfinished at once. null: any number. */
+  readonly maxRuns: number | null;
+  /**
+   * True: the runs of every host count, because the operator gave the sign-in
+   * a name. False: only those of the run's own host, because nobody said that
+   * another host uses the same sign-in.
+   */
+  readonly everyHost: boolean;
+}
+
 /** Fields a supervisor may update while a run is alive. */
 export interface AgentRunProgress {
   readonly pid?: number;
@@ -193,6 +209,12 @@ export interface AgentRunEnd {
 export interface AgentRunStore {
   /** Records a run in state `starting`, before anything is spawned. */
   start(run: NewAgentRun): Promise<AgentRunRecord>;
+  /**
+   * Like `start`, for a run that needs a place in an account. Counting and
+   * recording are one step, so two workers never take the last place both.
+   * @returns null, with nothing recorded, when every place is taken.
+   */
+  startWithin(run: NewAgentRun, place: AccountPlace): Promise<AgentRunRecord | null>;
   /** Heartbeats the run and applies progress. @returns false when the run is already finished. */
   touch(runId: string, progress?: AgentRunProgress): Promise<boolean>;
   /** Ends the run. Idempotent: the first terminal state wins. */

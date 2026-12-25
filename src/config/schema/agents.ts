@@ -27,7 +27,8 @@ const common = {
   timeout: duration.default("2h"),
   /**
    * The normal end of a stuck run: this long without output and without
-   * a process under the agent working. A run that keeps printing is alive. After the final answer a shorter limit of the host applies.
+   * a process under the agent working. After the final answer a shorter limit of
+   * the host applies.
    */
   idle_timeout: duration.default(DEFAULT_IDLE_TIMEOUT),
   /** Other variables the runner may inherit (a proxy, a certificate bundle). Never a code-host credential. */
@@ -50,7 +51,27 @@ const cliAgent = z.strictObject({
   model: text.optional(),
   /** Stated explicitly for every CLI agent, because it decides who is billed. */
   auth: agentAuth,
+  /**
+   * The entry of `accounts` that this agent's sign-in belongs to. Agents that
+   * use one vendor account name the same entry, on every host. Omitted: the
+   * agents of one host that use the same sign-in directory count together.
+   */
+  account: text.optional(),
   ...common,
+});
+
+/** One vendor account that agents share through their sign-in (`auth.mode: subscription`). */
+export const account = z.strictObject({
+  /**
+   * Agent runs at the same time, over all hosts. Omitted: 1 when the CLI of
+   * one of its agents renews its sign-in file, otherwise no limit.
+   */
+  max_runs: positiveInt.optional(),
+  /**
+   * When every place is taken. `wait`: the job waits for one. `failover`: the
+   * role's next agent takes the run, and the job waits only when none can.
+   */
+  when_busy: z.enum(["wait", "failover"]).default("wait"),
 });
 
 /** Tools the host executes for a `tool-loop` run. The model never gets a shell of its own. */
