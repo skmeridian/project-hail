@@ -31,6 +31,8 @@ import {
   stopWith,
   withoutConsent,
 } from "./shared.js";
+import { leftBehind, stillUnpushed } from "./reviewSubject.js";
+import { unpushedFixJob } from "./shadowLoop.js";
 import { stepJob } from "./stages.js";
 
 /** The step name under which unusable fix results are counted per head. */
@@ -100,6 +102,8 @@ export interface FixScene {
   readonly settings: AgentStepSettings;
   readonly fix: FixSettings;
   readonly pull: PullRequest;
+  /** The commit the round starts from: the head of `pull`, or in shadow mode a commit built on it. */
+  readonly startSha: string;
   readonly findings: readonly StoredFinding[];
   readonly specLines: readonly string[];
   /** The finding ids of the internal review. */
@@ -173,6 +177,8 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   shadow mode the same checks run as a dry run, `effect.would` is logged
  *   and the step goes on against the local head, so what follows a push is
  *   exercised as held-back effects too.
+ * - A round that starts from a commit of shadow mode never sends, whatever the
+ *   mode is by then.
  * - A run with a rejected decline is never "answered".
  * - Before a push is sent, the agents that worked in the checkout are
  *   recorded as the authors of the commit it sends, and the round's answer is
@@ -192,8 +198,9 @@ export async function finishInCheckout(
 ): Promise<OutcomeWithFollowUps | Pushed> {
   const { ctx, scope, threadKey, settings, fix, pull } = scene;
   const { host, pr } = scope;
-  const headSha = pull.headSha;
-  const at = { threadKey, head: headSha };
+  const headSha = scene.startSha;
+  const unpushed = headSha !== pull.headSha;
+  const at = { threadKey, head: pull.headSha };
   const context = { ...at, retryTag: settings.retryTag };
   const usable = parsed.ok && parsed.value.startHead === headSha;
   if (!parsed.ok || !usable) {
@@ -207,7 +214,11 @@ export async function finishInCheckout(
         kind: "done",
         reason: "fix-unusable-retry",
         summary: "the fixer handed back no usable result; it runs once more",
-        followUps: [stepJob("run.fixer", threadKey, headSha)],
+        followUps: [
+          unpushed
+            ? unpushedFixJob(threadKey, pull.headSha, headSha)
+            : stepJob("run.fixer", threadKey, headSha),
+        ],
       };
     }
     const notice = stopNotice("fix-failed", at, {
@@ -242,7 +253,9 @@ export async function finishInCheckout(
       head === null ? [] : [stepJob(nextStageKind("fix", settings.stages), threadKey, head)],
   });
   if (fresh.state !== "open") return replan(null);
-  if (fresh.headSha !== headSha) return replan(fresh.headSha);
+  // Read after the run: a commit of shadow mode is never sent, also not once the repository is live.
+  if (unpushed && !stillUnpushed(scene, fresh, pull.headSha)) return leftBehind(scene, fresh);
+  if (fresh.headSha !== pull.headSha) return replan(fresh.headSha);
 
   const secrets = fix.scanPush(await checkout.pendingDiff());
   if (!secrets.push) {
@@ -263,7 +276,7 @@ export async function finishInCheckout(
 
   // The host's push asks the write guard too; here the job's own mode decides, so shadow mode is a plain dry run.
   assertSameMode(scope);
-  const live = scope.writes === "live";
+  const live = !unpushed && scope.writes === "live";
   if (live) {
     await leaveMergeQueue(deps, scene);
     const head = await checkout.head();
@@ -290,8 +303,11 @@ export async function finishInCheckout(
         detail: { startHead: headSha, files: push.files },
       });
       // Only here: the secret scan and the push policy have both accepted this commit.
+      assertSameMode(scope);
       const kept = await checkout.keepCommit();
       ctx.log.event("fix.shadow-commit", { outcome: kept, head: push.head });
+      // The reviewer of this commit is chosen as after a push, so its authors are known too.
+      await recordAuthors(deps, scope, threadKey, push.head, authors);
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
       return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept };

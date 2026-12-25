@@ -5,7 +5,6 @@
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
-import { RunnersPausedError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";

@@ -194,7 +194,7 @@ async function remove(
   const { host, pr, repo, epoch } = scope;
   const head = row.head ?? row.key;
   let lost = false;
-  let changed = false;
+  let changed: WriteModeChangedError | null = null;
   try {
     const done = await deps.effects.once(
       ctx.job.threadKey,
@@ -209,11 +209,12 @@ async function remove(
         if ((await readOwner(deps, scope, row.detail)) !== "hail") {
           throw new EffectNotSentError("the merge queue holds no entry of Hail's");
         }
-        if (scope.modeChanged()) {
-          changed = true;
-          throw new EffectNotSentError("the write mode changed before the write");
-        }
-        await leaveQueueAfterStop(host, pr, row, stop);
+        await leaveQueueAfterStop(host, pr, row, stop).catch((error: unknown) => {
+          if (!(error instanceof WriteModeChangedError)) throw error;
+          // Refused before it was sent, so the removal does not count as begun.
+          changed = error;
+          throw new EffectNotSentError(error.message, { cause: error });
+        });
       },
       {
         lease: ctx.lease,
@@ -225,7 +226,7 @@ async function remove(
   } catch (error) {
     if (lost) return "not-owned";
     // The job starts over and asks again, in the mode that holds then, whether the entry must go.
-    if (changed) throw new WriteModeChangedError(repo.slug);
+    if (changed !== null) throw changed;
     if (error instanceof LeaseLostError || isHostError(error, "rate_limited")) throw error;
     ctx.log.event("merge.queue_leave_failed", { head, stop });
   }

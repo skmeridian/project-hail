@@ -64,7 +64,7 @@ const tryKey = (threadKey: string, head: string, n: number) => ({
  */
 async function failedTries(
   deps: GateDeps,
-  scope: Pick<Scope, "host" | "repo">,
+  scope: Pick<Scope, "writes">,
   threadKey: string,
   head: string,
 ): Promise<number> {
@@ -97,7 +97,7 @@ const notNeededKey = (threadKey: string, head: string, request: string) => ({
  */
 export async function readScans(
   deps: GateDeps,
-  scope: Pick<Scope, "host" | "repo">,
+  scope: Pick<Scope, "writes">,
   threadKey: string,
   pull: PullRequest,
 ): Promise<ScanFacts> {
@@ -153,7 +153,7 @@ export function failedScanWake(job: Pick<Job, "kind" | "threadKey" | "payload">)
  */
 export async function recordFailedScan(
   deps: GateDeps,
-  target: Pick<Scope, "host" | "repo"> & { readonly pull: PullRequest },
+  target: Pick<Scope, "repo" | "writes" | "modeChanged"> & { readonly pull: PullRequest },
   threadKey: string,
   payload: JsonObject,
 ): Promise<void> {

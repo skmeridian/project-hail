@@ -274,14 +274,14 @@ describe("an event at a commit whose gate already passed", () => {
         const pr = h.addOptedInPr();
         const first = await play(h, mix, "all is well", pr);
         assert.ok(first.reasons.includes("gate-pass"), first.reasons.join());
-        const verdicts = (await h.agent.verdicts.list(h.threadKey(pr.ref))).length;
+        const verdicts = (await h.agent.verdicts.history(h.threadKey(pr.ref))).length;
         const again = await play(h, mix, "all is well", pr, "pr.edited");
         assert.ok(again.reasons.includes("gate-pass"), again.reasons.join());
         assert.equal(again.agentRuns, 0);
         assert.equal(again.writes.length, first.writes.length);
         assert.equal(again.notices + again.waits.length, 0);
         const recorded = internal === "off" ? 0 : 1; // the scene records the review itself
-        const now = (await h.agent.verdicts.list(h.threadKey(pr.ref))).length;
+        const now = (await h.agent.verdicts.history(h.threadKey(pr.ref))).length;
         assert.equal(now - verdicts, recorded, "no verdict is recorded twice");
       });
     }
