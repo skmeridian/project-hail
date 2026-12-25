@@ -61,7 +61,7 @@ const verdict = (reviewer: ExternalReviewer, parts: Partial<PrActivity>): string
   reviewer.verdictAt(activity(parts), HEAD, null).kind;
 
 const MINUTE = 60_000;
-const unused = (): never => assert.fail("the database was used");
+const unused = (): never => assert.fail("only the reviewers and the gate settings are used here");
 const NO_DB: Db = { query: unused, transaction: unused, retry: unused, close: unused };
 
 describe("composeExternalReviewers", () => {
@@ -70,7 +70,12 @@ describe("composeExternalReviewers", () => {
     // The composed chain, predicates and gate settings; the facts beside the review are the harness's.
     const h = createStageHarness({ stages: { internal: "off", external: "required" } }, (base) => {
       const { forges, clock } = base.deps;
-      const { externalReview, gateFor } = composeGateStep({ config, forges, clock, db: NO_DB });
+      const elsewhere = {
+        scans: { scans: unused, runScans: unused },
+        runtimeConfig: { get: unused },
+      };
+      const input = { config, forges, clock, db: NO_DB, ...elsewhere };
+      const { externalReview, gateFor } = composeGateStep(input);
       return { externalReview, gateFor };
     });
     const pr = h.addOptedInPr();
