@@ -56,6 +56,8 @@ export type LoopVerdict =
        * stop it. The fixer is told, and the host checks it before the push.
        */
       readonly lineAllowance?: number;
+      /** The limit that gave `lineAllowance`, such as `pr.max_changed_lines`: named in the notice of a larger fix. */
+      readonly allowanceLimit?: string;
     }
   | { readonly action: "stop"; readonly reason: string; readonly detail: string }
   | {

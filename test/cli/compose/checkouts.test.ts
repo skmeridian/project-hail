@@ -180,6 +180,36 @@ describe("composeCheckouts", () => {
     });
   });
 
+  it("counts the lines of the agent's commits as the size limits do, by the base branch's rules", async () => {
+    const generated = { ".gitattributes": "gen/** linguist-generated\n", "deps.json": "{}\n" };
+    await origin.commit("main", generated, "rules");
+    const lockfiles = [{ lockfile: "deps.lock", manifests: ["deps.json"] }];
+    const exclusions = { lockfiles, excludedPaths: ["vendor/**"] };
+    const ports = await compose();
+    await withFix(ports, await requestFor(), async (checkout) => {
+      assert.equal(await checkout.changedLines(exclusions), 0, "nothing was committed");
+      // The base branch moves on meanwhile: that is no part of the fix.
+      await origin.commit("main", { "src/elsewhere.txt": "1\n2\n3\n" }, "the base moves");
+      await commitFiles(
+        root.git,
+        checkout.cwd,
+        {
+          "src/a.txt": "one\ntwo\n",
+          "gen/client.txt": "g\n".repeat(50),
+          "vendor/lib.txt": "v\n".repeat(50),
+          "deps.lock": "l\n".repeat(50),
+          // The agent's own attributes excuse nothing.
+          ".gitattributes": "* linguist-generated -diff\n",
+        },
+        "agent commit",
+      );
+      // src/a.txt: one line removed, two added. .gitattributes: one removed, one added.
+      assert.equal(await checkout.changedLines(exclusions), 5);
+      assert.equal(await checkout.changedLines({ lockfiles, excludedPaths: [] }), 55);
+    });
+    assert.equal(pushCredentialCalls(), 0);
+  });
+
   it("asks for a push credential inside push, every time, and never before", async () => {
     const ports = await compose();
     await withFix(ports, await requestFor(), async (checkout) => {

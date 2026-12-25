@@ -9,9 +9,11 @@ import type {
   FixPushOutcome,
 } from "../../pipeline/handlers/fixPorts.js";
 import type { CheckoutPort, CheckoutRequest } from "../../pipeline/handlers/ports.js";
+import { measureChange } from "../../pipeline/limits/measure.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { captureWork } from "../../workspace/capture.js";
+import { readChangeFacts } from "../../workspace/changeFacts.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
@@ -146,6 +148,18 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       ...directories(lease),
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
+      changedLines: async (exclusions) => {
+        const head = await hostGit.head(workspace, signal);
+        if (head === workspace.headSha) return 0;
+        const credentials = await host.identity.gitCredentials(repo);
+        const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
+        const baseSha = await hostGit.fetchBranch(workspace, request.pull.baseBranch, auth, signal);
+        const { files, ...tree } = await readChangeFacts(git, workspace, {
+          ...{ baseSha, lockfiles: exclusions.lockfiles, signal },
+          between: { from: workspace.headSha, to: head },
+        });
+        return measureChange(files, exclusions, tree).changedLines;
+      },
       push: async (mode) => {
         let outcome: PushOutcome;
         try {

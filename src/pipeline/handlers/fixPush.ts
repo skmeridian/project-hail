@@ -64,6 +64,8 @@ export interface FixScene {
    * computed them and the fixer was told. Null when no limit gave a number.
    */
   readonly lineAllowance: number | null;
+  /** The limit that gave the allowance, named in the notice of a larger fix. */
+  readonly allowanceLimit: string | null;
 }
 
 /**
@@ -118,6 +120,10 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   leaves the host.
  * - Before every push the diff that would leave is scanned for secrets, and
  *   the host's diff policy runs inside `push`. A hit refuses the push.
+ * - A fix that changes more lines than the governor allowed is not pushed,
+ *   in shadow mode either: one notice names the limit and the work is kept. A
+ *   fix that cannot be measured is not pushed either; the job is retried. A
+ *   secret is looked for first, so work that holds one is never kept.
  * - A pull request in a merge queue is taken out of it before the push. When
  *   that fails or cannot be confirmed, nothing is pushed.
  * - A push is sent only when the repository's write mode is `live`. In
@@ -201,6 +207,25 @@ export async function finishInCheckout(
       secrets.actions,
     );
     return stopWith(notice, "the secret scan refused the push");
+  }
+
+  if (scene.lineAllowance !== null) {
+    const changed = await checkout.changedLines(fix.sizeExclusions);
+    if (changed > scene.lineAllowance) {
+      ctx.log.event("fix.push.refused", { reason: "fix-too-large", head: headSha, changed });
+      const limit = scene.allowanceLimit === null ? "" : ` (limits.${scene.allowanceLimit})`;
+      const notice = stopNotice(
+        "fix-rejected",
+        at,
+        {
+          reason: "fix-too-large",
+          what: "The fix changes more lines than a size limit leaves room for, so it was not pushed.",
+          why: `It changes ${String(changed)} lines, added plus removed, and ${String(scene.lineAllowance)} were allowed${limit}.`,
+        },
+        ["Fix the open findings by hand, or split the change into smaller pull requests."],
+      );
+      return stopWith(notice, "the fix is over its size limit; nothing was pushed");
+    }
   }
 
   // The host's push asks the write guard too; asked here first, so shadow mode is a plain dry run.

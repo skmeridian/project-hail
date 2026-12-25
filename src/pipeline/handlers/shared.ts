@@ -163,6 +163,8 @@ export type GovernedRound =
       readonly stopped: null;
       /** Before a fix: the lines it may change, added plus removed. Null when the governor named none. */
       readonly lineAllowance: number | null;
+      /** The limit that gave the number. */
+      readonly allowanceLimit: string | null;
     };
 
 /**
@@ -183,7 +185,8 @@ export async function governRound(
   const { threadKey, headSha, step } = question;
   const decision = await deps.kit.loopGovernor(question);
   if (decision.action === "continue") {
-    return { stopped: null, lineAllowance: decision.lineAllowance ?? null };
+    const { lineAllowance = null, allowanceLimit = null } = decision;
+    return { stopped: null, lineAllowance, allowanceLimit };
   }
   const parked = decision.action === "park";
   const notice = stopNotice(

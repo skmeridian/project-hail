@@ -192,6 +192,8 @@ test("a head that moved during the run: nothing is pushed, the work is preserved
 
 test("a secret in the fix diff refuses the push with exactly one notice and no value", async () => {
   const w = await ready();
+  // Over its size too: the secret decides, or the work would be kept with the secret in it.
+  w.governor.next = { action: "continue", lineAllowance: 1 };
   w.fixCheckouts.diff =
     "diff --git a/.env b/.env\nnew file mode 100644\n--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+WIDGET_MODE=fast\n";
   w.agents.script(fixed());
@@ -423,6 +425,61 @@ test("the fixer is told how many lines it may change, when the governor names a 
   none.agents.script(fixed());
   await run(none);
   assert.doesNotMatch(none.agents.calls[0]?.request.prompt ?? "", /^- maxChangedLines/mu);
+});
+
+test("a fix over its line allowance is not pushed: one notice names the limit and the work is kept", async (t) => {
+  for (const mode of ["live", "shadow"] as const) {
+    await t.test(mode, async () => {
+      const w = await ready();
+      w.harness.mode = mode;
+      w.agents.script(fixed());
+      const allowanceLimit = "pr.max_changed_lines";
+      w.governor.next = { action: "continue", lineAllowance: 137, allowanceLimit };
+      w.fixCheckouts.lines = 138;
+      const outcome = await run(w);
+      const [notice, ...more] = notices(outcome);
+      assert.equal(notice?.["reason"], "fix-too-large");
+      assert.match(
+        JSON.stringify(notice),
+        /138 lines.*137 were allowed \(limits\.pr\.max_changed_lines\)/u,
+      );
+      assert.equal(more.length, 0);
+      const { calls } = w.fixCheckouts;
+      assert.equal(
+        calls.some((call) => call.startsWith("push:")),
+        false,
+      );
+      assert.deepEqual(calls.slice(-2), ["changedLines", "preserve"], "the work is kept");
+      assert.deepEqual(w.posted(), []);
+    });
+  }
+});
+
+test("a fix of exactly its allowance is pushed, and without an allowance nothing is counted", async () => {
+  const w = await ready();
+  w.agents.script(fixed());
+  w.governor.next = { action: "continue", lineAllowance: 137 };
+  w.fixCheckouts.lines = 137;
+  assert.equal((await run(w)).reason, "fix-pushed");
+
+  const none = await ready();
+  none.agents.script(fixed());
+  none.fixCheckouts.lines = 1_000_000;
+  assert.equal((await run(none)).reason, "fix-pushed");
+  assert.equal(none.fixCheckouts.calls.includes("changedLines"), false);
+});
+
+test("a fix whose size is unknown is not pushed: the job is retried and the work kept", async () => {
+  const w = await ready();
+  w.agents.script(fixed());
+  w.governor.next = { action: "continue", lineAllowance: 137 };
+  w.fixCheckouts.lines = new TransientError("git could not be read");
+  await assert.rejects(run(w), TransientError);
+  assert.equal(
+    w.fixCheckouts.calls.some((call) => call.startsWith("push:")),
+    false,
+  );
+  assert.equal(w.fixCheckouts.calls.at(-1), "preserve");
 });
 
 test("rules decide before the model is called", async (t) => {

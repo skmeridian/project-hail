@@ -266,6 +266,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       specLines: instructions.specLines,
       threadIds: threads.map((thread) => thread.id),
       lineAllowance: governed.lineAllowance,
+      allowanceLimit: governed.allowanceLimit,
     };
     const keep = { work: true };
     let ended: OutcomeWithFollowUps | Pushed;

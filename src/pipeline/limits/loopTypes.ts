@@ -196,6 +196,8 @@ export type LoopDecision =
        * least 1. Tell the fixer, and check the result before it is pushed.
        */
       readonly lineAllowance?: number;
+      /** The limit that gave `lineAllowance`; set whenever that is. */
+      readonly allowanceLimit?: SizeLimitId;
     }
   | {
       /**

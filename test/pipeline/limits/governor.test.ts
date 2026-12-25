@@ -62,7 +62,10 @@ const grant = (over: Partial<ExtendGrant>): ExtendGrant => ({
 
 const CONFIG = DEFAULT_LOOP_LIMITS;
 /** The room of a small change is what one fix may change. */
-const ROOM = { lineAllowance: CONFIG.size.fix.maxChangedLinesPerRound.max };
+const ROOM = {
+  lineAllowance: CONFIG.size.fix.maxChangedLinesPerRound.max,
+  allowanceLimit: "fix.max_changed_lines_per_round",
+};
 const CONTINUE = { kind: "continue", warnings: [], consume: [], ...ROOM };
 const A = { source: "internal", path: "src/a.ts", line: null, titleHash: "hash-a" } as const;
 const stuck: ReviewRound[] = [1, 2, 3, 4].map((n) => ({
@@ -216,6 +219,18 @@ describe("decideLoop", () => {
       const grown = ask(10, { size: { pr: lines(10), fixes: spent } });
       assert.ok(grown.kind !== "continue");
       assert.equal(grown.limit, "fix.max_growth");
+    });
+
+    it("the allowance names the limit it comes from", () => {
+      const named = (...args: Parameters<typeof ask>) => {
+        const decision = ask(...args);
+        return decision.kind === "continue" ? decision.allowanceLimit : decision.kind;
+      };
+      assert.equal(named(10), "fix.max_changed_lines_per_round");
+      assert.equal(named(LIMIT - 20), "pr.max_changed_lines");
+      const fixes = { changedLinesAtOptIn: 100, changedLinesByFixes: 195 };
+      assert.equal(named(10, { size: { pr: lines(10), fixes } }), "fix.max_growth");
+      assert.equal(named(10, { step: "review" }), undefined);
     });
 
     it("an extension makes room, and a limit that only warns leaves it up to the ceiling", () => {
@@ -426,7 +441,8 @@ describe("decideLoop", () => {
       const size = grant({ limit: "pr.max_changed_lines", amount: 500 });
       const decision = decideLoop(state({ size: { pr: lines(1400) }, grants: [size] }), CONFIG);
       const consume = [{ grantId: "g1", units: 500 }];
-      assert.deepEqual(decision, { ...CONTINUE, lineAllowance: 100, consume });
+      const room = { lineAllowance: 100, allowanceLimit: "pr.max_changed_lines" };
+      assert.deepEqual(decision, { ...CONTINUE, ...room, consume });
       assert.equal(
         decideLoop(state({ size: { pr: lines(1501) }, grants: [size] }), CONFIG).kind,
         "stop",

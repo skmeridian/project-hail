@@ -15,7 +15,7 @@ import type {
 } from "./loopTypes.js";
 import { detectNoProgress } from "./progress.js";
 import { evaluateSizeLimits, lineBounds, linesPerRound, SIZE_CEILING } from "./size.js";
-import type { SizeFacts, SizeLimitsConfig, UnmeasuredSize } from "./sizeTypes.js";
+import type { SizeFacts, SizeLimitId, SizeLimitsConfig, UnmeasuredSize } from "./sizeTypes.js";
 import { workingMs } from "./workingTime.js";
 
 const whole = (value: number): number =>
@@ -169,27 +169,29 @@ const NO_PROGRESS_CEILING = {
 /**
  * The room a fix has before it would pass a size limit: a fix that is stopped
  * after its run has spent its tokens for nothing. Returns the limits with no
- * room left, or else the lines the fix may change.
+ * room left, or else the lines the fix may change and the limit that says so.
  */
 function fixRoom(
   grants: Grants,
   size: SizeFacts,
   config: SizeLimitsConfig,
-): { readonly halts: readonly Halt[]; readonly lines: number } {
+): { readonly halts: readonly Halt[]; readonly lines: number; readonly limit: SizeLimitId } {
   const halts: Halt[] = [];
   let lines = linesPerRound(config);
+  let tightest: SizeLimitId = "fix.max_changed_lines_per_round";
   for (const { limit, action, actual, max } of lineBounds(size, config)) {
     const ceiling = SIZE_CEILING[limit];
     const halt = check(grants, limit, actual + 1, max, ceiling, { counter: false });
     if (halt === null) {
-      lines = Math.min(lines, Math.min(ceiling, max + grants.inForce(limit)) - actual);
+      const left = Math.min(ceiling, max + grants.inForce(limit)) - actual;
+      if (left < lines) [lines, tightest] = [left, limit];
       continue;
     }
     const configured = action === "park" ? "park" : "stop";
     const finding = { limit, action: configured, fixable: false, actual, max } as const;
     halts.push({ ...halt, actual, action: actionOf(halt, configured), finding, noRoom: true });
   }
-  return { halts, lines };
+  return { halts, lines, limit: tightest };
 }
 
 /** At a hard ceiling the answer is `stop`: parking would wait for an extension that can never be granted. */
@@ -303,11 +305,11 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     }
   }
 
-  let lineAllowance: number | undefined;
+  let room: { readonly lineAllowance?: number; readonly allowanceLimit?: SizeLimitId } = {};
   if (state.step === "fix" && !("unmeasured" in state.size)) {
-    const room = fixRoom(grants, state.size, config.size);
-    halts.push(...room.halts.filter(({ limit }) => !halts.some((halt) => halt.limit === limit)));
-    lineAllowance = room.lines;
+    const left = fixRoom(grants, state.size, config.size);
+    halts.push(...left.halts.filter(({ limit }) => !halts.some((halt) => halt.limit === limit)));
+    room = { lineAllowance: left.lines, allowanceLimit: left.limit };
   }
 
   const progress = detectNoProgress(state.history, config.noProgress);
@@ -326,7 +328,6 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     return { kind: "unmeasured", reason: unmeasured.unmeasured, warnings };
   }
   if (decisive === undefined) {
-    const room = lineAllowance === undefined ? {} : { lineAllowance };
     return { kind: "continue", warnings, consume: grants.uses(), ...room };
   }
   return {

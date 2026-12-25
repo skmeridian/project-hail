@@ -280,6 +280,8 @@ export class FakeFixCheckouts {
   preserveOutcome: PreserveOutcome | Error = { kind: "saved", id: "patch-1", bytes: 120 };
   /** Called when the host pushes, so a test can move the forge's head as a real push would. */
   onPushed: (head: string) => void = () => undefined;
+  /** What the host counts in the agent's commits. */
+  lines: number | Error = 2;
   private pushes = 0;
 
   acquire(request: CheckoutRequest): Promise<FixCheckout> {
@@ -297,6 +299,7 @@ export class FakeFixCheckouts {
       },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),
+      changedLines: () => note("changedLines", this.lines),
       push: (mode) => {
         this.calls.push(`push:${mode}`);
         if (mode === "dry-run") {
@@ -399,6 +402,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     },
     fixSettings: {
       fix: role("fix", "workspace-write", FIXER_TEMPLATE),
+      sizeExclusions: { lockfiles: [], excludedPaths: [] },
       scanPush: (diff) => decidePush(scanDiff(diff, EMPTY_ALLOW_LIST)),
       claimPolicy: { requireTest: false, requireFailFirst: false },
       mayResolveThread: (thread: ReviewThread) => thread.author?.login !== "external-reviewer",

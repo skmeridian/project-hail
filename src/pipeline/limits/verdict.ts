@@ -29,8 +29,12 @@ export function toLoopVerdict(
   parkTimeoutMs: number,
 ): LoopVerdict {
   if (decision.kind === "continue") {
-    const { lineAllowance } = decision;
-    return { action: "continue", ...(lineAllowance === undefined ? {} : { lineAllowance }) };
+    const { lineAllowance, allowanceLimit } = decision;
+    return {
+      action: "continue",
+      ...(lineAllowance === undefined ? {} : { lineAllowance }),
+      ...(allowanceLimit === undefined ? {} : { allowanceLimit }),
+    };
   }
   const reason = decision.notice.reason;
   const { what, why, actions } = decision.notice;

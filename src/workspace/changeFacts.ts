@@ -43,6 +43,11 @@ export interface ChangeFactsRequest {
   /** The tip of the base branch, already in the workspace's git directory. */
   readonly baseSha: string;
   readonly lockfiles: readonly LockfileNames[];
+  /**
+   * The two commits to compare. Omitted: the merge base and the workspace's
+   * head, which is the whole pull request.
+   */
+  readonly between?: { readonly from: string; readonly to: string };
   readonly signal?: AbortSignal;
 }
 
@@ -103,7 +108,8 @@ const DIFF = ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--no
 
 /**
  * Reads the size facts of a change from the host's git directory: every file
- * that differs between the merge base and the workspace's head.
+ * that differs between the merge base and the workspace's head, or between
+ * the two commits of `request.between`.
  *
  * Invariants:
  * - Attributes come from the base branch only. Git runs with an index made
@@ -116,16 +122,22 @@ const DIFF = ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--no
  * - The scratch directory is inside the workspace, which the ledger already
  *   lists, and is removed on success and on failure.
  *
- * Call it on a workspace no agent has run in.
+ * Call it on a workspace no agent has run in, or directly after
+ * `HostGit.head`, which checks the seal of the git directory and takes the
+ * agent's commits in as untrusted objects. Nothing of the agent's repository
+ * or working tree is read here.
  */
 export async function readChangeFacts(
   git: GitRunner,
   workspace: Pick<Workspace, "gitDir" | "hostDir" | "headSha">,
   request: ChangeFactsRequest,
 ): Promise<ChangeFacts> {
-  const { headSha, hostDir, gitDir } = workspace;
-  const { baseSha, signal } = request;
+  const { hostDir, gitDir } = workspace;
+  const { baseSha, between, signal } = request;
   assertFullSha(baseSha, "the base commit");
+  const headSha = between?.to ?? workspace.headSha;
+  assertFullSha(headSha, "the head commit");
+  if (between !== undefined) assertFullSha(between.from, "the first commit");
   const scratch = path.join(hostDir, "tmp", `measure-${randomBytes(6).toString("hex")}`);
   const workTree = path.join(scratch, "empty");
   const options: GitRunOptions = {
@@ -138,8 +150,8 @@ export async function readChangeFacts(
   try {
     await mkdir(workTree, { recursive: true });
     await git.run(["read-tree", baseSha], options);
-    const mergeBase = await git.text(["merge-base", baseSha, headSha], options);
-    const range = await git.run([...DIFF, "--find-renames", mergeBase, headSha, "--"], options);
+    const start = between?.from ?? (await git.text(["merge-base", baseSha, headSha], options));
+    const range = await git.run([...DIFF, "--find-renames", start, headSha, "--"], options);
     const changed = parseNumstat(range.stdout);
     const paths = changed.map((entry) => entry.path);
 
@@ -158,7 +170,7 @@ export async function readChangeFacts(
       return found;
     };
     const before = await lengths(
-      mergeBase,
+      start,
       changed.map((entry) => entry.oldPath),
     );
     const after = await lengths(headSha, paths);

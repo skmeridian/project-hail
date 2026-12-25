@@ -4,6 +4,7 @@
  * that decide what may leave the host.
  */
 import type { ReviewThread } from "../../forge/types.js";
+import type { SizeExclusions } from "../limits/sizeTypes.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
 import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
 
@@ -67,6 +68,13 @@ export interface FixCheckout extends Checkout {
   /** The unified diff between the starting head and the local head; empty when nothing was committed. */
   pendingDiff(): Promise<string>;
   /**
+   * The lines the agent's commits change, added plus deleted, counted the way
+   * the size limits count: `exclusions` applied, attributes and manifests
+   * read from the base branch. Rejects when that cannot be established: an
+   * unknown size is never a small one.
+   */
+  changedLines(exclusions: SizeExclusions): Promise<number>;
+  /**
    * Applies the host's diff policy and, with `send`, pushes without force,
    * guarded by the starting head. With `dry-run` the policy runs and nothing
    * is sent: the answer is `would-push` in place of `pushed`. The
@@ -95,6 +103,8 @@ export interface FixCheckoutPort {
 /** The per-repository settings of the fix step. Read from configuration or the base branch only. */
 export interface FixSettings {
   readonly fix: RoleSettings;
+  /** What the size limits leave out, so a fix is counted as the pull request is. */
+  readonly sizeExclusions: SizeExclusions;
   /**
    * The secret gate: scans the diff that is about to be pushed and decides.
    * Composition builds it from the security module (`scanDiff`, then

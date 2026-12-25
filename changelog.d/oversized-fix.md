@@ -1,0 +1,1 @@
+Changed: A fix that changes more lines than the size limits leave room for is not pushed. The host counts the fix as it counts the pull request, stops the loop with one notice that names the limit, and keeps the work as a patch. The same check runs in shadow mode. The fix role is not composed into the worker yet.
