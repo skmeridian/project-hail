@@ -6,20 +6,22 @@ import { interpretMergeResult, resumeMerge } from "../merge/result.js";
 import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
-import { ignore, isOutcome, ownership, scopeOf } from "./common.js";
+import { ignore, isOutcome, ownership, ownershipLost, scopeOf } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
-import { finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
+import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
-import { QUEUE_POLL_MS, RECHECK_MS, ended, later, replan } from "./mergeRun.js";
+import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
 import { storeMergeState, tell, tellNotice } from "./mergeRun.js";
-import type { MergeRun } from "./mergeRun.js";
+import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
+import { entryIdentity, isFollowed } from "./queueEntry.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
+import { leaveQueueWhenStopped } from "./queueStop.js";
 import { stepJob } from "./stages.js";
 import { consentStop, gateMissing, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
@@ -29,6 +31,24 @@ const EVENT = "merge.skipped";
 export const READY_EFFECT = "merge-ready";
 /** Confirmation reads allowed before an unconfirmed merge is handed to a person. */
 const MAX_READS = 3;
+
+/**
+ * The facts of the gate. When they cannot be read while Hail follows its entry
+ * in a merge queue, the job does not fail: a failing job runs out of attempts,
+ * and nobody would look at the entry any more.
+ */
+async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
+  const { deps, scope, threadKey, head } = run;
+  try {
+    return await readGateFacts(deps, scope, threadKey);
+  } catch (error) {
+    if (error instanceof LeaseLostError) throw error;
+    const merge = { threadKey, kind: MERGE_EFFECT, key: head, head };
+    const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, merge));
+    if (row === null || !isFollowed(row)) throw error;
+    return entryUnknown(run, row);
+  }
+}
 
 /**
  * The merge executor: the handler of a `run.merge` job that carries the
@@ -67,11 +87,15 @@ export function mergeHandler(deps: GateDeps): Handler {
     if (typeof head !== "string" || head === "") {
       return ignore(ctx, EVENT, "head-unknown", "the job names no commit");
     }
+    // Before anything else: an entry already in the merge queue would merge after the stop.
+    const stopped = await leaveQueueWhenStopped(deps, ctx, scope, head);
+    if (stopped !== null) return stopped;
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
     const outOfQueue = await leaveQueueWhenHeld({ deps, ctx, scope, threadKey, head });
     if (outOfQueue !== null) return outOfQueue;
     // Every fact is read in this job, and the gate (its rule predicates included) is rebuilt from them.
-    const fresh = await readGateFacts(deps, scope, threadKey);
+    const fresh = await factsOrFollow({ deps, ctx, scope, threadKey, head });
+    if ("kind" in fresh) return fresh;
     const setup = deps.gateFor(scope.repo, fresh.rules);
     if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
     const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
@@ -161,7 +185,8 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   if (plan.kind !== "plan") return plan;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
-    return ignore(ctx, EVENT, "not-owned", "the repository changed owner");
+    // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
+    throw ownershipLost();
   }
   const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
   if (withheld !== null) return withheld;
@@ -203,7 +228,8 @@ async function markReady(run: MergeRun): Promise<StageOutcome> {
     }).text,
     isThisPost: (comment) => comment.body.includes(marker),
   });
-  if (result === "not-owned" || result === "no-consent") {
+  if (result === "not-owned") throw ownershipLost();
+  if (result === "no-consent") {
     return ignore(ctx, EVENT, result, "the pull request was not marked ready");
   }
   if (result === "posted") {
@@ -245,11 +271,12 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
       await storeMergeState(run, mode, "requested", {
         enqueuedAt: deps.clock.now().toISOString(),
         absent: 0,
+        ...(mode === "queue" ? await entryIdentity(deps, run.scope) : {}),
       });
       return ended(
         `merge-${outcome.what}`,
         `the merge was requested (${outcome.what})`,
-        outcome.what === "enqueued" ? [later(run, QUEUE_POLL_MS)] : [],
+        outcome.what === "enqueued" ? [followQueue(deps, threadKey, head, QUEUE_POLL_MS)] : [],
       );
     case "unconfirmed":
       await deps.effects.reserve(threadKey, MERGE_READ_EFFECT, rowKey, head);

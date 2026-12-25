@@ -179,6 +179,20 @@ describe("run.merge handler: the gate", () => {
     assert.equal(queued[0]?.payload["notice"], "limit-reached");
   });
 
+  it("route: a park at a limit runs out into a notice, not into another park", async () => {
+    const s = scene(internalRequired);
+    s.h.governor = () => ({
+      ...{ action: "park", reason: "max-review-rounds", detail: "Limit reached." },
+      until: new Date(s.h.clock.now().getTime() + 60_000),
+    });
+    assert.deepEqual((await s.run()).queued, []);
+    s.h.clock.advance(61_000);
+    assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
+    const queued = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.deepEqual(await s.h.waits.list(s.key), []);
+  });
+
   it("route: a conflict asks the loop governor with the tip of the base branch", async () => {
     const s = scene();
     s.h.host.setMergeability(s.pr.ref, {

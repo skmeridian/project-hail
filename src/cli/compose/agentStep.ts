@@ -40,6 +40,7 @@ import { toTrustPolicy } from "./access.js";
 import { toAgentRepoSettings, toFixSettings, toResolverSettings } from "./agentSettings.js";
 import { composeCheckouts } from "./checkouts.js";
 import { claimSettingsFor } from "./claimTests.js";
+import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import { toLockfileRules } from "./lockfiles.js";
@@ -325,6 +326,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     hostScratchRoot: path.join(layout.hostRoot, "runs"),
     inspectProcess: inspect,
   });
+  /** How the operator's commands are run, for the checks and for claims. */
+  const commands = {
+    ...{ processHost: host, tracker, platform: input.platform },
+    inspect,
+  };
   const composed = await composeCheckouts({
     ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
@@ -349,11 +355,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");
       return toPushPolicy(found);
     },
-    claimTests: {
-      ...{ processHost: host, tracker, platform: input.platform },
-      inspect,
-      settingsFor: (repo) => claimSettingsFor(config, repo),
-    },
+    claimTests: { ...commands, settingsFor: (repo) => claimSettingsFor(config, repo) },
+    fixChecks: { ...commands, settingsFor: (repo) => fixChecksFor(config, repo) },
   });
   const fixCheckouts: FixCheckoutPort = {
     acquire: async (request) => {
@@ -397,6 +400,16 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       },
     },
     checkouts: composed.checkouts,
+    unpushedCheckouts: {
+      acquire: async (request) => {
+        assertShadow(request.pull.ref.repo, "the fix role");
+        return composed.unpushedCheckouts.acquire(request);
+      },
+      acquireFix: async (request) => {
+        assertShadow(request.pull.ref.repo, "the fix role");
+        return composed.unpushedCheckouts.acquireFix(request);
+      },
+    },
     fixCheckouts,
     sync: {
       settingsFor: syncSettingsFor,
