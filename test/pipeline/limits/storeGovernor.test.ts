@@ -59,6 +59,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     verdicts,
     steps,
     effects,
+    isShadow: () => false,
     conflicts,
     optIns,
     workLog: { spans: () => Promise.resolve([{ from: START, to: null }]) },
@@ -357,9 +358,14 @@ describe("storeGovernor", () => {
   });
 
   it("counts what a second round at the same head was judged", async () => {
-    // A record of shadow mode never counts as a live round, whichever round it was.
-    for (const [second, shadow] of [[null], ["deferred"], ["deferred", true]] as const) {
-      const s = await setup();
+    // A record of shadow mode counts while the repository is in that mode, and never once it is live.
+    for (const [second, shadow, now] of [
+      [null, false, false],
+      ["deferred", false, false],
+      ["deferred", true, false],
+      ["deferred", true, true],
+    ] as const) {
+      const s = await setup({ isShadow: () => now });
       for (const head of ["h1", "h2", "h3"]) {
         await s.review(head, found("a"));
         await s.fix(head);
@@ -368,11 +374,11 @@ describe("storeGovernor", () => {
         await s.fix(head);
         await s.effects.record(THREAD, "fix-claims", `${head}:2`, {
           claims: [{ fingerprint: { ...print("a") }, claimed: null, judged: second }],
-          ...(shadow === true ? { shadow } : {}),
+          ...(shadow ? { shadow } : {}),
         });
       }
       await s.review("h4", found("a"));
-      const counted = second !== null && shadow !== true;
+      const counted = second !== null && shadow === now;
       const reason = counted ? "repeated-finding" : "findings-not-decreasing";
       assert.equal(await s.may("fix", "h4"), `park no-progress-${reason}`);
     }
