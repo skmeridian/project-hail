@@ -13,6 +13,7 @@ import type { ClaimJudgement, FixClaimCheck } from "../types.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
+import type { FixThread } from "./fixThreads.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
@@ -253,6 +254,8 @@ function published(
  *   was read back as published, and the repository lets the host resolve that
  *   thread. A reply to a thread the host does not know, or one already
  *   resolved, is dropped.
+ * - Only a thread in `readable` is answered: the fixer never saw the text of
+ *   another. One it saw only in part is answered and left open.
  * - Each verified commit is recorded (`FIX_VERIFIED_EFFECT`) before a reply
  *   names it.
  * - In shadow mode nothing is sent: the reply and the resolve it would have
@@ -268,6 +271,7 @@ export async function answerThreads(
   judged: readonly JudgedClaim[],
   settings: AgentStepSettings,
   fix: FixSettings,
+  readable: readonly FixThread[],
 ): Promise<number> {
   const { ctx, scope, threadKey, newHead } = to;
   const { host, pr } = scope;
@@ -286,8 +290,10 @@ export async function answerThreads(
   let resolved = 0;
   for (const reply of result.threadReplies.slice(0, MAX_REPLIES)) {
     const thread = open.get(reply.threadId);
-    if (thread === undefined) {
-      ctx.log.event("fix.reply.dropped", { reason: "unknown-or-resolved-thread" });
+    const seen = readable.find((item) => item.id === reply.threadId);
+    if (thread === undefined || seen === undefined) {
+      const reason = thread === undefined ? "unknown-or-resolved-thread" : "withheld-thread";
+      ctx.log.event("fix.reply.dropped", { reason });
       continue;
     }
     const claim = claimOfThread(thread.id, findingIds, judged);
@@ -323,12 +329,15 @@ export async function answerThreads(
     });
     const canResolve = host.threads.setResolved !== undefined;
     const canonical = claim?.answer !== undefined;
-    if (!decision.resolve || !canonical || !fix.mayResolveThread(thread) || !canResolve) {
+    const allowed = seen.settles && fix.mayResolveThread(thread) && canResolve;
+    if (!decision.resolve || !canonical || !allowed) {
       ctx.log.event("fix.thread.left-open", {
         reason: !decision.resolve
           ? decision.reason
           : canonical
-            ? "not-resolvable-by-host"
+            ? seen.settles
+              ? "not-resolvable-by-host"
+              : "text-withheld"
             : "reply-not-canonical",
       });
       continue;

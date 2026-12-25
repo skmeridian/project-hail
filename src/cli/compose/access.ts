@@ -121,3 +121,18 @@ export function toTrustPolicy(config: HailConfig, repo: RepoConfig): TrustPolicy
     selfAccounts: botAccounts(forgeOf(config, repo)).map(ref),
   };
 }
+
+/**
+ * The account ids of every external reviewer the repository lists, whether
+ * its stage is required, advisory or off: a thread from any of them holds the
+ * merge, so the fixer has to be able to read it. A reviewer without accounts
+ * (a status check) adds none, and Hail's own account is never one.
+ */
+export function externalReviewerIds(config: HailConfig, repo: RepoConfig): string[] {
+  const listed = repo.external_review.reviewers.flatMap((name) => {
+    const reviewer = config.reviewers[name];
+    return reviewer !== undefined && "accounts" in reviewer ? reviewer.accounts : [];
+  });
+  const own = ownAccountIds(forgeOf(config, repo));
+  return [...new Set(listed.map((entry) => accountOf(entry).id))].filter((id) => !own.includes(id));
+}
