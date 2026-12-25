@@ -138,7 +138,7 @@ describe("composeCheckouts", () => {
       await writeFile(path.join(checkout.cwd, "src", "a.txt"), "fixed\n");
       await checkout.commitLeftovers();
       await assert.rejects(checkout.keepCommit(), /no dry run/u);
-      const outcome = await checkout.push("dry-run");
+      const outcome = await checkout.push("dry-run", await checkout.head());
       assert.equal(outcome.kind, "would-push");
       assert.equal(await checkout.keepCommit(), "kept");
       const [only] = kept;
@@ -150,7 +150,7 @@ describe("composeCheckouts", () => {
     await withFix(ports, request, async (checkout) => {
       await writeFile(path.join(checkout.cwd, "hail.config.yaml"), "a: 1\n");
       await checkout.commitLeftovers();
-      assert.equal((await checkout.push("dry-run")).kind, "refused");
+      assert.equal((await checkout.push("dry-run", await checkout.head())).kind, "refused");
       await assert.rejects(checkout.keepCommit(), /no dry run/u);
     });
     assert.equal(kept.length, 1);

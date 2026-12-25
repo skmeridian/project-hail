@@ -760,7 +760,7 @@ Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `
 
 - **A failed command:** nothing is pushed. The fixer gets the command's name and the end of its output (at most `failure_log_limit`) and corrects its commits. That is one more fix round, so the limits of the fix loop decide how often it happens (`limits.fix.max_rounds_per_head`, by default 2 rounds at one commit, so one correction). At the limit Hail stops with one notice.
 - **A command that cannot start or runs into its `timeout`, or a failed `setup` command,** says nothing about the fix. Hail does not push, keeps the work and posts one notice.
-- **No `commands`:** nothing runs, and `hail config check` prints a note.
+- **No `commands`:** nothing runs before the push. The worker prints a warning when it starts, and `hail config check` prints a note. Set `fix.verify_checks` to `false` to accept this without the warning.
 - The commands run in a clean copy of the commit (files only, without a `.git` directory), from its top directory, with the environment allowlist of the agents and no credentials. A command that needs the git history cannot be used here. The code they run is the pull request's, with the account of the worker and without a sandbox.
 - A check that already failed before the fix fails here too, and the fixer is asked to repair it. Configure commands that pass on the base branch.
 

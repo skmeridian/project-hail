@@ -8,6 +8,7 @@ import {
   assertRootIsolation,
   assertSchemaCurrent,
   servedRepos,
+  warnUncheckedFixes,
   weakestWriteEnforcement,
 } from "../../../src/cli/compose/startChecks.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
@@ -223,6 +224,26 @@ describe("workspace isolation preflight", () => {
     };
   };
 
+  it("warns at start when verify_checks has no commands to run", () => {
+    const warned = (
+      patch: Raw,
+      mode: "shadow" | "off" = "shadow",
+      names = ["workspace", "agent"],
+    ) => {
+      const lines: string[] = [];
+      const cfg = config(mode, { repos: { "octo-org/widgets": { mode, ...patch } } });
+      const capabilities = new Set(names) as ReadonlySet<"workspace" | "agent">;
+      warnUncheckedFixes(cfg, { capabilities, warn: (text) => lines.push(text) });
+      return lines.join("");
+    };
+    assert.match(warned({}), /WARNING: fixes are pushed UNCHECKED for octo-org\/widgets/u);
+    assert.equal(warned({ checks: { commands: [{ name: "unit", run: ["make", "test"] }] } }), "");
+    assert.equal(warned({ fix: { verify_checks: false } }), "");
+    assert.equal(warned({ fix: { enabled: false } }), "");
+    assert.equal(warned({}, "off"), "");
+    assert.equal(warned({}, "shadow", []), "");
+  });
+
   it("reads the weakest enforcement a write role accepts", () => {
     assert.equal(weakestWriteEnforcement(config("shadow")), "prompt-only");
     const strict = config("shadow", {
@@ -309,7 +330,11 @@ describe("composeWorker refusals", () => {
     assert.equal(closed, 1);
   });
 
-  const compose = (cfg: HailConfig, env: Record<string, string> = ENV) => {
+  const compose = (
+    cfg: HailConfig,
+    env: Record<string, string> = ENV,
+    capabilities: ReadonlySet<"workspace" | "agent"> = new Set(),
+  ) => {
     const warnings: string[] = [];
     const { runtime, lines } = testRuntime({ env });
     return {
@@ -318,11 +343,19 @@ describe("composeWorker refusals", () => {
       run: () =>
         composeWorker(cfg, runtime, {
           mode: "once",
-          capabilities: new Set(),
+          capabilities,
           warn: (text) => warnings.push(text),
         }),
     };
   };
+
+  it("warns about fixes without a check before it opens anything", async () => {
+    const roots = { root: "/srv/hail/work", host_root: "/srv/hail/host" };
+    const cfg = config("shadow", { workspace: { ...roots, accept_detection_only: true } });
+    const attempt = compose(cfg, {}, new Set(["workspace", "agent"]));
+    await assert.rejects(attempt.run);
+    assert.match(attempt.warnings.join(""), /fixes are pushed UNCHECKED for octo-org\/widgets/u);
+  });
 
   it("needs routing.instance_id", async () => {
     const cfg = config("shadow", { routing: {} });
