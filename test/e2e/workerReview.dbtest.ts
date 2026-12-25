@@ -22,7 +22,6 @@ import { createWebhookHandler } from "../../src/webhook/handler.js";
 import { testContext } from "../cli/support.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
-import { signGitHubBody } from "../../src/forge/github/signature.js";
 import { pullJson } from "../forge/github/restFixtures.js";
 import { issueCommentBody } from "../forge/github/webhookFixtures.js";
 import { makeOrigin, makeTempRoot } from "../workspace/support/harness.js";
