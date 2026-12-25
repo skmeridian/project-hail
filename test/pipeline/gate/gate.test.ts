@@ -631,6 +631,24 @@ describe("evaluation order", () => {
   });
 });
 
+describe("the notice about open threads", () => {
+  it("names each place without markup, and what a person can do", () => {
+    const at = (path: string | null, line: number | null) => ({ ...thread(false), path, line });
+    const threads = [at("src/auth.ts", 9), at("a`@bob\n.ts", null), at(null, null)];
+    const result = mergeEligibility(
+      passingSnapshot({ threads: readable([...threads, ...threads]) }),
+      passingInputs(),
+    );
+    assert.ok(result.kind === "blocked");
+    const message = result.blockers[0]?.message ?? "";
+    assert.match(
+      message,
+      /^6 review thread\(s\) are unresolved: `src\/auth\.ts:9`, `a\?\?bob\?\.ts`, one not/u,
+    );
+    assert.match(message, /, 1 more\. Read each one on the code host, then resolve it there\./u);
+  });
+});
+
 describe("decideStop", () => {
   it("posts a notice exactly for refuse", () => {
     const notices = (snapshot: Partial<PrSnapshot>, inputs: Partial<GateInputs> = {}): boolean => {
