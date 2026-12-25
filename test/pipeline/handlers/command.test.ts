@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import { EXTERNAL_RETRY_EFFECT } from "../../../src/pipeline/handlers/externalChain.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
 import { assertShadowParity } from "./parity.js";
@@ -183,6 +184,10 @@ describe("command handler", () => {
     assert.equal(
       await s.harness.effects.has(s.threadKey, NOTICE_EFFECT, `limit-reached:max-rounds:${head}`),
       false,
+    );
+    assert.ok(
+      await s.harness.effects.has(s.threadKey, EXTERNAL_RETRY_EFFECT, `${head}:1`),
+      "the external reviewers may be asked again",
     );
   });
 

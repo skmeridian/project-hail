@@ -12,6 +12,8 @@ import {
   toRetentionDays,
   toRetryPolicy,
   toSecretDeclarations,
+  toMemoryGate,
+  toWorkerCaps,
 } from "../../../src/cli/compose/host.js";
 import {
   toBudgetRules,
@@ -28,6 +30,7 @@ import type { ForgeCapabilities } from "../../../src/forge/types.js";
 import { isTrustedAuthor } from "../../../src/pipeline/trust.js";
 import { minimal } from "../../config/fixtures.js";
 import { FULL_CAPABILITIES } from "../../fakes/codeHost/options.js";
+import { parseDuration } from "../../../src/util/duration.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const config = parseConfigText(readFileSync(path.join(root, "examples", "full.yaml"), "utf8"));
@@ -231,6 +234,7 @@ describe("host mappers", () => {
   it("maps the janitor policy, retention and retry settings", () => {
     const janitor = toJanitorPolicy(config);
     assert.equal(janitor.orphanGraceMs, 30 * 60_000);
+    assert.equal(janitor.runLostAfterMs, parseDuration(config.jobs.lease));
     assert.equal(janitor.transcripts.maxAgeMs, 7 * 86_400_000);
     assert.equal(janitor.transcripts.maxTotalBytes, 2 * 1024 ** 3);
     assert.equal(janitor.cache.maxTotalBytes, 10 * 1024 ** 3);
@@ -247,6 +251,11 @@ describe("host mappers", () => {
       ],
       [6, 45, 300, 200],
     );
+  });
+
+  it("gives short jobs their own slots beside the agent slots, and maps the memory minimum", () => {
+    assert.deepEqual(toWorkerCaps(config), { total: 3 + 4, long: 3 });
+    assert.deepEqual(toMemoryGate(config), { minAvailableBytes: 2 * 1024 ** 3 });
   });
 
   it("maps declared secrets and policy plugins without any value", () => {

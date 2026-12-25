@@ -153,18 +153,19 @@ There are no dates. The item-by-item status is in [docs/roadmap.md](docs/roadmap
 
 ## Documentation
 
-| Document                                     | What it covers                                                                      |
-| -------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [docs/HISTORY.md](docs/HISTORY.md)           | Where the project started, what the earlier system taught us, and why it was built. |
-| [docs/concepts.md](docs/concepts.md)         | The vocabulary: thread, head, round, consent, verdict, gate, notice and the rest.   |
-| [docs/architecture.md](docs/architecture.md) | Components, data flow, stores, job lifecycle and invariants.                        |
-| [docs/consent.md](docs/consent.md)           | The consent policy and its four modes.                                              |
-| [docs/deployment.md](docs/deployment.md)     | Topologies: a VM, containers, serverless ingest.                                    |
-| [docs/threat-model.md](docs/threat-model.md) | What Hail protects, from whom, and what it does not defend against.                 |
-| [docs/faq.md](docs/faq.md)                   | Short answers to common questions.                                                  |
-| [docs/roadmap.md](docs/roadmap.md)           | v0.1, v0.2 and v0.3, with the status of each item.                                  |
-| [docs/decisions/](docs/decisions/README.md)  | Architecture decision records: why Hail is built the way it is.                     |
-| [docs/README.md](docs/README.md)             | The full documentation index.                                                       |
+| Document                                           | What it covers                                                                      |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [docs/HISTORY.md](docs/HISTORY.md)                 | Where the project started, what the earlier system taught us, and why it was built. |
+| [docs/concepts.md](docs/concepts.md)               | The vocabulary: thread, head, round, consent, verdict, gate, notice and the rest.   |
+| [docs/architecture.md](docs/architecture.md)       | Components, data flow, stores, job lifecycle and invariants.                        |
+| [docs/consent.md](docs/consent.md)                 | The consent policy and its four modes.                                              |
+| [docs/recommendations.md](docs/recommendations.md) | How to set Hail up well: sizes, limits, reviews, scaling, starting configurations.  |
+| [docs/deployment.md](docs/deployment.md)           | Topologies: a VM, containers, serverless ingest.                                    |
+| [docs/threat-model.md](docs/threat-model.md)       | What Hail protects, from whom, and what it does not defend against.                 |
+| [docs/faq.md](docs/faq.md)                         | Short answers to common questions.                                                  |
+| [docs/roadmap.md](docs/roadmap.md)                 | v0.1, v0.2 and v0.3, with the status of each item.                                  |
+| [docs/decisions/](docs/decisions/README.md)        | Architecture decision records: why Hail is built the way it is.                     |
+| [docs/README.md](docs/README.md)                   | The full documentation index.                                                       |
 
 These pages describe a design under construction, and say so where what they describe is not built. An installation guide will come with v0.1.
 

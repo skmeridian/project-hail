@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { isSelfCaused } from "../../../src/core/selfEvents.js";
 import { commandEffectKey, deliveryOf, jobOf } from "../../../src/forge/types.js";
-import type { NormalisedEvent, Review } from "../../../src/forge/types.js";
+import type { NormalisedEvent, PullRequest, Review } from "../../../src/forge/types.js";
 import { diffRepo, needsActivity, parseRepoCursor } from "../../../src/pipeline/poll/index.js";
 import type { RepoCursor, RepoObservation } from "../../../src/pipeline/poll/index.js";
 import { DEFAULT_FORGE, SHA_A, SHA_B, at, comment, observe, pull, review } from "./support.js";
@@ -54,7 +54,7 @@ describe("diffRepo: first pass", () => {
 describe("diffRepo: changes to a pull request", () => {
   it("emits nothing when nothing changed, and is repeatable", () => {
     const cursor = base();
-    const again = diff(cursor, observe([seen(pull(7))]));
+    const again = diff(cursor, observe([unread(pull(7))]));
     assert.deepEqual(again.events, []);
     assert.deepEqual(stored(again.cursor), cursor);
   });
@@ -65,7 +65,10 @@ describe("diffRepo: changes to a pull request", () => {
     assert.deepEqual(rest, []);
     assert.equal(event?.kind, "pr.synchronize");
     assert.equal(event?.dedupeKey, "octo-org/widgets#7:pr.synchronize");
-    assert.equal(event?.deliveryId, `poll:octo-org/widgets#7:pr.synchronize:${SHA_B}`);
+    assert.equal(
+      event?.deliveryId,
+      `poll:octo-org/widgets#7:pr.synchronize:${encodeURIComponent(`${SHA_B}:${at(21)}`)}`,
+    );
     assert.equal(event?.threadKey, "octo-org/widgets#7");
     assert.equal(event?.concurrencyKey, "octo-org/widgets#7");
     assert.deepEqual(event?.payload, {
@@ -76,6 +79,38 @@ describe("diffRepo: changes to a pull request", () => {
     });
     // The same observation made again (another host, a retry) has the same delivery id.
     assert.equal(diff(base(), moved).events[0]?.deliveryId, event?.deliveryId);
+  });
+
+  it("reports changes although the update time stands still, each under its own delivery id", () => {
+    // A forge without an "updated" time reports the creation time for ever.
+    const poll = (cursor: RepoCursor, patch: Partial<PullRequest>) =>
+      diff(cursor, observe([unread(pull(7, patch))]));
+    const ids: string[] = [];
+    let cursor = base();
+    for (const headSha of [SHA_B, SHA_A, SHA_B]) {
+      const moved = poll(cursor, { headSha });
+      assert.deepEqual(
+        moved.events.map((event) => [event.kind, event.payload.headSha]),
+        [["pr.synchronize", headSha]],
+      );
+      // A replay from the same cursor is the same delivery; the same observation again is nothing new.
+      assert.equal(poll(cursor, { headSha }).events[0]?.deliveryId, moved.events[0]?.deliveryId);
+      ids.push(moved.events[0]?.deliveryId ?? "");
+      cursor = stored(moved.cursor);
+      assert.deepEqual(poll(cursor, { headSha }).events, []);
+    }
+    assert.equal(new Set(ids).size, 3);
+    assert.deepEqual(parseRepoCursor(cursor), cursor);
+  });
+
+  it("counts the activity of a pull request an earlier poll missed", () => {
+    const quiet = stored(diff(base(), observe([seen(pull(8, { updatedAt: at(40) }))], 41)).cursor);
+    // Pull request 9 was opened and commented on before minute 40, but the listing skipped it.
+    const late = seen(pull(9, { updatedAt: at(39) }), { comments: [comment("c9", at(39))] });
+    assert.deepEqual(keys(quiet, observe([late], 42)), [
+      "octo-org/widgets#9:pr.opened",
+      "octo-org/widgets#9:comment:c9",
+    ]);
   });
 
   it("reports label, text and draft changes", () => {

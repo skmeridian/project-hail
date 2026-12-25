@@ -31,7 +31,12 @@ export interface PrFilter {
   readonly headBranch?: string;
   readonly baseBranch?: string;
   readonly label?: string;
-  /** Only pull requests updated at or after this time (used by polling ingest). */
+  /**
+   * Only pull requests updated at or after this time. A way to read less, not
+   * a guarantee of completeness: most forges answer it page by page from a
+   * list sorted by update time, and rows move while it is read. Polling
+   * therefore does not use it and lists every open pull request.
+   */
   readonly updatedSince?: string;
 }
 

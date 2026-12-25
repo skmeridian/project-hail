@@ -153,7 +153,7 @@ A map from a forge id of your choosing (letters, digits, `.`, `_`, `-`) to one c
 | `webhook.secret`       | none    | A secret reference. Required while webhooks are enabled: a request that cannot be verified is never parsed.                                                                                                                                                                            |
 | `polling.enabled`      | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                                                                                                                                                                             |
 | `polling.interval`     | `2m`    | How often to poll.                                                                                                                                                                                                                                                                     |
-| `polling.lookback`     | `1h`    | How far back each poll looks.                                                                                                                                                                                                                                                          |
+| `polling.lookback`     | `1h`    | Not read: every poll lists every open pull request, whatever its age.                                                                                                                                                                                                                  |
 | `pacing.write_spacing` | `1s`    | Minimum gap between two writes to the forge.                                                                                                                                                                                                                                           |
 | `pacing.min_remaining` | `100`   | Below this many remaining rate-limit calls, optional reads are postponed.                                                                                                                                                                                                              |
 
@@ -182,11 +182,13 @@ Keys for both types:
 | `auth.mode`            | see text | `subscription` or `api-key`; see below.                                                                   |
 | `auth.api_key_env`     | none     | Names of the environment variables that hold API keys. Names only.                                        |
 | `auth.config_home_env` | none     | The variable that points a CLI at its configuration home, when it has one.                                |
-| `timeout`              | `30m`    | Wall-clock limit for one run.                                                                             |
-| `idle_timeout`         | `10m`    | A run with no output for this long is stopped.                                                            |
+| `timeout`              | `2h`     | The last bound on one run, however busy it is. See below.                                                 |
+| `idle_timeout`         | `10m`    | A run with no output for this long is stopped. See below.                                                 |
 | `env_passthrough`      | `[]`     | Other environment variables the agent may inherit, such as a proxy setting. Never a code-host credential. |
 | `local`                | `false`  | The endpoint is local: no usage breaker applies, and "model not loaded" is treated as temporary.          |
 | `max_output_tokens`    | none     | Upper bound on output tokens, for runners that can enforce one.                                           |
+
+The two time limits do different jobs. `idle_timeout` is the normal way a stuck run ends: a run counts as alive for as long as it produces output, however long it takes. `timeout` is only the last bound, for a run that prints for ever; it is always on. A run that reaches it is reported as timed out and never counts as a review verdict or a finished fix, even when it had printed an answer. A process that is stopped from outside sooner than `timeout` (a container job's own time limit, a unit's stop timeout) cuts agent runs short, so give it more time than `timeout`, or lower `timeout`.
 
 Authentication (`auth`):
 
@@ -340,16 +342,17 @@ How long finished rows are kept in the database. All are durations.
 
 ## `jobs`
 
-| Key                 | Default | Meaning                                                                                           |
-| ------------------- | ------- | ------------------------------------------------------------------------------------------------- |
-| `concurrency`       | `2`     | Agent jobs one worker runs at a time.                                                             |
-| `short_concurrency` | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                             |
-| `lease`             | `5m`    | A claimed job with no heartbeat for this long is taken back.                                      |
-| `heartbeat`         | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                |
-| `max_attempts`      | `6`     | Attempts for a temporary failure before the job fails with one notice.                            |
-| `max_deferrals`     | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice. |
-| `backoff_base`      | `45s`   | The retry delay grows by this much per attempt.                                                   |
-| `backoff_max`       | `5m`    | The longest retry delay.                                                                          |
+| Key                 | Default | Meaning                                                                                                                                                         |
+| ------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `concurrency`       | `2`     | Agent jobs one worker runs at a time.                                                                                                                           |
+| `short_concurrency` | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                           |
+| `min_free_memory`   | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).     |
+| `lease`             | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long. |
+| `heartbeat`         | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                              |
+| `max_attempts`      | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                          |
+| `max_deferrals`     | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice.                                                               |
+| `backoff_base`      | `45s`   | The retry delay grows by this much per attempt.                                                                                                                 |
+| `backoff_max`       | `5m`    | The longest retry delay.                                                                                                                                        |
 
 ## `reconcile`
 

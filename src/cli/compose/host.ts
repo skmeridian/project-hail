@@ -4,9 +4,11 @@ import type { HailConfig } from "../../config/types.js";
 import { DEFAULT_JANITOR_POLICY } from "../../core/janitorTypes.js";
 import type { JanitorPolicy } from "../../core/janitorTypes.js";
 import { DEFAULT_RETENTION_DAYS } from "../../core/retention.js";
+import type { MemoryGatePolicy } from "../../core/memoryGate.js";
 import type { RetentionDays } from "../../core/retention.js";
 import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
 import type { RetryPolicy } from "../../core/retry.js";
+import type { WorkerCaps } from "../../core/workerLoop.js";
 import type { SecretDeclaration } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
 
@@ -23,7 +25,7 @@ export function bytes(size: string): number {
 const days = (duration: string): number => Math.ceil(parseDuration(duration) / DAY_MS);
 
 /**
- * Maps `workspace` and `cleanup` onto the janitor's policy. Settings the
+ * Maps `workspace`, `cleanup` and the job lease onto the janitor's policy. Settings the
  * configuration does not have (owner-gone grace, release retry, host-gone
  * age, log and dependency-store limits) keep the janitor's defaults.
  */
@@ -31,6 +33,7 @@ export function toJanitorPolicy(config: HailConfig): JanitorPolicy {
   const { workspace, cleanup } = config;
   return {
     ...DEFAULT_JANITOR_POLICY,
+    runLostAfterMs: parseDuration(config.jobs.lease),
     orphanGraceMs: parseDuration(cleanup.orphan_grace),
     transcripts: {
       maxAgeMs: parseDuration(cleanup.transcripts.max_age),
@@ -68,6 +71,21 @@ export function toRetryPolicy(config: HailConfig): RetryPolicy {
     backoffCapSeconds: Math.ceil(parseDuration(jobs.backoff_max) / 1000),
     maxNotNowRequeues: jobs.max_deferrals,
   };
+}
+
+/**
+ * Maps `jobs` onto the worker's caps. `total` bounds agent and short jobs
+ * together, so it is the sum: a full agent lane then still leaves every
+ * short slot the configuration promises.
+ */
+export function toWorkerCaps(config: HailConfig): WorkerCaps {
+  const { concurrency, short_concurrency } = config.jobs;
+  return { total: concurrency + short_concurrency, long: concurrency };
+}
+
+/** Maps `jobs.min_free_memory` onto the memory gate. */
+export function toMemoryGate(config: HailConfig): MemoryGatePolicy {
+  return { minAvailableBytes: bytes(config.jobs.min_free_memory) };
 }
 
 /** The declared secrets, as the secret resolver takes them. Names and sources only. */

@@ -25,7 +25,7 @@ import type { FixScene, Pushed } from "./fixPush.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
-import { FIX_RUN_STEP } from "./review.js";
+import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { EXTERNAL_DECLINED_EFFECT, readFixWork } from "./fixWork.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
 import { repairPrompt } from "./reviewPrompt.js";
@@ -75,7 +75,7 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   reviewer's approval. The external stage looks once more; when the
  *   reviewer still asks for changes the loop ends in one notice.
  * - The handler keeps no loop count of its own: a run that gave a final
- *   answer is spent once in the step ledger (`FIX_RUN_STEP`), which the
+ *   answer is spent once in the step ledger (`ROUND_STEPS.fix`), which the
  *   governor reads, whatever became of the answer. A run without one spends
  *   only the retry brake (`FIX_STEP`).
  * - A repository that changes hands during the job stops it before the next
@@ -197,7 +197,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
 
     const files = await host.prs.files(pr);
     const diff = await host.prs.diff(pr);
-    const fixRuns = await deps.steps.byHead(threadKey, FIX_RUN_STEP);
+    const fixRuns = await deps.steps.byHead(threadKey, ROUND_STEPS.fix);
     const governed = await governRound(deps, { threadKey, headSha, step: "fix" }, log);
     if (governed !== null) {
       skipped("loop-governor");
@@ -300,7 +300,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       }
       if (first.result.ok) {
         // Before anything is judged: an answer that is refused later has cost its tokens all the same.
-        await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
+        await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
       }
       ended = await finishInCheckout(deps, scene, checkout, parsed, keep);
     } finally {
