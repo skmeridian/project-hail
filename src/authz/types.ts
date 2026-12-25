@@ -4,7 +4,7 @@
  * only by a source that was positively read; an unreadable source grants
  * nothing, and an action no rule allows is refused.
  */
-import type { IsoTime, RepoRef } from "../forge/types.js";
+import type { ForgePermission, IsoTime, PermissionLookup, RepoRef } from "../forge/types.js";
 
 /**
  * A value read at the point of use, or the reason it could not be read.
@@ -45,7 +45,7 @@ export type Role = "none" | "contributor" | "maintainer" | "operator";
 /** Roles in ascending order of privilege. */
 export const ROLES: readonly Role[] = ["none", "contributor", "maintainer", "operator"];
 
-export type { ForgePermission, PermissionLookup } from "../forge/types.js";
+export type { ForgePermission, PermissionLookup };
 
 /** Everything a human can make Hail do. Each has a minimum role in the {@link PermissionMatrix}. */
 export type Action =
