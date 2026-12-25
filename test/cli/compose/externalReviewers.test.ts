@@ -73,6 +73,7 @@ describe("composeExternalReviewers", () => {
       const elsewhere = {
         scans: { scans: unused, runScans: unused },
         runtimeConfig: { get: unused },
+        registry: { spans: () => [] },
       };
       const input = { config, forges, clock, log, db: NO_DB, ...elsewhere };
       const { externalReview, gateFor } = composeGateStep(input);

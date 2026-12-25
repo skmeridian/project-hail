@@ -15,18 +15,21 @@ import type {
 } from "../../forge/types.js";
 import { createBudgetPolicy, NO_ESTIMATE } from "../../pipeline/budget.js";
 import type { AnyPredicate } from "../../pipeline/gate/evaluate.js";
+import { signaturesAsked } from "../../pipeline/gate/hostRules.js";
 import { DEFAULT_GATE_CONFIG } from "../../pipeline/gate/inputs.js";
-import type { ChecksInput } from "../../pipeline/gate/inputs.js";
+import type { ChecksInput, HostRules } from "../../pipeline/gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
 import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
+import type { SecretValueRegistry } from "../../secrets/registry.js";
+import { toCheckLogSettings } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
 import { ownCheckOf, withoutOwnCheck } from "./ownCheck.js";
-import { requiredChecksOf } from "./requiredChecks.js";
+import { failingQueueChecks, hiddenRules, requiredChecksOf } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -49,6 +52,8 @@ export interface GateStepInput {
   readonly scans: Pick<GateFactSources, "scans" | "runScans">;
   /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
+  /** Finds known credentials in the output of a check before a notice quotes it. */
+  readonly registry: Pick<SecretValueRegistry, "spans">;
 }
 
 /**
@@ -96,19 +101,25 @@ export function checksInputOf(
   pull: PullRequest,
   runs: Readable<readonly CheckRun[]>,
   host: Readable<RequiredChecks> | null = null,
-): ChecksInput {
+): Omit<ChecksInput, "hostRules"> {
   const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs, host);
-  const unread = host?.ok === true ? host.value.unread : null;
+  const stated = host?.ok === true ? host.value : null;
+  const unread = stated?.unread ?? null;
+  const unevaluated = reason === "required-workflow" || reason === "unknown-rule";
   return {
     ...{ head, verdict, reason },
     ...(transient === true ? { transient } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
+    ...(unevaluated ? { unevaluated: stated?.unevaluated ?? [] } : {}),
   };
 }
 
 /**
  * Reads what the code host requires for the base branch of a pull request,
- * now. Null when the configuration says not to ask or the host cannot tell.
+ * now. Null when the host cannot tell.
+ *
+ * Invariant: asked whatever `checks.use_branch_protection` says. That setting
+ * is about the host's checks; the rules about the merge itself hold without it.
  *
  * Rules that could not be read are logged once per process, branch and set
  * of rules (`checks.required_unread`). Forgetting that it was said only
@@ -118,7 +129,7 @@ function hostRequirements(forges: ForgeRegistry, log: Logger) {
   const said = new Set<string>();
   return async (repo: RepoConfig, pull: PullRequest): Promise<Readable<RequiredChecks> | null> => {
     const { checks } = forges.get(pull.ref.repo.forgeId);
-    if (!repo.checks.use_branch_protection || checks.requiredFor === undefined) return null;
+    if (checks.requiredFor === undefined) return null;
     const ask = checks.requiredFor.bind(checks);
     const answer = await attempt(() => ask(pull.ref.repo, pull.baseBranch));
     const unread = answer.ok ? answer.value.unread : null;
@@ -174,13 +185,34 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
   const stops = (scope: string): boolean =>
     policies?.[`budget.${scope}` as keyof typeof policies]?.at(-1)?.do === "stop";
 
+  const rulesOf = async (
+    pull: PullRequest,
+    host: Readable<RequiredChecks> | null,
+  ): Promise<HostRules> => {
+    if (host === null) return { state: "not-asked" };
+    if (!host.ok) return { state: "unread", cause: host };
+    const { leftToHost: sources = [] } = host.value;
+    const approvals = sources.some(
+      ({ terms }) => (terms?.approvals ?? 0) > 0 || terms?.codeOwners === true,
+    );
+    const { prs } = forges.get(pull.ref.repo.forgeId);
+    const ask = prs.lastPusher?.bind(prs);
+    const lastPusher = approvals && ask !== undefined ? await attempt(() => ask(pull)) : null;
+    const list = prs.unsignedCommits?.bind(prs);
+    const unsigned =
+      signaturesAsked(sources) && list !== undefined ? await attempt(() => list(pull)) : null;
+    const hidden = hiddenRules(host.value);
+    return { state: "read", sources, hidden, lastPusher, unsigned };
+  };
+
   const facts: GateFactSources = {
     checks: async (pull, runs) => {
       const repo = listed(pull.ref.repo);
       const own = await ownCheckOf(forges.get(pull.ref.repo.forgeId), repo);
       const host = await requiredByHost(repo, pull);
       const left = withoutOwnCheck(own, { repo, runs, host });
-      return checksInputOf(left.repo, pull, left.runs, left.host);
+      const input = checksInputOf(left.repo, pull, left.runs, left.host);
+      return { ...input, hostRules: await rulesOf(pull, host) };
     },
     ...input.scans,
     budget: async (threadKey) => {
@@ -195,6 +227,9 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     trustedIds: (repo) => listed(repo).authz.roles.maintainer.users.map(({ id }) => id),
+    queueChecks: (repo, commit, baseBranch) =>
+      failingQueueChecks(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
+    checkLog: (repo) => toCheckLogSettings(listed(repo), input.registry),
     killSwitch: () => killSwitchOn(input.runtimeConfig),
   };
 

@@ -3,22 +3,26 @@ import type {
   BranchSync,
   Checks,
   CiPipelines,
+  CiReruns,
   CodeHost,
   EditHistory,
   ForgeCapabilities,
 } from "../types.js";
-import type { HttpTransport, Identity, Labels, MergeQueue, RepoMeta } from "../types.js";
+import type { HttpTransport, Identity, Labels, MergeQueue } from "../types.js";
+import type { PullRequests, RepoMeta } from "../types.js";
 import type { ReviewThreads, TokenProvider, WebhookSource } from "../types.js";
 import { GitHubApi } from "./api.js";
 import { createBranchSync } from "./branchSync.js";
 import { createChecks } from "./checks.js";
 import type { GitHubChecks } from "./checks.js";
 import { createCi } from "./ci.js";
+import { createCiReruns } from "./ciReruns.js";
 import { createCommentReads, createCommentWrites } from "./comments.js";
 import type { CommentReads, CommentWrites } from "./comments.js";
 import { createEditHistory } from "./editHistory.js";
 import { createIdentity } from "./identity.js";
 import { createLabelReads, createLabelWrites } from "./labels.js";
+import { createLastPusher } from "./lastPusher.js";
 import { createMergeQueue } from "./mergeQueue.js";
 import { createOwnChecks } from "./ownChecks.js";
 import { createWritePacer } from "./pacing.js";
@@ -32,6 +36,7 @@ import { createReviewReads, createReviewWrites } from "./reviews.js";
 import type { GitHubReviewReads, GitHubReviewWrites } from "./reviews.js";
 import { createReviewThreads } from "./threads.js";
 import { createGitHubWebhookSource } from "./webhook.js";
+import { createUnsignedCommits } from "./unsignedCommits.js";
 
 /** Configuration of one GitHub instance. */
 export interface GitHubCodeHostOptions {
@@ -46,6 +51,12 @@ export interface GitHubCodeHostOptions {
    * travels with a token that cannot write. Defaults to `transport`.
    */
   readonly readTransport?: HttpTransport;
+  /**
+   * A transport that may start a workflow run again (the `ci-rerun` use of
+   * the token provider), and is used for nothing else. Absent, the default:
+   * the host has no `ciReruns`, and nothing is ever re-run.
+   */
+  readonly ciRerunTransport?: HttpTransport;
   /** Credentials for host-side `git`. API calls get theirs from the transport. */
   readonly tokens: TokenProvider;
   /** For fetching only; must really be read-only. See `GitHubIdentityOptions.fetchTokens`. */
@@ -90,7 +101,9 @@ export interface GitHubCodeHostOptions {
  */
 export interface GitHubCodeHost extends CodeHost {
   readonly kind: "github";
-  readonly prs: GitHubPullRequestReads & GitHubPullRequestWrites;
+  readonly prs: GitHubPullRequestReads &
+    GitHubPullRequestWrites &
+    Required<Pick<PullRequests, "lastPusher" | "unsignedCommits">>;
   readonly comments: CommentReads & CommentWrites;
   readonly reviews: GitHubReviewReads &
     Partial<GitHubReviewWrites> &
@@ -102,8 +115,10 @@ export interface GitHubCodeHost extends CodeHost {
   readonly webhooks: WebhookSource;
   readonly labels: Labels;
   readonly branchSync: BranchSync;
-  readonly mergeQueue: MergeQueue;
+  readonly mergeQueue: Required<MergeQueue>;
   readonly ci: CiPipelines;
+  /** Present only with a `ciRerunTransport`. */
+  readonly ciReruns?: CiReruns;
   readonly editHistory: Required<EditHistory>;
 }
 
@@ -144,18 +159,17 @@ const SYSTEM_CLOCK: Pick<Clock, "now" | "sleep"> = {
  */
 export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
   const clock = options.clock ?? SYSTEM_CLOCK;
-  const shared = {
-    now: () => clock.now(),
-    ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }),
-    ...(options.graphqlUrl === undefined ? {} : { graphqlUrl: options.graphqlUrl }),
-    ...(options.apiVersion === undefined ? {} : { apiVersion: options.apiVersion }),
-    ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
-  };
-  const api = new GitHubApi({
-    transport: options.transport,
-    ...(options.readTransport === undefined ? {} : { readTransport: options.readTransport }),
-    ...shared,
-  });
+  const apiOver = (transport: HttpTransport): GitHubApi =>
+    new GitHubApi({
+      transport,
+      ...(options.readTransport === undefined ? {} : { readTransport: options.readTransport }),
+      now: () => clock.now(),
+      ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }),
+      ...(options.graphqlUrl === undefined ? {} : { graphqlUrl: options.graphqlUrl }),
+      ...(options.apiVersion === undefined ? {} : { apiVersion: options.apiVersion }),
+      ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
+    });
+  const api = apiOver(options.transport);
   const pacer = options.pacer ?? createWritePacer({ clock });
   const webUrl = (options.webUrl ?? DEFAULT_WEB_URL).replace(/\/+$/u, "");
   const botAccount = options.botAccount ?? "app";
@@ -173,6 +187,8 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     capabilities: githubCapabilities(botAccount),
     prs: {
       ...pullReads,
+      lastPusher: createLastPusher(api),
+      unsignedCommits: createUnsignedCommits(api),
       ...createPullRequestWrites({ api, reads: pullReads, pacer, deleteBranch }),
     },
     comments: { ...createCommentReads(api), ...createCommentWrites(api, pacer) },
@@ -190,7 +206,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       ...(options.ownChecks === undefined
         ? {}
         : createOwnChecks({
-            api: new GitHubApi({ transport: options.ownChecks.transport, ...shared }),
+            api: apiOver(options.ownChecks.transport),
             pacer,
             appId: options.ownChecks.appId,
           })),
@@ -213,6 +229,9 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     branchSync: createBranchSync(api, pullReads, pacer),
     mergeQueue: createMergeQueue(api, pacer),
     ci: createCi(api),
+    ...(options.ciRerunTransport === undefined
+      ? {}
+      : { ciReruns: createCiReruns(apiOver(options.ciRerunTransport), pacer) }),
     editHistory: createEditHistory(api),
   };
 }

@@ -327,10 +327,15 @@ describe("GitHubAppTokens", () => {
     assert.equal(GITHUB_TOKEN_PERMISSIONS.read["actions"], "read");
     for (const [use, permissions] of Object.entries(GITHUB_TOKEN_PERMISSIONS)) {
       assert.equal("workflows" in permissions, false, `${use} can never change workflow files`);
-      if (use !== "write") {
-        const writes = Object.values(permissions).includes("write");
-        assert.equal(writes, use === "git-push" || use === "checks", use);
-      }
+      const writes = Object.entries(permissions).flatMap(([name, v]) =>
+        v === "write" ? name : [],
+      );
+      // `ci-rerun` and `checks` are asked for only where an operator turned the feature on.
+      const only: Readonly<Record<string, readonly string[]>> = {
+        ...{ "ci-rerun": ["actions"], checks: ["checks"], "git-push": ["contents"] },
+      };
+      if (use !== "write") assert.deepEqual(writes, only[use] ?? [], use);
+      if (use !== "ci-rerun") assert.equal(writes.includes("actions"), false);
     }
     assert.equal(Object.values(GITHUB_TOKEN_PERMISSIONS.read).includes("write"), false);
     tokens.forUse("read").invalidate({ repo });

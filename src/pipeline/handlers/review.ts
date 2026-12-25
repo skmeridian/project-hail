@@ -47,7 +47,7 @@ import { stepJob } from "./stages.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
 import { leftBehind, openSubject, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
-import { afterShadowReview, endShadowLoop, unpushedReviewJob } from "./shadowLoop.js";
+import { afterShadowReview, toShadowGate, unpushedReviewJob } from "./shadowLoop.js";
 import type { ReviewSubject } from "./reviewSubject.js";
 
 /** The step name under which unusable review results are counted per head. */
@@ -190,7 +190,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       skipped("stage-off");
       const commit = unpushedCommitOf(scene, pull);
       if (typeof commit === "object" && commit !== null) return commit;
-      if (commit !== null) return endShadowLoop(deps, scene, pull, commit);
+      if (commit !== null) return toShadowGate(scene, pull, commit);
       return {
         kind: "ignored",
         reason: "stage-off",
@@ -249,7 +249,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       }
       const { reason } = needed;
       if (settings.stages.internal === "advisory") {
-        if (unpushed) return endShadowLoop(deps, scene, pull, headSha);
+        if (unpushed) return toShadowGate(scene, pull, headSha);
         const next = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
         const summary = "there is nothing to review; an advisory review holds nothing up";
         return { kind: "ignored", reason, summary, followUps: [next] };
@@ -353,7 +353,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     if (decision.verdict === "unparseable") {
       log.event("review.unusable", { reason: decision.reason, head: headSha });
       if (advisory) {
-        if (unpushed) return endShadowLoop(deps, scene, pull, headSha);
+        if (unpushed) return toShadowGate(scene, pull, headSha);
         return {
           kind: "done",
           reason: "review-advisory-unusable",
@@ -404,7 +404,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       advisory,
     });
     if (unpushed) {
-      return afterShadowReview(deps, scene, pull, { headSha, verdict: decision.verdict, detail });
+      return afterShadowReview(scene, pull, { headSha, verdict: decision.verdict, detail });
     }
     return publish(deps, scene, headSha, decision.verdict, summary, findings);
   };

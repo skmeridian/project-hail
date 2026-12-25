@@ -6,7 +6,8 @@
   "evidence": [
     "test/core/shadowDecisions.dbtest.ts",
     "test/pipeline/handlers/shadowDecision.test.ts",
-    "test/pipeline/handlers/stageLoop.test.ts"
+    "test/pipeline/handlers/stageLoop.test.ts",
+    "test/pipeline/handlers/shadowGate.test.ts"
   ],
-  "limits": "The table is tested on Postgres; what the gate, the merge and the notice of every kind of stop write to it is tested over in-memory fakes, for the head on the code host. `hail worker` composes it, which no test covers. A stored fix that was not pushed gets no decision yet. No command lists the rows."
+  "limits": "The table is tested on Postgres; what the gate, the merge and the notice of every kind of stop write to it is tested over in-memory fakes, for the head on the code host. `hail worker` composes it, which no test covers. For a stored fix the checks, the external review and the vulnerability check are named as missing. No command lists the rows."
 }
