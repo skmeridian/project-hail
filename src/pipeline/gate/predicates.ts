@@ -472,6 +472,15 @@ export const checksGreen: Predicate = {
             "refuse",
           );
         }
+        if (checks.reason === "required-unread-bypass") {
+          // The code host lets this account past its rules, so nobody would check what cannot be seen.
+          return block(
+            id,
+            "required-unread-bypass",
+            "The checks the code host requires could not all be read, and the bot account may bypass the code host's rules. Let the bot account read them, or take away its right to bypass them.",
+            "refuse",
+          );
+        }
         return block(id, "checks-missing", "A required check has not reported.", "park");
       case "red":
         return context.config.fixOnRedChecks

@@ -16,6 +16,7 @@ import type { CheckRun, ForgeRegistry } from "../../../src/forge/types.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
+import { MemoryLogger } from "../../fakes/logger.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
 
 const SLUG = "octo-org/widgets";
@@ -37,7 +38,13 @@ function step(config: HailConfig) {
     defaultForgeId: "main",
     get: () => ({ capabilities: capabilities() }),
   } as unknown as ForgeRegistry;
-  return composeGateStep({ config, forges, db: {} as Db, clock: new FakeClock() });
+  return composeGateStep({
+    config,
+    forges,
+    db: {} as Db,
+    clock: new FakeClock(),
+    log: new MemoryLogger(),
+  });
 }
 
 describe("uncomposedConditions", () => {

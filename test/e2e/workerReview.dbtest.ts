@@ -81,6 +81,8 @@ describe("hail worker with an agent, in shadow mode", () => {
           [`/repos/${SLUG}/pulls/7/reviews`]: [],
           [`/repos/${SLUG}/commits/${head}/check-runs`]: { total_count: 1, check_runs: [build] },
           [`/repos/${SLUG}/commits/${head}/statuses`]: [],
+          [`/repos/${SLUG}/branches/main`]: { protected: false },
+          [`/repos/${SLUG}/rules/branches/main`]: [],
           [`/repos/${SLUG}/actions/runs`]: { total_count: 0, workflow_runs: [] },
         })[requested],
       graphql: (query) => ({

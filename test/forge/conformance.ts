@@ -235,6 +235,7 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         assert.equal(provenance, labelProvenance, "editHistory.labelAppliedBy");
         assert.equal(host.editHistory !== undefined, caps.editHistory || provenance, "editHistory");
         assert.equal(host.threads.setResolved !== undefined, caps.threadResolve, "threadResolve");
+        assert.equal(host.checks.requiredFor !== undefined, caps.requiredChecks, "requiredChecks");
         assert.equal(host.reviews.requestReview !== undefined, caps.reviewerRequest, "reviewer");
       });
     });

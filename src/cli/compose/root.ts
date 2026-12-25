@@ -222,7 +222,7 @@ export async function composeWorker(
     log,
     loopGovernor: options.loopGovernor ?? unavailableGovernor,
     agentStep,
-    mergeStep: composeGateStep({ config, forges, db, clock }),
+    mergeStep: composeGateStep({ config, forges, db, clock, log }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);
