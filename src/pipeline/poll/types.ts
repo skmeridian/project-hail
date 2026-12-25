@@ -30,6 +30,10 @@ export interface SeenPr {
    * Absent until the reviews were read once; `reviews` then decides.
    */
   readonly reviewVersions?: Readonly<Record<string, string>> | undefined;
+  /** When the comments and reviews were last read, or taken as seen. Absent in cursors from before this was kept. */
+  readonly activityAt?: IsoTime | undefined;
+  /** How many changes were seen without `updatedAt` moving; keeps their delivery ids apart. Absent: none. */
+  readonly turn?: number | undefined;
 }
 
 /**
@@ -38,8 +42,10 @@ export interface SeenPr {
  */
 export interface RepoCursor {
   readonly version: 1;
-  /** Listings ask for pull requests updated at or after this. Null until the first full pass completes. */
+  /** The newest update seen. Null until the first full pass completes. Listings do not depend on it. */
   readonly since: IsoTime | null;
+  /** `since` before it last moved. Activity of a pull request first met after the first pass is new from here on. */
+  readonly sinceBefore?: IsoTime | undefined;
   /** When the first pass started; bounds `since` once that pass completes. Null afterwards. */
   readonly baselineAt: IsoTime | null;
   /** Keyed by pull request number in decimal. */
@@ -59,10 +65,13 @@ const seenSchema = z.strictObject({
   comments: markSchema,
   reviews: markSchema,
   reviewVersions: z.record(z.string(), z.string()).optional(),
+  activityAt: z.string().optional(),
+  turn: z.number().int().positive().optional(),
 });
 const cursorSchema = z.strictObject({
   version: z.literal(1),
   since: z.string().nullable(),
+  sinceBefore: z.string().optional(),
   baselineAt: z.string().nullable(),
   prs: z.record(z.string().regex(/^[1-9][0-9]*$/u), seenSchema),
 });

@@ -17,7 +17,7 @@ import { createTreeKiller } from "../../../src/runners/process/tree.js";
 import type { Exec, TreeKiller } from "../../../src/runners/process/tree.js";
 import { launcherMarkerToken, wrapInWindowsJob } from "../../../src/runners/process/windowsJob.js";
 import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
-import { assertAllGone, childSpec, watch } from "./support.js";
+import { assertAllGone, childSpec, noteStarted, watch } from "./support.js";
 
 const MARKER = "0b6f1c1e-7a52-4c1d-9f0e-3a5d2b7c8e91";
 const OTHER = "ffffffff-7a52-4c1d-9f0e-3a5d2b7c8e91";
@@ -199,7 +199,7 @@ describe("process control with a real child", () => {
       { owner: { kind: "run", id: "r1" } },
       async (child) => {
         const pid = child.pid ?? 0;
-        pids.push(pid);
+        pids.push(noteStarted(pid));
         await watch(child).line(/^ready$/u);
         const row = rowOf();
         assert.equal(row.locator, String(pid));
@@ -226,7 +226,7 @@ describe("process control with a real child", () => {
       { owner: { kind: "run", id: "r2" } },
       async (child) => {
         const pid = child.pid ?? 0;
-        pids.push(pid);
+        pids.push(noteStarted(pid));
         await watch(child).line(/^ready$/u);
         const row = rowOf();
         assert.ok(isRunMarker(row.marker ?? ""));

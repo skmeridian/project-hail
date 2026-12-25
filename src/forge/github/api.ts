@@ -172,15 +172,15 @@ export class GitHubApi {
    *
    * @param pick Extracts the item array from a page for the endpoints that
    * wrap it in an object; by default the page itself must be an array.
-   * @param done Optional early stop for a list sorted so that everything
-   * after the first match is outside the wanted range. It is the only way a
-   * list ends before the last page without throwing.
+   * @param done Optional early stop, asked about each whole page; that page
+   * is included. It is the only way a list ends before the last page without
+   * throwing.
    * @throws `HostError("truncated")` when the page cap is reached with pages left.
    */
   async paginate(
     call: RestCall,
     pick: (page: unknown) => readonly unknown[] = (page) => reqArray(page, "", call.path),
-    done?: (item: unknown) => boolean,
+    done?: (page: readonly unknown[]) => boolean,
   ): Promise<unknown[]> {
     const items: unknown[] = [];
     const origin = new URL(this.apiUrl).origin;
@@ -196,10 +196,9 @@ export class GitHubApi {
       if (response.json === undefined) {
         throw new HostError("transient", `GitHub answered ${call.path} without JSON`);
       }
-      for (const item of pick(response.json)) {
-        if (done?.(item) === true) return items;
-        items.push(item);
-      }
+      const batch = pick(response.json);
+      items.push(...batch);
+      if (done?.(batch) === true) return items;
       url = nextLink(response.headers["link"]);
       if (url !== undefined && new URL(url).origin !== origin) {
         throw new HostError("validation", `${call.path}: pagination link leaves the API origin`);
