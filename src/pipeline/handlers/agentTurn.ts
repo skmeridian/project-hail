@@ -41,6 +41,8 @@ export interface TurnInput {
 /** A run that may start: its row exists and its budget is reserved. */
 export interface Ticket {
   readonly runId: string;
+  /** Where the run's log goes; also on the run's row. */
+  readonly transcriptPath: string;
   readonly reservationId: string;
   readonly runner: Runner;
   readonly model?: string;
@@ -65,7 +67,15 @@ export interface TurnRun {
 
 type TurnDeps = Pick<
   AgentStepDeps,
-  "breakers" | "runners" | "runnerAuth" | "runs" | "budget" | "agents" | "onExhaustion" | "hostName"
+  | "breakers"
+  | "runners"
+  | "runnerAuth"
+  | "runs"
+  | "budget"
+  | "agents"
+  | "onExhaustion"
+  | "hostName"
+  | "transcriptFor"
 >;
 
 /**
@@ -122,6 +132,7 @@ export async function openTicket(
     return { kind: "halt", reason: `Runner ${decision.runnerId} is assigned but not configured.` };
   }
   const model = decision.model ?? runner.defaults.model;
+  const transcriptPath = deps.transcriptFor({ threadKey, role });
   const row = await deps.runs.start({
     jobId: input.jobId,
     threadKey,
@@ -130,7 +141,7 @@ export async function openTicket(
     model: model ?? null,
     host: deps.hostName,
     resultPath: null,
-    transcriptPath: null,
+    transcriptPath,
   });
   const reserved = await deps.budget.reserve(
     { runId: row.id, threadKey, repo, runner: runner.id },
@@ -142,6 +153,7 @@ export async function openTicket(
   }
   return {
     runId: row.id,
+    transcriptPath,
     reservationId: reserved.reservation.id,
     runner,
     ...(model === undefined ? {} : { model }),
@@ -178,6 +190,7 @@ export async function runTicket(
       auth: deps.runnerAuth(ticket.runner.id),
       timeoutMs: settings.timeoutMs,
       scratchDir: run.scratchDir,
+      transcriptPath: ticket.transcriptPath,
       headSha: run.headSha,
       resultNonce: run.nonce,
       onActivity: run.onActivity,

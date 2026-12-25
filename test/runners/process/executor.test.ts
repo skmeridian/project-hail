@@ -106,6 +106,10 @@ function setup(overrides: Partial<ExecutorDeps> = {}) {
   return { host, ledger, fs, log, clock, preserved, work, executor, run, rows };
 }
 
+/** What a run left in the ledger besides its log, which stays on purpose. */
+const notReleased = (ledger: MemoryResourceTracker) =>
+  ledger.active().filter((row) => row.kind !== "transcript");
+
 describe("agent executor (CLI runners)", () => {
   it("runs to a final answer: spawn spec, events, usage, transcript, ledger", async () => {
     const { host, ledger, fs, log, run } = setup();
@@ -148,22 +152,29 @@ describe("agent executor (CLI runners)", () => {
 
     // The host-only directory is registered before it is made and released after it is removed;
     // the process row lives inside that span.
+    // The log is registered before it is made, and stays: the janitor ends it.
     assert.deepEqual(ledger.journal, [
       "register:res-1",
-      "intent:res-2",
-      "attach:res-2=5000",
+      "register:res-2",
+      "intent:res-3",
+      "attach:res-3=5000",
+      "release:res-3",
       "release:res-2",
-      "release:res-1",
     ]);
-    assert.deepEqual(ledger.rows.get("res-1")?.locator, HOST_RUN);
-    assert.deepEqual(ledger.rows.get("res-1")?.kind, "tempdir");
-    assert.deepEqual(ledger.rows.get("res-2")?.owner, { kind: "run", id: "run-1" });
+    assert.equal(ledger.rows.get("res-1")?.kind, "transcript");
+    assert.equal(ledger.rows.get("res-1")?.locator, path.resolve(TRANSCRIPT));
+    assert.deepEqual(ledger.rows.get("res-2")?.locator, HOST_RUN);
+    assert.deepEqual(ledger.rows.get("res-2")?.kind, "tempdir");
+    assert.deepEqual(ledger.rows.get("res-3")?.owner, { kind: "run", id: "run-1" });
     assert.deepEqual(host.livePids(), []);
 
     const transcript = fs.files.get(TRANSCRIPT) ?? "";
     assert.match(transcript, /# hail transcript run=run-1 .*runner=widget-cli/u);
     assert.match(transcript, /tool {8}read src\/a.ts/u);
-    assert.match(transcript, /# end ok=true failure=none exit=0/u);
+    assert.match(
+      transcript,
+      /# end ok=true failure=none exit=0 ended=exited duration_ms=4000 in=1200 out=80/u,
+    );
     assert.deepEqual(log.names(), ["agent.start", "agent.done"]);
   });
 
@@ -346,7 +357,7 @@ describe("agent executor (CLI runners)", () => {
     assert.match(result.failure.detail ?? "", /ledger down/u);
     assert.equal(host.spawned.length, 1);
     assert.deepEqual(host.livePids(), [], "the child was killed");
-    assert.deepEqual(ledger.active(), []);
+    assert.deepEqual(notReleased(ledger), []);
     assert.deepEqual(
       preserved.map((entry) => entry.reason),
       ["aborted"],
@@ -382,9 +393,11 @@ describe("agent executor (CLI runners)", () => {
     host.failNextLaunch = "spawn widget-agent ENOENT";
     const result = await executor.run(lineRunner(), request());
     assert.deepEqual(result.failure, { class: "launch", detail: "spawn widget-agent ENOENT" });
-    assert.deepEqual(ledger.active(), []);
+    assert.deepEqual(notReleased(ledger), []);
 
-    ledger.failNextRegister = new Error("database unavailable");
+    const away = () => Promise.reject(new Error("database unavailable"));
+    ledger.register = away;
+    ledger.registerIntent = away;
     const second = await executor.run(lineRunner(), request());
     assert.equal(second.failure.class, "launch");
     assert.equal(host.spawned.length, 1, "nothing was started without a ledger row");
@@ -415,7 +428,7 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(outside.fs.files.size, 1, "only the transcript was written");
   });
 
-  it("refuses a transcript path the agent could write to, before anything starts", async () => {
+  it("writes no log where the agent could write, says so once, and runs all the same", async () => {
     const cases: [Partial<HostRunRequest>, Partial<ExecutorDeps>, RegExp][] = [
       [{ transcriptPath: path.join(SCRATCH, "transcript.log") }, {}, /scratch directory/u],
       [{ transcriptPath: path.join(SCRATCH, "home", "deep", "t.log") }, {}, /scratch directory/u],
@@ -428,16 +441,59 @@ describe("agent executor (CLI runners)", () => {
       ],
     ];
     for (const [overrides, deps, why] of cases) {
-      const { executor, host, fs, rows } = setup(deps);
-      const result = await executor.run(lineRunner(), request(overrides));
-      assert.equal(result.ok, false);
-      assert.equal(result.failure.class, "launch");
-      assert.match(result.failure.detail ?? "", why);
-      assert.equal(host.spawned.length, 0, "nothing was started");
-      assert.equal(fs.files.size, 0, "not even a transcript header was written");
+      const { fs, ledger, log, run } = setup(deps);
+      const result = await run((child) => {
+        child.printOut("FINAL done");
+        child.end();
+      }, request(overrides));
+      assert.equal(result.ok, true);
       assert.equal(result.transcriptPath, undefined);
-      assert.ok(rows.calls.some((entry) => entry.call === "finish"));
+      assert.ok(![...fs.files.values()].some((text) => text.includes("# hail transcript")));
+      assert.ok(![...ledger.rows.values()].some((row) => row.kind === "transcript"));
+      const said = log.events.filter((entry) => entry.name === "agent.transcript-failed");
+      assert.equal(said.length, 1);
+      assert.match(String(said[0]?.fields["error"]), why);
     }
+  });
+
+  it("keeps a known credential out of the log, whatever its shape", async () => {
+    const { fs, run } = setup({ scrub: (text) => text.replaceAll("widget-key-value", "[SECRET]") });
+    await run((child) => {
+      child.printOut("SAY the key is widget-key-value", "FINAL widget-key-value");
+      child.end();
+    });
+    const log = fs.files.get(TRANSCRIPT) ?? "";
+    assert.ok(!log.includes("widget-key-value"));
+    assert.match(log, /answer {6}\[SECRET\]/u);
+  });
+
+  it("starts no log file that is not in the ledger, and runs all the same", async () => {
+    const { fs, ledger, log, run } = setup();
+    ledger.failNextRegister = new Error("ledger away");
+    const result = await run((child) => {
+      child.printOut("FINAL done");
+      child.end();
+    });
+    assert.equal(result.ok, true);
+    assert.equal(fs.files.has(TRANSCRIPT), false);
+    assert.equal(log.names().filter((name) => name === "agent.transcript-failed").length, 1);
+  });
+
+  it("writes the log while the agent runs, and why the run ended", async () => {
+    const { fs, run } = setup();
+    let during = "";
+    await run((child) => {
+      child.printOut("TOOL bash npm test");
+      during = fs.files.get(TRANSCRIPT) ?? "";
+      child.end({ idleKilled: true, exitCode: null });
+    });
+    assert.match(during, /tool {8}bash npm test\n$/u);
+    const log = fs.files.get(TRANSCRIPT) ?? "";
+    assert.match(log, /still-open {2}after=\S+ bash npm test\n/u);
+    assert.match(
+      log,
+      /# end ok=false failure=failed exit=null ended=silent .*no output for too long/u,
+    );
   });
 
   it("writes the transcript under the configured root and plan files under scratch", async () => {
@@ -483,7 +539,7 @@ describe("agent executor (CLI runners)", () => {
     assert.ok(!hooks.startsWith(SCRATCH) && !config.startsWith(SCRATCH));
     assert.equal(fs.files.has(config), false);
     assert.equal(fs.removed.at(-1), HOST_RUN);
-    assert.deepEqual(ledger.active(), []);
+    assert.deepEqual(notReleased(ledger), []);
   });
 
   it("refuses a CLI run whose git safety block cannot be relied on, before anything starts", async () => {
@@ -511,7 +567,7 @@ describe("agent executor (CLI runners)", () => {
       assert.match(result.failure.detail ?? "", why);
       assert.equal(host.spawned.length, 0, "nothing was started");
       assert.deepEqual(fs.dirs, [], "nothing was created");
-      assert.deepEqual(ledger.journal, []);
+      assert.deepEqual(ledger.journal, ["register:res-1"], "only the log");
     }
     // Each requirement is required: leaving one out is a refusal, not a default.
     for (const missing of ["gitVersion", "agentGitIdentity", "hostScratchRoot"] as const) {
@@ -533,6 +589,7 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(result.ok, true);
     assert.equal(result.finalMessage, "still here");
     assert.equal(log.names().filter((name) => name === "agent.parser-error").length, 1);
+    assert.equal(log.names().filter((name) => name === "agent.transcript-failed").length, 1);
   });
 
   it("logs refused variable names, never values", async () => {
@@ -580,7 +637,11 @@ describe("agent executor (in-process runners)", () => {
     assert.equal(result.model, "widget-small");
     assert.deepEqual(result.usage, { inputTokens: 30, outputTokens: 4, estimated: false });
     assert.deepEqual(seen, ["widget-key-value", undefined]);
-    assert.deepEqual(ledger.journal, [], "no process, so no process row");
+    assert.deepEqual(
+      ledger.journal,
+      ["register:res-1"],
+      "only the log: no process, no process row",
+    );
     assert.match(fs.files.get(TRANSCRIPT) ?? "", /say {9}thinking aloud/u);
   });
 

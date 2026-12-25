@@ -337,9 +337,9 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 | ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `on_worker_start`            | `true`  | A long-running worker cleans its host when it starts. `false`: only when cleaning is due, every 15 minutes ([cleanup.md](cleanup.md#running-it)). |
 | `orphan_grace`               | `1h`    | Anything under the work root that Hail has no record of is removed once it is this old.                                                           |
-| `transcripts.max_file_size`  | `20MB`  | The most one transcript may grow to.                                                                                                              |
-| `transcripts.max_age`        | `14d`   | Transcripts older than this are removed.                                                                                                          |
-| `transcripts.max_total_size` | `1GB`   | The most disk all transcripts may use; the oldest go first.                                                                                       |
+| `transcripts.max_file_size`  | `20MB`  | The most the [log of one agent run](observability.md#the-log-of-an-agent-run) may grow to. After that only its end is written.                    |
+| `transcripts.max_age`        | `3d`    | Logs of agent runs older than this are removed, never that of a run still going.                                                                  |
+| `transcripts.max_total_size` | `1GB`   | The most disk all these logs may use; the oldest go first.                                                                                        |
 | `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. **No effect yet.**       |
 | `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                                               |
 

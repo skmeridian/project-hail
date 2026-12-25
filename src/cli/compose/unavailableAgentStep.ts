@@ -42,6 +42,7 @@ export function unavailableAgentStep(
     unpushedCheckouts: { acquire: refuse("checkouts"), acquireFix: refuse("checkouts") },
     fixCheckouts: { acquire: refuse("checkouts") },
     hostName,
+    transcriptFor: refuseNow("agent run logs"),
     newNonce: refuseNow("nonce"),
   };
 }

@@ -145,7 +145,7 @@ In the order we met them. Fix the first one that hurts; the next one then shows.
 5. **The code host's limits on writes.** Many comments, labels and pushes in a short time get an account slowed down.
    - **Setting:** none has an effect yet. `forges.<id>.pacing` is accepted for later.
 6. **Disk.** Checkouts, caches and logs add up. A full disk often looks like a loop that has stalled.
-   - **Setting:** keep `workspace.mode: ephemeral`. `workspace.max_disk`, `workspace.min_free_disk` and `cleanup.transcripts` have no effect yet, so watch the disk yourself.
+   - **Setting:** keep `workspace.mode: ephemeral`. `workspace.max_disk` and `workspace.min_free_disk` keep new checkouts away from a full disk, and `cleanup.transcripts` bounds the logs of agent runs.
    - **Your side:** an alert on free disk. See [cleanup.md](cleanup.md).
 
 The database was never the limit for us. Do not start by making it bigger.

@@ -220,6 +220,11 @@ export interface AgentStepPorts {
   readonly fixCheckouts: FixCheckoutPort;
   /** This host's name, for the agent-run row. */
   readonly hostName: string;
+  /**
+   * A new file for the log of one agent run, where only the host writes. It
+   * is named, not made: the executor registers it before it exists.
+   */
+  transcriptFor(run: { readonly threadKey: string; readonly role: string }): string;
   /** A fresh, unguessable result nonce: 16 to 64 letters, digits, `_` or `-`. */
   newNonce(): string;
 }
