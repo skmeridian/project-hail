@@ -132,6 +132,20 @@ export interface StartPlan {
   readonly env: Readonly<Record<string, string>>;
 }
 
+const ADDED_BY_THE_RUNTIME = [
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "LOGONSERVER",
+  "PATH",
+  "SYSTEMDRIVE",
+  "SYSTEMROOT",
+  "TEMP",
+  "USERDOMAIN",
+  "USERNAME",
+  "USERPROFILE",
+  "WINDIR",
+];
+
 function hasName(env: Readonly<Record<string, string>>, name: string): boolean {
   const wanted = name.toLowerCase();
   return Object.keys(env).some((key) => key.toLowerCase() === wanted);
@@ -173,6 +187,11 @@ export function wrapInWindowsJob(
     if (hasName(env, name) || lent === undefined) continue;
     env[name] = lent;
     drop.push(name);
+  }
+  // Node's process layer adds these from the host on Windows when a child's environment lacks
+  // them. The command asked for exactly its own environment, so they are removed again.
+  for (const name of ADDED_BY_THE_RUNTIME) {
+    if (!hasName(env, name) && !drop.includes(name)) drop.push(name);
   }
   // PowerShell rewrites this variable for itself; the command must not inherit that.
   if (!hasName(env, "PSModulePath")) drop.push("PSModulePath");
