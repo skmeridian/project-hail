@@ -3,6 +3,7 @@ import { beforeEach, describe, it } from "node:test";
 
 import { endOrphanProcesses } from "../../src/core/orphanProcesses.js";
 import type { OrphanDeps } from "../../src/core/orphanProcesses.js";
+import { starterNote } from "../../src/core/processRemover.js";
 import type { ProcessControl } from "../../src/core/processRemover.js";
 import type { OwnerRef } from "../../src/core/resources.js";
 import { ownerKey } from "../../src/core/resources.js";
@@ -110,8 +111,32 @@ describe("ending the processes of a dead worker", () => {
     assert.deepEqual(await pass(), { ended: 0, failed: 0 });
   });
 
-  it("ends the agent of a run that was taken back, also while the old worker still runs", async () => {
-    await agent();
+  const startedBy = async (generation: string, expiresAt: Date): Promise<string> => {
+    const meta = starterNote({ pid: WORKER, generation });
+    const row = await store.registerIntent({
+      ...{ kind: "process", host: HOST, owner: RUN, marker: "invented", meta, expiresAt },
+    });
+    await store.attach(row.id, String(AGENT), "ticks:100");
+    return row.id;
+  };
+
+  it("leaves the agent of a worker that runs, also when its lease ran out, until the row expires", async () => {
+    const id = await startedBy("ticks:50", new Date(clock + 60 * MINUTE));
+    silent.add(ownerKey(RUN));
+    workers.clear();
+    clock += 10 * MINUTE;
+    assert.deepEqual(await pass(), { ended: 0, failed: 0 });
+    const broken = { ...control, inspect: () => Promise.reject(new Error("no list")) };
+    assert.deepEqual(await endOrphanProcesses({ ...deps, control: broken }), {
+      ...{ ended: 0, failed: 0 },
+    });
+    assert.equal((await store.get(id))?.state, "active");
+    clock += 50 * MINUTE;
+    assert.deepEqual(await pass(), { ended: 1, failed: 0 });
+  });
+
+  it("ends the agent of a run that was taken back when its worker's id belongs to another process", async () => {
+    await startedBy("ticks:40", new Date(clock + 60 * MINUTE));
     clock += 10 * MINUTE;
     silent.add(ownerKey(RUN));
     assert.deepEqual(await pass(), { ended: 1, failed: 0 });

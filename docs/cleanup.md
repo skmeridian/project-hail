@@ -70,9 +70,11 @@ An agent is a process of its own. When its worker is killed hard, it runs on: it
 A process is ended only when both of these are proven:
 
 1. **It is Hail's.** Its row in the ledger was written on this host, and the live process with that id has the start time that was recorded, or carries the random marker it was started with. A process that was given the same id later has another start time and is left alone.
-2. **Nobody waits for it.** Its run or job is over by the database's rules: the claim and the run were silent for `jobs.lease` (5 minutes by default), or the job was taken back. Or, sooner, its worker is gone: the worker id of the claim names this host and a process id that no process has, while the agent itself was found here with its recorded start time.
+2. **Nobody waits for it.** Its run or job is over by the database's rules: the claim and the run were silent for `jobs.lease` (5 minutes by default), or the job was taken back. The worker that started the process must not be seen running here any more, either (see below). Or, sooner, its worker is gone: the worker id of the claim names this host and a process id that no process has, while the agent itself was found here with its recorded start time.
 
 The second way ends the agent as soon as a worker starts again. It is not used when anything is in doubt; then the lease decides. In doubt is a worker that is process 1 of a container, a process id that another program has by now, and a process list that cannot be read. After a restart in a container the agents are usually gone with the old container anyway.
+
+A worker that runs keeps its agent, even when its claim ran out, for example because the database did not answer for some minutes. It learns that at its next heartbeat and stops the agent itself. The ledger row names that worker by process id and start time, and the cleaning pass keeps to the same rule: it leaves the process, and the files of ended jobs wait for the next pass. The protection ends with the expiry of the row, so a worker that hangs does not keep an agent for ever.
 
 The run is recorded as `lost` (`host-gone`), and its job is taken back when its lease is over. The log line is `process.orphan`, with the reason `worker-gone` or `owner-gone`. A process that would not end stays in the ledger and is tried again by the cleaning pass.
 

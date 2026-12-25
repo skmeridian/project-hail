@@ -48,6 +48,12 @@ describe("an agent whose worker was killed", () => {
     }
     assert.ok(agent !== undefined, "the agent did not start");
 
+    const started = await db.query(
+      "SELECT meta #>> '{starter,pid}' AS by FROM resource WHERE kind = 'process' AND locator = $1",
+      [String(agent)],
+    );
+    assert.deepEqual(started.rows, [{ by: String(first.child.pid) }], "the row names the worker");
+
     // A second worker on the same host leaves the agent of a running one alone.
     // The cleaning begins when the look for left-over agents has ended.
     await db.query("DELETE FROM scheduled_task WHERE task = 'host.clean'");
