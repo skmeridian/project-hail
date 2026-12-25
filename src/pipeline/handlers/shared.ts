@@ -206,6 +206,15 @@ export async function enterStep(
   return { scope, threadKey: ctx.job.threadKey, settings, consent };
 }
 
+/** The governor's answer to a handler: the stop to return, or what the round may use. */
+export type GovernedRound =
+  | { readonly stopped: OutcomeWithFollowUps }
+  | {
+      readonly stopped: null;
+      /** Before a fix: the lines it may change, added plus removed. Null when the governor named none. */
+      readonly lineAllowance: number | null;
+    };
+
 /**
  * Asks the loop governor whether a round may run, and turns a refusal into
  * the stop it is: one notice, and for a park a wait that expires, so a
@@ -215,17 +224,17 @@ export async function enterStep(
  * asked before every review and every fix round, and a governor that throws
  * stops the job (the error propagates) rather than letting the round run. It
  * is asked with a {@link LoopQuestion}: no counter is passed from here.
- *
- * @returns null when the round may run.
  */
 export async function governRound(
   deps: AgentStepDeps,
   question: LoopQuestion,
   log: Pick<Logger, "event">,
-): Promise<OutcomeWithFollowUps | null> {
+): Promise<GovernedRound> {
   const { threadKey, headSha, step } = question;
   const decision = await deps.kit.loopGovernor(question);
-  if (decision.action === "continue") return null;
+  if (decision.action === "continue") {
+    return { stopped: null, lineAllowance: decision.lineAllowance ?? null };
+  }
   const parked = decision.action === "park";
   const notice = stopNotice(
     limitNoticeKind(decision.action),
@@ -252,7 +261,8 @@ export async function governRound(
     reason: decision.reason,
     head: headSha,
   });
-  return stopWith(notice, `the loop governor ${parked ? "parked" : "stopped"} the ${step} round`);
+  const summary = `the loop governor ${parked ? "parked" : "stopped"} the ${step} round`;
+  return { stopped: stopWith(notice, summary) };
 }
 
 /** The internal reviewer's records at one head, newest last. */

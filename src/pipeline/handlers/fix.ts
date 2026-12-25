@@ -11,7 +11,7 @@ import { buildNotice, fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
 import { parseResult } from "../protocol/parse.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { ParsedResult } from "../types.js";
+import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
@@ -275,9 +275,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const diff = await host.prs.diff(pr);
     const fixRuns = await deps.steps.byHead(threadKey, ROUND_STEPS.fix);
     const governed = await governRound(deps, { threadKey, headSha, step: "fix" }, log);
-    if (governed !== null) {
+    if (governed.stopped !== null) {
       skipped("loop-governor");
-      return governed;
+      return governed.stopped;
     }
     if ((await deps.steps.read({ threadKey, headSha, step: FIX_STEP })) > settings.maxAutoRetries) {
       skipped("retry-brake");
@@ -312,6 +312,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       instructions,
       settings: fix.fix,
       nonce,
+      lineAllowance: governed.lineAllowance,
     });
     const turn: TurnInput = {
       jobId: job.id,
@@ -353,6 +354,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       ...{ ctx, scope, threadKey, settings, fix, pull, findings },
       specLines: instructions.specLines,
       threadIds: readable.map((thread) => thread.id),
+      lineAllowance: governed.lineAllowance,
     };
     const keep = { work: true };
     let ended: OutcomeWithFollowUps | Pushed;
@@ -419,11 +421,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       refuted: judged.filter((claim) => claim.judgement === "refuted").length,
       unanswered: coverage.unanswered.length,
     });
-    const claims = findings.flatMap(({ id, fingerprint }) => {
+    const claims = findings.map(({ id, fingerprint }) => {
       const claim = judged.find((item) => item.finding === id);
-      return claim === undefined
-        ? []
-        : [{ fingerprint: { ...fingerprint }, claimed: claim.claimed, judged: claim.judgement }];
+      const judgement: ClaimJudgement = claim?.judgement ?? "unanswered";
+      return {
+        fingerprint: { ...fingerprint },
+        claimed: claim?.claimed ?? null,
+        judged: judgement,
+      };
     });
     await markDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }, { claims });
     const again = await readConsentOrRetry(kit, pr);

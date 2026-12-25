@@ -1,5 +1,7 @@
+import type { WorkSpan } from "../../core/workLog.js";
 import { LIMIT_BOUNDS } from "../../util/limitBounds.js";
 import type { LimitBoundKey } from "../../util/limitBounds.js";
+import type { LoopStep } from "../handlers/deps.js";
 import { DEFAULT_NO_PROGRESS } from "./progress.js";
 import type { NoProgressConfig, Progress, ReviewRound } from "./progress.js";
 import { DEFAULT_SIZE_LIMITS } from "./sizeTypes.js";
@@ -11,8 +13,8 @@ import type {
   SizeLimitsConfig,
 } from "./sizeTypes.js";
 
-/** The rounds the loop runs: an internal review, a fix, an external review. */
-export type LoopStep = "review" | "fix" | "external";
+/** The rounds the loop runs. Defined once, beside the question the handlers ask. */
+export type { LoopStep };
 
 /**
  * What a loop bound does when reached. There is no `warn`: a bound that only
@@ -31,9 +33,11 @@ export interface LoopLimitsConfig {
   readonly size: SizeLimitsConfig;
   /** Rounds of each step: at one head, and over the whole life of the pull request. */
   readonly rounds: Readonly<
-    Record<LoopStep, { readonly perHead: LoopBound; readonly perPr: LoopBound }>
-  >;
-  /** Wall-clock time since the loop started, in milliseconds. */
+    Record<Exclude<LoopStep, "update">, { readonly perHead: LoopBound; readonly perPr: LoopBound }>
+  > & { readonly update: { readonly perPr: LoopBound } };
+  /** Requests to external reviewers that ended without a verdict. */
+  readonly unanswered: { readonly perHead: LoopBound; readonly perPr: LoopBound };
+  /** Time in which jobs of the pull request were running since the loop started, in milliseconds. */
   readonly maxElapsedMs: LoopBound;
   readonly noProgress: NoProgressConfig & { readonly action: BoundAction };
   /** How long a parked thread waits for a command before the wait expires, in milliseconds. */
@@ -63,6 +67,13 @@ export const DEFAULT_LOOP_LIMITS: LoopLimitsConfig = {
       perHead: bound("external.max_rounds_per_head"),
       perPr: bound("external.max_rounds_per_pr", "park"),
     },
+    update: {
+      perPr: bound("update.max_rounds_per_pr", "park"),
+    },
+  },
+  unanswered: {
+    perHead: bound("external.max_unanswered_per_head"),
+    perPr: bound("external.max_unanswered_per_pr", "park"),
   },
   maxElapsedMs: bound("max_elapsed", "park"),
   noProgress: { ...DEFAULT_NO_PROGRESS, action: "park" },
@@ -73,8 +84,10 @@ export const DEFAULT_LOOP_LIMITS: LoopLimitsConfig = {
 /** Every limit the governor enforces, by configuration path under `limits`. */
 export type LimitId =
   | SizeLimitId
-  | `${LoopStep}.max_rounds_per_head`
+  | `${Exclude<LoopStep, "update">}.max_rounds_per_head`
   | `${LoopStep}.max_rounds_per_pr`
+  | "external.max_unanswered_per_head"
+  | "external.max_unanswered_per_pr"
   | "max_elapsed"
   | "no_progress";
 
@@ -100,6 +113,8 @@ export interface ExtendGrant {
   readonly amount: number;
   /** Units already used, as recorded from earlier decisions. */
   readonly used: number;
+  /** A grant of `max_elapsed` counts working time from here. */
+  readonly grantedAt: Date;
   readonly expiresAt: Date;
   /** Required for a per-head limit: the head the grant was given at. It applies to no other head. */
   readonly headSha?: string;
@@ -132,7 +147,8 @@ export interface LoopState {
   /** The round about to run. */
   readonly step: LoopStep;
   readonly headSha: string;
-  /** Completed rounds of this step at this head, and over the pull request's life. A new head resets only the first. */
+  /** Completed rounds of this step at this head, and over the pull request's life. A new head resets only the first.
+   * An update has no limit of the first kind: each update makes a new head. */
   readonly roundsAtHead: number;
   readonly roundsForPr: number;
   /**
@@ -140,12 +156,16 @@ export interface LoopState {
    * fix. Null: that review is not part of this repository's loop.
    */
   readonly checks: { readonly review: number | null; readonly external: number | null };
+  /** Requests to external reviewers that ended without a verdict. */
+  readonly unanswered: { readonly atHead: number; readonly forPr: number };
   /** Heads the fixer made out of a head at which a complete round was bought. */
   readonly fixedHeads: readonly FixedHead[];
   /** Recorded reviews and fix claims, oldest first. */
   readonly history: readonly ReviewRound[];
   /** The measured change, or why it could not be measured. */
   readonly size: SizeReading;
+  /** When a job of the thread was running. Only that time counts towards `max_elapsed`. */
+  readonly work: readonly WorkSpan[];
   /** When the loop started: opt-in, or the last command that restarted it. */
   readonly loopStartedAt: Date;
   readonly now: Date;
@@ -186,6 +206,11 @@ export type LoopDecision =
       readonly warnings: readonly LoopWarning[];
       /** Grant units this round uses. Record them, then run the round. */
       readonly consume: readonly GrantUse[];
+      /**
+       * Before a fix: the lines it may change without passing a size limit, at
+       * least 1. Tell the fixer, and check the result before it is pushed.
+       */
+      readonly lineAllowance?: number;
     }
   | {
       /**

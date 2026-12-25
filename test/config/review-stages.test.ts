@@ -151,7 +151,9 @@ describe("review stages", () => {
       assert.equal(check.ok, true, JSON.stringify(check.problems));
       // The fixture has one agent for both roles, which has a warning of its own.
       const own = check.warnings.filter((one) => !one.path.endsWith("distinct_from_fixer"));
-      return { warnings: own, notes: check.notes };
+      // So has its fixer without `checks.claim_tests`.
+      const notes = check.notes.filter((one) => !one.path.endsWith("claim_tests"));
+      return { warnings: own, notes };
     };
     const REVIEW = 'repos["octo-org/widgets"].review';
 
@@ -215,7 +217,7 @@ describe("review stages", () => {
       const text = formatConfigCheck(checkConfig(withDefaults({ review: { external: "off" } })));
       assert.match(
         text,
-        /\nnotes \(1\):\n {2}- repos\["octo-org\/widgets"\]\.review\.external: is off/u,
+        /\nnotes \(2\):\n {2}- repos\["octo-org\/widgets"\]\.review\.external: is off/u,
       );
       const off = minimal({
         repos: {

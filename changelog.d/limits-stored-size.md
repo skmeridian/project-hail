@@ -1,0 +1,1 @@
+Changed: planning a step needs no checkout any more. The size of a pull request is measured once for each commit and base state, by the job that runs the review or the fix and before a model starts. The router and the gate use the stored size.
