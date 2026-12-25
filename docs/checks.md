@@ -44,6 +44,7 @@ The required set for a head is:
 - A configured name, or a glob that matches nothing, stays in the set. That is what makes a check that never reports `missing` instead of forgotten.
 - With `checks.scope: all`, every reported check that is not ignored is required too, from the producer that reported it.
 - A read of the code host's list that failed for a passing reason (a rate limit, a timeout) is repeated; until then the whole set is unreadable.
+- **A rule Hail reads and cannot evaluate refuses too.** On GitHub that is a required workflow (`required-workflow`) or a type of rule Hail does not know (`unknown-rule`); see [GitHub](forges/github.md#required-checks).
 - **A list Hail may not read is not an empty list.** When a permission is missing or an answer is unusable, the gate refuses with `required-unread`, and the log says once what was not read (`checks.required_unread`). The reason: the code host stops a merge only for an account that is bound by its rules, and Hail may be on a bypass list it cannot see. Only when the code host says that the account cannot bypass the rules does the gate go on with what it can see. GitHub does not say so without a further permission, so on GitHub every lasting failure refuses. The remedy is the read permission that the notice names. Naming the checks in `checks.required` does not lift the refusal, because nobody knows whether the list is complete. `checks.use_branch_protection: false` stops asking the code host at all; then only the checks you name count.
 
 ## The verdict for a head

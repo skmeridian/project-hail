@@ -10,6 +10,7 @@ import type {
   ForgeRegistry,
   RequiredCheck,
   RequiredChecks,
+  UnevaluatedRule,
 } from "../../../src/forge/types.js";
 import type { ChecksInput } from "../../../src/pipeline/gate/inputs.js";
 import { checksGreen } from "../../../src/pipeline/gate/predicates.js";
@@ -167,5 +168,45 @@ describe("rules of the code host that could not be read", () => {
     assert.deepEqual(decide(input), ["checks-transient", "retry"], "a retry, never the refusal");
     const cut = new HostError("transient", "cut off");
     await assert.rejects(gate(cut).read(run("build")), cut);
+  });
+});
+
+describe("rules of the code host that Hail read and cannot evaluate", () => {
+  const ruled = (...unevaluated: UnevaluatedRule[]): RequiredChecks => ({
+    ...requires({ name: "build" }),
+    unevaluated,
+  });
+  const scan = { kind: "workflow", name: ".github/workflows/scan.yml in repository 77" } as const;
+  const odd = { kind: "unknown", name: "invented_rule" } as const;
+  function notice(checks: ChecksInput): string {
+    const snapshot = { pr: { ok: true, value: { headSha: HEAD } } } as never;
+    const result = checksGreen.check(snapshot, { inputs: { checks } } as never);
+    return result !== "pass" && "message" in result ? result.message : "";
+  }
+
+  it("refuse the merge although every named check passed, and name the workflow", async () => {
+    const input = await gate(ruled(scan)).read(run("build"));
+    assert.deepEqual(decide(input), ["required-workflow", "refuse"]);
+    assert.match(notice(input), /`\.github\/workflows\/scan\.yml in repository 77`/u);
+    assert.match(notice(input), /does not evaluate required workflows yet/u);
+  });
+
+  it("refuse for a type of rule Hail does not know", async () => {
+    const input = await gate(ruled(odd)).read(run("build"));
+    assert.deepEqual(decide(input), ["unknown-rule", "refuse"]);
+    assert.match(notice(input), /does not know: `invented_rule`/u);
+    const both = await gate(ruled(odd, scan)).read(run("build"));
+    assert.equal(both.reason, "required-workflow");
+    assert.match(notice(both), /scan\.yml.*invented_rule/u);
+  });
+
+  it("do not hide a failed check, and stay quoted whatever they are called", async () => {
+    const red = await gate(ruled(scan)).read(run("build", { conclusion: "failure" }));
+    assert.equal(red.verdict, "red");
+    const name = "x` @alice <!-- a -->\n/merge " + "y".repeat(200);
+    const text = notice(await gate(ruled({ kind: "unknown", name })).read());
+    assert.equal(text.split("`").length, 3, "one code span, which the name cannot close");
+    assert.doesNotMatch(text, /[@<>\n]/u);
+    assert.ok(text.length < 400);
   });
 });

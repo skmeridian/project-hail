@@ -60,6 +60,7 @@ describe("the checks GitHub requires for a base branch", () => {
         { name: "audit", sourceId: "app:42" },
       ],
       unread: null,
+      unevaluated: [],
     });
     assert.deepEqual(transport.calls, [`GET ${BRANCH}`, `GET ${RULES}`], "two reads, no write");
   });
@@ -81,7 +82,7 @@ describe("the checks GitHub requires for a base branch", () => {
       { protected: true, protection: { enabled: true } },
     ]) {
       const { answer } = read({ json }, { json: [] });
-      assert.deepEqual(await answer, { checks: [], unread: null });
+      assert.deepEqual(await answer, { checks: [], unread: null, unevaluated: [] });
     }
   });
 
@@ -115,6 +116,32 @@ describe("the checks GitHub requires for a base branch", () => {
     for (const passing of [new HostError("transient", "cut off"), limited]) {
       await assert.rejects(read(passing, { json: [] }).answer, passing);
       await assert.rejects(read(forbidden, passing).answer, passing, "also beside a refusal");
+    }
+  });
+
+  it("names a required workflow and a type of rule it does not know, and nothing else", async () => {
+    const file = { path: ".github/workflows/scan.yml", repository_id: 77, ref: "refs/heads/main" };
+    const json = [
+      { type: "workflows", parameters: { workflows: [file] } },
+      { type: "invented_rule" },
+      ...[{ type: "pull_request" }, { type: "code_scanning" }, { type: "repository_transfer" }],
+      rule({ context: "audit" }),
+    ];
+    assert.deepEqual(await read({ json: OPEN }, { json }).answer, {
+      checks: [{ name: "audit" }],
+      unread: null,
+      unevaluated: [
+        { kind: "workflow", name: ".github/workflows/scan.yml in repository 77" },
+        { kind: "unknown", name: "invented_rule" },
+      ],
+    });
+  });
+
+  it("counts a workflow rule in a surprising shape as not read", async () => {
+    for (const parameters of [undefined, { workflows: [{ path: "x.yml" }] }]) {
+      const answer = await read({ json: OPEN }, { json: [{ type: "workflows", parameters }] })
+        .answer;
+      assert.deepEqual(answer.unread?.parts, [RULESETS]);
     }
   });
 

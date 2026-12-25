@@ -90,11 +90,14 @@ export function checksInputOf(
   host: Readable<RequiredChecks> | null = null,
 ): ChecksInput {
   const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs, host);
-  const unread = host?.ok === true ? host.value.unread : null;
+  const stated = host?.ok === true ? host.value : null;
+  const unread = stated?.unread ?? null;
+  const unevaluated = reason === "required-workflow" || reason === "unknown-rule";
   return {
     ...{ head, verdict, reason },
     ...(transient === true ? { transient } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
+    ...(unevaluated ? { unevaluated: stated?.unevaluated ?? [] } : {}),
   };
 }
 

@@ -1,14 +1,61 @@
 import { isHostError } from "../types.js";
-import type { RepoRef, RequiredCheck, RequiredChecks, UnreadRules } from "../types.js";
+import type { RepoRef, RequiredCheck, RequiredChecks } from "../types.js";
+import type { UnevaluatedRule, UnreadRules } from "../types.js";
 import { repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { at, optBool, optInt, optString, reqArray, reqBool, reqString } from "./json.js";
+import { at, optBool, optInt, optString, reqArray, reqBool, reqInt, reqString } from "./json.js";
 
 const WHAT = "GitHub response";
 
 /** The two places GitHub keeps required checks, and the permission that reads each. */
 const CLASSIC: UnreadRules = { rules: "classic branch protection", permission: "Contents: read" };
 const RULESETS: UnreadRules = { rules: "rulesets", permission: "Metadata: read" };
+
+/**
+ * The rule types Hail neither evaluates nor refuses for: GitHub enforces them
+ * for an account that cannot bypass the ruleset. `docs/forges/github.md` says
+ * of each what a bypass would lose. A type that is in no list is unknown.
+ */
+const LEFT_TO_GITHUB: ReadonlySet<string> = new Set([
+  // About refs and pushes: a merge of a pull request does not raise them, or GitHub checks them on push.
+  ...["creation", "update", "deletion", "non_fast_forward", "tag_name_pattern"],
+  ...["branch_name_pattern", "file_path_restriction", "max_file_path_length"],
+  ...["file_extension_restriction", "max_file_size"],
+  // About how a pull request is merged and what it must have.
+  ...["pull_request", "merge_queue", "required_linear_history", "required_signatures"],
+  ...["required_deployments", "code_scanning", "code_quality", "code_coverage"],
+  ...["license_compliance_scanning", "copilot_code_review"],
+  ...["commit_message_pattern", "commit_author_email_pattern", "committer_email_pattern"],
+  // Repository policies. Not in the reference of this call, but seen in its answers.
+  ...["repository_create", "repository_delete", "repository_transfer", "repository_visibility"],
+]);
+
+/** What the active rules ask for, as far as Hail can tell. Pure. */
+function readRules(rules: readonly unknown[]): {
+  checks: RequiredCheck[];
+  unevaluated: UnevaluatedRule[];
+} {
+  const checks: RequiredCheck[] = [];
+  const unevaluated: UnevaluatedRule[] = [];
+  for (const rule of rules) {
+    const type = reqString(rule, "type", WHAT);
+    if (type === "required_status_checks") {
+      for (const check of reqArray(rule, "parameters.required_status_checks", WHAT)) {
+        const app = optInt(check, "integration_id", WHAT);
+        checks.push(entry(reqString(check, "context", WHAT), app));
+      }
+    } else if (type === "workflows") {
+      for (const workflow of reqArray(rule, "parameters.workflows", WHAT)) {
+        const repository = String(reqInt(workflow, "repository_id", WHAT));
+        const name = `${reqString(workflow, "path", WHAT)} in repository ${repository}`;
+        unevaluated.push({ kind: "workflow", name });
+      }
+    } else if (!LEFT_TO_GITHUB.has(type)) {
+      unevaluated.push({ kind: "unknown", name: type });
+    }
+  }
+  return { checks, unevaluated };
+}
 
 /**
  * One entry of GitHub's required checks. `app` is the App that must report
@@ -41,20 +88,17 @@ async function readOrNull<T>(read: () => Promise<T>): Promise<T | null> {
  *
  * Invariant: "nothing is required" is returned only when GitHub said so. A
  * part that was refused, is missing or has a surprising shape is named in
- * `unread`; a rate limit or a transient error is thrown.
+ * `unread`, and a rule Hail read and cannot evaluate in `unevaluated`; a rate limit or a transient error is thrown.
  */
 export function createRequiredChecks(
   api: GitHubApi,
 ): (repo: RepoRef, branch: string) => Promise<RequiredChecks> {
-  async function fromRulesets(repo: RepoRef, branch: string): Promise<RequiredCheck[]> {
+  async function fromRulesets(
+    repo: RepoRef,
+    branch: string,
+  ): Promise<ReturnType<typeof readRules>> {
     const path = `${repoPath(repo)}/rules/branches/${encodeURIComponent(branch)}`;
-    const rules = await api.paginate({ method: "GET", path, repo });
-    return rules
-      .filter((rule) => reqString(rule, "type", WHAT) === "required_status_checks")
-      .flatMap((rule) => reqArray(rule, "parameters.required_status_checks", WHAT))
-      .map((check) =>
-        entry(reqString(check, "context", WHAT), optInt(check, "integration_id", WHAT)),
-      );
+    return readRules(await api.paginate({ method: "GET", path, repo }));
   }
 
   async function fromClassic(repo: RepoRef, branch: string): Promise<RequiredCheck[]> {
@@ -108,8 +152,9 @@ export function createRequiredChecks(
       ...(rulesets === null ? [RULESETS] : []),
     ];
     return {
-      checks: [...(classic ?? []), ...(rulesets ?? [])],
+      checks: [...(classic ?? []), ...(rulesets?.checks ?? [])],
       unread: parts.length === 0 ? null : { parts, mayBypass: await mayBypass(repo) },
+      unevaluated: rulesets?.unevaluated ?? [],
     };
   };
 }

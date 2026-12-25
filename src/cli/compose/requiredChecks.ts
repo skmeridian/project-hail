@@ -34,6 +34,18 @@ function refuseUnread(result: ChecksVerdict, host: RequiredChecks | null): Check
 }
 
 /**
+ * Refuses while the host has a rule Hail read and cannot evaluate. Here too a
+ * failed check and a read that is to be repeated stay the answer. Pure.
+ */
+function refuseUnevaluated(result: ChecksVerdict, host: RequiredChecks | null): ChecksVerdict {
+  const rules = host?.unevaluated ?? [];
+  if (rules.length === 0 || result.reason === "required-unread") return result;
+  if (result.verdict === "red" || result.verdict === "unreadable") return result;
+  const workflow = rules.some((rule) => rule.kind === "workflow");
+  return { ...result, verdict: "missing", reason: workflow ? "required-workflow" : "unknown-rule" };
+}
+
+/**
  * The verdict on the required checks of a commit, from results read just now. Pure.
  *
  * Invariant: the only evaluation of required checks. Whoever needs to know
@@ -45,7 +57,8 @@ function refuseUnread(result: ChecksVerdict, host: RequiredChecks | null): Check
  * configuration says not to ask. Rules the forge could not show end in a
  * refusal, whatever the configuration names, because nobody knows what they
  * ask for; only an account the forge says is bound by them may go on, since
- * the forge then refuses the merge itself. A required check that has not reported at this commit
+ * the forge then refuses the merge itself. A rule Hail read and cannot
+ * evaluate refuses too. A required check that has not reported at this commit
  * is `pending` and listed under `waiting`: it may still start, and
  * `allow_no_checks` is about a repository that names no check. Only a check
  * that waiting cannot bring (it names no producer) stays `missing`.
@@ -67,5 +80,5 @@ export function requiredChecksOf(
     host?.ok === false ? host : ({ ok: true, value: [...marked, ...listed] } as const);
   const required = resolveRequired({ forgeRequired, reported, config: settings });
   const verdict = awaitUnreported(checksVerdict(runs, required, headSha, settings));
-  return refuseUnread(verdict, stated);
+  return refuseUnevaluated(refuseUnread(verdict, stated), stated);
 }

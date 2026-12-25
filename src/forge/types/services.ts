@@ -160,6 +160,14 @@ export interface UnreadRules {
   readonly permission: string;
 }
 
+/** A rule that was read and that Hail cannot evaluate, so nothing is known about whether it is met. */
+export interface UnevaluatedRule {
+  /** `workflow`: a workflow that must have run. `unknown`: a type of rule this build does not know. */
+  readonly kind: "workflow" | "unknown";
+  /** What the host calls it: a workflow file, or the type. Untrusted text; quote it. */
+  readonly name: string;
+}
+
 /** What a code host answered when asked which checks a branch requires. */
 export interface RequiredChecks {
   /** Everything that could be read. */
@@ -177,6 +185,12 @@ export interface RequiredChecks {
     readonly parts: readonly UnreadRules[];
     readonly mayBypass: boolean | null;
   } | null;
+  /**
+   * Rules that Hail read and cannot evaluate. Absent or empty: none. A caller
+   * must not merge while there is one: the host does not hold an account that
+   * may bypass its rules to them either.
+   */
+  readonly unevaluated?: readonly UnevaluatedRule[];
 }
 
 /** Check results. */

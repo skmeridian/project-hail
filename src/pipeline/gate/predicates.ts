@@ -437,6 +437,33 @@ export const noPendingInstruction: Predicate = {
   recheckAtMerge: true,
 };
 
+/** A short untrusted name as inline code: only characters a path or a rule type needs, and cut. Pure. */
+function inlineName(name: string): string {
+  const clean = name.replace(/[^\w./ -]/gu, "?");
+  return `\`${clean.length > 120 ? `${clean.slice(0, 120)}...` : clean}\``;
+}
+
+/** The notice about rules of the code host that Hail read and cannot evaluate. Pure. */
+function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string {
+  const names = (kind: string): string => {
+    const all = rules.filter((rule) => rule.kind === kind).map((rule) => inlineName(rule.name));
+    const more = all.length > 5 ? ` and ${String(all.length - 5)} more` : "";
+    return `${all.slice(0, 5).join(", ")}${more}`;
+  };
+  const has = (kind: string): boolean => rules.some((rule) => rule.kind === kind);
+  return [
+    ...(has("workflow")
+      ? [
+          `A ruleset of the code host requires a workflow: ${names("workflow")}. Hail does not evaluate required workflows yet.`,
+        ]
+      : []),
+    ...(has("unknown")
+      ? [`The code host has a type of rule that Hail does not know: ${names("unknown")}.`]
+      : []),
+    "Hail does not merge, because it cannot tell whether the rule is met. A person can merge this pull request.",
+  ].join(" ");
+}
+
 /** The notice about rules of the code host that could not be read. Pure. */
 function unreadRulesText(parts: NonNullable<ChecksInput["unread"]>): string {
   const which = parts.map(({ rules, permission }) => `${rules} (needs ${permission})`).join(", ");
@@ -503,6 +530,9 @@ export const checksGreen: Predicate = {
         }
         if (checks.reason === "required-unread") {
           return block(id, "required-unread", unreadRulesText(checks.unread ?? []), "refuse");
+        }
+        if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
+          return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
         }
         return block(id, "checks-missing", "A required check has not reported.", "park");
       case "red":
