@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Job, JobKind, JsonObject } from "../../../src/core/types.js";
+import type { Job, JobKind, JsonObject, NewJob } from "../../../src/core/types.js";
 import type { PullRequest, Target } from "../../../src/forge/types.js";
 import {
   SUMMON_COMMENT_EFFECT,
@@ -71,6 +71,10 @@ interface Scene {
   summons(): string[];
 }
 
+/** A queued job as the harness takes it: enqueued again, it is the same job. */
+const again = ({ kind, dedupeKey, payload }: Job, threadKey: string): NewJob => ({
+  ...{ kind, threadKey, dedupeKey, payload },
+});
 const kinds = (queued: readonly Job[]): JobKind[] => queued.map((job) => job.kind);
 
 function scene(
@@ -468,6 +472,55 @@ describe("run.external-review handler", () => {
     assert.equal(after.length, 1);
   });
 
+  const inTheMeantime: Record<string, (s: Scene) => void> = {
+    "the pull request was closed": (s) => {
+      s.h.host.editPr(s.pr.ref, { state: "closed" });
+    },
+    "the opt-in was withdrawn": (s) => {
+      s.h.host.editPr(s.pr.ref, { labels: [] });
+    },
+    "a new commit was pushed": (s) => {
+      s.h.host.pushHead(s.pr.ref);
+    },
+    "the answer arrived": (s) => {
+      s.h.host.addComment(s.target, HELPER, `looks good, commit ${s.pr.headSha}`);
+    },
+  };
+  for (const [what, happen] of Object.entries(inTheMeantime)) {
+    it(`a wait that runs out says nothing about a missing answer when ${what}`, async () => {
+      const s = scene();
+      await s.run();
+      s.h.clock.advance(121 * MINUTE);
+      happen(s);
+      assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
+      const [woken] = await s.h.store.list({ states: ["queued"], kinds: ["run.external-review"] });
+      assert.ok(woken);
+      const { queued } = await s.h.run(again(woken, s.key));
+      assert.deepEqual(
+        queued.filter((job) => job.kind === "run.notice"),
+        [],
+      );
+    });
+  }
+
+  it("a park at a limit ends in one notice and is not parked again", async () => {
+    const s = scene();
+    s.h.governor = () => ({
+      ...{ action: "park", reason: "limit-pr-max-rounds", detail: "The limit was reached." },
+      until: new Date(s.h.clock.now().getTime() + 60 * MINUTE),
+    });
+    assert.equal((await s.run()).job.outcome?.reason, "external-parked");
+    s.h.clock.advance(61 * MINUTE);
+    assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
+    const queued = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.ok(queued[0]);
+    await s.h.run(again(queued[0], s.key));
+    assert.deepEqual(await s.h.waits.list(s.key), []);
+    assert.deepEqual(s.summons(), []);
+    assert.equal(s.h.host.peekComments(s.target).length, 1, "one notice");
+  });
+
   it("a trusted retry after a stall starts the stage again at the same head", async () => {
     const s = scene();
     await s.run();
@@ -686,17 +739,15 @@ describe("run.external-review handler", () => {
     assert.equal(s.summons().length, 1, "and only once");
   });
 
-  it("moves through the same states in shadow as live, to the stall", async () => {
+  // Shadow parity ends at the first request: one that was never sent cannot be late, so shadow
+  // neither repeats it nor stalls on it. externalShadow.test.ts has the rules that hold instead.
+  it("moves through the same states in shadow as live, up to the first request", async () => {
     const states: unknown[] = [];
     for (const mode of ["live", "shadow"] as const) {
-      const s = scene();
+      const s = scene("required", [helper({ silenceMinutes: 0 })]);
       s.h.mode = mode;
-      await s.run();
-      s.h.clock.advance(20 * MINUTE);
-      await s.run();
-      s.h.clock.advance(20 * MINUTE);
       const { job } = await s.run();
-      assert.equal(job.outcome?.reason, "external-stalled", mode);
+      assert.equal(job.outcome?.reason, "external-waiting", mode);
       states.push(await storeState(s.h));
       if (mode === "shadow") assert.deepEqual(s.h.host.writes(), []);
     }
