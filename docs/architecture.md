@@ -70,7 +70,7 @@ Where a code host cannot send webhooks, a planned polling ingest run by `hail ti
 
 ## Stores
 
-All state lives in Postgres. Local disk is cache and scratch only. Every store is an interface in `src/core/types.ts`. Those stores have Postgres implementations and in-memory fakes, except the agent-run store, which has no Postgres implementation yet.
+All state lives in Postgres. Local disk is cache and scratch only. Every store is an interface in `src/core/types.ts`. Those stores have Postgres implementations; tests use in-memory fakes.
 
 | Store                | Holds                                                               | Key rule                                                                                                           |
 | -------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
