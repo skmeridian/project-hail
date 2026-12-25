@@ -488,7 +488,14 @@ export const checksGreen: Predicate = {
         if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
           return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
         }
-        return block(id, "checks-missing", "A required check has not reported.", "park");
+        return block(
+          id,
+          "checks-missing",
+          checks.reason === "no-checks-configured"
+            ? "No check is required, here or on the code host, so nothing shows that this commit was tested. Name one in checks.required, or set checks.allow_no_checks."
+            : "A required check has not reported.",
+          "park",
+        );
       case "red":
         return context.config.fixOnRedChecks
           ? route(id, "checks-red", "A required check failed.", "run.fixer")
@@ -569,9 +576,13 @@ function scanPredicate(
           "wait",
         );
       }
-      return scan.outcome === "clean" || scan.outcome === "not-scanned"
-        ? "pass"
-        : block(id, blockedReason, blockedMessage, "refuse");
+      if (scan.outcome === "clean" || scan.outcome === "not-scanned") return "pass";
+      const found = scan.found ?? [];
+      const message =
+        found.length === 0
+          ? blockedMessage
+          : [`The ${name} stops this pull request:`, ...found].join("\n");
+      return block(id, blockedReason, message, "refuse");
     },
     onUnreadable: "wait",
     onFail: "refuse",

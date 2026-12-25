@@ -42,7 +42,9 @@ Code never calls `mkdir` or spawns a process for a durable resource directly. It
 
 By default a checkout lives for one job. Keeping one per pull request is an explicit choice: the row is then owned by the thread, has an expiry, and each job that uses it records itself as the holder.
 
-`CappedFile` (`src/core/cappedFile.ts`) is the writer for transcripts and logs: a transcript is cut at its cap with one marker line and the rest is dropped; a log rotates through a fixed number of generations. Neither can grow without bound.
+`CappedFile` (`src/core/cappedFile.ts`) is a writer for logs that rotate through a fixed number of generations. The log of an agent run is cut at its cap with one marker line; only how the run ended is written after that. Neither can grow without bound.
+
+The [log of an agent run](observability.md#the-log-of-an-agent-run) is the one resource that is kept after its owner has ended, also when the worker was killed: it is what explains the end. Its ledger row stays until `cleanup.transcripts` removes the file.
 
 ## What the janitor removes
 
@@ -50,16 +52,16 @@ An agent run whose host has gone still looks unfinished. So a real pass first en
 
 The decision is one pure function, `planJanitor` in `src/core/janitor.ts`. Given the ledger rows, the live leases, a listing of the managed directories, free disk space and the policy, it returns a list of actions. The executor, `runJanitor`, gathers those facts and carries the actions out.
 
-| Rule                                        | Removes                                                                                                                                                                                                  |
-| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `owner-gone`                                | A resource whose owning job or run no longer holds a lease, once it is older than a short grace period                                                                                                   |
-| `expired`                                   | A resource past its expiry                                                                                                                                                                               |
-| `retry-release`                             | A removal that was interrupted or failed, after a delay that doubles per attempt                                                                                                                         |
-| `orphan`                                    | Anything in a managed directory that no ledger row names and that has not been written for the orphan grace period (default one hour)                                                                    |
-| `prune-age`, `prune-size`, `prune-oversize` | Transcripts and logs past their age limit, beyond their total size (oldest first), or over the per-file cap. The newest log file is never pruned                                                         |
-| `store-idle`, `store-quota`                 | Entries of the shared git object cache and the shared dependency store (the `cache` kind under the `deps` directory, with its own quota) that are idle too long or over quota, least recently used first |
-| `disk-pressure`                             | When still over the disk budget: idle kept checkouts first, then shared store entries, least recently used first                                                                                         |
-| `host-gone`                                 | Nothing on disk: rows of a machine whose janitor has been silent for a week are marked released, because nobody can reach that disk any more                                                             |
+| Rule                                        | Removes                                                                                                                                                                                                                       |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `owner-gone`                                | A resource whose owning job or run no longer holds a lease, once it is older than a short grace period                                                                                                                        |
+| `expired`                                   | A resource past its expiry                                                                                                                                                                                                    |
+| `retry-release`                             | A removal that was interrupted or failed, after a delay that doubles per attempt                                                                                                                                              |
+| `orphan`                                    | Anything in a managed directory that no ledger row names and that has not been written for the orphan grace period (default one hour)                                                                                         |
+| `prune-age`, `prune-size`, `prune-oversize` | Transcripts and logs past their age limit, beyond their total size (oldest first), or over the per-file cap. The newest log file is never pruned                                                                              |
+| `store-idle`, `store-quota`                 | Entries of the shared git object cache and the shared dependency store (the `cache` kind under the `deps` directory, with its own quota) that are idle too long or over quota, least recently used first                      |
+| `disk-pressure`                             | When still over the disk budget: idle kept checkouts first, then shared store entries, least recently used first                                                                                                              |
+| `host-gone`                                 | Nothing on disk: rows of a machine whose janitor has been silent for a week are marked released, because nobody can reach that disk any more. An operator can say so earlier, see [A host that is gone](#a-host-that-is-gone) |
 
 Processes and containers are always stopped before any file is removed, whatever the dependencies between rows say; credential files are removed next, then everything else. A path is not removed at all while a process or container that could be writing to it (same owner, the owner holding the path, or linked by a dependency, on the same host) has not been confirmed stopped: if the janitor is not stopping that process in this run, or tried and failed, the path waits for a later run and the plan carries a `writer-alive` warning. A process kind therefore needs a working remover; without one its paths are never deleted.
 
@@ -142,9 +144,25 @@ disk before: accepting agent jobs; free 51.2 GiB, used by managed roots 2.4 GiB
 - **What a dry run leaves out.** Only a real pass may end the run of a host that has gone, so what such a run and its job own is not in a dry run's report.
 - **Stopping it.** An interrupt or a terminate signal ends the pass between two removals. The next pass goes on.
 
+### A host that is gone
+
+The ledger names the host that made each directory. When a machine is gone, its rows are given up after a week. Until then Hail keeps what they name wherever it sees it, because a silent machine on a shared volume may still write there.
+
+That is too long for **a container that comes back under another name on the same volume**: what the old container left takes up `workspace.max_disk`, and jobs that need a checkout may wait. So give such a container [a host name that stays](deployment.md#a-host-name-that-stays). When it has happened, the report says so (`silent-host`), and you can give the old name up yourself:
+
+```bash
+hail gc --host-gone <name> --dry-run   # what would be forgotten
+hail gc --host-gone <name>
+```
+
+- **Say it only of a host that will never run again under that name.** Hail cannot check that. If the machine is only cut off, its agent may still be writing in a checkout that another host then deletes.
+- It refuses the host it runs on, and a host that still holds a claimed job, has an agent run that has not ended, or gave a sign of life within 30 minutes. A worker, or `hail tick`, takes back the jobs of a dead host, and a cleaning pass ends its runs.
+- It removes no file. It only marks the rows released, except those that a live job or run uses. The next cleaning pass on the volume then treats the directories as leftovers, with the usual rules: only under this installation's marker, and only after `cleanup.orphan_grace`.
+- The log says who was given up and how many rows went (`gc.host-forgotten`).
+
 ## Log events
 
-`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.lock.lost`, `gc.done`, `cleanup.root-unmanaged`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
+`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.lock.lost`, `gc.host-forgotten`, `gc.done`, `cleanup.root-unmanaged`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
 
 ## Adding a new kind of resource
 

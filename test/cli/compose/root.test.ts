@@ -13,10 +13,10 @@ import {
   assertSchemaCurrent,
   servedRepos,
   warnUncheckedFixes,
-  weakestWriteEnforcement,
 } from "../../../src/cli/compose/startChecks.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
+import { weakestWriteEnforcement } from "../../../src/config/checks/workerStart.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import type { Db } from "../../../src/core/db.js";
@@ -366,7 +366,7 @@ describe("workspace isolation preflight", () => {
 });
 
 describe("composeWorker refusals", () => {
-  it("refuses agent jobs without the two workspace directories, and closes the database", async () => {
+  it("refuses agent jobs without the two workspace directories before it opens the database", async () => {
     // No role writes a workspace here, so the isolation check has nothing to say.
     const noFixer = config("shadow", {
       defaults: {
@@ -375,17 +375,10 @@ describe("composeWorker refusals", () => {
         fix: { enabled: false },
       },
     });
-    let closed = 0;
-    const db: Db = {
-      query: () => Promise.resolve({ rows: [], rowCount: 0 }),
-      retry: (_safety, fn) => fn(1),
-      transaction: () => assert.fail("nothing may be written"),
-      close: () => {
-        closed += 1;
-        return Promise.resolve();
-      },
-    };
-    const { runtime } = testRuntime({ env: ENV, connectDb: () => db });
+    const { runtime } = testRuntime({
+      env: ENV,
+      connectDb: () => assert.fail("the database is not opened"),
+    });
     const message = await refusal(() =>
       composeWorker(noFixer, runtime, {
         mode: "once",
@@ -395,7 +388,6 @@ describe("composeWorker refusals", () => {
       }),
     );
     assert.match(message, /workspace\.root and workspace\.host_root/u);
-    assert.equal(closed, 1);
   });
 
   const compose = (
@@ -440,7 +432,7 @@ describe("composeWorker refusals", () => {
 
   it("needs routing.instance_id", async () => {
     const cfg = config("shadow", { routing: {} });
-    assert.match(await refusal(compose(cfg).run), /routing\.instance_id is required/u);
+    assert.match(await refusal(compose(cfg).run), /routing\.instance_id: is required/u);
   });
 
   it("runs shadow mode only: a live served repository is refused before anything is built", async () => {

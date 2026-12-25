@@ -11,7 +11,7 @@ import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/
 import { unfenced } from "../../src/core/ownershipFence.js";
 import type { StateStoreOptions } from "../../src/core/stateRows.js";
 import { PgThreadStore } from "../../src/core/threads.js";
-import type { AgentRunEnd, NewAgentRun } from "../../src/core/types.js";
+import type { AccountPlace, AgentRunEnd, NewAgentRun } from "../../src/core/types.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
@@ -28,7 +28,7 @@ after(async () => {
   await testDb.close();
 });
 beforeEach(async () => {
-  await testDb.db.query("TRUNCATE thread, agent_run");
+  await testDb.db.query("TRUNCATE thread, agent_run, job");
 });
 
 const store = (options: Partial<StateStoreOptions> = {}, db: Db = testDb.db): PgAgentRunStore =>
@@ -79,6 +79,69 @@ async function count(): Promise<number> {
 }
 
 describe("PgAgentRunStore", () => {
+  const place = (extra: Partial<AccountPlace> = {}): AccountPlace => ({
+    ...{ account: "name:team", maxRuns: 1, everyHost: true, leaseMs: 300_000 },
+    ...extra,
+  });
+
+  it("gives the last place of an account to one of many runs that ask at once", async () => {
+    const runs = store();
+    const asked = await Promise.all(
+      Array.from({ length: 8 }, (_, n) =>
+        runs.startWithin(run({ threadKey: `octo-org/widgets#${String(n + 1)}` }), place()),
+      ),
+    );
+    const started = asked.filter((one) => one !== null);
+    assert.equal(started.length, 1);
+    assert.equal(await count(), 1, "a refused run leaves no row");
+    await runs.finish(started[0]?.id ?? "", EXITED);
+    assert.notEqual(await runs.startWithin(run(), place()), null, "an ended run gives it back");
+  });
+
+  it("counts a named account on every host and an unnamed one on its own", async () => {
+    const runs = store();
+    const onB = run({ host: "host-b" });
+    const unnamed = place({ account: "dir:TOOL_HOME", everyHost: false });
+    assert.notEqual(await runs.startWithin(run(), place()), null);
+    assert.equal(await runs.startWithin(onB, place()), null);
+    assert.notEqual(await runs.startWithin(run(), place({ account: "name:other" })), null);
+    assert.notEqual(await runs.startWithin(run(), unnamed), null);
+    assert.equal(await runs.startWithin(run(), unnamed), null);
+    assert.notEqual(await runs.startWithin(onB, unnamed), null);
+    assert.notEqual(await runs.startWithin(run(), place({ maxRuns: null })), null, "no limit");
+    assert.notEqual(await runs.startWithin(run(), place({ maxRuns: 3 })), null, "two are open");
+    assert.equal(await runs.startWithin(run(), place({ maxRuns: 3 })), null);
+  });
+
+  it("does not count a run against itself when its start is sent again", async () => {
+    const started = await store({}, loseCommitOnce(testDb.db)).startWithin(run(), place());
+    assert.notEqual(started, null);
+    assert.equal(await count(), 1);
+  });
+
+  it("frees the place of a crashed worker's run as soon as the lease of its job has run out", async () => {
+    const runs = store();
+    const claimed = await testDb.db.query<{ id: string }>(
+      `INSERT INTO job (kind, dedupe_key, thread_key, state, claimed_at, heartbeat_at)
+       VALUES ('run.fix', 'crash', $1, 'claimed', now(), now()) RETURNING id::text`,
+      [KEY],
+    );
+    const jobId = claimed.rows[0]?.id ?? assert.fail();
+    const silentFor = (table: string, minutes: number) =>
+      testDb.db.query(
+        `UPDATE ${table} SET heartbeat_at = now() - make_interval(mins => ${String(minutes)})`,
+      );
+    const crashed = await runs.startWithin(run({ jobId }), place());
+    assert.notEqual(crashed, null);
+
+    await silentFor("agent_run", 60);
+    await silentFor("job", 4);
+    assert.equal(await runs.startWithin(run(), place()), null, "a quiet agent, its worker alive");
+    await silentFor("job", 6);
+    assert.notEqual(await runs.startWithin(run(), place()), null, "no cleaning pass has run");
+    assert.equal((await runs.get(crashed?.id ?? ""))?.finishedAt, null);
+  });
+
   it("records a run before it is spawned and returns the stored row", async () => {
     const runs = store();
     const input = run({ model: "m-1", resultPath: "C:\\scratch\\r.json", transcriptPath: "/t/1" });

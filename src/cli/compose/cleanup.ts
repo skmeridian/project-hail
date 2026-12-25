@@ -42,6 +42,7 @@ export function cleanupRoots(layout: WorkRootLayout): ManagedRoot[] {
     { role: "work", path: layout.hostJobs },
     { role: "work", path: layout.hostThreads },
     { role: "work", path: layout.hostRuns },
+    { role: "transcripts", path: layout.transcripts },
     { role: "cache", path: layout.cache },
     { role: "deps", path: layout.deps },
   ];

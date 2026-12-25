@@ -5,6 +5,7 @@ import path from "node:path";
 import type { ClassifiedError } from "../core/types.js";
 import { formatConfig, objectFormatOf } from "./objectFormat.js";
 import type { ObjectFormat } from "./objectFormat.js";
+import { readPlain } from "./plainFile.js";
 import { isFullSha } from "./refs.js";
 
 /**
@@ -193,32 +194,26 @@ export interface AgentHead {
   readonly sha: string | null;
 }
 
-/** Reads a small regular file as text; null for anything else (missing, a link, a directory, too large). */
-async function readSmallFile(file: string): Promise<string | null> {
-  const info = await lstat(file).catch(() => null);
-  if (info === null || !info.isFile() || info.size > 1024 * 1024) return null;
-  return readFile(file, "utf8").catch(() => null);
-}
+const MAX_REF_FILE = 1024 * 1024;
 
 /**
  * Reads the agent repository's head as data, by parsing its files. Git is
- * not run there. Anything unexpected (a link, a malformed ref, an
- * abbreviated id) yields null rather than a guess.
+ * not run there. Anything unexpected (a link anywhere on the way, a
+ * malformed ref, an abbreviated id) yields null rather than a guess.
  */
 export async function readAgentHead(repoDir: string): Promise<AgentHead> {
-  const agentGit = path.join(repoDir, ".git");
-  const head = (await readSmallFile(path.join(agentGit, "HEAD")))?.trim() ?? "";
+  const read = (...parts: readonly string[]): Promise<string | null> =>
+    readPlain(MAX_REF_FILE, path.dirname(repoDir), path.basename(repoDir), ".git", ...parts);
+  const head = (await read("HEAD"))?.trim() ?? "";
   const symbolic = /^ref: refs\/heads\/(\S+)$/u.exec(head);
   if (symbolic === null) return { branch: null, sha: isFullSha(head) ? head : null };
   const branch = symbolic[1] ?? "";
   if (branch.split("/").some((part) => part === "" || part === "." || part === "..")) {
     return { branch: null, sha: null };
   }
-  const loose = (
-    await readSmallFile(path.join(agentGit, "refs", "heads", ...branch.split("/")))
-  )?.trim();
+  const loose = (await read("refs", "heads", ...branch.split("/")))?.trim();
   if (loose !== undefined) return { branch, sha: isFullSha(loose) ? loose : null };
-  const packed = (await readSmallFile(path.join(agentGit, "packed-refs"))) ?? "";
+  const packed = (await read("packed-refs")) ?? "";
   for (const line of packed.split(/\r?\n/u)) {
     const [sha = "", name = ""] = line.split(" ");
     if (name === `refs/heads/${branch}`) return { branch, sha: isFullSha(sha) ? sha : null };

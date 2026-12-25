@@ -22,6 +22,7 @@ import type {
   PreserveOutcome,
 } from "../../../src/pipeline/handlers/fixPorts.js";
 import type {
+  AgentAccount,
   AgentRepoSettings,
   AgentStepPorts,
   Checkout,
@@ -38,6 +39,7 @@ import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
 import type { StepKey } from "../../../src/pipeline/stepBudget.js";
 import { stepKey } from "../../../src/pipeline/stepBudget.js";
 import type {
+  AuthMode,
   Enforcement,
   FailureClass,
   InProcessRunner,
@@ -403,10 +405,14 @@ export interface AgentFakeOptions {
   readonly roleRunners?: readonly string[];
   readonly failover?: readonly string[];
   readonly minEnforcement?: Enforcement;
+  /** How every agent gets its credential. Default: `api-key`. */
+  readonly authMode?: AuthMode;
   readonly maxDataChars?: number;
   readonly advisoryFindings?: "fix" | "post-only";
   /** Default: `require`, as in the configuration. */
   readonly distinctFromFixer?: AgentRepoSettings["distinctFromFixer"];
+  /** The account of each runner; one that is not named shares none. */
+  readonly accounts?: Readonly<Record<string, AgentAccount>>;
 }
 
 /** The agent-step ports of a handler bundle, with the fakes behind them for seeding and assertions. */
@@ -431,6 +437,8 @@ export interface AgentFakes {
   readonly unpushedCheckouts: FakeUnpushedCheckouts;
   readonly fixCheckouts: FakeFixCheckouts;
   readonly runs: { readonly started: NewAgentRun[]; readonly finished: Map<string, AgentRunEnd> };
+  /** Accounts without a free place. */
+  readonly fullAccounts: Set<string>;
   /** Provider exhaustions the handlers reported, as `runner:reason`. */
   readonly exhaustions: string[];
 }
@@ -498,6 +506,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     unpushedCheckouts,
     fixCheckouts,
     runs,
+    fullAccounts: new Set(),
     exhaustions,
     ports: {
       settingsFor: () => fakes.settings,
@@ -508,7 +517,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       budget,
       breakers,
       runners: registry,
-      runnerAuth: () => ({ mode: "api-key" }),
+      runnerAuth: () => ({ mode: options.authMode ?? "api-key" }),
       onExhaustion: async (event) => {
         if (event.kind !== "provider") return;
         exhaustions.push(`${event.runner}:${event.reason}`);
@@ -521,7 +530,10 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
           detail: {},
         });
       },
+      accountOf: (id) => options.accounts?.[id] ?? null,
       runs: {
+        startWithin: async (run, { account }) =>
+          fakes.fullAccounts.has(account) ? null : fakes.ports.runs.start(run),
         start: (run) => {
           runs.started.push(run);
           const at = now();
@@ -548,6 +560,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       unpushedCheckouts,
       fixCheckouts,
       hostName: "test-host",
+      transcriptFor: ({ threadKey, role }) => `/host/transcripts/${threadKey}/${role}.log`,
       newNonce: () => {
         nonces += 1;
         return `nonce-${String(nonces).padStart(12, "0")}`;

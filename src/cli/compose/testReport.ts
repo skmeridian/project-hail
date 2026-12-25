@@ -6,6 +6,7 @@
  * result, because a test can print whatever a summary line looks like.
  */
 
+import { ownValue } from "../../util/ownValue.js";
 /** Report formats the host reads. Every common runner can write one of them to a file. */
 export type ReportFormat = "junit" | "jest-json";
 
@@ -22,7 +23,7 @@ const ENTITIES: Readonly<Record<string, string>> = {
 
 function decode(text: string): string {
   return text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(\w+));/giu, (whole, hex, dec, name) => {
-    if (typeof name === "string") return ENTITIES[name] ?? whole;
+    if (typeof name === "string") return ownValue(ENTITIES, name) ?? whole;
     const code = typeof hex === "string" ? parseInt(hex, 16) : Number(dec);
     return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
   });
@@ -33,17 +34,25 @@ const attribute = (attributes: string, name: string): string => {
   return decode(found?.[1] ?? found?.[2] ?? "");
 };
 
-/** Comments, character data and processing instructions are matched so that a tag inside one is never read as a tag. */
+/**
+ * Comments, character data and processing instructions are matched so that a
+ * tag inside one is never read as a tag. One without an end goes on to the end
+ * of the text.
+ */
 const TOKEN =
-  /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/gu;
+  /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<\?[\s\S]*?(?:\?>|$)|<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/gu;
 
 function parseJunit(text: string): ReportedTest[] | null {
   const tests: ReportedTest[] = [];
   const open: { readonly tag: string; readonly name: string }[] = [];
   let sawSuite = false;
   let test: { path: string[]; outcome: ReportedTest["outcome"] } | null = null;
-  for (const [, closing, tag, attributes = "", empty] of text.matchAll(TOKEN)) {
-    if (tag === undefined) continue;
+  for (const [whole, closing, tag, attributes = "", empty] of text.matchAll(TOKEN)) {
+    if (tag === undefined) {
+      // Without its end, the report was cut short there.
+      if (!/(?:--|\]\]|\?)>$/u.test(whole.slice(-3))) return null;
+      continue;
+    }
     if (closing === "/") {
       if (open.pop()?.tag !== tag) return null;
       if (tag === "testcase" && test !== null) {
