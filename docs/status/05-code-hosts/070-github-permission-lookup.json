@@ -1,0 +1,8 @@
+{
+  "item": "GitHub: permission lookup",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["src/forge/github/README.md"],
+  "limits": "Absent. Roles that come from a forge permission level or team membership grant nothing on GitHub."
+}

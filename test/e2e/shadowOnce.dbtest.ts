@@ -482,6 +482,28 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     assert.equal(all.length, 2);
   });
 
+  it("hands a check event about a commit to the pull request whose loop is under way there", async () => {
+    const worker = await compose();
+    try {
+      await queueOf(worker).enqueue({
+        kind: "check_suite",
+        threadKey: "octo-org/widgets",
+        dedupeKey: `octo-org/widgets:check_suite:${HEAD}`,
+        payload: { headSha: HEAD },
+      });
+    } finally {
+      await worker.close();
+    }
+    // The event about the repository, then the one about the pull request, each under the lease.
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    const handed = (await jobs()).filter((job) => job.kind === "check_suite");
+    assert.deepEqual(handed.map((job) => [job.threadKey, job.state, job.outcome?.reason]).sort(), [
+      ["octo-org/widgets#12", "done", "job"],
+      ["octo-org/widgets", "done", "checks-reported"],
+    ]);
+  });
+
   it("defers a job as often as jobs.max_deferrals says, then stops it with one notice", async () => {
     assert.equal(config.jobs.max_deferrals, 200);
     const threadKey = "octo-org/widgets#13";
