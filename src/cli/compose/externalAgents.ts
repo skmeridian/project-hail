@@ -1,4 +1,5 @@
 import type { HailConfig, RepoConfig, ReviewerConfig } from "../../config/types.js";
+import { externalFixerRule, reviewStagesOf } from "../../config/reviewStages.js";
 import type { ExternalAgentSettings } from "../../pipeline/handlers/stageKit.js";
 import type { AgentReviewerSpec } from "../../reviewers/agent.js";
 import { parseDuration } from "../../util/duration.js";
@@ -13,18 +14,25 @@ export const EXTERNAL_AGENT_ROLE = "external";
 
 const MINUTE_MS = 60_000;
 
+const fixerRule = (repo: RepoConfig, reviewer: AgentReviewerConfig) =>
+  externalFixerRule(reviewStagesOf(repo).external, reviewer.distinct_from_fixer);
+
 /**
  * The reviewer definition of an agent reviewer.
  *
- * Only `distinct_from_fixer: require` makes the verdict itself refuse a
- * review by the commit's author. Under `prefer` such a review was allowed
- * because no other agent could run, and it counts.
+ * Where the author of a commit must not review it, the verdict refuses such a
+ * review too, whatever ran. That is so for `distinct_from_fixer: require`,
+ * and always while the repository's external review is required.
  */
-export function toAgentReviewerSpec(id: string, reviewer: AgentReviewerConfig): AgentReviewerSpec {
+export function toAgentReviewerSpec(
+  id: string,
+  reviewer: AgentReviewerConfig,
+  repo: RepoConfig,
+): AgentReviewerSpec {
   return {
     kind: "agent",
     id,
-    independence: reviewer.distinct_from_fixer === "require" ? "different-runner" : "allow",
+    independence: fixerRule(repo, reviewer) === "require" ? "different-runner" : "allow",
     policy: {
       maxSummonsPerHead: reviewer.max_summons_per_head,
       // 0: never silent. The external stage's own wait still ends it.
@@ -58,7 +66,7 @@ export function toExternalAgents(
         reviewerTemplate,
         bytes(repo.review.max_diff_size),
       ),
-      notFixer: reviewer.distinct_from_fixer,
+      notFixer: fixerRule(repo, reviewer),
       notReviewer: reviewer.distinct_from_reviewer,
     });
   }

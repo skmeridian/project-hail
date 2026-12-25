@@ -29,8 +29,8 @@ function raw(second: Raw, defaults: Raw = {}): Raw {
   };
 }
 
-function parsed(second: Raw) {
-  const config = parseConfig(raw(second));
+function parsed(second: Raw, defaults: Raw = {}) {
+  const config = parseConfig(raw(second, defaults));
   const repo = config.repos["octo-org/widgets"];
   const reviewer = config.reviewers["second"];
   assert.ok(repo);
@@ -86,12 +86,30 @@ describe("a reviewer of type agent", () => {
     assert.equal(second.role.assignment.model, "example-large");
   });
 
-  it("becomes a definition whose verdict enforces the fixer rule only when it is required", () => {
-    const specOf = (second: Raw) =>
-      toAgentReviewerSpec("second", parsed({ agents: ["gamma"], ...second }).reviewer);
-    assert.equal(specOf({}).independence, "different-runner");
-    assert.equal(specOf({ distinct_from_fixer: "prefer" }).independence, "allow");
-    assert.equal(specOf({ distinct_from_fixer: "off" }).independence, "allow");
+  it("never gives the author a pass that counts: prefer and off hold only while advisory", () => {
+    const rulesOf = (rule: string, external: string) => {
+      const one = parsed(
+        { agents: ["gamma"], distinct_from_fixer: rule },
+        { review: { external } },
+      );
+      return [
+        toExternalAgents(one.config, one.repo, "").get("second")?.notFixer,
+        toAgentReviewerSpec("second", one.reviewer, one.repo).independence,
+      ];
+    };
+    for (const rule of ["require", "prefer", "off"]) {
+      assert.deepEqual(rulesOf(rule, "required"), ["require", "different-runner"], rule);
+    }
+    assert.deepEqual(rulesOf("require", "advisory"), ["require", "different-runner"]);
+    assert.deepEqual(rulesOf("prefer", "advisory"), ["prefer", "allow"]);
+    assert.deepEqual(rulesOf("off", "advisory"), ["off", "allow"]);
+  });
+
+  it("carries its limits into the definition", () => {
+    const specOf = (second: Raw) => {
+      const one = parsed({ agents: ["gamma"], ...second });
+      return toAgentReviewerSpec("second", one.reviewer, one.repo);
+    };
     assert.equal(specOf({}).policy.silenceMinutes, 0);
     const spec = specOf({ silence: "2h", max_summons_per_head: 1 });
     assert.equal(spec.policy.silenceMinutes, 120);
@@ -113,7 +131,9 @@ describe("hail config check, for a reviewer of type agent", () => {
     assert.equal(warned({ agents: ["beta"] }), true, "beta fixes");
     assert.equal(warned({ agents: ["beta"], failover: ["gamma"] }), false);
     assert.equal(warned({ agents: ["beta", "gamma"], pinned: "beta" }), true);
-    assert.equal(warned({ agents: ["beta"], distinct_from_fixer: "prefer" }), false);
+    const prefer = { agents: ["beta"], distinct_from_fixer: "prefer" };
+    assert.equal(warned(prefer), true, "a required review never comes from the author");
+    assert.equal(warned(prefer, { review: { external: "advisory" } }), false);
     assert.equal(warned({ agents: ["alpha"] }), false, "preferred only");
     assert.equal(warned({ agents: ["alpha"], distinct_from_reviewer: "require" }), true);
     assert.equal(
@@ -121,6 +141,17 @@ describe("hail config check, for a reviewer of type agent", () => {
       true,
       "each rule bars one of the two",
     );
+  });
+
+  it("warns that prefer and off have no effect while the external review is required", () => {
+    const said = (rule: string, external: string): boolean =>
+      checkConfig(
+        raw({ agents: ["gamma"], distinct_from_fixer: rule }, { review: { external } }),
+      ).warnings.some((warning) => warning.path === "reviewers.second.distinct_from_fixer");
+    assert.equal(said("prefer", "required"), true);
+    assert.equal(said("off", "required"), true);
+    assert.equal(said("require", "required"), false);
+    assert.equal(said("prefer", "advisory"), false);
   });
 
   it("says nothing when the rule cannot apply", () => {

@@ -66,12 +66,13 @@ Sources: Codex [reviews][codex] and [pricing][codex-pricing]; Claude [overview][
 
 </details>
 
-[codex]: https://learn.chatgpt.com/docs/third-party/github
-[codex-pricing]: https://learn.chatgpt.com/docs/pricing
+[codex]: https://developers.openai.com/codex/third-party/github
+[codex-pricing]: https://developers.openai.com/codex/pricing
 [claude]: https://code.claude.com/docs/en/code-review
 [claude-pr]: https://code.claude.com/docs/en/code-review-pull-requests
 [claude-trouble]: https://code.claude.com/docs/en/code-review-troubleshooting
 [claude-costs]: https://code.claude.com/docs/en/code-review-costs
+[claude-action]: https://code.claude.com/docs/en/github-actions
 [bugbot]: https://docs.grok.com/build/agents-window/bugbot
 [grok-github]: https://docs.grok.com/build/agents-window/integrations/github
 [copilot]: https://docs.github.com/en/copilot/how-tos/use-copilot-agents/request-a-code-review/use-code-review
@@ -112,13 +113,18 @@ reviewers:
   second-opinion:
     type: status-check
     check: "Cursor Bugbot" # the exact name of the check
+    source: "app:4242" # an invented id: put the id of the app that reports the check here
     auto_reviews_on_push: true
     silence: 45m
 ```
 
 Only `success` counts as a pass. Never use this form for a service whose check looks the same with and without findings, such as Claude Code Review.
 
-One gap to know: Hail also has to know which app reported the check, so that nobody else can post one under the same name. The configuration file has no key for that yet, and this form cannot run without it.
+`source` is required: anyone who can report a check can give it any name, so Hail also looks at which app reported it. Let the service review one pull request, then read the id:
+
+```
+gh api repos/OWNER/REPO/commits/SHA/check-runs --jq '.check_runs[] | {name, source: "app:\(.app.id)"}'
+```
 
 ## Full setup
 
@@ -135,6 +141,15 @@ gh api repos/OWNER/REPO/pulls/NUMBER/reviews --jq '.[].user | {id, login, type}'
 gh api repos/OWNER/REPO/issues/NUMBER/comments --jq '.[].user | {id, login, type}'
 ```
 
+For a check, read who reported it. The first command covers checks that an app reports, the second covers plain commit statuses:
+
+```
+gh api repos/OWNER/REPO/commits/SHA/check-runs --jq '.check_runs[] | {name, source: "app:\(.app.id)"}'
+gh api repos/OWNER/REPO/commits/SHA/statuses --jq '.[] | {name: .context, source: "user:\(.creator.id)"}'
+```
+
+A check from a GitHub Actions workflow also needs the workflow file, because all workflows share one app: `app:<id>:workflow:.github/workflows/<file>`. On Bitbucket Hail does not learn who reported a check, so `status-check` can never pass there.
+
 [authorization.md](authorization.md) covers account ids on other code hosts.
 
 ### 2. Describe the reviewer
@@ -146,7 +161,9 @@ These go under `reviewers.<id>`.
 | `type`                      | none, required | `native-review` for approvals through the code host, `status-check` for a check, `comment-pattern` for answers read by their wording. Prefer the first two: wording changes without notice. |
 | `accounts`                  | none, required | The accounts that count as this reviewer. Not used by `status-check`.                                                                                                                       |
 | `check`                     | none, required | `status-check` only: the exact name of the check.                                                                                                                                           |
+| `source`                    | none, required | `status-check` only: who must have reported the check, by id (step 1). The same name from anyone else is ignored.                                                                           |
 | `summon_comment`            | none           | `comment-pattern` only: the comment that asks for a review. `{head}` becomes the commit id. Leave it out if the service reviews by itself.                                                  |
+| `summon_marker`             | `hidden`       | `comment-pattern` only: `none` posts the request with nothing added. Set it when the service reads everything after its command as an instruction, as Codex does.                           |
 | `approve_pattern`           | none, required | `comment-pattern` only: wording that means "no findings". Take it from the maker's documentation or a real answer.                                                                          |
 | `changes_pattern`           | none           | `comment-pattern` only: wording that means "findings".                                                                                                                                      |
 | `decline_pattern`           | none           | `comment-pattern` only: wording that means "I did not review this", such as a usage limit.                                                                                                  |
@@ -158,7 +175,7 @@ These go under `reviewers.<id>`.
 
 An approval counts for one commit. After a push, the reviewer has to approve again.
 
-Some services read everything after their command as an instruction. Hail can post the bare command for them, but the configuration file has no key for that yet.
+**Always write the whole command, never only the mention.** A bare mention can start work on the code instead of a review: with Anthropic's GitHub Action installed, for example, a comment that mentions `@claude` can have Claude [implement changes][claude-action]. Hail refuses a `summon_comment` that is only a mention. The check cannot tell whether the words after the mention are the right command, so copy them from the maker's page.
 
 ### 3. Use several reviewers
 
@@ -222,15 +239,15 @@ reviewers:
     failover: [beta] # when gamma and delta are paused
 ```
 
-| Setting                                                    | Default        | What it does, and when to change it                                                                                                                                    |
-| ---------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agents`                                                   | none, required | Who may review, in order of preference.                                                                                                                                |
-| `rotate_every_rounds`                                      | `0`            | `0` always prefers the first agent. `1` changes agent with every external review round.                                                                                |
-| `failover`, `pinned`, `min_enforcement`, `model`, `effort` | as for a role  | See [`roles`](configuration.md#roles).                                                                                                                                 |
-| `distinct_from_fixer`                                      | `require`      | An agent never reviews its own fix. If no other agent can run, there is no review, and that is never a pass. `prefer` allows it as a last resort.                      |
-| `distinct_from_reviewer`                                   | `prefer`       | Avoids the agent that did the internal review of the same commit, and logs when it cannot. Use `require` if the second opinion is only worth having from someone else. |
+| Setting                                                    | Default        | What it does, and when to change it                                                                                                                                                                                                                             |
+| ---------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents`                                                   | none, required | Who may review, in order of preference.                                                                                                                                                                                                                         |
+| `rotate_every_rounds`                                      | `0`            | `0` always prefers the first agent. `1` changes agent with every external review round.                                                                                                                                                                         |
+| `failover`, `pinned`, `min_enforcement`, `model`, `effort` | as for a role  | See [`roles`](configuration.md#roles).                                                                                                                                                                                                                          |
+| `distinct_from_fixer`                                      | `require`      | An agent never reviews its own fix. If no other agent can run, there is no review, and that is never a pass. `prefer` allows it as a last resort, but only while the external review is `advisory`: a pass that counts for a merge never comes from the author. |
+| `distinct_from_reviewer`                                   | `prefer`       | Avoids the agent that did the internal review of the same commit, and logs when it cannot. Use `require` if the second opinion is only worth having from someone else.                                                                                          |
 
-**A commit whose author Hail does not know gets no review under `distinct_from_fixer: require`.** Hail records the agent behind each fix it pushes. For every other commit it needs evidence that a person pushed it, and nothing supplies that yet. So for now only commits by Hail's own fixer can pass such a review. With `prefer` the others are reviewed too, and the log says that the author is not known.
+**A commit whose author Hail does not know gets no review under `distinct_from_fixer: require`.** Hail records the agent behind each fix it pushes. For every other commit it needs evidence that a person pushed it, and nothing supplies that yet. So for now only commits by Hail's own fixer can pass such a review. In an `advisory` stage, `prefer` lets the others be reviewed too, and the log says that the author is not known.
 
 With both rules on `require` you need at least three agents in all: one that fixes, one that reviews and one for the second opinion. `hail config check` warns when the rules can leave a reviewer with nobody.
 

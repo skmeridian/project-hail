@@ -23,6 +23,7 @@ import type { FixCheckout } from "./fixPorts.js";
 import { renderFixPrompt } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
+import { logIgnoredSpec } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -220,6 +221,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
 
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
+    logIgnoredSpec(log, instructions, headSha);
     const threads = (await host.threads.list(pr)).filter((thread) => !thread.resolved);
     const prompt = renderFixPrompt({
       pull,

@@ -45,6 +45,22 @@ export function runtimeOf(context: CliContext): HostRuntime {
 }
 
 /**
+ * Says why a composed command stopped, and returns its exit code. A
+ * configuration problem and a refusal name settings; anything unexpected is
+ * reported by error class only, never by its message.
+ */
+export function reportFailure(context: CliContext, command: string, error: unknown): number {
+  if (error instanceof ConfigError) {
+    context.stderr(`hail: ${formatIssues(error.issues)}\n`);
+  } else if (error instanceof ComposeError) {
+    context.stderr(`hail: ${command} cannot start: ${error.message}\n`);
+  } else {
+    context.stderr(`hail: ${command} failed (${describeFailure(error)})\n`);
+  }
+  return EXIT_FAILURE;
+}
+
+/**
  * `hail worker`: claims jobs from Postgres and runs them through the
  * composed handlers. `--mode once` claims at most one job and exits, `drain`
  * runs until nothing is runnable, `loop` runs until asked to stop.
@@ -111,14 +127,7 @@ export const workerCommand: Command = {
       // A job that ended failed is a failure of this run: a scheduler that starts one worker per job must see it.
       return CLEAN_ENDS.has(summary.end) && summary.failed === 0 ? EXIT_OK : EXIT_FAILURE;
     } catch (error) {
-      if (error instanceof ConfigError) {
-        context.stderr(`hail: ${formatIssues(error.issues)}\n`);
-      } else if (error instanceof ComposeError) {
-        context.stderr(`hail: worker cannot start: ${error.message}\n`);
-      } else {
-        context.stderr(`hail: worker failed (${describeFailure(error)})\n`);
-      }
-      return EXIT_FAILURE;
+      return reportFailure(context, "worker", error);
     }
   },
 };
