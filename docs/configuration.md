@@ -254,7 +254,7 @@ accounts:
 - **Without an `account`,** the subscription agents of one host that use the same sign-in directory variable (`CODEX_HOME`, for example) count together, with the default limit, and wait.
 - **A sign-in used on more than one host needs a name.** Hail cannot see that two hosts share it, so without a name each host counts only its own runs.
 - **Hail counts its own runs only.** A session you start yourself with the same sign-in is not seen. Give Hail a sign-in directory of its own (see [runners.md](runners.md#runs-that-share-a-sign-in)).
-- **After a crash of a worker** its run gives the place back once `jobs.lease` has passed and its agent is known to have ended. When the host never comes back, the place is free an hour after the `timeout` of the run.
+- **After a crash of a worker** its run gives the place back once `jobs.lease` has passed and its agent is known to have ended. **When its host never comes back,** nobody can confirm that, and the place stays taken until the run's `timeout` plus one hour have passed since the run started: 3 hours with the default `timeout` of `2h`. This holds for the other hosts too when they share the `account`.
 - A waiting job spends no attempt. It looks again after 30 seconds, and less often the longer it waits, up to every 10 minutes. It counts against `jobs.max_deferrals`.
 
 ## `reviewers`
