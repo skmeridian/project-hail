@@ -46,10 +46,12 @@ class ScriptedSource implements PollSource {
       : Promise.resolve(pr);
   }
 
-  listComments(target: { number: number }): Promise<Comment[]> {
+  listComments(target: { number: number }, options: { since?: string } = {}): Promise<Comment[]> {
     this.activityReads += 1;
     if (this.failActivity !== null) return Promise.reject(this.failActivity);
-    return Promise.resolve(this.comments.get(target.number) ?? []);
+    const from = Date.parse(options.since ?? at(0));
+    const all = this.comments.get(target.number) ?? [];
+    return Promise.resolve(all.filter((c) => !(Date.parse(c.updatedAt ?? c.createdAt) < from)));
   }
 
   listReviews(): Promise<[]> {
@@ -79,6 +81,7 @@ function setup(repos: RepoRef[] = [widgets], options?: PollOptions) {
   const deps: PollDeps = {
     ...base,
     defaultForgeId: DEFAULT_FORGE,
+    optIns: { get: () => Promise.resolve({ at: at(0) }) },
     ...(options ? { options } : {}),
   };
   const abort = new AbortController();
@@ -181,6 +184,43 @@ describe("polling tick task", () => {
     assert.equal(source.activityReads, 2);
     await tick();
     assert.equal(source.activityReads, 2, "read again only after another hour");
+  });
+
+  it("finds a comment that appears long after its time, on a quiet and on a busy pull request", async () => {
+    for (const busy of [false, true]) {
+      const { source, jobs, clock, tick } = setup();
+      const list = (minute: number) => {
+        source.prs.set(widgets.slug, [pull(7, { updatedAt: at(minute) })]);
+      };
+      list(0);
+      // Written before polling began: never reported.
+      const old = comment("c0", at(2));
+      source.comments.set(7, [old]);
+      await tick();
+      clock.advance(25 * 60_000);
+      list(55);
+      source.comments.set(7, [old, comment("c2", at(55))]);
+      assert.equal((await tick()).counts?.["events"], 1);
+
+      // Timed 24 minutes before the newest comment, so the mark is well past it.
+      source.comments.set(7, [old, comment("c1", at(31)), comment("c2", at(55))]);
+      if (busy) {
+        list(56);
+        assert.equal((await tick()).counts?.["events"], 0, "only a complete read can show it");
+        list(57);
+      }
+      clock.advance(35 * 60_000);
+      const result = await tick();
+      assert.equal(
+        result.counts?.["events"],
+        1,
+        "found within the hour, and nothing else repeated",
+      );
+      assert.equal(jobs.queued.has("octo-org/widgets#7:comment:c1"), true);
+      assert.equal(jobs.queued.has("octo-org/widgets#7:comment:c0"), false);
+      clock.advance(60 * 60_000);
+      assert.equal((await tick()).counts?.["events"], 0);
+    }
   });
 
   it("collapses with a webhook that reported the same change", async () => {
