@@ -36,8 +36,11 @@ switch (mode) {
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (chunk) => (prompt += chunk));
     process.stdin.on("end", () => {
-      print(`ENV ${JSON.stringify(process.env)}`);
-      writeFileSync(`${process.env.HAIL_RESULT_FILE}.env.json`, JSON.stringify(process.env));
+      // One line per variable: a transcript line is clipped at a fixed length,
+      // and a whole environment on one line is longer than that on some hosts.
+      for (const [name, value] of Object.entries(process.env)) {
+        print(`ENV ${JSON.stringify([name, value])}`);
+      }
       writeFileSync(process.env.HAIL_RESULT_FILE, `answer to: ${prompt}`);
       print("SAY result written");
     });
