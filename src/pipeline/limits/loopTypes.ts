@@ -1,4 +1,4 @@
-import type { Pause } from "../../core/waitLog.js";
+import type { WorkSpan } from "../../core/workLog.js";
 import { LIMIT_BOUNDS } from "../../util/limitBounds.js";
 import type { LimitBoundKey } from "../../util/limitBounds.js";
 import { DEFAULT_NO_PROGRESS } from "./progress.js";
@@ -146,8 +146,8 @@ export interface LoopState {
   readonly history: readonly ReviewRound[];
   /** The measured change, or why it could not be measured. */
   readonly size: SizeReading;
-  /** When the thread was parked, waiting for checks, a queue, a reviewer or a person. That time does not count. */
-  readonly pauses: readonly Pause[];
+  /** When a job of the thread was running. Only that time counts towards `max_elapsed`. */
+  readonly work: readonly WorkSpan[];
   /** When the loop started: opt-in, or the last command that restarted it. */
   readonly loopStartedAt: Date;
   readonly now: Date;

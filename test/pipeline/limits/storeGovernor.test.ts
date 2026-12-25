@@ -51,7 +51,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     steps,
     effects,
     optIns,
-    waitLog: { pauses: () => Promise.resolve([]) },
+    workLog: { spans: () => Promise.resolve([{ from: START, to: null }]) },
     grants,
     fixClaims: () => Promise.resolve({}),
     measure: () => Promise.resolve(sized(1)),
@@ -146,9 +146,9 @@ describe("storeGovernor", () => {
     s.clock.advance(DEFAULT_LOOP_LIMITS.maxElapsedMs.max + 1);
     assert.equal(await s.may("review", "h1"), "park limit-max-elapsed");
     const [from, to] = [START, new Date(START.getTime() + 60_000)];
-    const t = await setup({ waitLog: { pauses: () => Promise.resolve([{ from, to }]) } });
+    const t = await setup({ workLog: { spans: () => Promise.resolve([{ from, to }]) } });
     t.clock.advance(DEFAULT_LOOP_LIMITS.maxElapsedMs.max + 1);
-    assert.equal(await t.may("review", "h1"), "continue", "a wait is not working time");
+    assert.equal(await t.may("review", "h1"), "continue", "only running jobs count");
   });
 
   it("refuses to answer for a change nobody could measure, and stops one that is too large", async () => {
