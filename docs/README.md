@@ -29,6 +29,7 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 - [budgets.md](budgets.md) and [token-economy.md](token-economy.md): limits, what happens when one runs out, and how token use is kept down.
 - [cleanup.md](cleanup.md): the resource ledger and the janitor.
 - [secrets.md](secrets.md): where secrets come from and the least privilege each needs.
+- [rules.md](rules.md): the optional rules a repository can switch on, and how they differ from the hard invariants, limits and policy plugins.
 - [policy.md](policy.md): policy plugins.
 - [hot-reload.md](hot-reload.md): replacing workers on a long-lived host without stopping running agents.
 - Code hosts: [forges/gitlab.md](forges/gitlab.md), [forges/gitea.md](forges/gitea.md), [forges/azure-devops.md](forges/azure-devops.md), [forges/bitbucket.md](forges/bitbucket.md): what each experimental adapter was checked against.
