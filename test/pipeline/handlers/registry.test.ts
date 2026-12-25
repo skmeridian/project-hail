@@ -159,15 +159,21 @@ describe("effect and scope helpers", () => {
     assert.deepEqual(harness.host.writes(), []);
   });
 
-  it("in shadow mode logs effect.would, sends nothing and records nothing", async () => {
+  it("in shadow mode logs effect.would, sends nothing and records the effect flagged as shadow", async () => {
     const { harness, post } = setup();
     harness.mode = "shadow";
     assert.equal(await post(), "shadowed");
+    assert.equal(await post(), "already", "a repeat behaves as it does live");
     assert.deepEqual(harness.host.writes(), []);
-    assert.deepEqual(harness.effects.all(), []);
+    assert.deepEqual(
+      harness.effects.all().map((row) => [row.key, row.state, row.detail]),
+      [["k1", "confirmed", { shadow: true }]],
+    );
     assert.ok(harness.log.names().includes("effect.would"));
     harness.mode = "live";
-    assert.equal(await post(), "posted", "the effect happens for real once the repository is live");
+    assert.equal(await post(), "posted", "a shadow row never stands for a real write");
+    assert.equal(await post(), "already");
+    assert.equal(harness.host.writes().length, 1);
   });
 
   it("refuses to write when ownership is lost or the lease is gone", async () => {
