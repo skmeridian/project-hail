@@ -24,6 +24,7 @@ const LEFT_ALONE: Readonly<Record<string, string>> = {
   processed_event:
     "written at ingest, before the thread is known; a version seen again under the new name is taken in once more, which is harmless",
   repo_ownership: "keyed by the immutable repository id",
+  scan_result: "keyed by the immutable repository id",
   resource: "names a checkout on one host; the janitor removes it when it expires",
 };
 

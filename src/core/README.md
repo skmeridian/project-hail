@@ -70,9 +70,11 @@ Queue rules worth knowing before changing the SQL:
 | `waits.ts`            | `PgWaitStore`: every wait expires; resume and expiry enqueue the follow-up job in the same transaction; stale-head waits are dropped                                                                          |
 | `workLog.ts`          | `PgWorkLog`: when the jobs of a thread were running; a database trigger records every claim that ends                                                                                                         |
 | `breakerClear.ts`     | Ends a pause by hand and queues the work it held up, in one transaction.                                                                                                                                      |
+| `killSwitch.ts`       | The operator's stop for all merging: read from the runtime configuration at every check; anything but unset or `false` is a stop. Lifting it wakes the waiting merges in the same transaction                 |
 | `runtimeConfig.ts`    | `PgRuntimeConfigStore`: operator settings with an audit trail                                                                                                                                                 |
 | `retryBudgetStore.ts` | `PgRetryBudgetStore`: counters per thread, head and step                                                                                                                                                      |
 | `verdictsPg.ts`       | `PgVerdictLog`: the append-only verdict log; a verdict recorded in shadow mode is never returned once the repository is live                                                                                  |
+| `scanResultsPg.ts`    | `PgScanResultStore`: remembered security scans, one per pull request and kind; found only for the same head, base and settings, and within a maximum age                                                      |
 | `stateRows.ts`        | What the verdict log and the stores in `src/pipeline/stores` share: rows kept apart by mode, one writer per thread at a time, the place an ownership fence plugs in, and the move to a new key after a rename |
 
 ### The ownership fence
