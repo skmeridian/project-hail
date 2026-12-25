@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import { composeWorker } from "../../src/cli/compose/root.js";
-import type { ComposedWorker } from "../../src/cli/compose/root.js";
+import type { ComposedWorker, ComposeWorkerOptions } from "../../src/cli/compose/root.js";
 import { ComposeError, systemClock } from "../../src/cli/compose/runtime.js";
+import type { HostRuntime } from "../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { connectDb } from "../../src/core/db.js";
 import { repoOwnershipId } from "../../src/core/ownership.js";
@@ -13,6 +14,7 @@ import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
 import type { Job } from "../../src/core/types.js";
 import { signGitHubBody } from "../../src/forge/github/signature.js";
+import type { HandlerDeps } from "../../src/pipeline/handlers/deps.js";
 import { createWebhookHandler } from "../../src/webhook/handler.js";
 import { minimal } from "../config/fixtures.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
@@ -30,6 +32,7 @@ const THREAD = "octo-org/widgets#7";
 const PULL_URL = "https://api.github.com/repos/octo-org/widgets/pulls/7";
 const REPO_URL = "https://api.github.com/repos/octo-org/widgets";
 const REPO_ID = 11;
+const ALICE = { login: "alice", id: 101, type: "User" };
 const ENV = {
   HAIL_BOT_CREDENTIAL: "invented-bot-credential-value",
   HAIL_WEBHOOK_SECRET: "invented-webhook-secret-value",
@@ -65,7 +68,9 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   let scratch: TestDb;
   const network = memoryFetch({
     [`GET ${REPO_URL}`]: { id: REPO_ID, full_name: "octo-org/widgets", default_branch: "main" },
-    [`GET ${PULL_URL}`]: pullJson({ user: { login: "alice", id: 101, type: "User" } }),
+    [`GET ${PULL_URL}`]: pullJson({ user: ALICE }),
+    [`GET ${REPO_URL}/pulls/8`]: pullJson({ number: 8, user: ALICE }),
+    [`GET ${REPO_URL}/pulls/9`]: pullJson({ number: 9, user: ALICE }),
   });
   const lines: string[] = [];
   const warnings: string[] = [];
@@ -78,7 +83,11 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   });
 
   const events = (): LogLine[] => lines.map((line) => JSON.parse(line) as LogLine);
-  const compose = (schema = scratch.schema): Promise<ComposedWorker> => {
+  const compose = (
+    schema = scratch.schema,
+    changes: Partial<ComposeWorkerOptions & Pick<HostRuntime, "onStop">> = {},
+  ): Promise<ComposedWorker> => {
+    const { onStop, ...options } = changes;
     const { runtime } = testRuntime({
       env: { ...ENV, HAIL_DATABASE_URL: testDatabaseUrl() },
       fetch: network.fetch,
@@ -86,6 +95,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       connectDb,
       readMigrations: () => readMigrations(),
       logLine: (line) => lines.push(line),
+      ...(onStop === undefined ? {} : { onStop }),
     });
     return composeWorker(config, runtime, {
       mode: "once",
@@ -94,6 +104,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       warn: (text) => warnings.push(text),
       // The build composes no governor of its own yet; this one bounds nothing, over one event.
       loopGovernor: () => Promise.resolve({ action: "continue" }),
+      ...options,
     });
   };
   /** One `worker --mode once`: composes a fresh process-worth of graph, runs it, and lets it close everything. */
@@ -272,6 +283,59 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       await next.close();
     }
   });
+
+  /**
+   * A loop-mode worker that gets `requests` stop requests while a job for a
+   * new pull request is inside the loop governor, which then answers or, as
+   * an interrupted step does, throws. Returns the job as the run left it.
+   */
+  const stopDuringAJob = async (
+    number: number,
+    requests: number,
+    answer: () => ReturnType<HandlerDeps["loopGovernor"]>,
+  ): Promise<Job | undefined> => {
+    let requestStop = (): void => assert.fail("the worker listens for no stop request");
+    const worker = await compose(scratch.schema, {
+      mode: "loop",
+      onStop: (listener) => {
+        requestStop = listener;
+        return () => undefined;
+      },
+      loopGovernor: async () => {
+        for (let sent = 0; sent < requests; sent += 1) requestStop();
+        await new Promise((resolve) => setImmediate(resolve));
+        return answer();
+      },
+    });
+    const threadKey = `octo-org/widgets#${String(number)}`;
+    const { jobId } = await worker.jobs.enqueue({
+      kind: "pr.opened",
+      threadKey,
+      dedupeKey: `${threadKey}:pr.opened`,
+      payload: {},
+    });
+    await worker.run();
+    return (await jobs()).find((job) => job.id === jobId);
+  };
+
+  it(
+    "drains on the first stop request: the job in flight runs to its end",
+    { timeout: 60_000 },
+    async () => {
+      const job = await stopDuringAJob(8, 1, () => Promise.resolve({ action: "continue" }));
+      assert.equal(job?.state, "done");
+    },
+  );
+
+  it(
+    "interrupts on the second: the job goes back with its attempt refunded",
+    { timeout: 60_000 },
+    async () => {
+      const job = await stopDuringAJob(9, 2, () => Promise.reject(new Error("interrupted")));
+      assert.equal(job?.state, "queued");
+      assert.equal(job.attempts, 0);
+    },
+  );
 
   it("leaves a job alone, attempt refunded, while another instance holds the repository", async () => {
     const worker = await compose();
