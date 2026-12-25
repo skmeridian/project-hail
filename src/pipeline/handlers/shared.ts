@@ -5,7 +5,6 @@
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
-import { RunnersPausedError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { ConsentDecision } from "../consent/types.js";
@@ -15,6 +14,7 @@ import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
+export { ownershipLost } from "./common.js";
 import type { HandlerDeps, LoopQuestion } from "./deps.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
@@ -140,15 +140,6 @@ export async function heldStop(
     notice,
     `the pull request is on hold; nothing was ${when === "start" ? "run" : "pushed"}`,
   );
-}
-
-/**
- * The error for a repository that changed hands while the job ran: the job is
- * queued again without spending an attempt and without a notice, because
- * nothing failed and whoever owns the repository then continues the thread.
- */
-export function ownershipLost(): RunnersPausedError {
-  return new RunnersPausedError("the repository's ownership changed during the job");
 }
 
 /** What a step knows once it may start. */

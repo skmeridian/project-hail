@@ -491,7 +491,7 @@ describe("hail worker with an agent, in shadow mode", () => {
 
       // Move the start of the wait past any limit and look again.
       await scratch.db.query(
-        `UPDATE effect SET detail = '{"since":"2026-01-01T00:00:00.000Z"}' WHERE kind = 'gate-wait'`,
+        `UPDATE effect SET detail = '{"since":"2026-01-01T00:00:00.000Z"}' WHERE kind = 'scan-wait'`,
       );
       await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
       const { text } = await hail("worker", "--mode", "drain");
@@ -509,9 +509,37 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.equal(would.length, 1, "exactly one notice, and only logged");
       assertNothingWritten(text);
 
+      // The scan uses up its attempts, first after that notice and then before any.
+      const useUp = async (): Promise<string> => {
+        await scratch.db.query("UPDATE job SET attempts = 6 WHERE kind = 'run.scan'");
+        return drainAgent();
+      };
+      const failed = { ...pending, reason: "secrets-clean-failed" };
+      const usedUp = {
+        kind: "run.scan",
+        state: "failed",
+        attempts: 6,
+        reason: "attempts-exhausted",
+      };
+      const notices = (output: string) =>
+        eventsOf(output).filter((line) => line["event"] === "effect.would").length;
+      const after = await useUp();
+      const told = (await jobs()).filter((job) => !JSON.stringify(job).includes("run.notice"));
+      assert.deepEqual(told.slice(-2), [usedUp, failed], after);
+      assert.equal(notices(after), 0, "it was told already");
+      await gateAgain();
+      await hail("worker", "--mode", "drain");
+      const before = await useUp();
+      const notice = { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" };
+      assert.deepEqual((await jobs()).slice(-3), [usedUp, failed, notice], before);
+      assert.equal(notices(before), 1);
+      assertNothingWritten(before);
+
       // A worker with a workspace that starts late still scans, and the gate goes on.
+      await gateAgain();
+      await hail("worker", "--mode", "drain");
       const late = await drainAgent();
-      assert.deepEqual(scansIn(late), ["clean", "not-scanned"]);
+      assert.deepEqual(scansIn(late).slice(0, 2), ["clean", "not-scanned"]);
     });
   });
 
