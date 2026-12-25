@@ -278,14 +278,25 @@ describe("toBudgetRules and toExhaustionConfig", () => {
 
 describe("host mappers", () => {
   it("maps the janitor policy, retention and retry settings", () => {
-    const janitor = toJanitorPolicy(config);
+    // Set here and not in the example: nothing calls these two mappers yet, so an example that sets them draws a warning.
+    const set = parseConfig(
+      minimal({
+        workspace: { max_disk: "40GB", min_free_disk: "5GB", cache: { max_size: "10GB" } },
+        cleanup: {
+          orphan_grace: "30m",
+          transcripts: { max_age: "7d", max_total_size: "2GB" },
+        },
+        retention: { deliveries: "7d", jobs: "30d" },
+      }),
+    );
+    const janitor = toJanitorPolicy(set);
     assert.equal(janitor.orphanGraceMs, 30 * 60_000);
-    assert.equal(janitor.runLostAfterMs, parseDuration(config.jobs.lease));
+    assert.equal(janitor.runLostAfterMs, parseDuration(set.jobs.lease));
     assert.equal(janitor.transcripts.maxAgeMs, 7 * 86_400_000);
     assert.equal(janitor.transcripts.maxTotalBytes, 2 * 1024 ** 3);
     assert.equal(janitor.cache.maxTotalBytes, 10 * 1024 ** 3);
     assert.deepEqual(janitor.disk, { maxBytes: 40 * 1024 ** 3, minFreeBytes: 5 * 1024 ** 3 });
-    const retention = toRetentionDays(config);
+    const retention = toRetentionDays(set);
     assert.deepEqual([retention.delivery, retention.job, retention.effect], [7, 30, 90]);
     assert.equal(retention.shadowCommit, 7);
     const retry = toRetryPolicy(config);
@@ -317,7 +328,6 @@ describe("host mappers", () => {
         ["webhook_secret", "env"],
         ["operator_token", "env"],
         ["internal_token", "exec"],
-        ["collector_token", "env"],
       ],
     );
     assert.equal(declared[2]?.ttlMs, 600_000);
