@@ -301,7 +301,7 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     log.event("job.failed", {
       reason: outcome.reason,
       summary: outcome.summary,
-      notice_queued: notice !== null,
+      notice_queued: notice?.kind === "run.notice",
       duration_ms: elapsed(),
     });
     if (deps.onJobError !== undefined) {
