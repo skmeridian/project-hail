@@ -170,6 +170,12 @@ export type WebTarget =
 
 /** Repository facts and URL building. */
 export interface RepoMeta {
+  /**
+   * The forge's immutable id of the repository (`RepoRef.id`), read now.
+   * Absent on an adapter that cannot read one; its repositories then cannot
+   * be owned, and an instance that serves them refuses to start.
+   */
+  stableId?(repo: RepoRef): Promise<string>;
   defaultBranch(repo: RepoRef): Promise<string>;
   /** Head commit of a branch, or null when the branch does not exist. */
   branchHead(repo: RepoRef, branch: string): Promise<Sha | null>;

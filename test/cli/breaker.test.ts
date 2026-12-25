@@ -4,19 +4,12 @@ import { describe, it } from "node:test";
 import { actorOf, parseScope } from "../../src/cli/commands/breaker.js";
 import { EXIT_FAILURE, EXIT_USAGE, runCli } from "../../src/cli/run.js";
 import { scopeKey } from "../../src/pipeline/budget.js";
-import { FakeConfigFiles } from "../fakes/configFiles.js";
+import { testContext } from "./support.js";
 
 async function run(argv: string[], env: Record<string, string>) {
-  let text = "";
-  const write = (part: string): void => {
-    text += part;
-  };
-  const code = await runCli(["breaker", ...argv], {
-    ...{ stdout: write, stderr: write, env, files: new FakeConfigFiles({}), version: "0.0.0" },
-    connectDb: () => assert.fail("no database in this test"),
-    readMigrations: () => Promise.resolve([]),
-  });
-  return { code, text };
+  const { context, out, err } = testContext({ env });
+  const code = await runCli(["breaker", ...argv], context);
+  return { code, text: out() + err() };
 }
 
 describe("hail breaker", () => {
