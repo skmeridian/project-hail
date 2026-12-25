@@ -1462,7 +1462,7 @@
             "test/cli/worker.test.ts",
             "test/cli/compose/root.test.ts"
           ],
-          "limits": "Shadow mode only: a live repository is refused at start. GitHub only. Claims jobs from Postgres and runs them; only the router, command, notice and internal-review handlers are real, and no agent is composed (so a review step ends without running). Tested against Postgres 17 with an in-memory network; never run against github.com.",
+          "limits": "Shadow mode only: a live repository is refused at start. GitHub only. Claims jobs from Postgres and runs them; only the router, command, notice and internal-review handlers are real, and neither a loop governor nor an agent is composed (so an event that would start a review ends as a failed job with a notice). Tested against Postgres 17 with an in-memory network; never run against github.com.",
           "covers": ["command:worker"]
         },
         {

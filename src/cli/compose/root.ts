@@ -33,13 +33,13 @@ import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toRetryPolicy } from "./host.js";
 import { JobFences } from "./jobFences.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
-import { interimGovernor } from "./interimGovernor.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeSecrets } from "./secrets.js";
 import { assertRootIsolation, assertSchemaCurrent, servedRepos } from "./startChecks.js";
 import { unavailableAgentStep } from "./unavailableAgentStep.js";
+import { unavailableGovernor } from "./unavailableGovernor.js";
 
 /** Environment variable holding the Postgres connection string. Its value is a credential and is never printed. */
 export const ENV_DATABASE_URL = "HAIL_DATABASE_URL";
@@ -49,7 +49,7 @@ export interface ComposeWorkerOptions {
   readonly mode: WorkerMode;
   /** What this host offers; a worker claims only kinds whose needs it covers. Empty: short jobs only. */
   readonly capabilities: ReadonlySet<JobNeed>;
-  /** Replaces the loop governor. Default: `interimGovernor`, the configured round limit over the thread store. */
+  /** Replaces the loop governor. Default: `unavailableGovernor`, which starts no round. */
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
   /** Postgres schema. Omitted: the role's default. */
   readonly schema?: string;
@@ -226,7 +226,6 @@ export async function composeWorker(
     served.map((slug) => ({ forgeId: config.repos[slug]?.forge ?? config.default_forge, slug })),
     log,
   );
-  const threadStore = new PgThreadStore(db);
   const fences = new JobFences();
   const state = createStateStores(db, forges, fences.check);
   const deps = composeHandlerDeps({
@@ -239,7 +238,7 @@ export async function composeWorker(
         ...loose(db),
         transaction: (fn) => db.transaction((tx) => fn(loose(tx))),
       }),
-      threads: threadStore,
+      threads: new PgThreadStore(db),
       effects: new PgEffectLedger(db),
       waits: new PgWaitStore(db),
       holds: new PgHoldStore(db),
@@ -252,9 +251,7 @@ export async function composeWorker(
     instanceId,
     clock,
     log,
-    loopGovernor:
-      options.loopGovernor ??
-      interimGovernor({ config, threads: threadStore, defaultForgeId: forges.defaultForgeId }),
+    loopGovernor: options.loopGovernor ?? unavailableGovernor,
     agentStep: unavailableAgentStep(runtime.hostname, {
       verdicts: state.verdicts,
       steps: state.steps,

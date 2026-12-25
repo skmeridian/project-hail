@@ -42,7 +42,7 @@ export interface HandlerDepsInput {
   readonly clock: Clock;
   readonly log: Logger;
   readonly metrics: HandlerDeps["metrics"];
-  /** Bounds every loop. It counts for itself, from the stores; see `interimGovernor`. */
+  /** Bounds every loop. It counts for itself, from the stores; see `unavailableGovernor`. */
   readonly loopGovernor: HandlerDeps["loopGovernor"];
   /** What the review and fix handlers run agents with; see `unavailableAgentStep`. */
   readonly agentStep: HandlerDeps["agentStep"];

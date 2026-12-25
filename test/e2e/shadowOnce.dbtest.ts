@@ -92,6 +92,8 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       capabilities: new Set(),
       schema,
       warn: (text) => warnings.push(text),
+      // The build composes no governor of its own yet; this one bounds nothing, over one event.
+      loopGovernor: () => Promise.resolve({ action: "continue" }),
     });
   };
   /** One `worker --mode once`: composes a fresh process-worth of graph, runs it, and lets it close everything. */
