@@ -1,0 +1,67 @@
+# Project Hail: a starting point for one developer on one machine.
+#
+# Polling instead of webhooks, internal review only, and you merge.
+# All values are invented placeholders, and the figures are starting points.
+# Hail is pre-alpha: this file validates, but the loop is not runnable yet.
+# The reasons behind each choice are in docs/recommendations.md.
+
+version: 1
+
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+
+forges:
+  main:
+    kind: github
+    bot_id: "4000"
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: ${secret:app_key}
+    # No public address needed: ask the code host for changes instead.
+    webhook: { enabled: false }
+    polling: { enabled: true }
+
+agents:
+  # Two agents, because the reviewer is never the agent that wrote the fix.
+  writer:
+    type: cli
+    adapter: example-cli-a
+    auth: { mode: subscription }
+  checker:
+    type: cli
+    adapter: example-cli-b
+    auth: { mode: subscription }
+
+budgets:
+  limits:
+    # One review or one fix is one run.
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 12 }
+    - { scope: global, window: per_day, unit: agent_runs, limit: 40 }
+
+jobs:
+  # Memory runs out first. Raise this by one at a time.
+  concurrency: 2
+
+defaults:
+  trust:
+    maintainers:
+      - { id: "1001", login: alice }
+  roles:
+    review: { agents: [checker] }
+    fix: { agents: [writer] }
+  limits:
+    # Aim for under 500 lines. Over this, a person decides.
+    pr:
+      max_changed_lines: { max: 800, action: park }
+  fix:
+    test_paths: ["test/**"]
+  merge:
+    # Hail marks the pull request ready; you merge it.
+    mode: manual
+    ready_label: ready-to-merge
+
+repos:
+  octo-org/widgets:
+    # Decide and log, write nothing. Change to `live` when you agree with what it logs.
+    mode: shadow

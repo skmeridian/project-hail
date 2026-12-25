@@ -18,6 +18,17 @@ export const CONSERVATIVE_CAPS: WorkerCaps = { total: 1, long: 1 };
 /** A reason to hold off claiming for now, with a stable code for the log. */
 export type ClaimHold = { readonly hold: false } | { readonly hold: true; readonly reason: string };
 
+/** What this worker is doing at the moment it asks whether to take on another agent job. */
+export interface LongLoad {
+  /** Long (agent) jobs this worker is running. Always at least 1 when the gate is asked. */
+  readonly running: number;
+  /** How many of them started less than {@link LONG_START_WINDOW_MS} ago and are still growing. */
+  readonly starting: number;
+}
+
+/** How long after its start an agent job counts as still growing towards its full memory use. */
+export const LONG_START_WINDOW_MS = 60_000;
+
 /** Everything the claim loop needs, injected so it runs without a database or an agent. */
 export interface ClaimLoopDeps {
   /** Claims the next runnable job that is not of an excluded kind, or null when there is none. */
@@ -26,8 +37,12 @@ export interface ClaimLoopDeps {
   runJob(claimed: ClaimedJob): Promise<unknown>;
   /** Read before every claim, so a changed cap takes effect within one poll. */
   caps(): WorkerCaps | Promise<WorkerCaps>;
-  /** Overload protection (memory). Consulted only while at least one job is in flight. */
-  holdClaims?(inFlight: number): ClaimHold;
+  /**
+   * Overload protection (memory) for long kinds only: while it holds, short
+   * jobs are still claimed. Consulted only while a long job is in flight, so
+   * it can slow agent work down and never stop it.
+   */
+  holdLongClaims?(load: LongLoad): ClaimHold;
   /** Kinds to leave in the queue right now (for example long kinds while every runner is paused). */
   excludeKinds?(): readonly JobKind[] | Promise<readonly JobKind[]>;
   /**
@@ -111,7 +126,7 @@ function normaliseCap(value: number | null): number | null {
  * - A job that was claimed is always run, even when a stop arrives meanwhile.
  * - The loop cannot be killed by a job or by a failing dependency: a claim or
  *   caps error is logged and treated as "nothing to do now".
- * - A full long lane excludes only long kinds; short jobs keep flowing.
+ * - A full long lane and a memory hold exclude only long kinds; short jobs keep flowing.
  * - `once` claims at most one job; `drain` exits only when nothing is
  *   runnable and nothing is in flight, so follow-up jobs of a thread are run.
  * - `done` resolves only after every started job has ended.
@@ -120,7 +135,8 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
   const { clock, log } = deps;
   const { mode } = options;
   const inFlight = new Set<Promise<void>>();
-  let longInFlight = 0;
+  /** Start times of the long jobs in flight, one entry per job. */
+  const longStarts = new Set<{ readonly at: number }>();
   let claimedCount = 0;
   let stopped = false;
   let draining = false;
@@ -154,7 +170,8 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
 
   const launch = (claimed: ClaimedJob): void => {
     const isLong = LONG_KINDS.has(claimed.job.kind);
-    if (isLong) longInFlight += 1;
+    const start = { at: clock.now().getTime() };
+    if (isLong) longStarts.add(start);
     claimedCount += 1;
     const task: Promise<void> = Promise.resolve()
       .then(() => deps.runJob(claimed))
@@ -172,7 +189,7 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
       )
       .finally(() => {
         inFlight.delete(task);
-        if (isLong) longInFlight -= 1;
+        longStarts.delete(start);
         wake?.();
       });
     inFlight.add(task);
@@ -181,8 +198,28 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
   const noteHold = (reason: string | null): void => {
     if (reason === heldFor) return;
     if (reason === null) log.event("worker.claim.resume", { was: heldFor });
-    else log.event("worker.claim.hold", { reason, in_flight: inFlight.size });
+    else log.event("worker.claim.hold", { reason, long_in_flight: longStarts.size });
     heldFor = reason;
+  };
+
+  /** Whether long kinds stay in the queue for now: the lane is full, or the gate holds. */
+  const longLaneClosed = (cap: number | null): boolean => {
+    if (cap !== null && longStarts.size >= cap) return true;
+    let hold: ClaimHold = { hold: false };
+    if (longStarts.size > 0 && deps.holdLongClaims !== undefined) {
+      const since = clock.now().getTime() - LONG_START_WINDOW_MS;
+      const starting = [...longStarts].filter(({ at }) => at > since).length;
+      try {
+        hold = deps.holdLongClaims({ running: longStarts.size, starting });
+      } catch (err) {
+        // A broken gate fails closed while an agent runs and never holds a worker without one,
+        // so overload protection cannot be skipped and cannot become an outage.
+        log.event("worker.claim.gate.error", { error: errorText(err) });
+        hold = { hold: true, reason: "gate-error" };
+      }
+    }
+    noteHold(hold.hold ? hold.reason : null);
+    return hold.hold;
   };
 
   const loop = async (): Promise<ClaimLoopEnd> => {
@@ -211,28 +248,10 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
         continue;
       }
 
-      if (inFlight.size > 0) {
-        let hold: ClaimHold = { hold: false };
-        try {
-          hold = deps.holdClaims?.(inFlight.size) ?? hold;
-        } catch (err) {
-          // A broken gate fails closed for a busy worker and never holds an idle one,
-          // so overload protection cannot be skipped and cannot become an outage.
-          log.event("worker.claim.gate.error", { error: errorText(err) });
-          hold = { hold: true, reason: "gate-error" };
-        }
-        if (hold.hold) {
-          noteHold(hold.reason);
-          await wait();
-          continue;
-        }
-      }
-      noteHold(null);
-
       let claimed: ClaimedJob | null;
       try {
         const exclude = new Set<JobKind>((await deps.excludeKinds?.()) ?? []);
-        if (caps.long !== null && longInFlight >= caps.long) {
+        if (longLaneClosed(caps.long)) {
           for (const kind of LONG_KINDS) exclude.add(kind);
         }
         claimed = await deps.claim([...exclude]);
