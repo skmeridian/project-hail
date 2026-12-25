@@ -188,7 +188,7 @@ export const claudeCode: AdapterSpecInput = {
     api_key_env: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
     config_home_env: "CLAUDE_CONFIG_DIR",
     // The signed-in session, with every user customisation switched off.
-    subscription: { args: ["--safe-mode"], inherit: ["CLAUDE_CODE_OAUTH_TOKEN"] },
+    subscription: { args: ["--safe-mode"], token_env: "CLAUDE_CODE_OAUTH_TOKEN" },
     // Bare mode reads the key variable only; the sign-in and the keychain are never consulted.
     "api-key": { args: ["--bare"], isolate_config_home: true },
   },
@@ -261,6 +261,15 @@ export const claudeCode: AdapterSpecInput = {
           "not logged in",
           "please run /login",
           "(?:your )?oauth token (?:has )?expired",
+          // From the CLI's error reference. Only these endings: a network fault says "failed to authenticate" too.
+          "failed to authenticate: oauth (?:token revoked|session expired)",
+          "failed to authenticate: this login reached its time limit",
+          "failed to authenticate: your claude\\.ai login expired",
+          "failed to authenticate\\. api error: 401\\b",
+          "login (?:expired|reached its time limit) ·",
+          "oauth token revoked ·",
+          "401 (?:oauth access token has expired|invalid authentication credentials)",
+          "your account does not have access to claude\\.",
         ),
         afterStatus("authentication_error"),
       ),
@@ -281,6 +290,8 @@ export const claudeCode: AdapterSpecInput = {
       pattern: anyOf(
         atLineStart(
           "(?:the )?(?:service|server|model|api) is (?:overloaded|at capacity|temporarily unavailable)",
+          // Two runs on one sign-in: the other one is renewing it, so a retry is all it takes.
+          "(?:could not refresh your login because|failed to refresh oauth token:) another claude code process",
         ),
         afterStatus("overloaded_error|rate_limit_error"),
       ),

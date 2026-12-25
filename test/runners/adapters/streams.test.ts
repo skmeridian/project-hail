@@ -140,6 +140,38 @@ describe("claude-code output", () => {
     ["credits", "Your credit balance is too low to run this request.", "usage-exhausted"],
     ["signed out", "Not logged in. Please run /login.", "auth"],
     ["bad key", "Invalid API key.", "auth"],
+    // The wording of the CLI's error reference for non-interactive runs, 2026-12-25.
+    [
+      "revoked, by hand",
+      "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.",
+      "auth",
+    ],
+    [
+      "revoked, by token",
+      "Failed to authenticate: OAuth token revoked. Set CLAUDE_CODE_OAUTH_TOKEN to a new token.",
+      "auth",
+    ],
+    [
+      "expired token",
+      "Failed to authenticate. API Error: 401 OAuth access token has expired",
+      "auth",
+    ],
+    [
+      "expired session",
+      "Failed to authenticate: OAuth session expired and could not be refreshed",
+      "auth",
+    ],
+    ["time limit", "Failed to authenticate: this login reached its time limit", "auth"],
+    ["login expired", "Failed to authenticate: your claude.ai login expired", "auth"],
+    ["short form", "Login expired · Please run /login", "auth"],
+    ["rejected", "API Error: 401 Invalid authentication credentials", "auth"],
+    ["older wording", "Your account does not have access to Claude. Please login again.", "auth"],
+    [
+      "renewed by another run",
+      "Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh",
+      "capacity",
+    ],
+    ["no network", "Failed to authenticate: the network is unreachable", "failed"],
     ["old client", "This client needs an update before it can continue.", "outdated"],
     ["busy", "The service is overloaded. Try again shortly.", "capacity"],
     ["ordinary", "The tool call was rejected.", "failed"],
@@ -166,6 +198,9 @@ describe("claude-code output", () => {
       "Tool output said: You've hit your usage limit.",
       "grep: 3 lines mention 'not logged in'",
       "The handler logs that the service is overloaded.",
+      "The test expects 'Failed to authenticate: OAuth token revoked'.",
+      "Login expired is never handled in src/session.ts.",
+      "- Failed to authenticate: OAuth session expired and could not be refreshed",
     ]) {
       const stdout = JSON.stringify({ type: "result", is_error: true, result: message });
       assert.equal(runner.classify(exit({ stdout })).class, "failed", message);
@@ -294,6 +329,27 @@ describe("codex output", () => {
     ["quota", "You exceeded your current quota, please check your plan.", "usage-exhausted"],
     ["signed out", "Not logged in. Run codex login first.", "auth"],
     ["rejected", "unexpected status 401 Unauthorized", "auth"],
+    // The renewal errors of the CLI's published source, 2026-12-25.
+    [
+      "renewal expired",
+      "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+      "auth",
+    ],
+    [
+      "renewal used twice",
+      "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+      "auth",
+    ],
+    [
+      "renewal revoked",
+      "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+      "auth",
+    ],
+    [
+      "renewal refused",
+      "Your access token could not be refreshed. Please log out and sign in again.",
+      "auth",
+    ],
     ["old client", "This model requires a newer version of the client.", "outdated"],
     ["throttled", "exceeded retry limit, last status: 429 Too Many Requests", "capacity"],
     ["dropped", "stream disconnected before completion", "capacity"],
@@ -318,9 +374,13 @@ describe("codex output", () => {
   });
 
   it("does not classify a quoted phrase, nor a killed run", () => {
-    const quoted = "patch failed: the test expects 'You've hit your usage limit'";
-    const turnFailed = JSON.stringify({ type: "turn.failed", error: { message: quoted } });
-    assert.equal(runner.classify(exit({ stdout: turnFailed })).class, "failed");
+    for (const quoted of [
+      "patch failed: the test expects 'You've hit your usage limit'",
+      "patch failed: the test expects 'Your access token could not be refreshed'",
+    ]) {
+      const turnFailed = JSON.stringify({ type: "turn.failed", error: { message: quoted } });
+      assert.equal(runner.classify(exit({ stdout: turnFailed })).class, "failed", quoted);
+    }
     const killed = exit({ stderr: "ERROR: You've hit your usage limit.", idleKilled: true });
     assert.deepEqual(runner.classify(killed), { class: "failed" });
   });
