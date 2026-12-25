@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../src/cli/compose/root.js";
 import type { ComposedWorker, ComposeWorkerOptions } from "../../src/cli/compose/root.js";
+import { composeLoopGovernor } from "../../src/cli/compose/governor.js";
 import { ComposeError, systemClock } from "../../src/cli/compose/runtime.js";
 import type { HostRuntime } from "../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../src/config/parse.js";
@@ -15,6 +13,7 @@ import { connectDb } from "../../src/core/db.js";
 import { repoOwnershipId } from "../../src/core/ownership.js";
 import { OwnershipLostError, unfenced } from "../../src/core/ownershipFence.js";
 import { PgHoldStore } from "../../src/core/holds.js";
+import { PgEffectLedger } from "../../src/core/effects.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import { TransientError } from "../../src/core/types.js";
 import { readMigrations } from "../../src/core/migrate.js";
@@ -23,11 +22,12 @@ import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
 import type { Job } from "../../src/core/types.js";
 import { signGitHubBody } from "../../src/forge/github/signature.js";
 import type { HandlerDeps } from "../../src/pipeline/handlers/deps.js";
+import { createStateStores } from "../../src/pipeline/stores/index.js";
 import { createWebhookHandler } from "../../src/webhook/handler.js";
 import { minimal } from "../config/fixtures.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
-import { HEAD, pullJson } from "../forge/github/restFixtures.js";
+import { BASE, HEAD, pullJson } from "../forge/github/restFixtures.js";
 import { pullRequestBody } from "../forge/github/webhookFixtures.js";
 import { memoryFetch, testRuntime } from "../cli/support.js";
 
@@ -46,16 +46,8 @@ const ENV = {
   HAIL_WEBHOOK_SECRET: "invented-webhook-secret-value",
 };
 
-/** Where agents would work and where only the host writes. Created for the one worker that takes agent jobs. */
-const ROOTS = mkdtempSync(path.join(tmpdir(), "hail-e2e-"));
-
 const config = parseConfig(
   minimal({
-    workspace: {
-      root: path.join(ROOTS, "work"),
-      host_root: path.join(ROOTS, "host"),
-      accept_detection_only: true,
-    },
     secrets: { bot: "env:HAIL_BOT_CREDENTIAL", hook: "env:HAIL_WEBHOOK_SECRET" },
     forges: {
       main: {
@@ -68,7 +60,8 @@ const config = parseConfig(
     routing: { instance_id: "hail-e2e" },
     defaults: {
       trust: { maintainers: [{ id: "101", login: "alice" }] },
-      roles: { review: { agents: ["helper"] }, fix: { agents: ["helper"] } },
+      roles: { review: { agents: ["helper"] } },
+      fix: { enabled: false },
       consent: { mode: "branch", pattern: "feature/*" },
     },
     repos: { "octo-org/widgets": { mode: "shadow" } },
@@ -94,18 +87,16 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     [`GET ${REPO_URL}/pulls/8`]: pullJson({ number: 8, user: ALICE }),
     [`GET ${REPO_URL}/pulls/9`]: pullJson({ number: 9, user: ALICE }),
     [`GET ${REPO_URL}/pulls/10`]: pullJson({ number: 10, user: ALICE }),
-    [`GET ${REPO_URL}/pulls/11`]: pullJson({ number: 11, user: ALICE }),
+    [`GET ${REPO_URL}/pulls/12`]: pullJson({ number: 12, user: ALICE }),
+    [`GET ${REPO_URL}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: BASE } },
   });
   const lines: string[] = [];
   const warnings: string[] = [];
 
   before(async () => {
-    mkdirSync(path.join(ROOTS, "work"));
-    mkdirSync(path.join(ROOTS, "host"));
     scratch = await openTestDb();
   });
   after(async () => {
-    rmSync(ROOTS, { recursive: true, force: true });
     await scratch.close();
   });
 
@@ -451,17 +442,25 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     },
   );
 
-  it(
-    "ends a job that plans the next step once, and the next step runs",
-    { timeout: 60_000 },
-    async () => {
-      // The ending and the job it plans are one fenced write, made after the handler returned. If the
-      // fence did not reach it, the job would be handed back and run again, for ever and without a word.
-      await scratch.db.query("DELETE FROM job");
-      const threadKey = "octo-org/widgets#11";
+  it("plans a review on a worker with short capabilities, with the real loop governor", async () => {
+    await scratch.db.query("DELETE FROM job");
+    const threadKey = "octo-org/widgets#12";
+    // Its database and forges; it runs no job. The governor gets no roots, no tracker and no git.
+    const parts = await compose();
+    try {
+      const { db, forges, log } = parts;
+      const governor = await composeLoopGovernor({
+        ...{ config, db, forges, log, clock: systemClock },
+        stores: createStateStores(db, forges, fence),
+        effects: new PgEffectLedger(db, { fence }),
+      });
+      const questions: unknown[] = [];
       const worker = await compose(scratch.schema, {
-        mode: "drain",
-        capabilities: new Set(["workspace", "agent"]),
+        capabilities: new Set(),
+        loopGovernor: (question) => {
+          questions.push([question.step, question.planning]);
+          return governor(question);
+        },
       });
       await queueOf(worker).enqueue({
         kind: "pr.opened",
@@ -469,26 +468,17 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
         dedupeKey: `${threadKey}:pr.opened`,
         payload: {},
       });
-      lines.length = 0;
-      const summary = await worker.run();
-      const all = (await jobs()).sort((a, b) => Number(a.id) - Number(b.id));
-      assert.deepEqual(
-        all.map(({ kind, state, attempts }) => ({ kind, state, attempts })),
-        [
-          { kind: "pr.opened", state: "done", attempts: 1 },
-          // No agent is composed in this build: the review was started, and it fails with a notice.
-          { kind: "run.internal-review", state: "failed", attempts: 1 },
-          { kind: "run.notice", state: "done", attempts: 1 },
-        ],
-      );
-      const starts = events().filter((line) => line.event === "job.start");
-      assert.deepEqual(
-        starts.map((line) => line["kind"]),
-        ["pr.opened", "run.internal-review", "run.notice"],
-      );
-      assert.equal(summary.claimed, 3);
-    },
-  );
+      const { claimed, failed } = await worker.run();
+      assert.deepEqual({ claimed, failed }, { claimed: 1, failed: 0 });
+      assert.deepEqual(questions, [["review", true]]);
+    } finally {
+      await parts.close();
+    }
+    const all = await jobs();
+    assert.equal(only(all, "pr.opened").state, "done");
+    assert.equal(only(all, "run.internal-review").state, "queued", "left for a worker with agents");
+    assert.equal(all.length, 2);
+  });
 
   it("leaves a job alone, attempt refunded, while another instance holds the repository", async () => {
     const worker = await compose();

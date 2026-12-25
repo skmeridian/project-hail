@@ -41,9 +41,10 @@ What it is not yet:
 - **The code host must name each repository by an immutable id.** The ownership lease is keyed by that id, read at start, and never by the repository name, which can change hands. The worker refuses to start when the adapter cannot read ids or when not one served repository could be identified; a single repository that cannot be read is logged (`ownership.identity-unknown`), left alone, and tried again at the next lease renewal.
 - **GitHub only.** A served repository on another forge kind is refused at start.
 - **Few handlers.** The notice step (`run.notice`) is real. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
-- **No review or fix round starts.** The worker has no loop governor and no agent runner composed yet. An event that would start a round ends as a failed job with a notice.
+- **No review or fix round starts.** The worker has no loop governor composed yet, and nothing may start without one. An event that would start a round ends as a failed job with one notice. The review agents themselves are composed, the fix role is not.
 - **No metrics export and no scheduled work.** Metrics are recorded in memory; `hail tick`, `hail gc` and `hail serve` do not exist.
-- A worker started with `--capabilities agent` checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
+- A worker started with `--capabilities agent` needs `workspace.root` and `workspace.host_root` and reads every configured agent at start. It refuses to start, naming the agent, when an adapter file cannot be read or a setting cannot be honoured. A relative `adapter` path is relative to the configuration file.
+- It also checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
 
 The manifests under `deploy/` still show the target command lines (`--loop`, `--once`, `--drain`); they are marked as not runnable yet.
 

@@ -55,7 +55,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
 - **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
-- **Stages**: for each repository, which reviews run, whether the fixer runs and who merges. See [stages.md](stages.md).
+- **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
 
 The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
@@ -68,6 +68,8 @@ stages:
     internal review: required: it runs, and a merge needs its pass
     external review: off: never runs
     fixer: on
+    secret scan: on: a merge needs a clean scan of every commit
+    vulnerability scan: off: no source is configured, so nothing is scanned
     merge: a person merges; Hail says when the pull request is ready
 
 installation:
@@ -454,7 +456,7 @@ A slug may be listed once; two entries that differ only by letter case are rejec
 
 ## `defaults`
 
-Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
+Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `mentions`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
 
 ### `trust`
 
@@ -523,6 +525,35 @@ The hidden markers Hail leaves in what it posts. Change the prefix when another 
 | --------------- | ------- | -------------------------------------------------- |
 | `prefix`        | `hail`  | The prefix (namespace) of the markers Hail writes. |
 | `read_prefixes` | `[]`    | Older prefixes that are still read, never written. |
+
+### `mentions`
+
+Whom Hail mentions when it stops and needs an answer from a person. Nobody by default.
+
+| Key      | Default | Meaning                                                                      |
+| -------- | ------- | ---------------------------------------------------------------------------- |
+| `people` | `[]`    | Up to 10 people, written as the table below says.                            |
+| `teams`  | `[]`    | Up to 10 teams, or groups on GitLab, where the code host can mention a team. |
+
+The mentions stand in one line at the end of the notice: `Needs an answer from: ...`. Only notices that wait for a person carry it, such as a stop, a park at a limit or a failed job. A budget warning, the message after a merge and other messages that only inform never do.
+
+- **Only the names listed here are ever mentioned.** An `@name` in anything else Hail posts is made harmless, so text from a pull request cannot notify anybody.
+- **One stop mentions people once.** A repeated job posts nothing new, and when a retry command ends in the same stop at the same commit, the new notice mentions nobody. A stop at a new commit is a new notice and does mention.
+- **Shadow mode mentions nobody,** because it posts nothing.
+
+Write names without the `@`:
+
+| Code host       | A person                 | A team                                        |
+| --------------- | ------------------------ | --------------------------------------------- |
+| GitHub          | the login                | `organization/team`                           |
+| GitLab          | the username             | the path of a group, such as `group/subgroup` |
+| Gitea / Forgejo | the username             | `organization/team`                           |
+| Bitbucket Cloud | the Atlassian account id | not available                                 |
+| Azure DevOps    | the user's id, a UUID    | not available                                 |
+
+A name that does not fit the repository's code host stops the configuration from loading. Teams on a host marked "not available" are ignored, and `hail config check` warns about them. Hail cannot check that an account or team exists, or that the code host will notify it: most hosts notify only people who can read the repository.
+
+These names decide nothing. Who may give Hail commands is set in [`authz`](#authz).
 
 ### `roles`
 
@@ -618,9 +649,12 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 | `review.max_rounds_per_pr`          | `{ max: 10, action: park }`                       | Internal review rounds over the life of the pull request.                                                                                    |
 | `external.max_rounds_per_head`      | `{ max: 3, action: stop }`                        | External review rounds at one commit.                                                                                                        |
 | `external.max_rounds_per_pr`        | `{ max: 8, action: park }`                        | External review rounds over the life of the pull request.                                                                                    |
-| `max_elapsed`                       | `{ max: 2d, action: park }`                       | Wall-clock time since the loop started.                                                                                                      |
-| `no_progress.max_repeated_findings` | `3`                                               | Times a finding may come back after a claimed fix.                                                                                           |
-| `no_progress.stalled_rounds`        | `3`                                               | Rounds in a row without fewer findings.                                                                                                      |
+| `external.max_unanswered_per_head`  | `{ max: 3, action: stop }`                        | Requests to external reviewers at one commit that ended without a verdict.                                                                   |
+| `external.max_unanswered_per_pr`    | `{ max: 12, action: park }`                       | The same over the life of the pull request.                                                                                                  |
+| `update.max_rounds_per_pr`          | `{ max: 5, action: park }`                        | Conflict resolutions by a model over the life of the pull request, plus base-branch updates that led to a new review.                        |
+| `max_elapsed`                       | `{ max: 12h, action: park }`                      | Time in which its jobs were running since the loop started.                                                                                  |
+| `no_progress.max_repeated_findings` | `3`                                               | Times a finding may come back after a fix round, whatever the fixer answered.                                                                |
+| `no_progress.stalled_rounds`        | `3`                                               | Rounds in a row without fewer findings, or with only findings that do not block.                                                             |
 | `no_progress.flip_flop_rounds`      | `3`                                               | Rounds in a row with a new, different finding on the same lines.                                                                             |
 | `no_progress.action`                | `park`                                            | What happens when the loop is not converging: `stop` or `park`.                                                                              |
 | `park_timeout`                      | `7d`                                              | How long a parked pull request waits for a command.                                                                                          |
@@ -751,6 +785,7 @@ Everything here is done by Hail itself with fixed rules; no model is involved. T
 | `vulnerabilities.block_severity`    | `high`                         | A vulnerability the pull request introduces blocks at or above this: `low`, `moderate`, `high`, `critical`. |
 | `vulnerabilities.block_preexisting` | `false`                        | Also block on vulnerabilities that were already on the base branch. By default they are only reported.      |
 | `vulnerabilities.required`          | `true`                         | A scanner error or timeout blocks the merge.                                                                |
+| `vulnerabilities.max_age`           | `24h`                          | How long a scan result counts. After that the same commit is scanned again, because advisories change.      |
 | `risky_changes`                     | `[]`                           | Classes of change that need a human or raise a finding; see below.                                          |
 
 Allowances come from this file only. A pull request cannot allow-list itself.
