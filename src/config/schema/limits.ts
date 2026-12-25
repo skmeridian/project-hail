@@ -62,7 +62,7 @@ export const limits = z
   .strictObject({
     /** Path patterns left out of the size limits, for generated or vendored files. Only the operator can list them. */
     excluded_paths: globs.default([]),
-    /** Lockfiles left out when their manifest is in the same directory. Omitted: the built-in list. */
+    /** Lockfiles left out when their manifest is in the same directory, in the base branch too. Omitted: the built-in list. */
     lockfiles: z
       .array(z.strictObject({ lockfile: text, manifests: z.array(text).min(1) }))
       .optional(),

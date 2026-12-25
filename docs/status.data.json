@@ -1036,7 +1036,7 @@
             "test/pipeline/limits/progress.test.ts",
             "test/pipeline/limits/governor.test.ts"
           ],
-          "limits": "Pure functions tested on invented figures. No handler builds the governor's state from the stores, so no real pull request has been measured or stopped."
+          "limits": "Pure functions tested on invented figures. No handler builds the governor's state from the stores, so no real pull request has been measured or stopped. The `limits` configuration section loads and maps onto them."
         }
       ]
     },
@@ -1373,6 +1373,7 @@
             "test/config/schema.test.ts",
             "test/config/load.test.ts",
             "test/config/resolve.test.ts",
+            "test/config/limits.test.ts",
             "test/config/published.test.ts"
           ],
           "limits": "Reachable through `hail config check` only. Most keys are accepted and validated but consumed by nothing, because the modules they configure are not composed."

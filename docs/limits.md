@@ -8,17 +8,17 @@ Hail's loop of review and fix rounds always ends. This page lists every limit th
 
 - **The host computes, no model judges.** Changed lines, files, file lengths and round counts come from the diff and from recorded rounds.
 - **Every limit has a default and a hard ceiling.** No value means "unbounded". Zero, and anything above the ceiling, is refused when the configuration loads.
-- **At a hard ceiling the answer is always stop.** Not a warning, and not a wait for an extension that could never be granted.
+- **Past a hard ceiling the answer is always stop,** whatever limit and action are configured and whatever was granted. Not a warning, and not a wait for an extension that could never be granted. The one figure this does not apply to is a file that was already too long and that the pull request did not make longer: that is advice only.
 - **A size finding is never given to a fixer.** A fixer cannot make a pull request smaller, so a size limit stops, parks or warns; it never starts a fix round.
 - **One notice per stop.** It says what stopped, why, and what a person can do.
 
 ## Actions
 
-| Action | What happens                                                                       | Allowed for      |
-| ------ | ---------------------------------------------------------------------------------- | ---------------- |
-| `stop` | The loop ends with one notice. A new commit or a command starts it again.          | every limit      |
-| `park` | One notice, then the pull request waits for a command, for at most `park_timeout`. | every limit      |
-| `warn` | The loop continues and says so once per commit.                                    | size limits only |
+| Action | What happens                                                                                        | Allowed for      |
+| ------ | --------------------------------------------------------------------------------------------------- | ---------------- |
+| `stop` | The loop ends with one notice (`limit-reached`). A new commit or a command starts it again.         | every limit      |
+| `park` | One notice (`limit-parked`), then the pull request waits for a command, for at most `park_timeout`. | every limit      |
+| `warn` | The loop continues and says so once per commit.                                                     | size limits only |
 
 A loop bound cannot be set to `warn`: a bound that only warned would bound nothing.
 
@@ -52,7 +52,7 @@ One more condition ends the loop as "not converging", with `no_progress.action`,
 
 A file is left out of every size figure only when one of these holds. None of them can be arranged by the author of a pull request through a file name alone.
 
-- **It is a known lockfile next to its manifest**, for example `yarn.lock` beside `package.json` or `go.sum` beside `go.mod`. A file merely named like a lockfile, with no manifest in its directory, counts in full. `limits.lockfiles` replaces the built-in list; each entry is `{ lockfile: <file name>, manifests: [<file name>, ...] }`.
+- **It is a known lockfile next to its manifest**, for example `yarn.lock` beside `package.json` or `go.sum` beside `go.mod`. The manifest must be in the base branch as well as in the pull request. A file merely named like a lockfile, or one whose manifest the pull request itself adds, counts in full. `limits.lockfiles` replaces the built-in list; each entry is `{ lockfile: <file name>, manifests: [<file name>, ...] }`.
 - **The operator lists its path** in `limits.excluded_paths` (patterns with `*`, `**` and `?`). The list is empty by default: there is no built-in `vendor/**` or `*.generated.*`.
 - **The base branch marks it generated** (`linguist-generated` in the base branch's `.gitattributes`). Attributes from the pull request itself are not read.
 
