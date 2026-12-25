@@ -1,8 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { z } from "zod";
 import { parseConfig } from "../../src/config/parse.js";
+import {
+  RULE_KEYS,
+  RULE_MODES as CONFIG_MODES,
+  RULE_SETTINGS,
+} from "../../src/config/schema/rules.js";
 import type { RulesConfig as ConfiguredRules } from "../../src/config/types.js";
-import { RULE_IDS, RULES, toRulePredicates } from "../../src/policy/rules/index.js";
+import {
+  RULE_IDS,
+  RULE_MODES,
+  RULE_PARAMS,
+  toRulePredicates,
+} from "../../src/policy/rules/index.js";
 import type { RulesConfig } from "../../src/policy/rules/index.js";
 import { unreadable } from "../../src/pipeline/types.js";
 import { assertIssue, issuesOf, minimal, widgets } from "./fixtures.js";
@@ -131,10 +142,29 @@ describe("rules", () => {
     });
   });
 
-  it("covers exactly the catalogue", () => {
-    assert.deepEqual(
-      RULES.map((rule) => rule.id),
-      [...RULE_IDS],
-    );
+  it("mirrors the catalogue: the same rules, parameters, defaults and refinements", () => {
+    assert.deepEqual([...RULE_KEYS], [...RULE_IDS]);
+    assert.deepEqual([...CONFIG_MODES], [...RULE_MODES]);
+    const describe = (schema: z.ZodType): unknown => z.toJSONSchema(schema, { io: "input" });
+    // Values that only a refinement tells apart, which JSON Schema cannot show.
+    const probes: unknown[] = [
+      {},
+      { labels: [" ready"] },
+      { labels: ["ready"] },
+      { patterns: ["feature/*"] },
+      { paths: ["infra/**"] },
+      ...["(a+)+$", "(\\w*)*x", "(a)\\1", "[", "x".repeat(201), "\\bxit\\(", "a{2}"].map(
+        (pattern) => ({ patterns: [pattern] }),
+      ),
+    ];
+    for (const id of RULE_IDS) {
+      assert.deepEqual(describe(RULE_SETTINGS[id]), describe(RULE_PARAMS[id]), id);
+      for (const probe of probes) {
+        const here = RULE_SETTINGS[id].safeParse(probe);
+        const there = RULE_PARAMS[id].safeParse(probe);
+        assert.equal(here.success, there.success, `${id}: ${JSON.stringify(probe)}`);
+        if (here.success) assert.deepEqual(here.data, there.data, id);
+      }
+    }
   });
 });
