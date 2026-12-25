@@ -460,7 +460,7 @@ describe("agent executor (CLI runners)", () => {
       assert.ok(![...ledger.rows.values()].some((row) => row.kind === "transcript"));
       const said = log.events.filter((entry) => entry.name === "agent.transcript-failed");
       assert.equal(said.length, 1);
-      assert.match(String(said[0]?.fields["error"]), why);
+      assert.match(JSON.stringify(said[0]?.fields["error"]), why);
     }
   });
 

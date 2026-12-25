@@ -218,7 +218,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     configDir: input.configDir,
     processHost: host,
   });
-  agentKeyValues(config, env).forEach(input.protect);
+  agentKeyValues(config, env, runners.tokenEnv).forEach(input.protect);
   const readPrompt = input.readPrompt ?? readBundledPrompt;
   const reviewer = await readPrompt(PROMPT_FILES.reviewer);
   const fixer = await readPrompt(PROMPT_FILES.fixer);
