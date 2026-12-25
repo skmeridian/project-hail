@@ -13,13 +13,6 @@ import { ComposeError } from "./runtime.js";
 
 const MINUTE_MS = 60_000;
 
-/**
- * The commit a written approval names: the first word of 7 to 40 hexadecimal
- * digits. The approval counts only when that word is the head (or a prefix of
- * it), so a number that is no commit makes it "another commit", never a pass.
- */
-const NAMED_COMMIT = "\\b([0-9a-f]{7,40})\\b";
-
 /** Host-written: the reviewer's own words never reach a notice. */
 const DECLINED = "the reviewer answered that it did not review";
 
@@ -28,7 +21,7 @@ const DECLINED = "the reviewer answered that it did not review";
  *
  * Invariants:
  * - An approval is bound to a commit: by the commit the code host recorded on
- *   a review, by the commit the text names, or, only with
+ *   a review, by the commit `commit_pattern` finds in the text, or, only with
  *   `allow_time_bound_approval`, by time.
  * - A `comment-pattern` reviewer without `approve_pattern` never approves.
  * - Accounts are compared by stable id. The configuration does not say whether
@@ -59,7 +52,9 @@ export function toReviewerSpec(id: string, reviewer: ReviewerConfig): ReviewerSp
               approved: {
                 in: ["comment", "review"],
                 match: reviewer.approve_pattern,
-                commit: NAMED_COMMIT,
+                ...(reviewer.commit_pattern === undefined
+                  ? {}
+                  : { commit: reviewer.commit_pattern }),
                 commitFromReview: true,
               },
             }),

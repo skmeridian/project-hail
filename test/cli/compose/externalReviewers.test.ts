@@ -28,10 +28,14 @@ const SERVICE: Raw = {
   type: "comment-pattern",
   accounts: ["9001"],
   approve_pattern: "^No issues found",
+  commit_pattern: "Reviewed commit:\\s*([0-9a-f]{7,40})",
   changes_pattern: "^Found [0-9]+ issues?",
   decline_pattern: "^Usage limit",
   summon_comment: "@review-helper review {head}",
 };
+
+/** A permalink to an earlier commit, as a reviewer may quote it. */
+const LINK = `https://forge.example/octo-org/widgets/blob/${OLD}/src/widget.ts#L4`;
 
 /** The hosted service's settings, one left out. */
 const without = (setting: string): Raw =>
@@ -86,7 +90,7 @@ describe("composeExternalReviewers", () => {
     assert.notEqual(await gate(), "gate-pass", "the gate waits for the answer");
     h.clock.advance(MINUTE);
     const helper = { login: HELPER, id: "9001", isBot: true };
-    h.host.addComment(target, helper, `No issues found in ${pr.headSha}.`);
+    h.host.addComment(target, helper, `No issues found.\nReviewed commit: ${pr.headSha}`);
     const { job, queued } = await run();
     assert.equal(job.outcome?.reason, "external-approved");
     assert.deepEqual(
@@ -99,6 +103,24 @@ describe("composeExternalReviewers", () => {
 
     h.host.pushHead(pr.ref);
     assert.notEqual(await gate(), "gate-pass", "the answer was for the earlier commit");
+  });
+
+  it("binds an approval by time in the external step only where the setting allows it", async () => {
+    for (const [allow, reason] of [
+      [true, "external-approved"],
+      [false, "external-waiting"],
+    ] as const) {
+      const h = createStageHarness({ stages: { internal: "off", external: "required" } });
+      const service = { ...without("commit_pattern"), allow_time_bound_approval: allow };
+      h.setup = setup({ second: service }).of();
+      const pr = h.addOptedInPr();
+      const run = () => h.run(h.jobFor("run.external-review", pr.ref, { headSha: pr.headSha }));
+      await run();
+      h.clock.advance(MINUTE);
+      const helper = { login: HELPER, id: "9001", isBot: true };
+      h.host.addComment({ kind: "pr", ...pr.ref }, helper, "No issues found.");
+      assert.equal((await run()).job.outcome?.reason, reason);
+    }
   });
 
   it("answers null for a stage that is off, and builds nothing for it", () => {
@@ -142,6 +164,11 @@ describe("composeExternalReviewers", () => {
     await reviewerOf(SERVICE).summon(context);
     assert.equal(calls.length, 1);
     assert.ok(calls[0]?.value.startsWith(`@review-helper review ${HEAD}\n`), calls[0]?.value);
+    const other = recordingContext();
+    await reviewerOf({ ...SERVICE, summon_comment: "@review-helper review {head_sha}" }).summon(
+      other.context,
+    );
+    assert.equal(other.calls[0]?.value, calls[0]?.value, "both spellings name the head");
     const plain = recordingContext();
     await reviewerOf({ ...SERVICE, summon_marker: "none" }).summon(plain.context);
     assert.deepEqual(plain.calls, [
@@ -157,15 +184,17 @@ describe("composeExternalReviewers", () => {
     assert.deepEqual(calls, []);
   });
 
-  it("counts a written approval only for the commit it names", () => {
+  it("counts a written approval only for the commit the reviewer says it reviewed", () => {
     const reviewer = reviewerOf(SERVICE);
     const says = (body: string, login = HELPER) =>
       verdict(reviewer, { comments: [comment(login, body, 5)] });
-    assert.equal(says(`No issues found in ${HEAD.slice(0, 10)}.`), "approved");
-    assert.equal(says(`No issues found in ${OLD}.`), "declined");
-    assert.equal(says("No issues found."), "declined", "it names no commit");
-    assert.equal(says("No issues found in run 1234567."), "declined", "a number is not the head");
-    assert.equal(says(`No issues found in ${HEAD}.`, "mallory"), "none", "another account");
+    const clean = (sha: string) => `No issues found.\nReviewed commit: ${sha}`;
+    assert.equal(says(clean(HEAD.slice(0, 10))), "approved");
+    assert.equal(says(`${clean(HEAD)}\nSee also ${LINK}`), "approved", "a link changes nothing");
+    assert.equal(says(clean(OLD)), "declined");
+    assert.equal(says(`${clean(OLD)}\nReviewed commit: ${HEAD}`), "declined", "two commits");
+    assert.equal(says(`No issues found in ${HEAD}.`), "declined", "not the reviewer's wording");
+    assert.equal(says(clean(HEAD), "mallory"), "none", "another account");
     assert.equal(says("Found 2 issues."), "changes");
     assert.equal(says("Usage limit reached."), "declined");
     const inReview = (commit: string) =>
@@ -174,6 +203,49 @@ describe("composeExternalReviewers", () => {
       });
     assert.equal(inReview(HEAD), "approved", "the code host says which commit was reviewed");
     assert.equal(inReview(OLD), "declined");
+  });
+
+  it("a finding after an approval stands, whatever it links to", () => {
+    const approval = `No issues found.\nReviewed commit: ${HEAD}`;
+    const then = (reviewer: ExternalReviewer, body: string) =>
+      verdict(reviewer, {
+        comments: [comment(HELPER, approval, 5), comment(HELPER, body, 6)],
+        reviews: [review(HELPER, "commented", 5, { body: "No issues found.", commit: HEAD })],
+      });
+    for (const service of [SERVICE, without("commit_pattern")]) {
+      const reviewer = reviewerOf(service);
+      assert.equal(then(reviewer, "Thanks."), "approved", "the approval counts to begin with");
+      for (const body of [
+        "Found 1 issue.",
+        `Found 1 issue. ${LINK}`,
+        "Found 1 issue: https://forge.example/octo-org/widgets/pull/7#issuecomment-1234567890",
+        `Found 1 issue.\nReviewed commit: ${HEAD}`,
+        `Found 1 issue.\nReviewed commit: ${OLD}\nReviewed commit: ${HEAD}`,
+      ]) {
+        assert.equal(then(reviewer, body), "changes", body);
+      }
+    }
+    const old = `Found 1 issue.\nReviewed commit: ${OLD}`;
+    assert.equal(then(reviewerOf(SERVICE), old), "approved", "it says it read another commit");
+    assert.equal(then(reviewerOf(without("commit_pattern")), old), "changes");
+  });
+
+  it("a review recorded on an earlier commit is asked about again, and blocks after an approval", () => {
+    const reviewer = reviewerOf(SERVICE);
+    const earlier = (minute: number) =>
+      review(HELPER, "changes_requested", minute, { body: "Found 1 issue.", commit: OLD });
+    assert.equal(verdict(reviewer, { reviews: [earlier(5)] }), "declined");
+    const approved = review(HELPER, "commented", 5, { body: "No issues found.", commit: HEAD });
+    assert.equal(verdict(reviewer, { reviews: [approved, earlier(6)] }), "changes");
+  });
+
+  it("without a commit_pattern a comment approves only where time may bind it", () => {
+    const comments = [comment(HELPER, `No issues found in ${HEAD}.`, 5)];
+    const plain = without("commit_pattern");
+    assert.equal(verdict(reviewerOf(plain), { comments, headPushedAt: at(1) }), "declined");
+    const byTime = reviewerOf({ ...plain, allow_time_bound_approval: true });
+    assert.equal(verdict(byTime, { comments, headPushedAt: at(1) }), "approved");
+    assert.equal(verdict(byTime, { comments, headPushedAt: at(6) }), "declined");
   });
 
   it("a service without an approve_pattern raises findings and never approves", () => {

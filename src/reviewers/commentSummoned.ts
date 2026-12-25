@@ -1,5 +1,6 @@
 import { assertSummonContext } from "./summonContext.js";
 import type { Comment, Sha } from "../forge/types.js";
+import { fillHead } from "../util/headPlaceholder.js";
 import { formatMarker, parseMarkers } from "../util/markers.js";
 import {
   actorMatcher,
@@ -49,7 +50,7 @@ export interface CommentSummonedSpec {
   readonly actors: readonly ReviewerAccount[];
   readonly summon: {
     /**
-     * Posted as written, with every `{head}` replaced by the head commit,
+     * Posted as written, with every `{head}` (or `{head_sha}`) replaced by the head commit,
      * followed on its own line by one hidden marker that names the reviewer,
      * the head commit and the attempt.
      */
@@ -72,7 +73,11 @@ export interface CommentSummonedSpec {
   readonly approved?: {
     readonly in: readonly AnswerSource[];
     readonly match: string;
-    /** Pattern whose first capture group is the commit the reviewer says it read. */
+    /**
+     * Pattern whose one capture group is the commit the reviewer says it
+     * read, anchored to the reviewer's own wording. It binds an approval, and
+     * it alone can say that a finding is about another commit.
+     */
     readonly commit?: string;
     /** True: a review's forge-recorded commit binds the approval when the text names none. */
     readonly commitFromReview?: boolean;
@@ -252,7 +257,8 @@ async function summonWithoutMarker(
  *
  * The verdict rules, in order:
  * 1. an open, current thread by the reviewer is `changes`, whatever else was said;
- * 2. findings stated after the latest approval are `changes`;
+ * 2. findings stated after the latest approval are `changes`, unless the
+ *    reviewer's own wording (`approved.commit`) names only another commit;
  * 3. an approval counts only when it is bound to the head: it names the head
  *    commit, or (only when `allowTimeBoundApproval` is set) it names no commit
  *    and came after the head was pushed;
@@ -268,7 +274,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
   const commit =
     spec.approved?.commit === undefined
       ? null
-      : compilePattern(id, "approved.commit", spec.approved.commit, 1);
+      : new RegExp(compilePattern(id, "approved.commit", spec.approved.commit, 1).source, "gimu");
   const commitFromReview = spec.approved?.commitFromReview === true;
   const changes =
     spec.changes.match === undefined
@@ -328,11 +334,27 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     return answers.sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
   };
 
+  /** The commits the answer names in the reviewer's own wording: the head, others, both, or none. */
+  const statedCommit = (answer: Answer, head: Sha): "head" | "other" | "both" | "none" => {
+    if (commit === null) return "none";
+    const named = [...answer.text.matchAll(commit)].flatMap((match) => match[1] ?? []);
+    if (named.length === 0) return "none";
+    const atHead = named.filter((sha) => commitMatchesHead(sha, head)).length;
+    return atHead === named.length ? "head" : atHead === 0 ? "other" : "both";
+  };
+
+  /** Whether the code host recorded the answer on another commit. */
+  const recordedElsewhere = (answer: Answer, head: Sha): boolean =>
+    answer.reviewCommit !== undefined && !commitMatchesHead(answer.reviewCommit, head);
+
   const bindingOf = (answer: Answer, activity: PrActivity, head: Sha): Binding => {
-    const named =
-      commit?.exec(answer.text)?.[1] ?? (commitFromReview ? answer.reviewCommit : undefined);
-    if (named !== undefined) {
-      return commitMatchesHead(named, head) ? { to: "head", how: "commit" } : { to: "other" };
+    const stated = statedCommit(answer, head);
+    // An answer that names two commits is not clear enough to approve one of them.
+    if (stated !== "none") {
+      return stated === "head" ? { to: "head", how: "commit" } : { to: "other" };
+    }
+    if (commitFromReview && answer.reviewCommit !== undefined) {
+      return recordedElsewhere(answer, head) ? { to: "other" } : { to: "head", how: "commit" };
     }
     const pushed = timeOf(activity.headPushedAt);
     if (
@@ -349,12 +371,16 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
   const isApproval = (answer: Answer): boolean =>
     approved !== null && approvedIn.has(answer.source) && approved.test(answer.text);
 
-  const raisesFindings = (answer: Answer, activity: PrActivity, head: Sha): boolean => {
-    const stated =
+  /**
+   * Whether the answer raises findings that count for `head`. In doubt they
+   * do: only the reviewer's own statement of another commit takes them away.
+   * A link or a number in the text never does.
+   */
+  const raisesFindings = (answer: Answer, head: Sha): boolean => {
+    const raised =
       (spec.changes.changesRequestedReviews && answer.changesRequested) ||
       (changes !== null && changes.test(answer.text));
-    // Findings that name another commit are not findings for this one; findings that name none stand.
-    return stated && bindingOf(answer, activity, head).to !== "other";
+    return raised && statedCommit(answer, head) !== "other";
   };
 
   const toFinding = (answer: Answer): FindingRef => ({
@@ -398,7 +424,13 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
       }
     });
 
-    const later = answers.slice(approvalIndex + 1).filter((a) => raisesFindings(a, activity, head));
+    const later = answers.slice(approvalIndex + 1).filter(
+      (answer) =>
+        raisesFindings(answer, head) &&
+        // Without an approval at the head, a review the host recorded on an earlier commit is
+        // history: the reviewer is asked about the head. After one, every finding stands.
+        (approvalIndex >= 0 || !commitFromReview || !recordedElsewhere(answer, head)),
+    );
     if (later.length > 0) return { kind: "changes", at: head, findings: later.map(toFinding) };
 
     const approval = answers[approvalIndex];
@@ -437,7 +469,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     async summon(context) {
       assertSummonContext(context);
       if (!policy.autoReviewsOnPush) {
-        const request = comment?.replaceAll("{head}", context.head);
+        const request = comment === undefined ? undefined : fillHead(comment, context.head);
         if (requestReview.length > 0) await context.requestReview(requestReview);
         if (request !== undefined && markerFree) {
           await summonWithoutMarker(context, request, policy.summonIdentity);

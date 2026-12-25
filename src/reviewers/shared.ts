@@ -114,7 +114,7 @@ export function commitMatchesHead(named: string, head: Sha): boolean {
 /**
  * Compiles a configured pattern (case-insensitive, multi-line, Unicode).
  * Refuses an empty, over-long or invalid source, and, when `captures` is
- * given, one without that many capture groups.
+ * given, one with another number of capture groups.
  */
 export function compilePattern(
   reviewerId: string,
@@ -130,8 +130,11 @@ export function compilePattern(
   }
   try {
     const groups = (new RegExp(`${source}|`, "imu").exec("")?.length ?? 1) - 1;
-    if (groups < captures) {
-      throw new ReviewerSpecError(reviewerId, `${what} needs ${String(captures)} capture group(s)`);
+    if (captures > 0 && groups !== captures) {
+      throw new ReviewerSpecError(
+        reviewerId,
+        `${what} needs exactly ${String(captures)} capture group(s)`,
+      );
     }
     return new RegExp(source, "imu");
   } catch (err) {

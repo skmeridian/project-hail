@@ -8,6 +8,7 @@ import { CONSENT_DEFAULTS, defaultConsentPolicy } from "../../pipeline/consent/p
 import type { ExhaustionConfig, ExhaustionStep, PolicyKey } from "../../pipeline/exhaustion.js";
 import type { MergeConfig, MergeWindow } from "../../pipeline/merge/types.js";
 import { parseDuration } from "../../util/duration.js";
+import { fillHead } from "../../util/headPlaceholder.js";
 
 /**
  * The consent policy of a repository. `auto` is settled here against what the
@@ -94,7 +95,7 @@ function template(text: string | undefined, fallback: string, repo: RepoConfig):
       `merge templates of ${repo.slug}: {author} is not available to the merge module`,
     );
   }
-  return text.replaceAll("{head_sha}", "{head}").replaceAll("{repo}", repo.slug);
+  return fillHead(text, "{head}").replaceAll("{repo}", repo.slug);
 }
 
 /**

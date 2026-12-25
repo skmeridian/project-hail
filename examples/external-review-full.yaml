@@ -48,7 +48,9 @@ reviewers:
     # Post exactly that text, for a service that reads anything after its
     # command as an instruction. Leave it out otherwise.
     summon_marker: none
-    approve_pattern: "^No issues found at [0-9a-f]{40}"
+    approve_pattern: "^No issues found"
+    # The service's own words around the commit it reviewed. Never a bare commit id.
+    commit_pattern: "Reviewed commit:\\s*([0-9a-f]{7,40})"
     changes_pattern: "^Found [0-9]+ issues?"
     decline_pattern: "^Review skipped"
     # Many hosted reviewers ignore a request that a bot posts.

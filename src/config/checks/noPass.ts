@@ -4,13 +4,16 @@ import type { HailConfig } from "../types.js";
 
 /**
  * One warning per repository whose external review is required but could
- * never pass, because too few of its reviewers have any way to approve.
+ * never pass, because too few of its reviewers have any way to approve, and
+ * one per reviewer of such a repository whose written approval would never
+ * count, because nothing ties it to a commit.
  *
  * Derived from the definitions alone. A service that can approve on paper
  * and never does cannot be seen from here; the guide covers that.
  */
 export function noPassWarnings(config: HailConfig): ConfigIssue[] {
   const warnings: ConfigIssue[] = [];
+  const unbound = new Set<string>();
   for (const repo of Object.values(config.repos)) {
     if (repo.mode === "off" || reviewStagesOf(repo).external !== "required") continue;
     const { reviewers, mode, quorum } = repo.external_review;
@@ -19,6 +22,20 @@ export function noPassWarnings(config: HailConfig): ConfigIssue[] {
       return reviewer?.type === "comment-pattern" && reviewer.approve_pattern === undefined;
     });
     const needed = mode === "all" ? reviewers.length : mode === "any" ? 1 : (quorum ?? 1);
+    for (const id of reviewers) {
+      const reviewer = config.reviewers[id];
+      if (reviewer?.type !== "comment-pattern" || unbound.has(id)) continue;
+      if (reviewer.approve_pattern === undefined || reviewer.commit_pattern !== undefined) continue;
+      if (reviewer.allow_time_bound_approval) continue;
+      unbound.add(id);
+      warnings.push({
+        path: formatPath(["reviewers", id, "commit_pattern"]),
+        message:
+          "is not set, so an approval that this reviewer writes in a comment never counts: nothing says which commit it is for. " +
+          "Only an approval in a review on the code host counts, because the host records its commit. " +
+          "Set it to the reviewer's own wording around the commit id if it answers in comments",
+      });
+    }
     if (reviewers.length - mute.length >= needed) continue;
     warnings.push({
       path: formatPath(["repos", repo.slug, "external_review", "reviewers"]),

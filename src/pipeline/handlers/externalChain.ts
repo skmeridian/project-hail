@@ -240,7 +240,10 @@ export interface ChainReading {
  *   repository is live: the reviewer is then asked for real.
  */
 export async function readChain(run: ChainRun): Promise<ChainReading> {
-  const { deps, target, setup, threadKey, activity, ctx } = run;
+  const { deps, target, setup, threadKey, ctx } = run;
+  // The code host does not say when the head was pushed. Hail first saw it no earlier, so an
+  // approval that is bound by time alone must have come after that.
+  const activity = { headPushedAt: run.headSince.toISOString(), ...run.activity };
   const head = activity.head;
   const now = deps.clock.now();
   const members: MemberState[] = [];

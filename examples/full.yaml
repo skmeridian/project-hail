@@ -89,7 +89,9 @@ reviewers:
     # The reviewer is trusted by account id; the login is for readers.
     accounts:
       - { id: "5150", login: review-service }
-    approve_pattern: "^No issues found at [0-9a-f]{40}"
+    approve_pattern: "^No issues found"
+    # The service's own words around the commit it reviewed. Never a bare commit id.
+    commit_pattern: "Reviewed commit:\\s*([0-9a-f]{7,40})"
     changes_pattern: "^Found [0-9]+ issues?"
     summon_comment: "Please review {head}."
     summon_identity: operator
