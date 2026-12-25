@@ -29,6 +29,7 @@ import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { GATE_WAIT_EFFECT } from "./gate.js";
+import { RESOLVE_ENDED_EFFECT } from "./resolveConflict.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
@@ -149,6 +150,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);
+  await deps.effects.clearHead(threadKey, RESOLVE_ENDED_EFFECT, head);
   await retryExternal(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];

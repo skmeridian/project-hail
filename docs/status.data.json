@@ -950,14 +950,14 @@
         },
         {
           "item": "Conflict resolution handler",
-          "level": "not-built",
+          "level": "unit",
           "wired": "no",
-          "date": "2026-12-24",
+          "date": "2026-12-25",
           "evidence": [
-            "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts"
+            "test/pipeline/handlers/resolveConflict.test.ts",
+            "test/cli/compose/checkouts.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled. The loop governor refuses the step (`conflict-resolution-unbounded`) until repeated resolutions have a limit. The handler must spend `update-run`.",
+          "limits": "Tested with a scripted agent and in-memory fakes, and the checkout with real git against a local repository; no real agent has resolved a conflict. The loop governor refuses every resolution until a limit on repeated attempts exists. No command that regenerates a lockfile is composed, so a conflicted lockfile needs a person. The worker composes neither the merge gate nor the push policy.",
           "covers": ["job:run.resolve-conflict"]
         },
         {

@@ -31,7 +31,9 @@ import type {
 } from "../../../src/pipeline/handlers/ports.js";
 import type {
   BaseMergeOutcome,
+  ConcludedMerge,
   HeadElsewhere,
+  LaidOutConflict,
   SyncCheckout,
   SyncSettings,
   SyncStepPorts,
@@ -55,6 +57,8 @@ import { FakeBreakerStore } from "../../fakes/breakerStore.js";
 
 export const REVIEWER_TEMPLATE =
   "# Role: reviewer\n\nReview the change and end with one result block.";
+export const RESOLVER_TEMPLATE =
+  "# Role: conflict resolver\n\nSettle the conflicts and end with one result block.";
 export const FIXER_TEMPLATE = "# Role: fixer\n\nAnswer the findings and end with one result block.";
 
 const USAGE: UsageAmount = { inputTokens: 1_000, outputTokens: 200, estimated: false };
@@ -346,10 +350,19 @@ export class FakeSync implements SyncStepPorts {
     requireUpToDate: true,
     maxAttempts: 3,
     backoffMs: 600_000,
+    resolver: null,
   };
   /** The remote head is another commit than the one asked for. */
   elsewhere: HeadElsewhere | null = null;
   merged: BaseMergeOutcome = { kind: "merged", baseSha: "b".repeat(40), head: "e".repeat(40) };
+  /** The conflict the checkout lays out, and what concluding it answers. */
+  conflict: LaidOutConflict = {
+    files: [{ path: "src/widgets/a.ts", text: "ours or theirs\n" }],
+    lockfiles: [],
+    messages: "CONFLICT (content): Merge conflict in src/widgets/a.ts",
+  };
+  regenerates = false;
+  concluded: ConcludedMerge = { kind: "merged", head: "f".repeat(40) };
   /** What a sent push answers; by default it arrives as the merged head. A function runs at push time. */
   pushOutcome: FixPushOutcome | (() => FixPushOutcome) | null = null;
   /** Called after the merge, so a test can change the world before the push. */
@@ -362,19 +375,33 @@ export class FakeSync implements SyncStepPorts {
   acquire(request: { readonly headSha: string }): Promise<SyncCheckout | HeadElsewhere> {
     this.calls.push(`acquire:${request.headSha}`);
     if (this.elsewhere !== null) return Promise.resolve(this.elsewhere);
+    let made = "";
     return Promise.resolve({
+      cwd: "/work/sync",
+      scratchDir: "/work/sync-tmp",
+      regenerates: this.regenerates,
       release: () => {
         this.released += 1;
         return Promise.resolve();
       },
+      openConflict: () => {
+        this.calls.push("openConflict");
+        return Promise.resolve(this.conflict);
+      },
+      conclude: () => {
+        this.calls.push("conclude");
+        if (this.concluded.kind === "merged") made = this.concluded.head;
+        return Promise.resolve(this.concluded);
+      },
       mergeBase: () => {
         this.calls.push("mergeBase");
         this.onMerged();
+        if (this.merged.kind === "merged") made = this.merged.head;
         return Promise.resolve(this.merged);
       },
       push: (mode) => {
         this.calls.push(`push:${mode}`);
-        const head = this.merged.kind === "merged" ? this.merged.head : "";
+        const head = made;
         const scripted =
           typeof this.pushOutcome === "function" ? this.pushOutcome() : this.pushOutcome;
         if (scripted !== null) return Promise.resolve(scripted);
@@ -453,6 +480,10 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
   const checkouts = new FakeCheckouts();
   const fixCheckouts = new FakeFixCheckouts();
   const sync = new FakeSync();
+  if (sync.settings !== null) {
+    const resolver = role("resolve", "workspace-write", RESOLVER_TEMPLATE);
+    sync.settings = { ...sync.settings, resolver };
+  }
   const runs: AgentFakes["runs"] = { started: [], finished: new Map() };
   const exhaustions: string[] = [];
   let nonces = 0;

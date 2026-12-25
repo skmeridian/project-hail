@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { authorize } from "../../../src/authz/matrix.js";
 import { resolveRole } from "../../../src/authz/roles.js";
 import { toAuthzOptions, toTrustPolicy } from "../../../src/cli/compose/access.js";
+import { toResolverSettings } from "../../../src/cli/compose/agentSettings.js";
 import {
   toJanitorPolicy,
   toPolicyPlugins,
@@ -122,20 +123,48 @@ describe("toSyncSettings", () => {
   it("asks for an up-to-date branch when sync or a fast-forward merge needs one", () => {
     const { sync, merge } = widgets;
     const needs = (required: boolean, strategy: typeof merge.strategy): boolean =>
-      toSyncSettings({
-        sync: { ...sync, require_up_to_date: required },
-        merge: { ...merge, strategy },
-      }).requireUpToDate;
+      toSyncSettings(
+        {
+          sync: { ...sync, require_up_to_date: required },
+          merge: { ...merge, strategy },
+        },
+        null,
+      ).requireUpToDate;
     assert.equal(needs(false, "squash"), false);
     assert.equal(needs(true, "squash"), true);
     assert.equal(needs(false, "fast-forward"), true);
-    const settings = toSyncSettings({
-      merge,
-      sync: { ...sync, policy: "require-human", max_attempts: 2, backoff: "5m" },
-    });
+    const settings = toSyncSettings(
+      {
+        merge,
+        sync: { ...sync, policy: "require-human", max_attempts: 2, backoff: "5m" },
+      },
+      null,
+    );
     assert.equal(settings.policy, "require-human");
+    assert.equal(settings.resolver, null);
     assert.equal(settings.maxAttempts, 2);
     assert.equal(settings.backoffMs, 300_000);
+  });
+});
+
+describe("toResolverSettings", () => {
+  it("uses the resolve role, else the fix role, and none when resolving is off", () => {
+    const { roles, sync, merge } = widgets;
+    const agent = roles.review;
+    assert.ok(agent !== undefined);
+    const named = (own: Partial<typeof roles>) => {
+      const repo = { ...widgets, roles: { review: agent, ...own } };
+      return toResolverSettings(config, repo, "# Role: conflict resolver");
+    };
+    assert.equal(named({}), null);
+    const viaFix = named({ fix: agent });
+    assert.equal(viaFix?.assignment.role, "resolve");
+    assert.equal(viaFix.assignment.profile, "workspace-write");
+    const own = { ...agent, model: "resolver-model" };
+    assert.equal(named({ fix: agent, resolve: own })?.assignment.model, "resolver-model");
+    const off = { merge, sync: { ...sync, resolve_conflicts: false } };
+    assert.equal(toSyncSettings(off, viaFix).resolver, null);
+    assert.equal(toSyncSettings({ merge, sync }, viaFix).resolver, viaFix);
   });
 });
 

@@ -7,10 +7,8 @@ import { authorsOf, recordAuthors } from "../../../src/pipeline/handlers/fixAuth
 import type { FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
 import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import { routeHandler } from "../../../src/pipeline/handlers/route.js";
-import {
-  createUpdateBranchHandler,
-  UPDATE_PUSH_EFFECT,
-} from "../../../src/pipeline/handlers/updateBranch.js";
+import { UPDATE_PUSH_EFFECT } from "../../../src/pipeline/handlers/syncPush.js";
+import { createUpdateBranchHandler } from "../../../src/pipeline/handlers/updateBranch.js";
 import { CLEAN_UPDATE_STEP, ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { followUpKinds, notices, THREAD, world } from "./support.js";
 import type { World, WorldOptions } from "./support.js";

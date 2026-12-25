@@ -56,6 +56,22 @@ export function toRoleSettings(
   };
 }
 
+/** How conflicts are resolved: the `resolve` role, else the `fix` role; null when neither names an agent. */
+export function toResolverSettings(
+  config: HailConfig,
+  repo: RepoConfig,
+  resolverTemplate: string,
+): RoleSettings | null {
+  const role = repo.roles.resolve ?? repo.roles.fix;
+  if (role === undefined) return null;
+  return toRoleSettings(
+    config,
+    toRoleAssignment("resolve", "workspace-write", role),
+    resolverTemplate,
+    bytes(repo.review.max_diff_size),
+  );
+}
+
 /**
  * The review settings of a repository, or null when it names no reviewing
  * agent (nothing is run).

@@ -7,6 +7,7 @@ import { createFixHandler } from "./fix.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
+import { createResolveConflictHandler } from "./resolveConflict.js";
 import { createUpdateBranchHandler } from "./updateBranch.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
@@ -62,7 +63,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
 
   "run.external-review": notImplemented("run.external-review"),
   "run.merge": notImplemented("run.merge"),
-  "run.resolve-conflict": notImplemented("run.resolve-conflict"),
+  "run.resolve-conflict": createResolveConflictHandler,
   "run.update-branch": createUpdateBranchHandler,
   "run.cleanup-workspace": notImplemented("run.cleanup-workspace"),
   "reconcile.repo": notImplemented("reconcile.repo"),

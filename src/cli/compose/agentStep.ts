@@ -35,7 +35,7 @@ import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
 import { toTrustPolicy } from "./access.js";
-import { toAgentRepoSettings } from "./agentSettings.js";
+import { toAgentRepoSettings, toResolverSettings } from "./agentSettings.js";
 import { composeCheckouts } from "./checkouts.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
@@ -225,7 +225,9 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     processHost: host,
   });
   agentKeyValues(config, env).forEach(input.protect);
-  const template = await (input.readPrompt ?? readBundledPrompt)(PROMPT_FILES.reviewer);
+  const readPrompt = input.readPrompt ?? readBundledPrompt;
+  const template = await readPrompt(PROMPT_FILES.reviewer);
+  const resolverTemplate = await readPrompt(PROMPT_FILES.resolver);
   const identity = commitIdentity(config);
   const git = new GitRunner({ exec: new NodeExec(), hostEnv: env });
   const gitVersion = await git.text(["--version"], { cwd: layout.hostRoot });
@@ -245,14 +247,21 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     const found = repoOf(repo);
     return found === null ? null : toAgentRepoSettings(config, found, template);
   };
+  const syncSettingsFor: AgentStepPorts["sync"]["settingsFor"] = (repo) => {
+    const found = repoOf(repo);
+    if (found === null) return null;
+    return toSyncSettings(found, toResolverSettings(config, found, resolverTemplate));
+  };
 
   const candidates = async (subject: {
     readonly threadKey: string;
     readonly role: string;
   }): Promise<readonly RunnerAvailability[]> => {
     const pr = prRefFromThreadKey(subject.threadKey, forges.defaultForgeId);
-    const assignment = pr === null ? undefined : settingsFor(pr.repo)?.review.assignment;
-    if (pr === null || assignment?.role !== subject.role) return [];
+    if (pr === null) return [];
+    const roles = [settingsFor(pr.repo)?.review, syncSettingsFor(pr.repo)?.resolver];
+    const assignment = roles.find((role) => role?.assignment.role === subject.role)?.assignment;
+    if (assignment === undefined) return [];
     const { threadKey } = subject;
     const repo = pr.repo.slug;
     const open = await readBreakers(breakers, { threadKey, repo }, clock.now());
@@ -332,10 +341,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       acquire: () => Promise.reject(new AgentPortUnavailableError("the fix role's checkouts")),
     },
     sync: {
-      settingsFor: (repo) => {
-        const found = repoOf(repo);
-        return found === null ? null : toSyncSettings(found);
-      },
+      settingsFor: syncSettingsFor,
       ...syncCheckouts,
     },
     hostName: hostname,

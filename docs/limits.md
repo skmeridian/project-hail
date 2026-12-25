@@ -86,7 +86,7 @@ Every run of an agent counts, whatever caused it and whatever became of its answ
 
 A pull request that stays open for long in a busy repository can reach `update.max_rounds_per_pr` through no fault of its own, so that limit parks and does not stop. A merge queue avoids it: the queue tests each pull request together with what merges before it, so the branch itself need not be updated again and again.
 
-> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. No handler resolves conflicts yet: that of `run.resolve-conflict` must spend `update-run`. So today only updates that led to a new review count. Until a limit exists on resolving conflicts with one state of the base branch again and again, the loop refuses every conflict resolution with the notice `conflict-resolution-unbounded`, which asks a person to merge the base branch by hand.
+> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. The handler of `run.resolve-conflict` asks before a model starts and spends `update-run` for every run that started, but it gets no permission yet, so today only updates that led to a new review count. Until a limit exists on resolving conflicts with one state of the base branch again and again, the loop refuses every conflict resolution with the notice `conflict-resolution-unbounded`, which asks a person to merge the base branch by hand.
 
 ## Room for a fix
 

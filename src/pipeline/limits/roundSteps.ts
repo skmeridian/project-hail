@@ -20,7 +20,7 @@ export const ROUND_STEPS = {
    * A conflict resolution that called a model, once it has started.
    * Only the count over the whole pull request is bounded so far, so the
    * governor refuses every one of them (see `storeGovernor`).
-   * The handler of `run.resolve-conflict` must spend it; none does yet.
+   * The handler of `run.resolve-conflict` spends it (`resolveConflict.ts`).
    */
   update: "update-run",
 } as const satisfies Readonly<Record<LoopStep, string>>;
