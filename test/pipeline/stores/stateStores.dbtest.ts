@@ -51,8 +51,8 @@ function stores(options: StateStoreOptions, db: Db = testDb.db) {
   };
 }
 
-const live = (db?: Db) => stores({ isShadow: () => false }, db);
-const shadow = (db?: Db) => stores({ isShadow: () => true }, db);
+const live = (db?: Db) => stores({ isShadow: () => false, fence }, db);
+const shadow = (db?: Db) => stores({ isShadow: () => true, fence }, db);
 
 /** A database whose first transaction commits and is then answered with a connection reset. */
 function loseCommitOnce(inner: Db): Db {
@@ -389,7 +389,7 @@ describe("state stores: the fence", () => {
     const stale = stores({
       isShadow: () => false,
       fence: async (tx, threadKey) => {
-        await tx.query("SELECT 1");
+        await tx.query("SELECT 1", []);
         fenced.push(threadKey);
         throw new Error("stale lease");
       },

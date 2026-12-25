@@ -29,7 +29,10 @@ const driver = {
 
 before(async () => {
   testDb = await openTestDb();
-  jobs = new PgJobStore(testDb.db, { onExhausted: stopNotice });
+  jobs = new PgJobStore(testDb.db, {
+    onExhausted: stopNotice,
+    fence: unfenced("work log tests"),
+  });
   log = new PgWorkLog(testDb.db);
 });
 after(() => testDb.close());

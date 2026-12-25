@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import { PgEffectLedger } from "../../../src/core/effects.js";
+import { unfenced } from "../../../src/core/ownershipFence.js";
 import {
   SUMMON_COMMENT_EFFECT,
   summonRecord,
@@ -12,6 +13,7 @@ import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
 
 const THREAD = "fake:octo-org/widgets#1";
+const fence = unfenced("summon record test without an owner");
 let testDb: TestDb;
 
 before(async () => {
@@ -24,7 +26,7 @@ after(async () => {
 /** A record as a new process would build it: nothing is carried over but the database. */
 const open = (key: string, live = true): SummonRecord =>
   summonRecord(
-    new PgEffectLedger(testDb.db),
+    new PgEffectLedger(testDb.db, { fence }),
     THREAD,
     { key, head: "abc" },
     () => Promise.resolve(["c-0"]),
@@ -52,7 +54,11 @@ describe("summonRecord over PgEffectLedger", () => {
     await open(key).confirm("c-9");
     await open(key).begin(new Date());
     assert.deepEqual(await open(key).read(), { state: "posted", commentId: "c-9" });
-    const cleared = new PgEffectLedger(testDb.db).clearHead(THREAD, SUMMON_COMMENT_EFFECT, "abc");
+    const cleared = new PgEffectLedger(testDb.db, { fence }).clearHead(
+      THREAD,
+      SUMMON_COMMENT_EFFECT,
+      "abc",
+    );
     assert.equal(await cleared, 1, "the record is bound to the head");
   });
 
