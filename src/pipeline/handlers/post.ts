@@ -5,7 +5,7 @@ import type { ConsentDecision } from "../consent/index.js";
 
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { effect } from "./effect.js";
+import { effect, SHADOW_FLAG, standingRow } from "./effect.js";
 
 /**
  * Reads consent fresh and returns the decision only when it could be read.
@@ -64,6 +64,18 @@ export interface OncePost {
    * the bot's own account, by account id.
    */
   readonly isThisPost: (comment: Comment) => boolean;
+  /** The same post under the key an earlier version of Hail kept it by, if that key was less exact. */
+  readonly earlier?: EarlierPost;
+}
+
+/** A post an earlier version made under another effect key. */
+export interface EarlierPost {
+  readonly effectKey: string;
+  /**
+   * Whether that post stands for this one. `own` holds the bodies of the bot's
+   * comments on the pull request; `confirmed` says the ledger knows it was posted.
+   */
+  readonly stands: (own: readonly string[], confirmed: boolean) => boolean;
 }
 
 /**
@@ -87,6 +99,9 @@ export type PostResult = "posted" | "already" | "no-consent" | "shadowed" | "not
  *   error or a crash) is never repeated blind: the comments are read back,
  *   and only a comment written by the bot's own account id counts as proof.
  *   A marker anyone can type proves nothing by itself.
+ * - A post an earlier version made under its own key ({@link EarlierPost}) is
+ *   not made again. A row of that key that was recorded in shadow mode stands
+ *   for nothing, because nothing was posted.
  */
 export async function postOnce(
   deps: HandlerDeps,
@@ -104,20 +119,24 @@ export async function postOnce(
     key: post.effectKey,
     ...(post.head === undefined ? {} : { head: post.head }),
   };
+  const ownComments = async (): Promise<Comment[]> => {
+    const comments = await scope.host.comments.list(target);
+    return comments.filter(({ author: { id } }) => id !== undefined && selfIds.includes(id));
+  };
+  if (post.earlier !== undefined) {
+    const row = await standingRow(deps, scope, { ...key, key: post.earlier.effectKey });
+    if (row !== null && row.state !== "reserved" && row.detail?.[SHADOW_FLAG] !== true) {
+      const own = (await ownComments()).map((comment) => comment.body);
+      if (post.earlier.stands(own, row.state === "confirmed")) return "already";
+    }
+  }
   const result = await effect(
     deps,
     ctx,
     scope,
     key,
     () => scope.host.comments.post(target, post.body),
-    async () => {
-      const comments = await scope.host.comments.list(target);
-      const found = comments.some((comment) => {
-        const id = comment.author.id;
-        return id !== undefined && selfIds.includes(id) && post.isThisPost(comment);
-      });
-      return { happened: found };
-    },
+    async () => ({ happened: (await ownComments()).some(post.isThisPost) }),
   );
   if (result.status === "done") return "posted";
   return result.status;
