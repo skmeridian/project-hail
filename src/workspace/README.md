@@ -68,6 +68,7 @@ Layout under the work root:
 <work root>/threads/<name>/   the agent's directory of a kept checkout (per-thread policy only)
 <host root>/threads/<name>/   the host's directory of the same kept checkout
 <host root>/cache/<name>.git  one bare mirror per repository
+<host root>/transcripts/<name>/ one directory of agent run logs per pull request
 <work root>/deps/<name>/      one bounded shared store per package manager
 ```
 
