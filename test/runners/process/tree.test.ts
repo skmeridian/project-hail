@@ -98,6 +98,15 @@ describe("tree killer (Windows sequence)", () => {
     assert.equal(await killer.killTree(4242), false, "already gone");
     assert.deepEqual(calls, ["taskkill /PID 4242 /T /F"]);
   });
+
+  it("says false, in a bounded time, when taskkill fails, and does nothing more by id", async () => {
+    const { sent, signal } = signals(new Set([4242]));
+    const exec: Exec = () => Promise.resolve({ code: 1, stdout: "" });
+    const now = jumpingClock();
+    const killer = createTreeKiller({ platform: "win32", exec, signal, now, ...instant });
+    assert.equal(await killer.killTree(4242), false);
+    assert.deepEqual(sent, []);
+  });
 });
 
 describe("process table parsers", () => {
