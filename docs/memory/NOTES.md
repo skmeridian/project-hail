@@ -21,7 +21,7 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ### Next steps
 
-- Composition must supply `FixSettings.failingChecks` from the same source as the gate's checks.
+- Composition must supply `FixSettings.failingChecks` from the same source as the gate's checks, with `pipelineId`, and `FixSettings.checkLog` through `toCheckLogSettings`. Job logs have never been read from a real code host.
 - Repeat the table with the merge executor once it is on `main`.
 
 ---

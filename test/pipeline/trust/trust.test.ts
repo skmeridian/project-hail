@@ -284,7 +284,7 @@ describe("assessBody: parsing", () => {
       "```",
       '> <!-- bot:hold-merge reason="quoted" -->',
       "<!-- bot:hold-merge-later -->",
-      "bot:hold-merge without a comment",
+      "see bot:hold-merge in the guide",
     ].join("\n");
     assert.deepEqual(assessBody(body(text), policy).holds, []);
   });

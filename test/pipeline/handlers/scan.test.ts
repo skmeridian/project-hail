@@ -1,0 +1,231 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { Job, JobKind } from "../../../src/core/types.js";
+import type { PullRequest } from "../../../src/forge/types.js";
+import { readScans, SCAN_ENDED_EFFECT } from "../../../src/pipeline/handlers/scan.js";
+import type { RunReport } from "./harness.js";
+import { createStageHarness } from "./stageHarness.js";
+import type { StageHarness } from "./stageHarness.js";
+
+const MINUTE = 60_000;
+
+interface Scene {
+  readonly h: StageHarness;
+  readonly pr: PullRequest;
+  /** Runs the gate, whatever is queued for it. */
+  gate(): Promise<RunReport>;
+  /** Runs the scan that was queued first, as a worker with a workspace does when it is due. */
+  scan(): Promise<RunReport>;
+  queued(kind: JobKind): Promise<Job[]>;
+}
+
+/** A pull request that passes every condition except for scans that have no result yet. */
+function scene(): Scene {
+  const h = createStageHarness({ stages: { internal: "off", external: "off" } });
+  h.world.secrets = "pending";
+  h.world.vulnerabilities = "pending";
+  const pr = h.addOptedInPr();
+  const key = h.threadKey(pr.ref);
+  const queued = (kind: JobKind) => h.store.list({ states: ["queued"], kinds: [kind] });
+  return {
+    ...{ h, pr, queued },
+    gate: async () => {
+      await h.store.supersedeQueued(key, "test", ["run.merge"]);
+      const { headSha } = await h.host.prs.get(pr.ref);
+      return h.run(h.jobFor("run.merge", pr.ref, { headSha }));
+    },
+    scan: async () => {
+      const job = (await queued("run.scan")).at(-1);
+      assert.ok(job, "a scan is queued");
+      const wait = job.availableAt.getTime() - h.clock.now().getTime();
+      if (wait > 0) h.clock.advance(wait);
+      // Queued again under its own key, so that the harness can claim it.
+      const { kind, threadKey, payload, dedupeKey } = job;
+      return h.run({ kind, threadKey, payload, dedupeKey: dedupeKey ?? "" });
+    },
+  };
+}
+
+const kinds = (jobs: readonly Job[]): JobKind[] => jobs.map((job) => job.kind).sort();
+const reasons = (jobs: readonly Job[]): unknown[] =>
+  jobs.filter((job) => job.kind === "run.notice").map((job) => job.payload["reason"]);
+
+describe("run.scan: the scans as a job of their own", () => {
+  it("the gate scans nothing: it asks for one job, waits with a reason, and is woken at once", async () => {
+    const s = scene();
+    const first = await s.gate();
+    assert.equal(first.job.outcome?.reason, "secrets-clean-pending");
+    assert.equal(s.h.scanJobs.length, 0);
+    assert.deepEqual(kinds(first.queued), ["run.merge", "run.scan"]);
+    const waits = await s.h.waits.list(s.h.threadKey(s.pr.ref));
+    assert.equal(waits[0]?.reason, "secrets-clean-pending");
+    await s.gate();
+    assert.equal((await s.queued("run.scan")).length, 1, "one scan however often the gate looks");
+
+    const { job } = await s.scan();
+    assert.equal(job.outcome?.reason, "scanned");
+    assert.deepEqual(
+      s.h.scanJobs.map((ran) => [ran.threadKey, ran.jobId]),
+      [[s.h.threadKey(s.pr.ref), job.id]],
+      "what the scan creates has an owner",
+    );
+    const now = s.h.clock.now().getTime();
+    const woken = (await s.queued("run.merge")).filter((next) => next.availableAt.getTime() <= now);
+    assert.equal(woken.length, 1, "not held back by the look at the end of the wait");
+    const after = await s.gate();
+    assert.equal(after.job.outcome?.reason, "gate-pass");
+    assert.deepEqual(reasons(after.queued), []);
+  });
+
+  it("asks for no second scan while one runs", async () => {
+    const s = scene();
+    const key = s.h.threadKey(s.pr.ref);
+    const { repo } = s.pr.ref;
+    const ask = async () =>
+      (await readScans(s.h.stage, { host: s.h.deps.forges.get(repo.forgeId), repo }, key, s.pr))
+        .ask;
+    assert.equal((await ask())?.kind, "run.scan");
+    await s.gate();
+    await s.h.store.supersedeQueued(key, "test", ["run.merge"]);
+    const claimed = await s.h.store.claim({ workerId: "host-a:1:g1", includeKinds: ["run.scan"] });
+    assert.equal(claimed?.job.state, "claimed");
+    assert.equal(await ask(), null);
+  });
+
+  it("runs again, once, when the worker that scanned has died", async () => {
+    const s = scene();
+    await s.gate();
+    await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test", ["run.merge"]);
+    const dead = await s.h.store.claim({ workerId: "host-b:1:g1", includeKinds: ["run.scan"] });
+    s.h.clock.advance(10 * MINUTE);
+    assert.deepEqual((await s.h.store.reap(300)).requeued, [dead?.job.id]);
+    await s.gate();
+    const queued = await s.queued("run.scan");
+    assert.deepEqual(
+      queued.map((job) => job.id),
+      [dead?.job.id],
+      "the same job, and the gate asks for no other",
+    );
+    assert.equal((await s.scan()).job.outcome?.reason, "scanned");
+    assert.equal((await s.gate()).job.outcome?.reason, "gate-pass");
+  });
+
+  it("when nothing scans, the wait ends in exactly one notice that says what to start", async () => {
+    const s = scene();
+    const start = s.h.clock.now().getTime();
+    const { queued } = await s.gate();
+    const look = queued.find((job) => job.kind === "run.merge");
+    assert.equal(look?.availableAt.getTime(), start + 60 * MINUTE, "looked at when the wait ends");
+    s.h.clock.advance(60 * MINUTE);
+    const late = await s.gate();
+    assert.deepEqual(reasons(late.queued), ["secrets-clean-pending-expired"]);
+    assert.match(
+      JSON.stringify(late.queued),
+      /no worker with a workspace has completed it.*--capabilities agent/u,
+    );
+    await s.gate();
+    assert.equal((await s.queued("run.notice")).length, 1);
+    // A worker with a workspace that starts later still scans and wakes the gate.
+    await s.scan();
+    assert.equal((await s.gate()).job.outcome?.reason, "gate-pass");
+  });
+
+  it("a scan that fails is tried again, then ends in one notice, and is not asked for again", async () => {
+    const s = scene();
+    s.h.scanFinds = { secrets: "clean", vulnerabilities: "unreadable" };
+    await s.gate();
+    for (const delay of [5, 15]) {
+      const { job, queued } = await s.scan();
+      assert.equal(job.outcome?.reason, "scan-again");
+      const next = queued.find((other) => other.kind === "run.scan");
+      assert.equal(next?.availableAt.getTime(), s.h.clock.now().getTime() + delay * MINUTE);
+      assert.equal((await s.gate()).job.outcome?.reason, "vulns-within-policy-pending");
+    }
+    assert.equal((await s.scan()).job.outcome?.reason, "scan-failed");
+    assert.equal(s.h.scanJobs.length, 3);
+    const { queued } = await s.gate();
+    assert.deepEqual(reasons(queued), ["vulns-within-policy-failed"]);
+    await s.gate();
+    assert.equal((await s.queued("run.notice")).length, 1);
+    assert.deepEqual(await s.queued("run.scan"), []);
+  });
+
+  it("scans again after a trusted retry, for another base and for a new head", async () => {
+    const s = scene();
+    const key = s.h.threadKey(s.pr.ref);
+    s.h.scanFinds = { secrets: "unreadable", vulnerabilities: "clean" };
+    await s.gate();
+    for (let tries = 0; tries < 3; tries += 1) await s.scan();
+    await s.gate();
+    assert.deepEqual(await s.queued("run.scan"), []);
+
+    await s.h.effects.clearHead(key, SCAN_ENDED_EFFECT, s.pr.headSha);
+    await s.gate();
+    assert.equal((await s.queued("run.scan")).length, 1, "after a retry");
+    for (let tries = 0; tries < 3; tries += 1) await s.scan();
+    s.h.scanRequest = "base-2";
+    s.h.clock.advance(120 * MINUTE);
+    const moved = await s.gate();
+    assert.equal(moved.job.outcome?.reason, "secrets-clean-pending", "its wait begins now");
+    assert.equal((await s.queued("run.scan")).length, 1, "for the moved base");
+
+    const head = s.h.host.pushHead(s.pr.ref);
+    await s.gate();
+    const asked = (await s.queued("run.scan")).map((job) => job.payload["headSha"]);
+    assert.deepEqual(asked, [head, s.pr.headSha], "not merged into the job of the old head");
+    const { job } = await s.scan();
+    assert.equal(job.outcome?.reason, "head-moved", "the old one scans nothing");
+  });
+
+  it("scans nothing without consent", async () => {
+    const s = scene();
+    await s.gate();
+    s.h.host.editPr(s.pr.ref, { labels: [] });
+    const { job, queued } = await s.scan();
+    assert.equal(job.outcome?.kind, "ignored");
+    assert.equal(s.h.scanJobs.length, 0);
+    assert.deepEqual(reasons(queued), []);
+    assert.equal((await s.gate()).job.outcome?.kind, "ignored");
+    assert.deepEqual(await s.queued("run.scan"), [], "and none is asked for");
+  });
+
+  it("ends in silence when the checkout found another head", async () => {
+    const s = scene();
+    await s.gate();
+    await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test", ["run.merge"]);
+    s.h.scannedHead = "e".repeat(40);
+    s.h.scanFinds = { secrets: "unreadable", vulnerabilities: "unreadable" };
+    const { job, queued } = await s.scan();
+    assert.equal(job.outcome?.reason, "head-moved");
+    assert.deepEqual(queued, [], "no other try and no notice");
+  });
+
+  it("a scan that is not needed to succeed ends as not scanned, and a hit is told at once", async () => {
+    const s = scene();
+    s.h.scanFinds = { secrets: "clean", vulnerabilities: "not-scanned" };
+    await s.gate();
+    await s.scan();
+    assert.equal((await s.gate()).job.outcome?.reason, "gate-pass");
+
+    const hit = scene();
+    hit.h.scanFinds = { secrets: "blocked", vulnerabilities: "unreadable" };
+    await hit.gate();
+    await hit.scan();
+    assert.deepEqual(reasons((await hit.gate()).queued), ["secrets-found"]);
+  });
+
+  it("what a shadow scan gave up on does not count once live", async () => {
+    const s = scene();
+    s.h.mode = "shadow";
+    s.h.scanFinds = { secrets: "unreadable", vulnerabilities: "unreadable" };
+    await s.gate();
+    for (let tries = 0; tries < 3; tries += 1) await s.scan();
+    await s.gate();
+    assert.deepEqual(await s.queued("run.scan"), []);
+    assert.deepEqual(s.h.host.writes(), []);
+    s.h.mode = "live";
+    await s.gate();
+    assert.equal((await s.queued("run.scan")).length, 1);
+  });
+});
