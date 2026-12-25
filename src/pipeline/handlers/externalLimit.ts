@@ -36,8 +36,8 @@ export async function externalLimit(
   }
   if (loop.action === "park" && loop.until > deps.clock.now()) {
     await deps.waits.wait(threadKey, head, loop.reason, ["command", "push"], loop.until, {
-      onExpiry: "resume",
-      followUp: { kind: "run.external-review", payload: { headSha: head } },
+      // A park at a limit waits for a person: asking the governor again would only park it again.
+      onExpiry: "notice",
     });
     const summary = `parked by the loop governor (${loop.reason})`;
     return { kind: "done", reason: "external-parked", summary, followUps: [] };

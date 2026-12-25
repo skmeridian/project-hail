@@ -103,19 +103,20 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   const events = (): LogLine[] => lines.map((line) => JSON.parse(line) as LogLine);
   const compose = (
     schema = scratch.schema,
-    changes: Partial<ComposeWorkerOptions & Pick<HostRuntime, "onStop">> = {},
+    changes: Partial<ComposeWorkerOptions & Pick<HostRuntime, "onStop" | "fetch">> = {},
+    settings = config,
   ): Promise<ComposedWorker> => {
-    const { onStop, ...options } = changes;
+    const { onStop, fetch = network.fetch, ...options } = changes;
     const { runtime } = testRuntime({
       env: { ...ENV, HAIL_DATABASE_URL: testDatabaseUrl() },
-      fetch: network.fetch,
+      fetch,
       clock: systemClock,
       connectDb,
       readMigrations: () => readMigrations(),
       logLine: (line) => lines.push(line),
       ...(onStop === undefined ? {} : { onStop }),
     });
-    return composeWorker(config, runtime, {
+    return composeWorker(settings, runtime, {
       mode: "once",
       capabilities: new Set(),
       schema,
@@ -336,6 +337,43 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     assert.equal(lost?.["thread_key"], THREAD);
     assert.equal(lost["notice"], "no-such-notice");
     assert.equal((await jobs()).length, 1, "and it still gets no notice of its own");
+  });
+
+  it("leaves a notice to the instance that took the repository over before it was posted", async () => {
+    await scratch.db.query("DELETE FROM job; DELETE FROM effect");
+    const setup = await compose();
+    try {
+      await queueOf(setup).enqueue({
+        kind: "run.notice",
+        threadKey: THREAD,
+        dedupeKey: `${THREAD}:run.notice:taken`,
+        payload: { notice: "job-failed", reason: "invented", headSha: HEAD },
+      });
+    } finally {
+      await setup.close();
+    }
+    lines.length = 0;
+    // Another instance takes the lease over while this one reads the pull request.
+    const taking: typeof network.fetch = async (url, init) => {
+      if (url === PULL_URL) {
+        await scratch.db.query(
+          "UPDATE repo_ownership SET instance_id = 'hail-other', epoch = epoch + 1",
+        );
+      }
+      return network.fetch(url, init);
+    };
+    const first = await (await compose(scratch.schema, { fetch: taking })).run();
+    assert.deepEqual([first.claimed, first.failed], [1, 0]);
+    const waiting = only(await jobs(), "run.notice");
+    assert.deepEqual([waiting.state, waiting.attempts], ["queued", 0]);
+    const would = () => events().filter((line) => line.event === "effect.would").length;
+    assert.equal(would(), 0);
+
+    // The repository changes hands again: whoever holds it now tells people, once.
+    await scratch.db.query("DELETE FROM repo_ownership; UPDATE job SET available_at = now()");
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    assert.equal(only(await jobs(), "run.notice").outcome?.reason, "shadowed");
+    assert.equal(would(), 1);
   });
 
   /**
