@@ -54,10 +54,11 @@
             "test/forge/github/reads.test.ts",
             "test/forge/github/pulls.test.ts",
             "test/forge/github/history.test.ts",
+            "test/forge/github/ci.test.ts",
             "test/forge/github/conformance.test.ts",
             "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "Read-only run against github.com on 2026-12-24, with a user token, on public repositories; nothing was written. The compare call was not exercised. Never run with an App installation token or against GitHub Enterprise Server. In CI: stub transport and invented fixtures, including the shared conformance suite, whose tests that read back after a write are skipped.",
+          "limits": "Read-only run against github.com on 2026-12-24, with a user token, on public repositories; nothing was written. The compare call was not exercised. Workflow run lists by check suite, job lists and job logs were never read from GitHub. Never run with an App installation token or against GitHub Enterprise Server. In CI: stub transport and invented fixtures, including the shared conformance suite, whose tests that read back after a write are skipped.",
           "covers": ["forge:github"]
         },
         {
@@ -923,6 +924,8 @@
           "date": "2026-12-25",
           "evidence": [
             "test/pipeline/handlers/fix.test.ts",
+            "test/pipeline/handlers/checkLogs.test.ts",
+            "test/cli/compose/requiredChecks.test.ts",
             "test/cli/compose/agentStep.dbtest.ts",
             "test/e2e/workerReview.dbtest.ts"
           ],

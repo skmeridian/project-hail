@@ -141,10 +141,12 @@ export const openAndReady: Predicate = {
 export const hold: Predicate = {
   id: "hold",
   inputs: ["bodyTrust"],
-  check: (snapshot) =>
-    need(snapshot.bodyTrust).holds.length === 0
-      ? "pass"
-      : block("hold", "hold", "A merge hold is in force on this pull request.", "refuse"),
+  check: (snapshot) => {
+    const { holds, holdPlaces = [] } = need(snapshot.bodyTrust);
+    if (holds.length === 0) return "pass";
+    const message = ["A merge hold is in force on this pull request.", ...holdPlaces].join(" ");
+    return block("hold", "hold", message, "refuse");
+  },
   onUnreadable: "wait",
   onFail: "refuse",
   recheckAtMerge: true,

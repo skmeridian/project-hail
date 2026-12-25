@@ -1,0 +1,1 @@
+Fixed: A job whose worker was killed no longer waits for the next start of a worker. Every running `hail worker` now takes back jobs that were silent for `jobs.lease` (5 minutes by default), a `drain` or `once` run looks for them again before it ends, and `hail poll --once` does it too. Before, a pull request could stand still when the worker was restarted within the lease.
