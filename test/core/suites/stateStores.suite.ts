@@ -155,6 +155,20 @@ export function threadStoreSuite(name: string, make: () => Promise<ThreadStoreEx
       );
       assert.equal((await store.list({ limit: 2 })).length, 2);
     });
+
+    it("lists the threads recorded at a commit, which several can share", async () => {
+      const store = await make();
+      await store.ensure(T1, "octo-org/widgets", 1);
+      await store.ensure(T2, "octo-org/widgets", 2);
+      await store.ensure(T3, "octo-org/gadgets", 7);
+      for (const key of [T1, T2, T3]) await store.setHead(key, "aaa", null);
+      const at = async (headSha: string): Promise<string[]> =>
+        (await store.list({ repo: "octo-org/widgets", headSha })).map((t) => t.threadKey).sort();
+      assert.deepEqual(await at("aaa"), [T1, T2]);
+      await store.setHead(T2, "bbb", "aaa");
+      assert.deepEqual(await at("aaa"), [T1]);
+      assert.deepEqual(await at("ccc"), []);
+    });
   });
 }
 

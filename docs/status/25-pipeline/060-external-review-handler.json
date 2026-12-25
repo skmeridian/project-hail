@@ -1,0 +1,13 @@
+{
+  "item": "External review handler",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/pipeline/handlers/externalReview.test.ts",
+    "test/cli/compose/externalReviewers.test.ts",
+    "test/cli/compose/externalLook.test.ts"
+  ],
+  "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` builds the configured comment-pattern, native-review and status-check reviewers and runs the step in shadow mode only. Without webhooks it looks for the answer of a status-check reviewer every hour. No reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
+  "covers": ["job:run.external-review"]
+}
