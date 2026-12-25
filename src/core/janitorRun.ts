@@ -52,6 +52,12 @@ export interface LostRunMarker {
   markLost(staleSeconds: number): Promise<readonly string[]>;
 }
 
+/** Says which runs belong to a pull request that is still open. */
+export interface OpenRunReader {
+  /** The pull request (thread key) of each of these runs whose pull request is open, by run id. */
+  openRuns(runIds: readonly string[]): Promise<ReadonlyMap<string, string>>;
+}
+
 /**
  * Housekeeping another module contributes to a janitor run, such as pruning
  * git worktree records after checkouts were removed. It must be idempotent.
@@ -66,7 +72,7 @@ export interface MaintenanceTask {
 export interface JanitorDeps {
   readonly store: ResourceStore;
   readonly leases: LeaseReader;
-  readonly runs: LostRunMarker;
+  readonly runs: LostRunMarker & OpenRunReader;
   /** This machine's identity in the ledger. */
   readonly host: string;
   /** This installation's id, as the marker files name it. */
@@ -164,6 +170,22 @@ async function readLiveness(
   } catch (error) {
     deps.log?.event("gc.leases.unreadable", { error: message(error) });
     return { readable: false, live: new Set() };
+  }
+}
+
+/** The runs behind the logs on this host whose pull request is open, or null when that cannot be read. */
+async function readOpenRuns(
+  deps: JanitorDeps,
+  rows: readonly ResourceRecord[],
+): Promise<ReadonlyMap<string, string> | null> {
+  const logs = rows.filter((row) => row.kind === "transcript" && row.host === deps.host);
+  const ids = logs.filter((row) => row.owner.kind === "run").map((row) => row.owner.id);
+  if (ids.length === 0) return new Map();
+  try {
+    return await deps.runs.openRuns(ids);
+  } catch (error) {
+    deps.log?.event("gc.runs.failed", { error: message(error) });
+    return null;
   }
 }
 
@@ -341,6 +363,7 @@ export async function runJanitor(
   }
   const resources = await deps.store.list();
   const owners = await readLiveness(deps, resources);
+  const openRuns = await readOpenRuns(deps, resources);
   const hosts = await deps.store.listHosts();
   const tracked = pathLocators(resources);
   const listings = [];
@@ -353,6 +376,7 @@ export async function runJanitor(
     host: deps.host,
     resources,
     owners,
+    openRuns,
     hosts,
     measured,
     roots: listings,

@@ -363,6 +363,8 @@ Known limits:
 - **Result file.** A read-only profile that removes every write tool (`claude-code`) cannot write a result file. For such a run the structured result is read from the final answer.
 - **Usage events.** `opencode` reports usage per step, the other JSON adapters once per run. The host adds usage events up.
 
+**A CLI behind a small starter** (Codex 0.180.0 starts its native program from a Node script) counts as a process under the agent when Hail decides whether a silent run is working ([`idle_timeout`](configuration.md)). It does not hold up that limit: waiting for an answer, the program used less than half a second of processor time a minute, and 2 seconds count as work. Measured on Linux on 2026-12-25 against a local server that never answers.
+
 ### Correcting or replacing a bundled adapter
 
 A runner uses a bundled adapter by name, or carries a whole spec of its own. To correct one flag, copy the bundled spec from `src/runners/adapters/`, change it, and use it as the runner's inline spec. Several runners can share one adapter with different models, commands or enforcement overrides. `createRunnerRegistry` validates every spec at start-up, so a broken adapter stops the process before any job is claimed.

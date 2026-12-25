@@ -190,7 +190,7 @@ async function cleanHost(input: CleanupInput): Promise<JanitorReport | null> {
         ...{ host, roots, log, now, installation: await readInstallationId(db) },
         store: new PgResourceStore(rows, now),
         leases: new PgLeaseReader(rows),
-        // Only `markLost` is used, which is not fenced; starting a run from here is refused.
+        // Only `markLost` and `openRuns` are used, which are not fenced; starting a run from here is refused.
         runs: new PgAgentRunStore(db, {
           fence: ownershipWriteFence(() => null),
           isShadow: () => true,

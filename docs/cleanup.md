@@ -44,7 +44,7 @@ By default a checkout lives for one job. Keeping one per pull request is an expl
 
 `CappedFile` (`src/core/cappedFile.ts`) is a writer for logs that rotate through a fixed number of generations. The log of an agent run is cut at its cap with one marker line; only how the run ended is written after that. Neither can grow without bound.
 
-The [log of an agent run](observability.md#the-log-of-an-agent-run) is the one resource that is kept after its owner has ended, also when the worker was killed: it is what explains the end. Its ledger row stays until `cleanup.transcripts` removes the file.
+The [log of an agent run](observability.md#the-log-of-an-agent-run) is the one resource that is kept after its owner has ended, also when the worker was killed: it is what explains the end. Its ledger row stays until `cleanup.transcripts` removes the file. The newest log of each open pull request does not go for its age, because it says why that pull request is stuck.
 
 ## What the janitor removes
 

@@ -10,7 +10,8 @@ function open(maxBytes?: number) {
     sink: { append: (text) => void chunks.push(text) },
     now: () => new Date((at += 1_000)),
     header: { runner: "widget-cli", role: "review", model: null },
-    ...(maxBytes === undefined ? {} : { maxBytes }),
+    maxBytes: maxBytes ?? 1024 ** 2,
+    scrub: (text) => text,
   });
   return { transcript, lines: () => chunks.join("").split("\n").slice(0, -1), chunks };
 }
@@ -113,18 +114,29 @@ describe("Transcript", () => {
     assert.match(lines().at(-1) ?? "", /# end ok=false ended=silent$/u);
   });
 
-  it("never throws when the sink fails", () => {
-    const transcript = new Transcript({
-      sink: {
-        append: () => {
-          throw new Error("disk full");
-        },
-      },
-      now: () => new Date(0),
-      header: {},
-    });
-    transcript.line("stdout", "text");
+  it("never throws when writing fails, and goes on with the header and the count when it works again", () => {
+    const written: string[] = [];
+    let full = true;
+    const append = (text: string): void => {
+      if (full) throw new Error("disk full");
+      written.push(text);
+    };
+    const options = { now: () => new Date(0), header: {}, maxBytes: 10_000 };
+    const transcript = new Transcript({ ...options, sink: { append }, scrub: (text) => text });
+    transcript.line("stdout", "one");
+    transcript.line("stdout", "two");
+    assert.deepEqual(written, []);
+    full = false;
+    transcript.line("stdout", "three");
+    full = true;
+    transcript.line("stdout", "four");
+    full = false;
     transcript.close("ok=true");
+    const T0 = "1970-01-01T00:00:00.000Z";
+    assert.deepEqual(written, [
+      `${T0} # hail transcript\n${T0} # lines missing here because they could not be written: 2\n${T0} stdout      three\n`,
+      `\n${T0} # lines missing here because they could not be written: 1\n${T0} # end ok=true\n`,
+    ]);
   });
 });
 

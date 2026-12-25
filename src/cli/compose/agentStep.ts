@@ -304,7 +304,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     hostScratchRoot: layout.hostRuns,
     transcriptRoot: layout.transcripts,
     scrub: (text) => input.registry.scrub(text),
-    limits: { transcriptMaxBytes: bytes(config.cleanup.transcripts.max_file_size) },
+    transcriptMaxBytes: bytes(config.cleanup.transcripts.max_file_size),
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
   });
   /** How the operator's commands are run, for the checks and for claims. */

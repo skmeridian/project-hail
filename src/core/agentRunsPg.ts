@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { Db, Queryable } from "./db.js";
-import type { LostRunMarker } from "./janitorRun.js";
+import type { LostRunMarker, OpenRunReader } from "./janitorRun.js";
 import { writeState } from "./stateRows.js";
 import type { StateStoreOptions } from "./stateRows.js";
 import type {
@@ -75,7 +75,15 @@ const unsupervised = (n: number): string => {
        AND j.heartbeat_at >= ${limit}))`;
 };
 
-/** Whether the account has a free place, under a lock that lasts until the transaction ends. */
+/**
+ * Whether the account has a free place, under a lock that lasts until the
+ * transaction ends.
+ *
+ * A run holds its place while a worker supervises it, and in any case while
+ * the ledger has a process of it that is not known to have ended: an agent
+ * outlives a worker that is killed and goes on using the sign-in. The row's
+ * expiry bounds that, so a host that never comes back frees the place too.
+ */
 async function hasRoom(
   tx: Queryable,
   { account, maxRuns, everyHost, leaseMs }: AccountPlace,
@@ -87,8 +95,11 @@ async function hasRoom(
   // Not the run itself: a start that is sent again after a lost answer finds its own row.
   const { rows } = await tx.query<{ taken: number }>(
     `SELECT count(*)::int AS taken FROM agent_run r
-     WHERE account = $1 AND finished_at IS NULL AND id <> $2 AND ($3::text IS NULL OR host = $3)
-       AND NOT ${unsupervised(4)}`,
+     WHERE account = $1 AND id <> $2 AND ($3::text IS NULL OR host = $3)
+       AND ((finished_at IS NULL AND NOT ${unsupervised(4)})
+         OR r.id IN (SELECT p.owner_id FROM resource p
+                     WHERE p.kind = 'process' AND p.owner_kind = 'run'
+                       AND p.state <> 'released' AND p.expires_at > now()))`,
     [account, ownId, everyHost ? null : host, Math.ceil(leaseMs / 1000)],
   );
   return (rows[0]?.taken ?? maxRuns) < maxRuns;
@@ -106,7 +117,7 @@ async function hasRoom(
  * ownership lease must still be able to say its process has ended, or the
  * janitor would take the run's resources for live ones for ever.
  */
-export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
+export class PgAgentRunStore implements AgentRunStore, LostRunMarker, OpenRunReader {
   constructor(
     private readonly db: Db,
     private readonly options: StateStoreOptions,
@@ -125,7 +136,7 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
   /**
    * Records a run. With a place, its account is locked until the row is
    * committed, so the count cannot be out of date. A run whose worker died holds
-   * its place for one lease, whether or not a cleaning pass has ended it.
+   * its place for one lease, and while its agent may still run.
    */
   private async insert(
     run: NewAgentRun,
@@ -213,6 +224,17 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
       ),
     );
     return result.rows.map((row) => row.id);
+  }
+
+  async openRuns(runIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const result = await this.db.retry("replay-safe", () =>
+      this.db.query<{ id: string; thread_key: string }>(
+        `SELECT r.id, r.thread_key FROM agent_run r JOIN thread t ON t.thread_key = r.thread_key
+         WHERE t.closed_at IS NULL AND r.id = ANY($1::text[])`,
+        [[...runIds]],
+      ),
+    );
+    return new Map(result.rows.map((row) => [row.id, row.thread_key]));
   }
 
   async get(runId: string): Promise<AgentRunRecord | null> {
