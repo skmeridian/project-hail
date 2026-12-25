@@ -189,7 +189,7 @@ The patch is stored in the database, not on disk, because the next run may be on
 - a patch is handed to exactly one later run;
 - old patches are removed by retention in bounded batches.
 
-**Ending a pause by hand.** `hail breaker list` shows every open breaker with its scope, reason and end. `hail breaker clear <scope>` closes one, for example `hail breaker clear runner:hosted`; the audit table records who did it (`--by <name>`, by default the operating system's user name). Waiting jobs are due at once. A job may wait for a limited time only (24 hours by default) and then ends as failed; those that ended that way since the pause opened are queued again, unless their pull request has had a later job of the same kind.
+**Ending a pause by hand.** `hail breaker list` shows every open breaker with its scope, reason and end. `hail breaker clear <scope>` closes one, for example `hail breaker clear runner:hosted`; the audit table records who did it (`--by <name>`, by default the operating system's user name). Waiting jobs are due at once. A job may wait for a limited time only (24 hours by default) and then ends as failed; those that ended that way since the pause opened are queued again, unless their pull request has had a later job of the same kind. If the pull request was already told that the step had failed, one more notice says that work resumed; if that notice was still waiting, it is dropped.
 
 Each breaker open, replacement and close is written to an audit table with the actor.
 
