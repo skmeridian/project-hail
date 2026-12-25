@@ -17,11 +17,12 @@ import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeA
 import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
-import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
+import { RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
 import { noticeOf, stopNotice, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
 import { claimUnanswered, entryIdentity, isFollowed } from "./queueEntry.js";
+import { queueLookMs, showAtQueue } from "./queueCheck.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
@@ -141,7 +142,8 @@ async function mergeHead(
       }
       if (state === "merged") return finishMerged(run, "merge-already-done");
       if (state === "requested" && row?.detail?.["mode"] === "queue") {
-        return trackQueue(run, () => settle(run, "queue", { kind: "unknown" }));
+        const lookMs = queueLookMs(scope, await showAtQueue(run, fresh));
+        return trackQueue(run, () => settle(run, "queue", { kind: "unknown" }), lookMs);
       }
       return ended("merge-already-done", "this head was already handled");
     }
@@ -325,7 +327,9 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
       return ended(
         `merge-${outcome.what}`,
         `the merge was requested (${outcome.what})`,
-        outcome.what === "enqueued" ? [followQueue(deps, threadKey, head, QUEUE_POLL_MS)] : [],
+        outcome.what === "enqueued"
+          ? [followQueue(deps, threadKey, head, queueLookMs(run.scope))]
+          : [],
       );
     case "unconfirmed":
       await deps.effects.reserve(threadKey, MERGE_READ_EFFECT, rowKey, head);
@@ -394,11 +398,14 @@ async function refused(
   run: MergeRun,
   refusal: MergeRefusal,
   byGate: boolean,
-  { snapshot }: GateFacts,
+  facts: GateFacts,
 ): Promise<StageOutcome> {
+  const { snapshot } = facts;
   const { reason, stop, notice, retryAt, predicate } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
-  if (reason === "already-queued") return followForeign(run, reason);
+  if (reason === "already-queued") {
+    return followForeign(run, reason, queueLookMs(run.scope, await showAtQueue(run, facts)));
+  }
   if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
   if (stop === "retry") {
     throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason });

@@ -103,6 +103,7 @@ export const FORGE_METHOD_ACCESS = {
     enqueue: "write",
     dequeue: "write",
     lastRemoval: "read",
+    line: "read",
   },
   editHistory: {
     lastEditors: "read",

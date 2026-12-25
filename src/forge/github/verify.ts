@@ -316,6 +316,14 @@ export async function verifyGitHubReads(
       async () => ((await host.mergeQueue.entry(pr)) === null ? "not queued" : "queued"),
     ],
     [
+      "mergeQueue.line",
+      "GraphQL query pullRequest { mergeQueueEntry { mergeQueue { entries } } }",
+      async () => {
+        const line = await host.mergeQueue.line(pr);
+        return line === null ? "not queued" : `${String(line.ahead.length)} ahead`;
+      },
+    ],
+    [
       "mergeQueue.lastRemoval",
       "GraphQL query pullRequest { timelineItems(REMOVED_FROM_MERGE_QUEUE_EVENT) }",
       async () => {

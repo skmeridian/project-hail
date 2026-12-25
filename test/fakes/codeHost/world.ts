@@ -48,7 +48,7 @@ export type FakeOp =
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
   | `ci.${"list" | "failedLog"}`
   | "ciReruns.rerun"
-  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval"}`
+  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval" | "line"}`
   | `editHistory.${"lastEditors" | "labelAddedAt" | "labelAppliedBy"}`;
 
 /** Operations that change forge state. Everything else is a read. */
@@ -106,6 +106,8 @@ export interface PrRecord {
   reviews: Review[];
   threads: ReviewThread[];
   queue: MergeQueueEntry | null;
+  /** The commit the queue built for the entry; null while there is none. */
+  queueCommit: Sha | null;
   /** What `mergeQueue.lastRemoval` answers; set it with the test. */
   queueRemoval: QueueRemoval | null;
   bodyEditor: Actor | null;
@@ -144,6 +146,10 @@ export interface RepoRecord {
   readonly pipelines: PipelineRun[];
   readonly pipelineLogs: Map<string, string>;
   readonly queueBranches: Set<string>;
+  /** The pull requests in the queue, in order. */
+  readonly queueOrder: number[];
+  /** The list of entries comes back cut off. */
+  queueCut: boolean;
   nextNumber: number;
 }
 
@@ -369,6 +375,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     reviews: [],
     threads: [],
     queue: null,
+    queueCommit: null,
     queueRemoval: null,
     bodyEditor: pr.author,
     bodyEdited: false,
@@ -398,6 +405,8 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
     pipelines: [],
     pipelineLogs: new Map(),
     queueBranches: new Set(),
+    queueOrder: [],
+    queueCut: false,
     nextNumber: 1,
   };
 }

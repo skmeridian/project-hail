@@ -15,7 +15,7 @@ import { effect } from "./effect.js";
 import type { GateFacts } from "./gateFacts.js";
 import { readConsentOrRetry } from "./post.js";
 
-/** Effect kind of one published state: key `<head>:<state>:<job>`, bound to the head. */
+/** Effect kind of one published state: key `<commit>:<state>:<job>`, bound to the head that was reviewed. */
 export const REVIEW_CHECK_EFFECT = "review-check";
 
 /** What the check says on the code host. Fixed words: nothing from the pull request or a model is published. */
@@ -24,6 +24,14 @@ const SUMMARIES: Readonly<Record<OwnCheckState, string>> = {
   success: "The required reviews passed for this commit.",
   failure: "A required review of this commit asks for changes.",
 };
+
+/** The same on the commit of a merge queue. Fixed words, a number and a commit id. */
+function queueSummary(state: OwnCheckState, pull: number, head: string): string {
+  const of = `pull request #${String(pull)} at commit ${head.slice(0, 7)}`;
+  if (state === "failure") return `A required review of ${of} asks for changes.`;
+  if (state === "pending") return `The reviews of ${of} are not finished.`;
+  return `The required reviews passed for ${of}. The commit of the queue itself was not reviewed.`;
+}
 
 /** Blocker reasons that are an answer about the commit, not a missing one. */
 const CHANGES: ReadonlySet<string> = new Set(["review-changes", "external-changes"]);
@@ -73,7 +81,12 @@ export interface ReviewCheck {
   readonly threadKey: string;
   readonly head: string;
   readonly state: OwnCheckState;
-  /** The check results at `head`, when the caller has just read them. */
+  /**
+   * The commit a merge queue built for this pull request, when the check goes
+   * there. The reviews still belong to `head`, and the text says so.
+   */
+  readonly queueCommit?: string;
+  /** The check results at the commit the check goes to, when the caller has just read them. */
   readonly runs?: readonly CheckRun[];
 }
 
@@ -101,12 +114,13 @@ export async function publishReviewCheck(
   deps: HandlerDeps,
   ctx: Pick<HandlerContext, "lease" | "log" | "job">,
   scope: Scope,
-  { threadKey, head, state, runs }: ReviewCheck,
+  { threadKey, head, state, runs, queueCommit }: ReviewCheck,
 ): Promise<ReviewCheckResult> {
   const { host, repo, settings } = scope;
   const name = settings.reviewCheck;
   if (name === undefined || writeModeOf(host, repo) !== "live") return "off";
   const { checks } = host;
+  const at = queueCommit ?? head;
   const refused = (reason: string): ReviewCheckResult => {
     ctx.log.event("checks.publish-refused", { repo: repo.slug, head, state, reason });
     return "refused";
@@ -116,17 +130,19 @@ export async function publishReviewCheck(
   }
   const publish = checks.publishOwn.bind(checks);
   const source = await checks.ownSource();
-  const read = async () => currentChecks(await checks.atCommit(repo, head), head);
+  const read = async () => currentChecks(await checks.atCommit(repo, at), at);
   if (standingState(runs ?? (await read()), name, source) === state) return "stands";
   if (!(await readConsentOrRetry(deps, scope.pr)).granted) return "off";
-  const key = `${head}:${state}:${ctx.job.id}`;
+  const key = `${at}:${state}:${ctx.job.id}`;
+  const summary =
+    queueCommit === undefined ? SUMMARIES[state] : queueSummary(state, scope.pr.number, head);
   try {
     const result = await effect(
       deps,
       ctx,
       scope,
       { threadKey, kind: REVIEW_CHECK_EFFECT, key, head },
-      () => publish(repo, { name, sha: head, state, summary: SUMMARIES[state] }),
+      () => publish(repo, { name, sha: at, state, summary }),
       async () => ({ happened: standingState(await read(), name, source) === state }),
     );
     if (result.status === "not-owned") throw ownershipLost();
@@ -135,7 +151,8 @@ export async function publishReviewCheck(
     if (isHostError(error, "forbidden")) return refused("forbidden");
     throw error;
   }
-  ctx.log.event("checks.published", { repo: repo.slug, head, state });
+  const where = queueCommit === undefined ? {} : { queueCommit };
+  ctx.log.event("checks.published", { repo: repo.slug, head, state, ...where });
   return "stands";
 }
 

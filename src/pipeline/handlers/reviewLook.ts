@@ -7,6 +7,7 @@ import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps } from "./gateFacts.js";
+import { showAtQueue } from "./queueCheck.js";
 import { showReviews, standingState } from "./reviewCheck.js";
 
 /** Log event of a look that had nothing to do. */
@@ -86,7 +87,10 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
     if (standingState(runs, settings.reviewCheck, source) === null) {
       return ignore(ctx, EVENT, "no-check", "Hail has published no check at this commit");
     }
-    const shown = await showReviews(deps, ctx, scope, await readGateFacts(deps, scope, threadKey));
+    const facts = await readGateFacts(deps, scope, threadKey);
+    const shown = await showReviews(deps, ctx, scope, facts);
+    // The queue may merge on the commit it built before the entry is looked at again.
+    if (pull.inMergeQueue !== false) await showAtQueue({ deps, ctx, scope, threadKey }, facts);
     if (shown === "unread") {
       throw new TransientError("the reviews behind Hail's own check could not be read");
     }

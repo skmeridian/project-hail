@@ -176,11 +176,15 @@ export async function failingQueueChecks(
     : undefined;
   const known = stated === undefined || (stated !== null && stated.unread === null);
   const rules = known && stated !== undefined ? ({ ok: true, value: stated } as const) : null;
-  const required = requiredChecksOf(repo, commit, { ok: true, value: runs }, rules).failing.filter(
+  // A review that asks for changes is no failed test.
+  const left = withoutOwnCheck(await ownCheckOf(host, repo), {
+    ...{ repo, runs: { ok: true, value: runs }, host: rules },
+  });
+  const required = requiredChecksOf(left.repo, commit, left.runs, left.host).failing.filter(
     ({ state }) => state !== "cancelled",
   );
   if (known && required.length > 0) return required.map(toFailing);
-  return runs
+  return (left.runs.ok ? left.runs.value : [])
     .filter(({ conclusion }) => conclusion === "failure" || conclusion === "timed_out")
     .map(toFailing);
 }
