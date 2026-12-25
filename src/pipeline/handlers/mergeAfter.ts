@@ -1,5 +1,5 @@
-import { TransientError } from "../../core/types.js";
-import type { JsonObject } from "../../core/types.js";
+import { EffectNotSentError, TransientError } from "../../core/types.js";
+import type { EffectRecord, JsonObject } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { decideBranchDeletion, forecastBranchDeletion } from "../merge/plan.js";
@@ -11,9 +11,10 @@ import { effect, recordShadow } from "./effect.js";
 import type { EffectKey } from "./effect.js";
 import { attempt } from "./gateFacts.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts } from "./mergeIo.js";
-import { QUEUE_POLL_MS, ended, later, replan, storeMergeState, tell } from "./mergeRun.js";
+import { QUEUE_POLL_MS, ended, followQueue, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { readConsentOrRetry } from "./post.js";
+import { isGone, readOwner } from "./queueEntry.js";
 import { evictionText, readEviction } from "./queueEviction.js";
 import type { StageOutcome } from "./stageKit.js";
 
@@ -133,19 +134,38 @@ export function dequeueKey(threadKey: string, head: string, enqueuedAt: string):
   return { threadKey, kind: DEQUEUE_EFFECT, key: `${head}:${enqueuedAt}`, head };
 }
 
-/** Asks the code host to take Hail's entry out of the merge queue, once, with consent. */
-export async function leaveQueue(run: MergeJob, enqueuedAt: string): Promise<void> {
+/**
+ * Asks the code host to take Hail's entry out of the merge queue, once, with
+ * consent. `row` is the merge record that says which entry Hail made.
+ *
+ * Invariant: the entry is read immediately before the request, and one that
+ * is not certainly Hail's is left alone. The request itself names only the
+ * pull request, so a person who queues it between the two still loses.
+ */
+export async function leaveQueue(run: MergeJob, row: EffectRecord | null): Promise<void> {
   const { deps, ctx, scope, threadKey, head } = run;
   const queue = scope.host.mergeQueue;
   if (queue === undefined || !(await readConsentOrRetry(deps, scope.pr)).granted) return;
-  await effect(
-    deps,
-    ctx,
-    scope,
-    dequeueKey(threadKey, head, enqueuedAt),
-    () => queue.dequeue(scope.pr),
-    async () => ({ happened: (await queue.entry(scope.pr)) === null }),
-  );
+  const detail = row?.detail ?? null;
+  const at = detail?.["enqueuedAt"];
+  try {
+    await effect(
+      deps,
+      ctx,
+      scope,
+      dequeueKey(threadKey, head, typeof at === "string" ? at : ""),
+      async () => {
+        if ((await readOwner(deps, scope, detail)) !== "hail") {
+          throw new EffectNotSentError("the merge queue holds no entry of Hail's");
+        }
+        await queue.dequeue(scope.pr);
+      },
+      async () => ({ happened: isGone(await readOwner(deps, scope, detail)) }),
+    );
+  } catch (error) {
+    if (!(error instanceof EffectNotSentError)) throw error;
+    ctx.log.event("merge.queue_foreign", { head });
+  }
 }
 
 /**
@@ -169,7 +189,7 @@ export async function trackQueue(
   const stored = row?.detail?.["enqueuedAt"];
   const enqueuedAt = typeof stored === "string" ? stored : "";
   const absentBefore = countIn(row, "absent");
-  const dequeue = (): Promise<void> => leaveQueue(run, enqueuedAt);
+  const dequeue = (): Promise<void> => leaveQueue(run, row);
   const look = () =>
     attempt(async () => {
       const { state, headSha } = await scope.host.prs.get(scope.pr);
@@ -188,17 +208,23 @@ export async function trackQueue(
     setup.merge,
   );
   ctx.log.event("merge.queue", { head, step: step.kind });
-  const seen = (absent: number): JsonObject => ({ enqueuedAt, absent });
+  const seen = (absent: number): JsonObject => ({
+    ...(typeof row?.detail?.["entryId"] === "string" ? { entryId: row.detail["entryId"] } : {}),
+    enqueuedAt,
+    absent,
+  });
   switch (step.kind) {
     case "waiting":
       if (absentBefore > 0) await storeMergeState(run, "queue", "requested", seen(0));
-      return ended("merge-queued", "still in the merge queue", [later(run, QUEUE_POLL_MS)]);
+      return ended("merge-queued", "still in the merge queue", [
+        followQueue(deps, threadKey, head, QUEUE_POLL_MS),
+      ]);
     case "unknown":
       if (step.absentObservations !== undefined) {
         await storeMergeState(run, "queue", "requested", seen(step.absentObservations));
       }
       return ended("merge-queue-unknown", "the queue entry could not be established", [
-        later(run, QUEUE_POLL_MS),
+        followQueue(deps, threadKey, head, QUEUE_POLL_MS),
       ]);
     case "merged":
       if (!step.atTrackedHead) return settle();
@@ -220,7 +246,7 @@ export async function trackQueue(
           "The pull request has been in the merge queue longer than the configured limit.",
           ["Check the merge queue on the code host. Hail keeps watching the entry."],
         ),
-        later(run, QUEUE_POLL_MS),
+        followQueue(deps, threadKey, head, QUEUE_POLL_MS),
       ]);
     case "evicted": {
       const { reason } = step.failure;

@@ -4,6 +4,8 @@ import { test } from "node:test";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
 import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
+import { LeaseLostError } from "../../../src/core/types.js";
+import { HostError } from "../../../src/forge/types.js";
 import type { Actor } from "../../../src/forge/types.js";
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
@@ -232,4 +234,81 @@ test("a record that cannot be read holds back the replies, not the review", asyn
   w.agents.script(verdict("pass"));
   assert.equal((await review(w)).reason, "review-pass");
   assert.deepEqual(summaries(w), []);
+});
+
+const ended = (w: World): unknown =>
+  w.effects.all().find(({ kind }) => kind === "fix-answer-ended")?.detail?.["reason"];
+const gaveUp = (w: World): string[] =>
+  w.posted().filter((body) => body.includes("could not be posted in full"));
+
+test("a summary the code host refuses for good is not tried again, and the stage goes on", async () => {
+  const { w } = await crashed();
+  w.host.fail("comments.post", "forbidden", { times: 2 });
+  const posts = () => w.host.callsTo("comments.post").length;
+  const before = posts();
+  w.agents.script(verdict("pass"));
+  await openStage(w.deps, w.context("run.merge"), "gate.skipped");
+  assert.equal(ended(w), "refused");
+  assert.equal(posts() - before, 2, "the summary, then the notice about it");
+  await openStage(w.deps, w.context("run.merge"), "gate.skipped");
+  assert.equal(posts() - before, 2, "neither is tried again");
+
+  assert.equal((await review(w)).reason, "review-pass");
+  assert.deepEqual(summaries(w), []);
+});
+
+test("threads that cannot be read hold the recovery back once, then the stage goes on", async () => {
+  const { w } = await crashed();
+  w.host.fail("threads.list", "transient", { times: 2 });
+  const lists = () => w.host.callsTo("threads.list").length;
+  const open = () => openStage(w.deps, w.context("run.merge"), "gate.skipped");
+  await assert.rejects(open(), HostError);
+  assert.equal(ended(w), undefined, "the first failure is a retry");
+  assert.deepEqual(gaveUp(w), []);
+
+  assert.ok("pull" in (await open()), "the second lets the stage start");
+  assert.equal(ended(w), "failed-again");
+  assert.equal(gaveUp(w).length, 1);
+  const before = lists();
+  await open();
+  assert.equal(lists(), before);
+  assert.equal(gaveUp(w).length, 1);
+
+  // Nothing stands for an answer: neither on the threads nor in the ledger.
+  assert.deepEqual(replies(w), [0, 0]);
+  assert.ok(w.host.peekThreads(w.pr).every((thread) => !thread.resolved));
+  const kinds = w.effects.all().map(({ kind }) => kind);
+  assert.ok(!kinds.includes("thread-reply") && !kinds.includes("thread-resolve"));
+});
+
+test("a lost lease, a stopping worker and a rate limit end the job and give nothing up", async () => {
+  const { w } = await crashed();
+  const stop = new AbortController();
+  const gate = { ...w.context("run.merge"), signal: stop.signal };
+  for (let i = 0; i < 3; i += 1) {
+    w.host.fail("threads.list", new LeaseLostError(), { times: 1 });
+    await assert.rejects(openStage(w.deps, gate, "gate.skipped"), LeaseLostError);
+    w.host.rateLimit("threads.list", new Date(w.clock.now().getTime() + 60_000), { times: 1 });
+    await assert.rejects(openStage(w.deps, gate, "gate.skipped"), { retryClass: "rate-limited" });
+  }
+  stop.abort();
+  for (const kind of ["transient", "transient", "forbidden"] as const) {
+    w.host.fail("threads.list", kind, { times: 1 });
+    await assert.rejects(openStage(w.deps, gate, "gate.skipped"), HostError);
+  }
+  assert.deepEqual([ended(w), gaveUp(w)], [undefined, []]);
+
+  await fix(w);
+  assert.deepEqual(replies(w), [1, 1], "the next job posts everything");
+  assert.equal(summaries(w).length, 1);
+});
+
+test("a read error that passes costs one retry, and everything is posted", async () => {
+  const { w } = await crashed();
+  w.host.fail("threads.list", "transient", { times: 1 });
+  await assert.rejects(fix(w), HostError);
+  await fix(w);
+  assert.deepEqual(replies(w), [1, 1]);
+  assert.equal(summaries(w).length, 1);
+  assert.deepEqual([ended(w), gaveUp(w)], [undefined, []]);
 });

@@ -191,12 +191,17 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal(back.job.outcome?.reason, "hold");
     assert.equal(merges(back.queued)[0]?.payload["execute"], undefined, "the gate says why");
 
-    const owner = atTheEnd((s) => (s.h.epoch += 1));
-    assert.equal((await owner.merge()).job.outcome?.reason, "not-owned");
+    const owner = atTheEnd((s) => (s.h.epoch = 2));
+    const lost = await owner.merge();
+    assert.equal(lost.result, "requeued", "the owner of the repository decides about this merge");
     for (const s of [consent, hold, owner]) {
       assert.equal(s.sent("prs.merge"), 0);
-      assert.equal(await s.row(), null);
+      if (s !== owner) assert.equal(await s.row(), null);
     }
+    owner.h.clock.advance(5_000);
+    const again = owner.h.jobFor("run.merge", owner.pr.ref, {}, "execute");
+    assert.equal((await owner.h.run(again)).job.outcome?.reason, "merged");
+    assert.equal(owner.sent("prs.merge"), 1);
 
     const unread = atTheEnd((s) => {
       s.h.holds.active = () => Promise.reject(new Error("store down"));
