@@ -200,7 +200,14 @@ describe("run.merge handler: the gate", () => {
     const tip = await s.h.host.repo.branchHead(s.pr.ref.repo, s.pr.baseBranch);
     assert.ok(tip !== null);
     assert.deepEqual(asked, [
-      { threadKey: s.key, headSha: s.pr.headSha, step: "update", baseSha: tip, conflict: true },
+      {
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        step: "update",
+        planning: true,
+        baseSha: tip,
+        conflict: true,
+      },
     ]);
   });
 
@@ -291,7 +298,7 @@ describe("run.merge handler: the gate", () => {
     assert.deepEqual(await s.h.waits.list(s.key), []);
   });
 
-  it("refuse: a hold in the hold store is exactly one notice, and an unreadable store is not a pass", async () => {
+  it("refuse: a hold in the hold store or the description is exactly one notice, and an unreadable store is not a pass", async () => {
     const s = scene();
     await s.h.holds.place(s.key, "h1", "release freeze", { id: "u-mona", login: "mona" });
     const { queued } = await s.run();
@@ -300,6 +307,12 @@ describe("run.merge handler: the gate", () => {
     assert.equal(queued[0]?.payload["headSha"], s.pr.headSha);
     await s.run();
     assert.equal((await s.h.store.list({ states: ["queued"] })).length, 1);
+
+    const w = scene();
+    const plain = { trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] };
+    w.h.stage.facts.body = () => Promise.resolve({ ...plain, holds: ["written in the text"] });
+    const written = await w.run();
+    assert.equal(notices(written.queued)[0]?.payload["reason"], "hold");
 
     const t = scene();
     t.h.holds.failReads = true;

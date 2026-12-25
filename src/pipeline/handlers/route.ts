@@ -147,6 +147,7 @@ export async function planStep(
       threadKey,
       headSha: head,
       step,
+      planning: true,
       ...(baseSha === undefined ? {} : { baseSha }),
       ...updateFacts(kind),
     });

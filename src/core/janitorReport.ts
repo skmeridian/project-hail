@@ -52,6 +52,11 @@ export function formatJanitorReport(
     lines.push(`  warning (${warning.code}): ${warning.detail}`);
   for (const result of retention) {
     const verb = report.dryRun ? "would delete" : "deleted";
+    if (result.status === "failed" || result.status === "skipped") {
+      const why = result.status === "failed" ? "FAILED" : "skipped, the table does not exist";
+      lines.push(`  database: ${result.table} ${why} (${result.code ?? "unknown"})`);
+      continue;
+    }
     const note = result.status === "done" ? "" : ` [${result.status}]`;
     lines.push(`  database: ${verb} ${String(result.rows)} rows from ${result.table}${note}`);
   }

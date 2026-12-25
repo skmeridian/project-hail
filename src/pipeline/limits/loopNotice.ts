@@ -30,13 +30,23 @@ const MAX_PATH_CHARS = 200;
 
 const NOT_CONVERGING: Readonly<Record<string, string>> = {
   oscillation: "a fix brought back something an earlier fix had removed",
-  "repeated-finding": "the same finding came back after the fixer claimed to have fixed it",
+  "repeated-finding":
+    "the same finding came back after every fix round, whether the fixer fixed, declined, deferred or skipped it",
   "reviewer-flip-flop": "the reviewer keeps raising a different finding on the same lines",
+  "only-minor-findings":
+    "the reviewer keeps asking for changes without a finding severe enough to block",
   "findings-not-decreasing": "the number of findings has stopped going down",
 };
 
 function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly first: string[] } {
   const figures = `${halt.actual} against a limit of ${halt.max} (limits.${halt.limit})`;
+  if (halt.progress?.reason === "claims-untestable") {
+    return {
+      what: "The fixes cannot be tested, so no further round was started.",
+      why: `This repository has no check commands configured (checks.commands), so no claimed fix was ever confirmed, and the same finding came back ${halt.progress.times} times.`,
+      first: ["Configure checks.commands for this repository, with a command that runs its tests."],
+    };
+  }
   if (halt.progress !== undefined) {
     return {
       what: "The loop is not converging, so no further round was started.",
@@ -176,6 +186,8 @@ export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
   const reason =
     halt.progress === undefined
       ? `limit-${halt.limit.replace(/[._]/gu, "-")}`
-      : `no-progress-${halt.progress.reason}`;
+      : halt.progress.reason === "claims-untestable"
+        ? "checks-not-configured"
+        : `no-progress-${halt.progress.reason}`;
   return { reason, what, why, actions: [...first, extend] };
 }

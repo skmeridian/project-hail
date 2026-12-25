@@ -60,6 +60,7 @@ The first row that applies wins. Three points deserve attention:
 
 - **No checks is not green.** An empty required set gives `missing` with the reason `no-checks-configured`, unless `checks.allow_no_checks` is `true`.
 - **`skipped` and `neutral` are explicit decisions.** `checks.skipped_passes` and `checks.neutral_passes` say whether each counts as passed. Code hosts differ, and a required check that was skipped because its trigger did not fire is a well-known way for an unverified change to look verified. When a state does not count as passed, the check is treated as failing and needs a person.
+- **A check you name is waited for.** A check in `checks.required` that has not reported at this commit counts as `pending` for the merge gate, also when the code host requires nothing and when `checks.allow_no_checks` is `true`. That setting is only for repositories that name no check. When the wait ends, the notice says that a required check has not reported; a misspelled name or a wrong producer looks like this. Checks the code host requires and checks you name both count.
 - Only `green` lets a merge proceed.
 
 ## What Hail does about it
