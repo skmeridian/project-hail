@@ -339,7 +339,7 @@ describe("push decision and host findings", () => {
     };
     const decision = decidePush(many);
     assert.ok(!decision.push);
-    assert.match(decision.why, /25 possible secrets/u);
+    assert.match(decision.why, /has 25 findings/u);
     assert.match(decision.why, /and 5 more/u);
     assert.ok(!/[@<>`]|\n\.ts/u.test(decision.why.replace(/\n- /gu, " ")));
     assert.equal(safePath(hostile), "src/?alice???--?hail??x?--???rm??.ts");

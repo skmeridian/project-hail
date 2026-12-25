@@ -10,7 +10,7 @@ import { isInside, isInsideOrEqual } from "../util/fsRemove.js";
 import type { Planning } from "./janitorPlanning.js";
 import { evictOldest, pathLocators } from "./janitorPlanning.js";
 import type { PruneLimits, RootEntry, RootListing, StoreLimits } from "./janitorTypes.js";
-import { ROOT_MARKER } from "./janitorTypes.js";
+import { HOST_SILENT_MS, ROOT_MARKER } from "./janitorTypes.js";
 import type { ResourceRecord } from "./resources.js";
 import { LEASED_OWNER_KINDS, PATH_KINDS, SHARED_STORE_KINDS } from "./resources.js";
 
@@ -227,6 +227,28 @@ export function relieveDiskPressure(plan: Planning, usedBytes: number | null): v
     plan.warn(
       "over-budget",
       `${String(excess)} bytes over the disk limits with nothing left that is safe to remove`,
+    );
+    nameSilentHosts(plan);
+  }
+}
+
+/**
+ * Says whose checkouts take the space when a host that has gone silent left
+ * some in this host's directories: a container that came back under another
+ * name leaves them on its volume. Only a person can tell that the host is gone.
+ */
+function nameSilentHosts(plan: Planning): void {
+  const left = new Map<string, number>();
+  for (const row of plan.remote) {
+    const here = plan.input.roots.some((root) => isInside(root.path, row.locator));
+    if (!PATH_KINDS.has(row.kind) || row.locator === "" || !here) continue;
+    if (plan.leaving(row.id) || plan.inUse(row) || plan.silentForMs(row) < HOST_SILENT_MS) continue;
+    left.set(row.host, (left.get(row.host) ?? 0) + 1);
+  }
+  for (const [host, count] of left) {
+    plan.warn(
+      "silent-host",
+      `${String(count)} entries here belong to ${host}, which has been silent; if it is gone for good, run: hail gc --host-gone ${host}`,
     );
   }
 }

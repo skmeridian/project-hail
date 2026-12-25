@@ -125,6 +125,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "limit-reached": "Stopped at a limit",
   "limit-parked": "Parked at a limit",
   "runner-unavailable": "No agent runner available",
+  "runner-paused": "Waiting: agent paused",
   "config-invalid": "Configuration invalid",
   "job-failed": "Job failed",
   "wait-expired": "Waiting ended without an answer",
