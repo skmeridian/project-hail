@@ -48,6 +48,7 @@ async function capture(
       connectDb: options.connectDb ?? (() => assert.fail("no database in this test")),
       readMigrations: () => Promise.resolve(options.migrations ?? []),
       fetch: () => assert.fail("no network in this test"),
+      probeClone: () => assert.fail("no git in this test"),
       clock: new FakeClock(),
       hostname: "host-a",
       pid: 1,

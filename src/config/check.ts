@@ -1,6 +1,7 @@
 import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
 import { canMention } from "../util/mentions.js";
 import { looksLikeSecret } from "../util/redact.js";
+import { botRoleWarnings } from "./checks/botRoles.js";
 import { claimTestNotes } from "./checks/claimTests.js";
 import { fixCheckNotes, uncheckedFixWarnings } from "./checks/fixChecks.js";
 import { unreadHostRuleNotes } from "./checks/hostRules.js";
@@ -286,6 +287,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     ...checkFindings.warnings,
     ...unboundCheckWarnings(config),
     ...uncheckedFixWarnings(config),
+    ...botRoleWarnings(config),
     ...noEffectWarnings(config),
   ];
   for (const repo of Object.values(repos)) {

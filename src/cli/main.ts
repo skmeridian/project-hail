@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
-import { hostname } from "node:os";
+import { hostname, tmpdir } from "node:os";
 
 import { nodeConfigFiles } from "../config/nodeFiles.js";
 import { connectDb } from "../core/db.js";
 import { readMigrations } from "../core/migrate.js";
 import { createNewFile } from "../util/newFile.js";
+import { NodeExec } from "../workspace/exec.js";
+import { gitCloneProbe } from "./compose/cloneProbe.js";
 import { systemClock } from "./compose/runtime.js";
 import { runCli } from "./run.js";
 
@@ -32,6 +34,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
   connectDb,
   readMigrations: () => readMigrations(),
   fetch: (url, init) => fetch(url, init),
+  probeClone: gitCloneProbe({ exec: new NodeExec(), hostEnv: process.env, cwd: tmpdir() }),
   clock: systemClock,
   hostname: hostname(),
   pid: process.pid,

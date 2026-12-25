@@ -450,3 +450,36 @@ describe("GitHub identity", () => {
     ]);
   });
 });
+
+describe("GitHub label and account by name and id", () => {
+  it("answers a label as the repository spells it, and null for none", async () => {
+    const { transport, api } = setup();
+    transport
+      .on("GET", `${R}/labels/Needs%20Work`, { json: { name: "needs work" } })
+      .on("GET", `${R}/labels/absent`, new HostError("not_found", "no label", 404))
+      .on("GET", `${R}/labels/boom`, new HostError("transient", "bad gateway", 502));
+    const labels = createLabelReads(api);
+    assert.equal(await labels.find(repo, "Needs Work"), "needs work");
+    assert.equal(await labels.find(repo, "absent"), null);
+    await assert.rejects(labels.find(repo, "boom"), (error) => isHostError(error, "transient"));
+  });
+
+  it("answers the account with an id, and null for none or for what is no id of GitHub", async () => {
+    const { transport, api } = setup();
+    transport
+      .on("GET", "/user/4000", { json: { id: 4000, login: "hail-bot[bot]", type: "Bot" } })
+      .on("GET", "/user/9", new HostError("not_found", "no account", 404));
+    const tokens: TokenProvider = {
+      token: () => assert.fail("the transport brings the credential"),
+      invalidate: () => undefined,
+    };
+    const identity = createIdentity({ api, tokens });
+    assert.deepEqual(await identity.account?.("4000", repo), {
+      ...{ id: "4000", login: "hail-bot[bot]", isBot: true },
+    });
+    assert.equal(await identity.account?.("9", repo), null);
+    const before = transport.requests.length;
+    assert.equal(await identity.account?.("../repos", repo), null);
+    assert.equal(transport.requests.length, before);
+  });
+});
