@@ -645,7 +645,10 @@ describe("the notice about open threads", () => {
       message,
       /^6 review thread\(s\) are unresolved: `src\/auth\.ts:9`, `a\?\?bob\?\.ts`, one not/u,
     );
-    assert.match(message, /, 1 more\. Read each one on the code host, then resolve it there\./u);
+    assert.match(
+      message,
+      /, 1 more\. Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can\./u,
+    );
   });
 });
 

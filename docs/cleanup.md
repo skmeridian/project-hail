@@ -2,7 +2,7 @@
 
 Project Hail creates things outside its database while it works: checkouts, temporary directories, transcripts, child processes, branches. A bot that forgets them fills the disk. Hail's rule is that nothing is created without a record, and that one component, the janitor, can always remove everything.
 
-**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. The `hail gc` command and the `hail tick` task that call them are wiring in `src/cli` and are not in the tree yet; this page describes the behaviour they will expose.
+**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. A running worker applies database retention every hour, and so does `hail tick`. The `hail gc` command, which runs the janitor on the disk, is not in the tree yet; where this page names it, it describes the behaviour it will expose.
 
 ## The three rules
 
@@ -83,9 +83,20 @@ Two limits: a budget for everything under the managed directories together, and 
 
 ## Database retention
 
-`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effect and audit rows, commits of shadow mode, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
+`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effects, running times, conflict attempts, audit rows, commits of shadow mode, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
 
-Deleting old deliveries also forgets their ids. Keep the delivery limit at least as long as your code host may redeliver a webhook.
+**An open pull request keeps its history, whatever its age.** These rows go only when they are old and the pull request has been closed for at least as long, as far as Hail has read from the code host (`thread.closed_at`). When it is open again, the time starts anew. `hail tick` finds a closing that Hail missed, by asking about open pull requests that were silent for a day.
+
+| Table             | Read by                                                                                                                          | For a pull request Hail has no thread of |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `effect`          | every "did I do this already" check: notices, merges, pushes, fix claims                                                         | stays                                    |
+| `work_log`        | the limit on running time                                                                                                        | stays                                    |
+| `conflict_try`    | the limit on conflict attempts                                                                                                   | stays                                    |
+| `shadow_decision` | the comparison of shadow mode with what people did. Only the newest row of a pull request; one about an earlier head goes by age | stays                                    |
+| `job` (finished)  | clearing a pause, which queues again what ended because of it; a notice about a failed job                                       | age decides                              |
+| `processed_event` | webhook and polling ingest, so that a comment is taken in once                                                                   | age decides                              |
+
+Deleting old deliveries also forgets their ids. The comments in them are still known by `processed_event`. Keep the delivery limit at least as long as your code host may redeliver a webhook.
 
 ## Commits of shadow mode
 
@@ -94,7 +105,8 @@ In shadow mode a fix is not pushed. The commit it would have pushed is kept in P
 - Only a commit that passed the secret scan and the push policy is stored, and only while the repository is in shadow mode. Once the repository is live, no stored commit is read.
 - A row holds a git bundle of what the code host does not have, at most 5 MiB. A larger fix is not stored, and the round ends in one notice.
 - The internal review and the next fix read the stored commit, see [coexistence.md](coexistence.md#the-loop-after-a-fix-in-shadow-mode). When the commit is gone or damaged, the review ends in one notice and the fix is not repeated.
-- Rows are removed after `retention.shadow_commits` (7 days unless you set it), and earlier when a newer fix builds on another head of the pull request. Removal by age is part of database retention, which no command runs yet.
+- **All rows of a pull request go when Hail sees it closed or merged.** Before that, a pull request keeps the newest three. A row also goes when a newer fix builds on another head of the pull request, and after `retention.shadow_commits` (7 days unless you set it). `hail tick` removes by age.
+- A commit that a waiting or running job names is kept, whatever its age, until that job has ended or the pull request is closed.
 - When a commit is read, its checksum, its id, its parent and all its objects are checked. A damaged one is not used.
 
 ## Running it

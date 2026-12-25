@@ -179,6 +179,37 @@ describe("run.external-review in shadow mode, where no request is sent", () => {
     assert.match(job.outcome.summary ?? "", /would have asked helper about/u);
   });
 
+  it("tells people why an answer did not count, live and in shadow mode, never in its own words", async () => {
+    const reason = "the reviewer's approval does not say which commit it covers";
+    const answer = "looks good, dear reader";
+    const detailOf = ([notice, ...more]: readonly Job[]): string => {
+      assert.deepEqual([notice?.kind, more.length], ["run.notice", 0]);
+      return JSON.stringify(notice?.payload["detail"]);
+    };
+
+    const shadow = scene();
+    shadow.h.host.addComment(shadow.target, HELPER, answer);
+    await shadow.run();
+    assert.ok(shadow.h.events().includes("external.uncounted"), "at once in the log");
+    shadow.h.clock.advance(121 * MINUTE);
+    const late = detailOf((await shadow.run()).queued);
+
+    const live = scene();
+    live.h.mode = "live";
+    await live.run();
+    for (let request = 1; request < 3; request += 1) {
+      live.h.clock.advance(MINUTE);
+      live.h.host.addComment(live.target, HELPER, answer);
+      live.h.clock.advance(MINUTE);
+      const { job, queued } = await live.run();
+      const expected = request === 1 ? "external-waiting" : "external-stalled";
+      assert.equal(job.outcome?.reason, expected);
+      if (request === 2) assert.ok(detailOf(queued).includes(`helper (${reason})`));
+    }
+    assert.ok(late.includes(`helper: ${reason}`), late);
+    assert.ok(!late.includes("dear reader"));
+  });
+
   it("times a request that was sent while the repository was live", async () => {
     const s = scene();
     s.h.mode = "live";

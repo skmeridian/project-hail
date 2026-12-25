@@ -55,6 +55,12 @@ defaults:
     reviewers: [second-opinion]
   merge:
     mode: manual
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   octo-org/widgets: { mode: shadow }

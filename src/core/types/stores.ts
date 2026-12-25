@@ -91,6 +91,7 @@ export interface ThreadStore {
   /**
    * Records whether the pull request is closed, as just read from the code
    * host. The time it was first seen closed is kept until it is open again.
+   * Closing also deletes the commits shadow mode kept for it.
    * Does nothing for an unknown thread.
    */
   setClosed(threadKey: string, closed: boolean): Promise<void>;
@@ -437,10 +438,16 @@ export interface ProcessedEventStore {
   /** True when this object version is recorded. Throws when the store cannot answer; it never answers "no" in place of an error. */
   has(key: ProcessedEventKey): Promise<boolean>;
   /**
-   * Records the object version. Idempotent across hosts.
+   * Records the object version. Idempotent across hosts. `threadKey` names the
+   * pull request it is about, which the record outlives; null when that is not known.
    * @returns true when this call created the record, false when it already existed.
    */
-  record(key: ProcessedEventKey, deliveryId: string, at: Date): Promise<boolean>;
+  record(
+    key: ProcessedEventKey,
+    deliveryId: string,
+    at: Date,
+    threadKey: string | null,
+  ): Promise<boolean>;
   /**
    * The same store writing through `tx`, so that what it records commits or
    * rolls back with that transaction. Used inside {@link JobStore.ingest}.

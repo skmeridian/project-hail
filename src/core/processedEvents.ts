@@ -117,6 +117,11 @@ export async function ingestOnce(
   jobs: readonly NewJob[],
 ): Promise<IngestResult> {
   const keys = jobs.map(processedEventKeyOf);
+  const threadOf = (key: ProcessedEventKey): string | null =>
+    jobs.find((job) => {
+      const own = processedEventKeyOf(job);
+      return own !== null && sameKey(own, key);
+    })?.threadKey ?? null;
   const present = distinctSorted(keys.filter((key) => key !== null));
   if (present.length === 0) return deps.jobs.ingest(delivery, jobs);
   const everyJobKeyed = keys.every((key) => key !== null);
@@ -127,7 +132,7 @@ export async function ingestOnce(
     const processed = deps.processed.within(tx);
     let anyNew = false;
     for (const key of present) {
-      if (await processed.record(key, delivery.deliveryId, at)) anyNew = true;
+      if (await processed.record(key, delivery.deliveryId, at, threadOf(key))) anyNew = true;
     }
     return anyNew || !everyJobKeyed;
   });
