@@ -221,6 +221,8 @@ function requestedInQueue(made: EffectRecord, pr: PrRef): boolean {
  * Invariants: a repository whose writes are off, a mode that cannot be
  * decided, an unguarded host and any other row are refused with
  * {@link WriteRefusedError}. Each use is logged as `effect.after_stop`. The
+ * job's lease is read directly before the request, in shadow mode too, and
+ * its error is thrown (`assertMaySend`): nothing was sent then. The
  * caller checks ownership, and that the entry in the queue is Hail's.
  */
 export async function leaveQueueAfterStop(
@@ -230,7 +232,7 @@ export async function leaveQueueAfterStop(
   stop: QueueStop,
 ): Promise<void> {
   const op = "mergeQueue.dequeue";
-  const mode = assertWritable(host, pr.repo, op);
+  assertWritable(host, pr.repo, op);
   const leave = guards.get(host)?.leaveQueue;
   if (leave === undefined || !requestedInQueue(made, pr)) {
     guards
@@ -238,6 +240,9 @@ export async function leaveQueueAfterStop(
       ?.deps.log.event("effect.refused", { op, repo: pr.repo.slug, reason: "origin" });
     throw new WriteRefusedError(op, pr.repo.slug, "the queue entry is not on record as Hail's");
   }
+  await assertMaySend();
+  // Asked again after that read, which takes a moment: a repository that is off by now gets no write.
+  const mode = assertWritable(host, pr.repo, op);
   const fields = { op, repo: pr.repo.slug, pr: pr.number, stop, mode };
   guards.get(host)?.deps.log.event("effect.after_stop", fields);
   await leave(pr);
