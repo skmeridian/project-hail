@@ -309,6 +309,7 @@ describe("run.merge handler: the gate", () => {
     for (const [tag, body] of [
       ["bot:hold-merge", "Adds a widget.\n\nbot:hold-merge"],
       ["loop:wait", "Adds a widget.\r\n\r\n* LOOP:WAIT \r\n"],
+      ["bot:hold-merge", "Adds a widget.\n\n**bot:hold-merge**: waiting for the release"],
     ] as const) {
       const s = scene();
       assert.ok(s.h.settings !== null);

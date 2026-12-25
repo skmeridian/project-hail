@@ -98,7 +98,7 @@ export function isInstructionSource(
 
 /** The markers and prefix read from a pull request body. All configurable; these are the defaults. */
 export interface BodyMarkers {
-  /** Tag that holds a merge, alone on a line or as a marker: `<!-- bot:hold-merge reason="..." -->`. */
+  /** Tag that holds a merge, at the start of a line or as a marker: `<!-- bot:hold-merge reason="..." -->`. */
   readonly hold: string;
   /** Marker tag that requires evidence: `<!-- bot:require-evidence "..." -->`. */
   readonly requireEvidence: string;

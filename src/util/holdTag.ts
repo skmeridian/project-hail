@@ -8,44 +8,84 @@ export interface HoldMark {
   readonly line: number;
 }
 
-// List markers and task boxes, repeated for a nested list written on one line.
-const LIST = String.raw`(?:(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)*`;
+/** Most marks read from one text, and most characters looked at behind a tag. */
+const MAX_MARKS = 100;
+const MAX_REST = 1_000;
 
-function patterns(tag: string): { readonly marker: RegExp; readonly plain: RegExp } {
-  const word = tag.replace(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
-  return {
-    marker: new RegExp(String.raw`<!--\s*${word}(?:\s+(.*?))?\s*-->`, "giu"),
-    plain: new RegExp(String.raw`^\s*${LIST}${word}(?:\s+(reason\s*=.*))?\s*$`, "iu"),
-  };
+/** What may stand before the tag: spaces, list markers, task boxes, emphasis, a heading, backticks. */
+const LEAD = /^(?:\d{1,9}[.)]\s|\[[ xX]\]\s|[\s*_~`#+-])*/u;
+/** What makes the tag the beginning of a longer word. */
+const GOES_ON = /^[-_]*[\p{L}\p{N}\p{M}]/u;
+/** Punctuation and emphasis between the tag and the reason. */
+const JOINT = /^[\s.,:;!*_~`–—-]+/u;
+const QUOTED = /^(?:reason\s*=\s*)?"([^"]*)"/iu;
+
+/** The text behind the tag when `text` starts with it as a whole word, else null. */
+function behindTag(text: string, tag: string): string | null {
+  if (text.slice(0, tag.length).toLowerCase() !== tag.toLowerCase()) return null;
+  const rest = text.slice(tag.length, tag.length + MAX_REST);
+  return GOES_ON.test(rest) ? null : rest;
 }
 
 function reasonOf(rest: string): string {
-  return /"([^"]*)"/u.exec(rest)?.[1] ?? rest;
+  const said = rest.replace(JOINT, "");
+  return QUOTED.exec(said)?.[1] ?? said.trim();
+}
+
+/** The reason of a line that starts with the tag, else null. */
+function plainReason(line: string, tag: string): string | null {
+  const lead = LEAD.exec(line)?.[0] ?? "";
+  const rest = behindTag(line.slice(lead.length), tag);
+  if (rest === null) return null;
+  if (!lead.includes("`")) return reasonOf(rest);
+  // In backticks only when they hold all of the line: otherwise the line talks about the tag.
+  const [inside = "", ...after] = rest.split(/`+/u);
+  return after.join("").replace(JOINT, "") === "" ? reasonOf(inside) : null;
+}
+
+/** The reasons of the hidden markers on a line. A comment that does not end on the line counts too. */
+function hiddenReasons(line: string, tag: string): string[] {
+  const reasons: string[] = [];
+  let end = 0;
+  for (
+    let at = line.indexOf("<!--");
+    at !== -1 && reasons.length < MAX_MARKS;
+    at = line.indexOf("<!--", at + 4)
+  ) {
+    if (end < at + 4) end = line.indexOf("-->", at + 4);
+    if (end === -1) end = line.length;
+    const inside = line.slice(at + 4, end).trimStart();
+    const rest = behindTag(inside, tag);
+    if (rest !== null) reasons.push(reasonOf(rest));
+  }
+  return reasons;
 }
 
 /**
  * Every place where `text` asks for a hold with `tag`. Pure. Two forms count:
- * a hidden marker anywhere on a line (`<!-- tag reason="..." -->`), and a line
- * that holds only the tag, with or without a `reason="..."`. Case, surrounding
- * spaces and a list marker before the tag do not matter.
+ * a line that starts with the tag, whatever follows it, and a hidden marker
+ * anywhere on a line (`<!-- tag reason="..." -->`). What follows the tag is the
+ * reason. Case does not matter, nor do spaces, list markers, task boxes and
+ * emphasis before the tag. A line that is nothing but the tag in backticks
+ * counts, because that is how it is copied from the documentation.
  *
- * Invariant: reading is generous, because a hold only stops, and one that a
- * person wrote and Hail missed lets a pull request merge. Only a fenced code
- * block and a `>` quote are examples or someone else's words. An indented line
- * counts: it may as well be a nested list item. So does a line inside an HTML
- * comment. A tag in the middle of a sentence is talk about the tag.
+ * Invariants:
+ * - Reading is generous, because a hold only stops, and one that a person wrote
+ *   and Hail missed lets a pull request merge. Only a fenced code block and a
+ *   `>` quote are examples or someone else's words. An indented line counts: it
+ *   may as well be a nested list item. So does a line inside an HTML comment.
+ * - The tag must end as a word: `<tag>-later` is another word.
+ * - The work grows with the length of the text, whatever it holds.
  */
 export function holdMarks(text: string, tag: string): HoldMark[] {
   if (tag === "") return [];
-  const { marker, plain } = patterns(tag);
   const marks: HoldMark[] = [];
   for (const [index, { text: line, reason: inert }] of scanProse(text).entries()) {
     if (inert === "fence" || inert === "quote") continue;
-    const hidden = [...line.matchAll(marker)];
-    const found = hidden.length > 0 ? hidden : [plain.exec(line)];
-    for (const match of found) {
-      if (match !== null) marks.push({ reason: reasonOf(match[1] ?? ""), line: index + 1 });
-    }
+    const plain = plainReason(line, tag);
+    const reasons = plain === null ? hiddenReasons(line, tag) : [plain];
+    marks.push(...reasons.map((reason) => ({ reason, line: index + 1 })));
+    if (marks.length >= MAX_MARKS) break;
   }
   return marks;
 }
