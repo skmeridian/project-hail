@@ -32,13 +32,19 @@ stages:
     internal review: required: it runs, and a merge needs its pass
     external review: required: it runs, and a merge needs its pass
     fixer: on
+    secret scan: on: a merge needs a clean scan of every commit
+    vulnerability scan: off: no source is configured, so nothing is scanned
     merge: Hail merges
   octo-org/gears
     internal review: off: never runs
     external review: off: never runs
     fixer: on
+    secret scan: on: a merge needs a clean scan of every commit
+    vulnerability scan: off: no source is configured, so nothing is scanned
     merge: a person merges; Hail says when the pull request is ready
 ```
+
+The two scan lines say what the [security gate](security-gate.md) asks of a merge. A scan that is off is recorded as not scanned, never as clean.
 
 ## Examples
 

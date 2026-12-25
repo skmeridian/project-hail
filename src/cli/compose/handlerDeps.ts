@@ -127,6 +127,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         approve: settings.commands.approve,
       },
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
+      mentions: settings.mentions,
     };
   };
 
