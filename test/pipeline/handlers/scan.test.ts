@@ -93,6 +93,24 @@ describe("run.scan: the scans as a job of their own", () => {
     assert.equal(await ask(), null);
   });
 
+  it("runs again, once, when the worker that scanned has died", async () => {
+    const s = scene();
+    await s.gate();
+    await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test", ["run.merge"]);
+    const dead = await s.h.store.claim({ workerId: "host-b:1:g1", includeKinds: ["run.scan"] });
+    s.h.clock.advance(10 * MINUTE);
+    assert.deepEqual((await s.h.store.reap(300)).requeued, [dead?.job.id]);
+    await s.gate();
+    const queued = await s.queued("run.scan");
+    assert.deepEqual(
+      queued.map((job) => job.id),
+      [dead?.job.id],
+      "the same job, and the gate asks for no other",
+    );
+    assert.equal((await s.scan()).job.outcome?.reason, "scanned");
+    assert.equal((await s.gate()).job.outcome?.reason, "gate-pass");
+  });
+
   it("when nothing scans, the wait ends in exactly one notice that says what to start", async () => {
     const s = scene();
     const start = s.h.clock.now().getTime();
