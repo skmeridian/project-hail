@@ -154,7 +154,7 @@ hail gc --host-gone <name>
 ```
 
 - **Say it only of a host that will never run again under that name.** Hail cannot check that. If the machine is only cut off, its agent may still be writing in a checkout that another host then deletes.
-- It refuses the host it runs on, and a host that still holds a claimed job, has an agent run that has not ended, or gave a sign of life within `cleanup.orphan_grace` and half an hour more (90 minutes by default). The half hour is there because the last thing the database heard may be older than the last thing the host did. A worker, or `hail tick`, takes back the jobs of a dead host, and a cleaning pass ends its runs.
+- It refuses the host it runs on, and a host that still holds a claimed job, has an agent run that has not ended, or gave a sign of life within `cleanup.orphan_grace` and half an hour more (90 minutes by default). The setting that counts is the one of the host on which you give the command, not that of the host that is gone, and the time is measured on the database's clock. The half hour is there because the last thing the database heard may be older than the last thing the host did. A worker, or `hail tick`, takes back the jobs of a dead host, and a cleaning pass ends its runs.
 - It removes no file. It only marks the rows released, except those that a live job or run uses. The next cleaning pass on the volume then treats the directories as leftovers, with the usual rules: only under this installation's marker, and only after `cleanup.orphan_grace`.
 - The log says who was given up and how many rows went (`gc.host-forgotten`).
 
