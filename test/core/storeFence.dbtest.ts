@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import type { Db } from "../../src/core/db.js";
+import { createArtifactStore } from "../../src/core/artifacts.js";
+import type { Db, Queryable, SqlParam } from "../../src/core/db.js";
 import { PgEffectLedger } from "../../src/core/effects.js";
 import { PgHoldStore } from "../../src/core/holds.js";
 import {
@@ -14,9 +15,20 @@ import {
 } from "../../src/core/ownershipFence.js";
 import type { WriteFence } from "../../src/core/ownershipFence.js";
 import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
+import { PgJobStore } from "../../src/core/queue.js";
+import { PgRetryBudgetStore } from "../../src/core/retryBudgetStore.js";
 import { PgThreadStore } from "../../src/core/threads.js";
-import type { OwnershipFence } from "../../src/core/types.js";
+import type { NewJob, OwnershipFence } from "../../src/core/types.js";
+import type { Queryable as UsageQueryable, TransactionalDb } from "../../src/core/usageStore.js";
+import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { PgWaitStore } from "../../src/core/waits.js";
+import {
+  PgCommandConsentStore,
+  PgLimitGrantStore,
+  PgOptInStore,
+  PgStepLedger,
+} from "../../src/pipeline/stores/index.js";
+import { stopNotice } from "./support/stopNotice.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
@@ -24,7 +36,20 @@ const REPO = "https://forge.example#id:101";
 const KEY = "octo-org/widgets#1";
 const OTHER_KEY = "octo-org/gadgets#1";
 const HEAD = "a1b2c3d";
-const TABLES = ["thread", "thread_wait", "job", "effect", "hold"] as const;
+const TABLES = [
+  "thread",
+  "thread_wait",
+  "job",
+  "effect",
+  "hold",
+  "retry_budget",
+  "preserved_work",
+  "opt_in",
+  "limit_grant",
+  "command_consent",
+  "verdict",
+  "step_budget",
+] as const;
 const PAST = new Date(Date.now() - 60_000);
 const RESUME = { followUp: { kind: "run.merge", payload: {} } } as const;
 
@@ -38,6 +63,14 @@ after(async () => {
   await testDb.close();
 });
 
+/** The handle the budget and artifact stores take, over the same connection pool. */
+function rowsOf(db: Db): TransactionalDb {
+  const over = (target: Queryable): UsageQueryable => ({
+    query: async (text, values) => target.query(text, values as SqlParam[] | undefined),
+  });
+  return { ...over(db), transaction: (fn) => db.transaction((tx) => fn(over(tx))) };
+}
+
 /** The stores over one fence. A write outside a transaction fails: the fence could not cover it. */
 function stores(fence: WriteFence) {
   const strict: Db = {
@@ -49,11 +82,20 @@ function stores(fence: WriteFence) {
     retry: (safety, fn) => testDb.db.retry(safety, fn),
     close: () => Promise.resolve(),
   };
+  const state = { isShadow: () => false, fence };
   return {
+    verdicts: new PgVerdictLog(strict, state),
+    optIns: new PgOptInStore(strict, state),
+    limitGrants: new PgLimitGrantStore(strict, state),
+    commandConsent: new PgCommandConsentStore(strict, state),
+    steps: new PgStepLedger(strict, state),
     threads: new PgThreadStore(strict, { fence }),
     waits: new PgWaitStore(strict, { fence }),
     effects: new PgEffectLedger(strict, { fence }),
     holds: new PgHoldStore(strict, { fence }),
+    jobs: new PgJobStore(testDb.db, { fence, onExhausted: stopNotice }),
+    budget: new PgRetryBudgetStore(strict, { fence }),
+    artifacts: createArtifactStore(rowsOf(strict), { fence }),
   };
 }
 type Stores = ReturnType<typeof stores>;
@@ -72,6 +114,29 @@ const ALICE = { id: "1001", login: "alice" };
 const EFFECT = [KEY, "comment.post", "k1"] as const;
 const reserved = (s: Stores): Promise<unknown> => s.effects.reserve(...EFFECT, HEAD);
 const held = (s: Stores): Promise<unknown> => s.holds.place(KEY, "h1", "freeze", ALICE);
+const MERGE: NewJob = {
+  kind: "run.merge",
+  threadKey: KEY,
+  dedupeKey: `${KEY}:merge`,
+  payload: { headSha: HEAD },
+};
+const queued = (s: Stores): Promise<unknown> => s.jobs.enqueue(MERGE);
+const SCOPE = { threadKey: KEY, head: HEAD, step: "run.fixer" };
+const spent = (s: Stores): Promise<unknown> => s.budget.spend(SCOPE, "attempt");
+const saved = (s: Stores): Promise<unknown> =>
+  s.artifacts.save({
+    id: "w1",
+    threadKey: KEY,
+    headSha: HEAD,
+    baseSha: "0a0a0a0",
+    runId: "run-1",
+    patch: new Uint8Array([1, 2, 3]),
+    createdAt: PAST,
+  });
+const AT = "2026-01-02T03:04:05.000Z";
+const optedIn = (s: Stores): Promise<unknown> => s.optIns.open(KEY, AT);
+const granted = (s: Stores): Promise<unknown> =>
+  s.limitGrants.grant({ threadKey: KEY, head: HEAD, grantedBy: ALICE, commentId: "1" });
 
 const CASES: Readonly<Record<string, Case>> = {
   "threads.ensure": { write: thread },
@@ -106,6 +171,50 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   "holds.place": { write: held },
   "holds.lift": { seed: held, write: (s) => s.holds.lift(KEY, "h1", ALICE) },
+  "jobs.enqueue": { write: queued },
+  "jobs.enqueue (merging into a queued job)": {
+    seed: queued,
+    write: (s) => s.jobs.enqueue({ ...MERGE, payload: { headSha: HEAD, note: "again" } }),
+  },
+  "jobs.enqueueAt": { write: (s) => s.jobs.enqueueAt(MERGE, new Date()) },
+  "jobs.supersede": {
+    seed: async (s) => {
+      await queued(s);
+      await s.jobs.claim({ workerId: "w1" });
+    },
+    write: (s) => s.jobs.supersede("1", "stopped"),
+  },
+  "jobs.supersedeQueued": { seed: queued, write: (s) => s.jobs.supersedeQueued(KEY, "stopped") },
+  "budget.spend": { write: spent },
+  "budget.reset": { seed: spent, write: (s) => s.budget.reset(KEY, HEAD) },
+  "artifacts.save": { write: saved },
+  "verdicts.record": {
+    write: (s) =>
+      s.verdicts.record({
+        threadKey: KEY,
+        headSha: HEAD,
+        source: "internal",
+        verdict: "changes",
+        cycle: 1,
+        detail: {},
+      }),
+  },
+  "optIns.open": { write: optedIn },
+  "optIns.close": { seed: optedIn, write: (s) => s.optIns.close(KEY) },
+  "limitGrants.grant": { write: granted },
+  "limitGrants.use": {
+    seed: granted,
+    write: (s) => s.limitGrants.use(KEY, "1", { limit: "fix_rounds", amount: 1, historyLength: 0 }),
+  },
+  "commandConsent.markStale": { write: (s) => s.commandConsent.markStale(KEY) },
+  "commandConsent.set": {
+    seed: async (s) => assert.equal(await s.commandConsent.markStale(KEY), 1),
+    write: (s) => s.commandConsent.set(KEY, null, 1),
+  },
+  "steps.spend": {
+    write: (s) => s.steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" }),
+  },
+  "artifacts.take": { seed: saved, write: (s) => s.artifacts.take("w1", "run-2", new Date()) },
 };
 
 const seeding = unfenced("seeds a fence test");
@@ -180,6 +289,36 @@ describe("ownership fence: every store write", () => {
     await claimed;
     assert.deepEqual(order, ["write", "takeover"]);
     await assert.rejects(holding(old).threads.beginCycle(KEY, 1), OwnershipLostError);
+  });
+});
+
+describe("ownership fence: queue writes that do not need it", () => {
+  const refusing = ownershipWriteFence(() => null);
+
+  it("a delivery is recorded and its job enqueued by an instance that owns nothing", async () => {
+    await reset();
+    const { jobs } = stores(refusing);
+    const result = await jobs.ingest(
+      { deliveryId: "d-1", event: "push", action: null, repo: "octo-org/widgets", payload: {} },
+      [MERGE],
+    );
+    assert.equal(result.jobs.length, 1);
+    await testDb.db.query(`TRUNCATE delivery`);
+  });
+
+  it("a job is claimed and ended with its follow-up under its own lease", async () => {
+    await reset();
+    await queued(stores(seeding));
+    const { jobs } = stores(refusing);
+    const claimed = await jobs.claim({ workerId: "w1" });
+    assert.ok(claimed);
+    const next = { ...MERGE, kind: "run.notice", dedupeKey: `${KEY}:notice` } as const;
+    const ended = await jobs.finish(claimed.lease, { kind: "done", summary: "merged" }, [next]);
+    assert.equal(ended, true);
+    assert.deepEqual(
+      (await jobs.list({ states: ["queued"] })).map((job) => job.kind),
+      ["run.notice"],
+    );
   });
 });
 

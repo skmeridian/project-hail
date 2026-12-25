@@ -2,6 +2,8 @@ import type { JobKind } from "../../core/types.js";
 import type { InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
+import { decideThreadResolution } from "../protocol/claims.js";
+import type { ThreadResolutionInput } from "../protocol/claims.js";
 
 import type { GateContext, ScanInput } from "./inputs.js";
 
@@ -283,13 +285,67 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
+const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,40})\b/iu;
+const NAMES_TEST = /\btests?\s*:\s*\S/iu;
+const DECLINED = /^\s*declined\b[\s\S]*\bspec:\s*\S/iu;
+const DEFERRED = /^\s*deferred to\s+#\d+/iu;
+
+/** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
+export function namedFix(body: string): string | null {
+  return FIXED_IN.exec(body)?.[1]?.toLowerCase() ?? null;
+}
+
+/**
+ * The claim a reply written by the bot rests on, for `decideThreadResolution`:
+ * `Fixed in <sha>` naming a test (`Test: ...`) is `verified` when the commit
+ * is one of `verifiedFixes` and `refuted` otherwise; `Declined ... Spec:
+ * ...` and `Deferred to #<n>` are `accepted`; anything else rests on no
+ * claim (`null`). Pure; accepts `\n` and `\r\n`.
+ *
+ * Invariant: "Fixed in" is verified only by the host's own record of the
+ * commits whose fix claim it checked, never by what the reply says.
+ */
+export function replyClaim(
+  body: string,
+  verifiedFixes: readonly string[],
+): ThreadResolutionInput["claim"] {
+  const named = namedFix(body);
+  if (named !== null) {
+    const verified =
+      NAMES_TEST.test(body) && verifiedFixes.some((sha) => sha.toLowerCase().startsWith(named));
+    return verified ? "verified" : "refuted";
+  }
+  return DECLINED.test(body) || DEFERRED.test(body) ? "accepted" : null;
+}
+
+/**
+ * True when a reply written by the bot answers its thread: the same rule by
+ * which the host resolves a thread (`decideThreadResolution`), so the gate
+ * never counts a reply the host itself would not have resolved on.
+ */
+export function isCanonicalReply(
+  body: string,
+  verifiedFixes: readonly string[],
+  published = true,
+): boolean {
+  return decideThreadResolution({
+    requested: true,
+    claim: replyClaim(body, verifiedFixes),
+    replyPublished: published,
+  }).resolve;
+}
+
 /**
  * Every review thread is resolved, and every current thread was answered. A
  * thread is answered by a qualifying reply: published (visible to everyone,
  * not pending), with text, and written by the bot's own account or a
  * trusted account, matched by the code host's account id and never by
- * login. A reply from anyone else, the thread's opener included, answers
- * nothing; nor does a thread somebody clicked "resolve" on without a word. A thread the forge
+ * login. The bot's own reply must also be canonical ({@link isCanonicalReply}):
+ * an agent's "done" is a claim, and only a verified fix, a decline against a
+ * `Spec:` line or a deferral to an issue answers a thread. A trusted
+ * person's reply is that person's decision and needs no form. A reply from
+ * anyone else, the thread's opener included, answers nothing; nor does a
+ * thread somebody clicked "resolve" on without a word. A thread the forge
  * marks as outdated (its code has since changed) needs no reply, only to be
  * resolved. An unreadable thread list counts as unresolved.
  */
@@ -298,11 +354,14 @@ export const threadsResolved: Predicate = {
   inputs: ["threads"],
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
-    const { botId, trustedIds } = context.inputs.replyAuthors;
-    const qualifies = (author: { readonly id?: string } | null): boolean =>
-      author?.id !== undefined &&
-      author.id !== "" &&
-      (author.id === botId || trustedIds.includes(author.id));
+    const { botId, trustedIds, verifiedFixes } = context.inputs.replyAuthors;
+    const known = (id: string | undefined): id is string => id !== undefined && id !== "";
+    const answers = (reply: (typeof threads)[number]["replies"][number]): boolean => {
+      const id = reply.author?.id;
+      if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
+      if (trustedIds.includes(id)) return true;
+      return id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], reply.published);
+    };
     const open = threads.filter((thread) => !thread.resolved).length;
     if (open > 0) {
       return block(
@@ -313,18 +372,14 @@ export const threadsResolved: Predicate = {
       );
     }
     const silent = threads.filter(
-      (thread) =>
-        thread.outdated !== true &&
-        !thread.replies.some(
-          (reply) => reply.published && reply.body.trim() !== "" && qualifies(reply.author),
-        ),
+      (thread) => thread.outdated !== true && !thread.replies.some(answers),
     ).length;
     return silent === 0
       ? "pass"
       : block(
           "threads-resolved",
           "threads-unanswered",
-          `${String(silent)} review thread(s) were resolved without a published reply from Hail or a trusted account.`,
+          `${String(silent)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account.`,
           "refuse",
         );
   },

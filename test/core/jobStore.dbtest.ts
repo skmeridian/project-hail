@@ -5,6 +5,7 @@ import { after, before, describe, it } from "node:test";
 
 import type { Db, Queryable, SqlParam } from "../../src/core/db.js";
 import { withDbRetry } from "../../src/core/db.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import type { PgJobStoreOptions } from "../../src/core/queue.js";
 import type { JobKind, NewJob } from "../../src/core/types.js";
@@ -16,7 +17,11 @@ import type { TestDb } from "./support/testDb.js";
 
 /** A store whose stopped jobs get a notice job, as every composition must provide. */
 function pgStore(db: Db, options: Partial<PgJobStoreOptions> = {}): PgJobStore {
-  return new PgJobStore(db, { onExhausted: stopNotice, ...options });
+  return new PgJobStore(db, {
+    fence: unfenced("queue tests without an owner"),
+    onExhausted: stopNotice,
+    ...options,
+  });
 }
 
 let testDb: TestDb;
@@ -215,8 +220,8 @@ function dropAfter(inner: Db, matches: (text: string) => boolean): Db {
 
 /**
  * A database that runs `hook` right after the first statement matching
- * `matches` has run (outside a transaction), before the caller sees its
- * result. The hook is where another worker gets its turn; a hook that
+ * `matches` is applied (for one inside a transaction: committed), before the
+ * caller sees its result. The hook is where another worker gets its turn; a hook that
  * throws makes the statement's answer look lost.
  */
 function afterQuery(inner: Db, matches: (text: string) => boolean, hook: () => Promise<void>): Db {
@@ -230,7 +235,22 @@ function afterQuery(inner: Db, matches: (text: string) => boolean, hook: () => P
       }
       return result;
     },
-    transaction: (fn) => inner.transaction(fn),
+    transaction: async <T>(fn: (tx: Queryable) => Promise<T>) => {
+      let hit = false;
+      const value = await inner.transaction((tx) =>
+        fn({
+          query: <R extends object>(text: string, params?: readonly SqlParam[]) => {
+            hit ||= matches(text);
+            return tx.query<R>(text, params);
+          },
+        }),
+      );
+      if (armed && hit) {
+        armed = false;
+        await hook();
+      }
+      return value;
+    },
     retry: (safety, fn) =>
       withDbRetry(safety, fn, { attempts: 3, delayMs: 0, sleep: () => Promise.resolve() }),
     close: () => Promise.resolve(),
