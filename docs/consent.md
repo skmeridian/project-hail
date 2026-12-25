@@ -19,12 +19,25 @@ A consent policy has one of four modes. One policy applies per repository.
 
 | Mode       | A human opts in by                                   | Needs from the code host                  | Opts out by                           |
 | ---------- | ---------------------------------------------------- | ----------------------------------------- | ------------------------------------- |
-| `label`    | Adding the consent label (default `bot`)             | Labels on pull requests                   | Removing the label                    |
+| `label`    | Adding the consent label (default `bot`)             | Labels, and a record of who added a label | Removing the label                    |
 | `reviewer` | Requesting the bot account as a reviewer or assignee | Reviewer or assignee requests for the bot | Removing the bot from the request     |
 | `command`  | A trusted author commenting `bot:on`                 | Comments (every code host has them)       | A trusted author commenting `bot:off` |
 | `branch`   | Naming the head branch to match a pattern            | Nothing                                   | Renaming is not possible; see below   |
 
 The label and tag names are configurable. The defaults are the label `bot` and the tags `bot:on` and `bot:off`.
+
+### Who applied the label
+
+Under `label`, the label is not consent just by being there. On most code hosts anyone with triage rights, an automation or another bot can add a label, so Hail asks the code host who applied the consent label and decides on that account:
+
+- the account must be allowed to opt a pull request in **now** (the installation's role check, by the code host's stable account id; where no role check is configured, the account must be on the trusted-author allowlist);
+- the bot's own account never opts a pull request in, so a label the bot added itself is not consent;
+- if the code host names nobody, the label is not consent;
+- if the answer cannot be read (an error, a rate limit, an event list that could not be read whole), there is no consent.
+
+The account is identified by the code host, on every consent read, never by the event that reported the label. A code host that cannot say who applied a label cannot support `label` consent, and the configuration is refused at startup.
+
+No adapter implements this read yet (`EditHistory.labelAppliedBy`); until one does, `label` consent grants nothing through the consent reader.
 
 ### Default policy
 

@@ -151,11 +151,14 @@ export function interpretMergeResult(
       reason: call.kind === "ok" ? "not-visible-yet" : "outcome-unknown",
     };
   }
-  // Every read found the pull request open and unchanged.
-  return call.kind === "ok"
-    ? notMerged("merge-unconfirmed", "refuse", true)
-    : // The request evidently never took effect. Plan again from fresh facts; that is a new decision, not a blind retry.
-      notMerged("not-applied", "retry", false);
+  // Every read found the pull request open and unchanged. Whether the call said "ok" or said
+  // nothing, the forge may still apply it late; sending the merge again on the strength of a
+  // few quiet reads would be a blind retry. A person decides: stop with one notice.
+  return notMerged(
+    call.kind === "ok" ? "merge-unconfirmed" : "merge-outcome-unknown",
+    "refuse",
+    true,
+  );
 }
 
 /** The state of the merge's effect record when a job picks it up. */

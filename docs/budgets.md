@@ -71,8 +71,10 @@ A `run`-scoped rule is different in one respect: the ledger only learns a run's 
 Accounting is conservative and visible.
 
 - **Reserve, then settle.** A ledger row with the estimate is written before the run starts and replaced with the real numbers when it ends. Until then the estimate counts as spend, so a crashed run still counts and two concurrent runs cannot both squeeze under a limit.
+- **Cost is held too.** When the estimate carries a cost, the reservation holds that cost as well as the tokens, so concurrent runs cannot together overrun a `cost_usd` limit that each of them fits under alone. Settling replaces the held cost with the reported one.
 - **Idempotent.** A run is recorded once however many times its job is delivered; settling twice changes nothing.
-- **Reservations expire.** Every reservation carries an expiry time. If a run dies without settling, a periodic tick gives the held estimate back, so a crashed run cannot block a pull request for ever; the run itself stays on record with unknown usage. A run that never started releases its reservation at once.
+- **Reservations expire, spend does not.** Every reservation carries an expiry time. If a run has not settled by then, a periodic tick marks the row `expired` and its estimate stays counted as estimated spend: nobody knows what such a run consumed, so nothing is refunded on a guess. A settle that arrives late still replaces the estimate with the real figures. A run that never started releases its reservation at once.
+- **A lost settle is reported.** `BudgetLedger.settle` returns false, and logs `budget.settle.failed`, when it finds no reservation to settle: real usage that could not be recorded is a fault, not a no-op.
 - **Atomic.** The budget check and the reservation happen in one transaction (`BudgetLedger.reserve`), so two workers starting at the same moment cannot both pass a limit that has room for only one of them.
 - **Estimated versus reported.** When a runner reports token counts, they are used as they are. When it does not, Hail estimates from the size of the prompt and of the output (three characters per token, deliberately high) and marks the row `estimated`. Totals that include an estimate say so.
 - **Rounds come from verdicts.** A round is counted from recorded review verdicts; a run that failed or hung is not a round. When the verdict count is not supplied, the ledger's own count of rounds is used, which can only be higher.
@@ -83,12 +85,12 @@ Accounting is conservative and visible.
 
 When a rule hits its hard limit or a runner reports exhaustion, one pure function, `decideExhaustion(event, state, config)`, returns one action. It walks an ordered list of steps and takes the first one that applies.
 
-| Step        | What it does                                                                                                                        | When it does not apply (the next step is tried)                                                                                |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `failover`  | Routes the role to another runner: its own `runners` list, or the role's failover list. Logged as `assignment.failover`.            | No listed runner is unpaused, meets the role's minimum enforcement and model floor, and has budget left.                       |
-| `downgrade` | Same runner, cheaper `model` and/or `effort`. Logged as `assignment.downgrade`.                                                     | The role may not be downgraded (review roles); already downgraded; nothing to change; or the runner is signed out or outdated. |
-| `pause`     | Opens a breaker for the scope. Affected jobs go back to the queue **without spending an attempt** and **without a notice per job**. | The budget is per run (a single run cannot be paused), or `until: reset` on a budget that never resets (`per_pr`).             |
-| `stop`      | Blocks the scope with exactly one notice.                                                                                           | Always applies.                                                                                                                |
+| Step        | What it does                                                                                                                                                                            | When it does not apply (the next step is tried)                                                                                |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `failover`  | Routes the role to another runner: its own `runners` list, or the role's failover list. Logged as `assignment.failover`. When a runner ran out, that runner is also paused (see below). | No listed runner is unpaused, meets the role's minimum enforcement and model floor, and has budget left.                       |
+| `downgrade` | Same runner, cheaper `model` and/or `effort`. Logged as `assignment.downgrade`.                                                                                                         | The role may not be downgraded (review roles); already downgraded; nothing to change; or the runner is signed out or outdated. |
+| `pause`     | Opens a breaker for the scope. Affected jobs go back to the queue **without spending an attempt** and **without a notice per job**.                                                     | The budget is per run (a single run cannot be paused), or `until: reset` on a budget that never resets (`per_pr`).             |
+| `stop`      | Blocks the scope with exactly one notice.                                                                                                                                               | Always applies.                                                                                                                |
 
 If no step applies, the answer is `stop`. Hail never loops and never continues silently.
 
@@ -97,6 +99,8 @@ If no step applies, the answer is `stop`. Hail never loops and never continues s
 - `reset`: for a provider, the reset time the provider stated, when the adapter could read one; otherwise a cheap probe is repeated with backoff (15 minutes, doubling, at most 6 hours; configurable). For a budget, the end of its calendar window; a rolling window is re-checked with the same backoff.
 - `duration`: a fixed length of time.
 - `manual`: until an operator resumes it.
+
+**A failover pauses the runner it leaves.** Assignment decides from breakers alone, so a failover that left the exhausted runner unpaused would send the next run straight back to it. When the thing that ran out is a runner (a provider report, or a `runner` budget), the decision carries a breaker for that runner: until the stated reset time when one is known, otherwise until a periodic probe succeeds. An operator can resume it earlier. A failover configured for some other scope pauses no runner.
 
 **Review is paused, not downgraded.** The reviewer role has a model floor: a weaker reviewer silently lowers the bar. A `downgrade` step never applies to a review role, and a failover runner must be at or above the floor, so when nothing suitable is left the review waits.
 
@@ -164,6 +168,7 @@ Each notice states three things: **what ran out**, **what was preserved**, and *
 | `budget.stopped`       | A scope was stopped.                            |
 | `breaker.opened`       | A scope was paused.                             |
 | `assignment.failover`  | A role moved to another runner.                 |
+| `budget.settle.failed` | Actual usage of a run could not be recorded.    |
 | `assignment.downgrade` | A role continues with cheaper settings.         |
 | `runner.capacity`      | A transient capacity error; the job is retried. |
 
@@ -189,7 +194,7 @@ The reviewer role runs on runner `hosted` with failover list `[local-model]`. At
 
 1. Default steps: `failover`, then `pause` until `reset`.
 2. `local-model` is not paused, meets the role's minimum enforcement and has budget left, so `failover` applies.
-3. Result: `failover` from `hosted` to `local-model`, log event `assignment.failover`, no notice. If the run was cut short, its changes are saved as a patch and offered to the run on `local-model`.
+3. Result: `failover` from `hosted` to `local-model`, log event `assignment.failover`, no notice. A breaker pauses `runner:hosted` until 18:00, so later runs also go to `local-model` until then. If the run was cut short, its changes are saved as a patch and offered to the run on `local-model`.
 
 Without a usable failover runner the result is a pause of `runner:hosted` until 18:00, when it ends on its own. Jobs for that runner are re-queued without spending attempts; the operator is notified once.
 

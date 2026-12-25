@@ -37,9 +37,34 @@ describe("nextQueueStep", () => {
     ],
     ["closed", { pr: pr("closed"), entry: ok(null) }, { kind: "closed" }],
     [
-      "dropped from the queue",
+      "no entry and no re-read of the pull request: nothing is known",
       { pr: pr("open"), entry: ok(null) },
-      { kind: "evicted", failure: { head: HEAD, reason: "queue-evicted" }, dequeue: false },
+      { kind: "unknown" },
+    ],
+    [
+      "no entry, re-read unreadable: nothing is known",
+      { pr: pr("open"), entry: ok(null), prAfter: UNREADABLE },
+      { kind: "unknown" },
+    ],
+    [
+      "no entry, first time: unknown, look again",
+      { pr: pr("open"), entry: ok(null), prAfter: pr("open") },
+      { kind: "unknown", absentObservations: 1 },
+    ],
+    [
+      "no entry because it merged between the two reads",
+      { pr: pr("open"), entry: ok(null), prAfter: pr("merged") },
+      { kind: "merged", atTrackedHead: true },
+    ],
+    [
+      "no entry because it was closed between the two reads",
+      { pr: pr("open"), entry: ok(null), prAfter: pr("closed") },
+      { kind: "closed" },
+    ],
+    [
+      "no entry because the head moved between the two reads",
+      { pr: pr("open"), entry: ok(null), prAfter: pr("open", OTHER_HEAD) },
+      { kind: "superseded", dequeue: false },
     ],
     [
       "marked unmergeable by the queue",
@@ -75,10 +100,26 @@ describe("nextQueueStep", () => {
     });
   }
 
-  it("an eviction's failure is bound to the tracked head", () => {
-    const step = nextQueueStep(tracked, { pr: pr("open"), entry: ok(null) }, NOW, cfg);
-    assert.ok(step.kind === "evicted");
-    assert.equal(step.failure.head, HEAD);
+  it("records an eviction only on the second missing entry in a row, bound to the tracked head", () => {
+    const gone = { pr: pr("open"), entry: ok(null), prAfter: pr("open") };
+    const first = nextQueueStep(tracked, gone, NOW, cfg);
+    assert.deepEqual(first, { kind: "unknown", absentObservations: 1 });
+    const second = nextQueueStep({ ...tracked, absentObservations: 1 }, gone, NOW, cfg);
+    assert.deepEqual(second, {
+      kind: "evicted",
+      failure: { head: HEAD, reason: "queue-evicted" },
+      dequeue: false,
+    });
+    // A stored count that is not a count starts over instead of evicting.
+    for (const odd of [Number.NaN, -3, 0.5]) {
+      const step = nextQueueStep({ ...tracked, absentObservations: odd }, gone, NOW, cfg);
+      assert.deepEqual(step, { kind: "unknown", absentObservations: 1 });
+    }
+    // Even a second look decides nothing without the re-read.
+    const noReread = { pr: pr("open"), entry: ok(null) };
+    assert.deepEqual(nextQueueStep({ ...tracked, absentObservations: 1 }, noReread, NOW, cfg), {
+      kind: "unknown",
+    });
   });
 
   it("reports an entry that has been queued too long, exactly from the limit", () => {

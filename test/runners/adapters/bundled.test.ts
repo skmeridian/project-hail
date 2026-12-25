@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
+import {
+  CLAUDE_CODE_GIT_ALLOW,
+  CLAUDE_CODE_GIT_DENY,
+} from "../../../src/runners/adapters/claudeCode.js";
 import { BUNDLED_ADAPTERS, bundledAdapterNames } from "../../../src/runners/adapters/index.js";
 import { parseAdapterSpec } from "../../../src/runners/spec/schema.js";
 import { bundled, request, withKey } from "./support.js";
@@ -90,6 +94,102 @@ describe("bundled adapters", () => {
   }
 });
 
+describe("claude-code workspace-write git policy", () => {
+  /** How a `Bash(<prefix> *)` or exact `Bash(<command>)` rule matches, as the CLI documents it. */
+  const matches = (rule: string, command: string): boolean => {
+    const body = /^Bash\((.*)\)$/u.exec(rule)?.[1] ?? "";
+    if (!body.endsWith("*")) return command === body;
+    return command.startsWith(body.slice(0, -1));
+  };
+  const allowed = (command: string): boolean =>
+    CLAUDE_CODE_GIT_ALLOW.some((rule) => matches(rule, command)) &&
+    !CLAUDE_CODE_GIT_DENY.some((rule) => matches(rule, command));
+
+  it("allows only named subcommands: no rule covers `git` with anything after it", () => {
+    for (const rule of CLAUDE_CODE_GIT_ALLOW) {
+      assert.match(rule, /^Bash\(git (?:status|diff|log|show|add|rm|mv|commit)(?: \*)?\)$/u, rule);
+    }
+    assert.ok(!CLAUDE_CODE_GIT_ALLOW.includes("Bash(git *)"));
+    for (const command of [
+      "git status",
+      "git diff --stat",
+      "git add src/widget.ts",
+      "git commit -m fix",
+    ]) {
+      assert.equal(allowed(command), true, command);
+    }
+  });
+
+  it("matches none of the known escapes", () => {
+    for (const command of [
+      "git -c alias.x=!id x",
+      "git -c core.sshCommand=id fetch",
+      "git -C . push",
+      "git --exec-path=/tmp/x status",
+      "git --git-dir=/tmp/x status",
+      "git config core.hooksPath hooks",
+      "git config --global alias.x !id",
+      "git push",
+      "git push origin main",
+      "git x",
+      "git fetch",
+      "git remote add evil example.invalid",
+      "git submodule update",
+      "git commit-tree HEAD",
+      "git addx",
+      "id",
+    ]) {
+      assert.equal(allowed(command), false, command);
+    }
+  });
+
+  it("denies each escape by its own rule too, so a wider allow rule elsewhere cannot re-open it", () => {
+    for (const command of [
+      "git -c alias.x=!id x",
+      "git -C . push",
+      "git --exec-path=/tmp/x status",
+      "git config core.hooksPath hooks",
+      "git push origin main",
+    ]) {
+      assert.ok(
+        CLAUDE_CODE_GIT_DENY.some((rule) => matches(rule, command)),
+        command,
+      );
+    }
+  });
+});
+
+describe("bundled adapters: failure rules cannot pause a healthy runner", () => {
+  const BREAKER = ["usage-exhausted", "auth", "outdated"];
+  for (const name of bundledAdapterNames()) {
+    const spec = parseAdapterSpec(BUNDLED_ADAPTERS[name]);
+
+    it(`${name}: every pattern is anchored to the start of a line`, () => {
+      assert.ok(spec.failures.length > 0);
+      for (const rule of spec.failures) assert.ok(rule.pattern.startsWith("^"), rule.pattern);
+    });
+
+    it(`${name}: every rule that can open a breaker applies only to a self-exited process`, () => {
+      for (const rule of spec.failures) {
+        const classes = [rule.class, ...Object.values(rule.by_capture ?? {})];
+        if (classes.some((value) => value !== undefined && BREAKER.includes(value))) {
+          assert.equal(rule.self_exited_only, true, rule.pattern);
+        }
+      }
+    });
+  }
+
+  it("only aider reads repository configuration, and only in subscription mode", () => {
+    for (const name of bundledAdapterNames()) {
+      assert.deepEqual(
+        bundled(name).requiresTrustedRepoConfig,
+        name === "aider" ? ["subscription"] : undefined,
+        name,
+      );
+    }
+  });
+});
+
 describe("bundled adapter launch plans", () => {
   it("claude-code: print mode, isolated tool servers, tool policy per profile", () => {
     const runner = bundled("claude-code");
@@ -105,6 +205,7 @@ describe("bundled adapter launch plans", () => {
       "--strict-mcp-config",
       "--permission-prompts",
       "none",
+      "--restricted",
       "--model",
       "example-model",
       "--effort",
@@ -119,7 +220,12 @@ describe("bundled adapter launch plans", () => {
     );
     assert.ok(write.args.includes("--bare"));
     assert.ok(!write.args.includes("--safe-mode"));
-    assert.deepEqual(write.args.slice(-2), ["--disallowedTools", "Bash(git push *)"]);
+    const allowAt = write.args.indexOf("--allowedTools");
+    const denyAt = write.args.indexOf("--disallowedTools");
+    // One permission rule per argument, the allow list ended by the next option.
+    assert.deepEqual(write.args.slice(allowAt + 1, denyAt), CLAUDE_CODE_GIT_ALLOW);
+    assert.deepEqual(write.args.slice(denyAt + 1), CLAUDE_CODE_GIT_DENY);
+    assert.ok(write.args.includes("--restricted"));
     assert.deepEqual(write.env.set, { CLAUDE_CONFIG_DIR: join("scratch", "home") });
     assert.deepEqual(runner.profiles, {
       "read-only": "tool-policy",

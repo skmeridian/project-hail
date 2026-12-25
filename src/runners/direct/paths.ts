@@ -25,6 +25,38 @@ export function isVcsSegment(segment: string): boolean {
 }
 
 /**
+ * Directory names that hold installed dependencies rather than the
+ * repository's own source. Package managers fill them with hard links and
+ * links into a store shared by every checkout on the host, so a write there
+ * can change files far outside this workspace.
+ */
+export const DEPENDENCY_STORE_DIRS: readonly string[] = [
+  "node_modules",
+  ".pnpm-store",
+  ".pnpm",
+  ".yarn",
+  "bower_components",
+  "jspm_packages",
+  ".venv",
+  "venv",
+  "site-packages",
+  ".bundle",
+  ".gradle",
+  ".m2",
+  ".cargo",
+];
+
+/**
+ * True for a path segment that names a dependency store, in any spelling a
+ * case-insensitive or Windows file system treats as the same directory.
+ * `extra` adds configured names.
+ */
+export function isDependencyStoreSegment(segment: string, extra: readonly string[] = []): boolean {
+  const folded = segment.toLowerCase().replace(/[. ]+$/u, "");
+  return [...DEPENDENCY_STORE_DIRS, ...extra].some((name) => name.toLowerCase() === folded);
+}
+
+/**
  * Checks a model-supplied path lexically and resolves it against the root.
  * Pure: it touches no file system, so it cannot be raced, and it applies the
  * same rules on every operating system (a backslash is a separator and a

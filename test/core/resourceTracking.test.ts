@@ -25,7 +25,7 @@ function setup(root: string): { store: MemoryResourceStore; deps: ReleaseDeps; e
   const events: string[] = [];
   const deps = {
     store,
-    removers: pathRemovers([root]),
+    removers: pathRemovers([root], HOST),
     log: { event: (name: string) => void events.push(name) },
   };
   return { store, deps, events };
@@ -181,6 +181,27 @@ describe("tracked creation", () => {
     assert.equal(result.status, "failed");
     assert.equal(await exists(path.join(outside, "keep")), true);
     await fs.rm(outside, { recursive: true });
+    await fs.rmdir(root);
+  });
+
+  it("refuses a path row registered on another host, whoever asks", async () => {
+    const root = await temp.dir("root");
+    const { store, deps } = setup(root);
+    // The same path exists here, but the row describes another machine's disk.
+    const local = path.join(root, "ws");
+    await writeFile(path.join(local, "keep"), 1);
+    const row = await store.register({
+      kind: "workspace",
+      locator: local,
+      host: "worker-b",
+      owner: JOB,
+    });
+    const result = await releaseResource(deps, row.id);
+    assert.equal(result.status, "failed");
+    assert.match(result.status === "failed" ? result.error : "", /another host/u);
+    assert.equal(await exists(path.join(local, "keep")), true);
+    assert.equal((await store.get(row.id))?.state, "releasing", "kept for its own host");
+    await fs.rm(local, { recursive: true });
     await fs.rmdir(root);
   });
 });

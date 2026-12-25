@@ -21,7 +21,8 @@
 | `toolHost.ts`                 | The `ToolHost` interface: the tools a model may ask the host to run                          |
 | `paths.ts`                    | Pure path confinement for model-supplied paths                                               |
 | `workspaceToolHost.ts`        | The real tool host: the file system, confined to one workspace                               |
-| `commands.ts`                 | The command tool: allow-list matching and one bounded process                                |
+| `commandPolicy.ts`            | Pure allow-list rules: which programs may be entries, whole-vector matching, placeholders    |
+| `commands.ts`                 | The command tool: one bounded process for a matched command, through the sandbox wrapper     |
 | `hostTransport.ts`            | Routes requests through the host-mediated model client when the host supplies one            |
 | `tools.ts`                    | Tool definitions per profile, argument validation, result formatting                         |
 | `toolLoop.ts`                 | The bounded tool loop                                                                        |
@@ -38,8 +39,12 @@
 - **No retries here.** A failed request is classified and thrown; retry and backoff belong to the job queue.
 - **Usage is never dropped.** Token counts are summed over every request of a run and reported even when a later request fails.
 
-- **Tools run on the host, inside the workspace.** Every model-supplied path is checked lexically and again after symbolic links are resolved; version-control metadata is off limits; a read-only run is never offered a write tool; a command runs only from the allow-list, as an argument array, never through a shell. Every tool output is capped and redacted.
-- **The tool loop always ends.** Model requests, tool calls per turn and total tokens are bounded.
+- **Tools run on the host, inside the workspace.** Every model-supplied path is checked lexically and again after symbolic links are resolved; version-control metadata is off limits; a read-only run is never offered a write tool. Every tool output is capped and redacted.
+- **Edits never reach shared content.** No write under a dependency store (`node_modules` and the like), none to a file with more than one hard link, and an existing file is replaced by a temporary file and a rename, never written in place.
+- **A command matches a whole argument vector.** An allow-list entry is the complete shape of an invocation, with `{path}`, `{paths}` and `{text}` for the variable arguments; it is never a prefix, and a placeholder value never starts with `-`. Commands run from an argument array, never through a shell.
+- **The command tool is not a sandbox.** An allowed command is an ordinary process running as the host user. Shells, interpreters, package-manager and build script runners, test runners and launchers are refused as entries unless a sandbox wrapper is configured, because a model that edits the workspace and then starts one of them runs its own code. That refusal is a list of known names and cannot be complete.
+- **Enforcement is declared, not assumed.** `tool-loop` is `tool-policy`. `single-shot` is `sandboxed` only with `hostMediatedModel`, where a run without the host's model client is refused; otherwise it is `tool-policy`.
+- **The tool loop always ends.** Model requests, tool calls per turn and total tokens are bounded, every bound has a default, and none can be turned off.
 
 ## Status
 

@@ -18,6 +18,8 @@ export interface ParseState {
   finalText: string;
   /** Text of `error` events and of failed `final` events; the input to failure classification. */
   readonly errors: string[];
+  /** True once a `final` event was emitted for this run. */
+  finalEmitted: boolean;
 }
 
 function build(rule: EventRule, source: unknown, state: ParseState): AgentEvent | null {
@@ -68,6 +70,7 @@ function build(rule: EventRule, source: unknown, state: ParseState): AgentEvent 
       return Object.keys(usage).length === 0 ? null : { kind: "usage", ...usage };
     }
     case "final": {
+      state.finalEmitted = true;
       const isError = field("isError") === true;
       if (text !== undefined && text !== "") {
         if (isError) state.errors.push(text);
@@ -123,13 +126,20 @@ export function parseJsonLine(spec: AdapterSpec, line: string, state: ParseState
 
 /** A fresh, empty parse state. */
 export function newParseState(): ParseState {
-  return { texts: [], finalText: "", errors: [] };
+  return { texts: [], finalText: "", errors: [], finalEmitted: false };
 }
 
 /**
  * A parser for one run. The final answer comes from the first non-empty
  * source in `output.final.from`; when all are empty the answer is empty,
  * which the host treats as "no final answer", never as a pass.
+ *
+ * Every run that has a final answer yields exactly one way of saying so in
+ * the event stream: a `final` event from the output itself (an event rule or
+ * the `final_signal` line), which lets the host arm its post-final timer
+ * while the process is still running, or, when the output had none, one
+ * `final` event returned by `finish`. The second form arrives after the
+ * exit, so it completes the transcript but cannot shorten a wait.
  */
 export function createParser(spec: AdapterSpec): StreamParser {
   const state = newParseState();
@@ -142,6 +152,7 @@ export function createParser(spec: AdapterSpec): StreamParser {
     if (signalRe === null || signalled || signal?.stream !== stream) return [];
     if (!signalRe.test(line)) return [];
     signalled = true;
+    state.finalEmitted = true;
     return [{ kind: "final" }];
   };
   const strip = (line: string): string => (line.endsWith("\r") ? line.slice(0, -1) : line);
@@ -167,7 +178,10 @@ export function createParser(spec: AdapterSpec): StreamParser {
       };
       for (const source of spec.output.final.from) {
         const text = read[source]().trim();
-        if (text !== "") return { finalMessage: text };
+        if (text === "") continue;
+        return state.finalEmitted
+          ? { finalMessage: text }
+          : { finalMessage: text, events: [{ kind: "final", text }] };
       }
       return { finalMessage: "" };
     },

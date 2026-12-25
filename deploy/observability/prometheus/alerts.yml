@@ -1,0 +1,129 @@
+# Example Prometheus alerting rules for Project Hail.
+#
+# These are a starting point, not a requirement: Hail runs without Prometheus.
+# Every expression uses only the hail_* metric contract documented in
+# docs/observability.md. Thresholds are guesses for a small installation;
+# tune them to yours. Check the file with: promtool check rules alerts.yml
+#
+# Gauges read from the database (queue, leases, parked threads, breakers,
+# resources) are reported identically by every instance, so these rules
+# aggregate them with max, never with sum.
+groups:
+  - name: hail-queue
+    rules:
+      - alert: HailQueueNotDraining
+        expr: max by (kind) (hail_queue_oldest_age_seconds) > 900
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Jobs of kind {{ $labels.kind }} have been due for more than 15 minutes"
+          description: "No worker is claiming this kind. Check that a worker with the needed capability is running and that no breaker pauses it."
+
+      - alert: HailLeaseNotRenewed
+        expr: max(hail_queue_oldest_lease_age_seconds) > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A claimed job has not proven it is alive for more than 10 minutes"
+          description: "A worker may be hung or gone. The periodic tick reaps stale leases; check that the tick is running."
+
+      - alert: HailJobFailureRatioHigh
+        expr: |
+          sum(rate(hail_jobs_total{outcome="failed"}[15m]))
+            / sum(rate(hail_jobs_total[15m])) > 0.2
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 20% of jobs are failing"
+          description: "Look at job.failed log events for the error and the job kind."
+
+  - name: hail-agents-and-budgets
+    rules:
+      - alert: HailBreakerOpen
+        expr: max by (scope, reason) (hail_breakers_open) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent work has been paused for 30 minutes ({{ $labels.scope }}: {{ $labels.reason }})"
+          description: "A breaker is open. Short jobs keep running; agent jobs wait until it closes or a human resumes it."
+
+      - alert: HailBudgetNearlyExhausted
+        expr: max by (scope, unit) (hail_budget_utilisation_ratio) > 0.8
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "A {{ $labels.scope }} budget in {{ $labels.unit }} is above 80%"
+          description: "When a budget is exhausted the configured exhaustion policy applies (fail over, pause or stop with one notice)."
+
+      - alert: HailBudgetExhausted
+        expr: sum by (scope, action) (increase(hail_budget_exhaustions_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A {{ $labels.scope }} budget or provider allowance ran out (action: {{ $labels.action }})"
+          description: "See the notice on the affected pull request, or the budget status, for what was preserved and how to resume."
+
+  - name: hail-code-host
+    rules:
+      - alert: HailForgeErrorsHigh
+        expr: |
+          sum by (forge) (rate(hail_forge_requests_total{status_class=~"5xx|error"}[10m]))
+            / sum by (forge) (rate(hail_forge_requests_total[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 10% of API requests to {{ $labels.forge }} are failing"
+          description: "The code host may be degraded. Hail retries transient errors with backoff."
+
+      - alert: HailForgeRateLimitLow
+        expr: min by (forge, resource) (hail_forge_rate_limit_remaining) < 100
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "Fewer than 100 requests left on {{ $labels.forge }} ({{ $labels.resource }})"
+          description: "Hail re-queues rate-limited work past the reset without spending an attempt, so this slows work down but loses nothing."
+
+  - name: hail-security
+    rules:
+      - alert: HailSecretFound
+        expr: sum by (rule) (increase(hail_security_findings_total{source="secret"}[1h])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "The secret scan matched rule {{ $labels.rule }}"
+          description: "A push was refused or a pull request was blocked. The notice names the file and line, never the value. Rotate the credential if it was ever pushed."
+
+  - name: hail-host
+    rules:
+      - alert: HailDiskLow
+        expr: min by (instance) (hail_disk_free_bytes) < 5e+09
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Less than 5 GB free on the work volume of {{ $labels.instance }}"
+          description: "Run the janitor with a dry run to see what can be removed, and check the configured disk budget."
+
+      - alert: HailResourcesNotReleased
+        expr: max(hail_resources{state="releasing"}) > 0
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: "Resources have been stuck in the releasing state for an hour"
+          description: "A removal keeps failing. The janitor log names the resource and the reason."
+
+      - alert: HailMetricSamplesRefused
+        expr: sum by (reason) (increase(hail_metrics_rejected_total[1h])) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: "The metrics registry refused samples ({{ $labels.reason }})"
+          description: "This is an instrumentation bug, not an operational problem. Please report it."

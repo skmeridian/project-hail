@@ -65,6 +65,14 @@ export interface RunnerInfo {
   readonly defaults: { readonly model?: string; readonly effort?: string };
   /** True for a local endpoint: no usage breaker applies and "not loaded" is transient. */
   readonly local: boolean;
+  /**
+   * Auth modes in which this runner reads configuration or environment files
+   * from the repository checkout and cannot be stopped from doing so. A pull
+   * request controls those files, so such a runner must not be used, in that
+   * mode, for a pull request whose content is not trusted (a fork, an author
+   * off the allowlist). Absent or empty: no such mode. Assignment enforces it.
+   */
+  readonly requiresTrustedRepoConfig?: readonly AuthMode[];
   /** Cheap health check used by `hail doctor` and by breaker re-probes. Starts no agent session. */
   probe?(): Promise<ProbeResult>;
 }

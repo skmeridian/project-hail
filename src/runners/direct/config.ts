@@ -1,5 +1,6 @@
 import type { JsonObject } from "../../core/types.js";
 import type { ProcessHost, RunnerAuth } from "../types.js";
+import { parseAllowedCommand, type SandboxWrapper } from "./commandPolicy.js";
 import type { DirectProvider, DirectRunnerOptions } from "./runner.js";
 import type { RepairMode } from "./settle.js";
 import { workspaceToolHostFactory } from "./workspaceToolHost.js";
@@ -10,6 +11,8 @@ export interface DirectRunnerDeps {
   readonly processHost?: ProcessHost;
   /** The complete environment of a started command. Never a code-host credential. */
   readonly commandEnv?: Readonly<Record<string, string>>;
+  /** True when the host gives every run its mediated model client; see `DirectRunnerOptions.hostMediatedModel`. */
+  readonly hostMediatedModel?: boolean;
 }
 
 /**
@@ -44,8 +47,20 @@ export interface DirectAgentSettings {
   /** `tool-loop` only. */
   readonly tools?:
     | {
-        /** Commands a `workspace-write` run may start: each entry is the command followed by its required leading arguments. */
+        /**
+         * Commands a `workspace-write` run may start: each entry is the command
+         * followed by the WHOLE argument shape of an invocation, with `{path}`,
+         * `{paths}` and `{text}` for the variable arguments.
+         */
         readonly commands?: readonly (readonly string[])[] | undefined;
+        /**
+         * The argument vector that starts an operating-system sandbox; every
+         * command is appended to it. Without one, an entry that runs code it
+         * is given (a shell, an interpreter, a script or test runner) is refused.
+         */
+        readonly sandbox_wrapper?: readonly string[] | undefined;
+        /** Further directory names no edit may write under, besides the built-in dependency stores. */
+        readonly protected_dirs?: readonly string[] | undefined;
         /** Most model requests in one run. */
         readonly max_turns?: number | undefined;
         /** Stop a run once input plus output tokens reach this. */
@@ -124,8 +139,9 @@ export function directProviderFromSettings(
  * requests for this runner must carry. Pure.
  *
  * It rejects what the runner cannot honour instead of quietly doing less:
- * `subscription` auth (there is no CLI session to borrow) and more than one
- * key variable (exactly one credential is sent). In `single-shot` mode the
+ * `subscription` auth (there is no CLI session to borrow), more than one
+ * key variable (exactly one credential is sent), and a command entry that
+ * would hand the model code execution with no sandbox around it. In `single-shot` mode the
  * `tools` settings are ignored: that mode has no tools.
  */
 export function directRunnerFromSettings(
@@ -141,12 +157,16 @@ export function directRunnerFromSettings(
     throw new Error(`agent ${id}: a direct agent takes at most one api_key_env variable`);
   }
   const tools = settings.tools ?? {};
+  const sandbox = sandboxWrapperFrom(id, tools.sandbox_wrapper);
   const commands = (tools.commands ?? []).map((entry) => {
-    const [command, ...args] = entry;
-    if (command === undefined || command === "") {
-      throw new Error(`agent ${id}: a tools.commands entry must start with a command`);
+    try {
+      return parseAllowedCommand(entry, { sandboxed: sandbox !== undefined });
+    } catch (error) {
+      throw new Error(
+        `agent ${id}: tools.commands: ${error instanceof Error ? error.message : "invalid entry"}`,
+        { cause: error },
+      );
     }
-    return { command, args };
   });
   const repair: RepairMode = settings.repair_turns === 0 ? "off" : (settings.repair ?? "continue");
   return {
@@ -169,6 +189,8 @@ export function directRunnerFromSettings(
                 ignoreDirs: tools.ignore_dirs,
                 processHost: deps.processHost,
                 commandEnv: deps.commandEnv,
+                sandbox,
+                protectedDirs: tools.protected_dirs,
               }),
             }),
             toolLimits: defined({
@@ -182,10 +204,24 @@ export function directRunnerFromSettings(
       ...defined({
         effort: settings.effort,
         local: settings.local,
+        hostMediatedModel: deps.hostMediatedModel,
         system: settings.system,
         maxOutputTokens: settings.max_output_tokens,
       }),
     },
     auth: { mode: "api-key", ...(keys.length === 0 ? {} : { apiKeyEnv: [...keys] }) },
   };
+}
+
+/** Reads the sandbox wrapper setting: absent, or a non-empty argument vector. */
+function sandboxWrapperFrom(
+  id: string,
+  wrapper: readonly string[] | undefined,
+): SandboxWrapper | undefined {
+  if (wrapper === undefined) return undefined;
+  const [command, ...args] = wrapper;
+  if (command === undefined || command === "") {
+    throw new Error(`agent ${id}: tools.sandbox_wrapper must start with a command`);
+  }
+  return { command, args };
 }

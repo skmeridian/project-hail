@@ -49,6 +49,13 @@ const authModeSchema = z.strictObject({
   set: z.record(envName, z.string()).default({}),
   /** Point `config_home_env` at a throwaway directory under the scratch directory. */
   isolate_config_home: z.boolean().default(false),
+  /**
+   * True when, in this mode, the CLI reads configuration or environment
+   * files from the repository checkout and nothing here can stop it. A pull
+   * request controls those files, so assignment refuses the runner for a
+   * pull request whose content is not trusted.
+   */
+  requires_trusted_repo_config: z.boolean().default(false),
 });
 
 /** Event kinds a rule can emit. `error` records text for failure classification; `ignore` drops the event. */
@@ -100,7 +107,11 @@ const failureRuleSchema = z
     class: failureClass.optional(),
     /** Case-insensitive, multi-line regular expression. */
     pattern,
-    /** Where to look. `errors` is the text of error events and failed final events, not the whole stream. */
+    /**
+     * Where to look. `errors` is the text of error events and failed final
+     * events, not the whole stream. Default: `stderr`, plus `errors` for
+     * `jsonl`. `stdout` is the model's prose and is scanned only when named.
+     */
     streams: z
       .array(z.enum(["stderr", "stdout", "errors"]))
       .min(1)
@@ -109,7 +120,11 @@ const failureRuleSchema = z
     by_capture: z.record(z.string(), failureClass).optional(),
     /** The rule does not apply when this also matches the same text. */
     unless: pattern.optional(),
-    /** Only for a process that exited by itself (not timed out, not killed for silence). */
+    /**
+     * Only for a process that exited by itself (not timed out, not killed for
+     * silence). Set it on every rule that can open a breaker. The classifier
+     * also refuses a breaker class for a killed run on its own.
+     */
     self_exited_only: z.boolean().default(false),
     exit_codes: z.array(z.number().int()).optional(),
     /** Reads the provider's reset time: capture group 1 of `pattern`, in the stated form. */

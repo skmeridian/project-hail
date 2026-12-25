@@ -90,11 +90,13 @@ export interface VerdictLog extends VerdictStore {
  * runs at each head are what is counted. `fixerRunsByHead` holds only runs
  * that handed back a result: a run that failed, hung or was superseded is
  * never a round, and a repeated verdict record cannot count one twice.
+ * The argument is required: a caller that could omit it would silently fall
+ * back to counting heads. Pass `{}` only when no fixer has run yet.
  */
 export function fixRounds(
   history: readonly VerdictRecord[],
+  fixerRunsByHead: Readonly<Record<string, number>>,
   source = "internal",
-  fixerRunsByHead: Readonly<Record<string, number>> = {},
 ): number {
   const heads = new Set<string>();
   for (const record of history) {

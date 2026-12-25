@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isValidRepoSlug } from "../../util/threadKey.js";
+import { authz } from "./access.js";
 import { agent, roles } from "./agents.js";
 import { budgets, exhaustion } from "./budgets.js";
 import { checks, merge, sync } from "./delivery.js";
@@ -27,6 +28,7 @@ import { security } from "./security.js";
  */
 const repoSettingsShape = {
   trust,
+  authz,
   consent,
   commands,
   markers,

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  account,
   count,
   duration,
   glob,
@@ -18,10 +19,10 @@ import {
  */
 export const trust = z
   .strictObject({
-    /** Logins whose pull requests Hail may act on and whose comments are instructions. */
-    maintainers: z.array(text).min(1).optional(),
-    /** Logins that may issue command tags. Omitted: the maintainers. */
-    command_authors: z.array(text).min(1).optional(),
+    /** Accounts (by stable id) whose pull requests Hail may act on and whose comments are instructions. */
+    maintainers: z.array(account).min(1).optional(),
+    /** Accounts (by stable id) that may issue command tags. Omitted: the maintainers. */
+    command_authors: z.array(account).min(1).optional(),
     /** Whose pull request body is trusted: the last editor's, the author's, or nobody's. */
     body_trust: z.enum(["last-editor", "author", "none"]).default("last-editor"),
   })

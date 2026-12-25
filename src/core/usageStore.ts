@@ -3,10 +3,12 @@
  *
  * Invariants protected here: a run is recorded once however often its job is
  * delivered (`reserve` is an insert that does nothing on conflict); a row is
- * settled only from `reserved`; a reservation counts as spend until settled.
+ * settled once, from `reserved` or `expired`; a reservation counts as spend
+ * (tokens and cost) until settled, and still counts after it expires.
  * Every statement is a single idempotent statement, so a replay after a lost
  * connection cannot double-count.
  */
+import { reservedCost } from "./usage.js";
 import type {
   LedgerEntry,
   UsageFilter,
@@ -127,8 +129,8 @@ export function createUsageLedger(db: Queryable): UsageLedger {
       const result = await db.query(
         `INSERT INTO usage_ledger
            (run_id, thread_key, repo, role, runner, model, round, head_sha,
-            state, input_tokens, estimated, started_at, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'reserved', $9, true, $10, $11)
+            state, input_tokens, cost_usd, estimated, started_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'reserved', $9, $10, true, $11, $12)
          ON CONFLICT (run_id) DO NOTHING`,
         [
           r.runId,
@@ -140,6 +142,7 @@ export function createUsageLedger(db: Queryable): UsageLedger {
           r.round,
           r.headSha,
           Math.max(0, Math.round(r.estimatedTokens)),
+          reservedCost(r.estimatedCostUsd),
           r.at,
           r.expiresAt,
         ],
@@ -159,7 +162,7 @@ export function createUsageLedger(db: Queryable): UsageLedger {
                 estimated = $7,
                 model = COALESCE($8, model),
                 settled_at = $9
-          WHERE run_id = $1 AND state = 'reserved'`,
+          WHERE run_id = $1 AND state IN ('reserved', 'expired')`,
         [
           runId,
           s.usage.inputTokens,
@@ -186,7 +189,7 @@ export function createUsageLedger(db: Queryable): UsageLedger {
     async expireReservations(now: Date): Promise<number> {
       const result = await db.query(
         `UPDATE usage_ledger
-            SET state = 'expired', input_tokens = 0, output_tokens = 0, settled_at = $1
+            SET state = 'expired', estimated = true, settled_at = $1
           WHERE state = 'reserved' AND expires_at <= $1`,
         [now],
       );

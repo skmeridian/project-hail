@@ -191,6 +191,8 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(author),
       body,
       createdAt: this.world.now(),
+      // Known unedited: a comment whose edit state is unknown is never a command.
+      edited: false,
       ...(this.capabilities.editHistory ? { lastEditor: null } : {}),
     };
     this.world.commentsOf(target).push(comment);
@@ -214,7 +216,7 @@ export class FakeCodeHost implements CodeHost {
     const edited = change.body !== undefined;
     const next: Comment = {
       ...current,
-      ...(edited ? { body: change.body, updatedAt: this.world.now() } : {}),
+      ...(edited ? { body: change.body, updatedAt: this.world.now(), edited: true } : {}),
       ...(edited && this.capabilities.editHistory
         ? { lastEditor: asActor(change.editor ?? current.author) }
         : {}),
@@ -282,7 +284,11 @@ export class FakeCodeHost implements CodeHost {
     return head;
   }
 
-  /** Changes pull request fields as a human would on the forge. A body or title change records `editor` as the last editor. */
+  /**
+   * Changes pull request fields as a human would on the forge. A body or title
+   * change records `editor` as the last editor, and a label added here is
+   * recorded as applied by `editor` (the author when none is given).
+   */
   editPr(
     pr: PrRef,
     patch: Partial<
@@ -299,7 +305,15 @@ export class FakeCodeHost implements CodeHost {
     if (patch.title !== undefined) record.titleEditor = actor;
     const at = this.world.now();
     for (const label of patch.labels ?? []) {
-      if (!record.labelAddedAt.has(label)) record.labelAddedAt.set(label, at);
+      if (record.labelAddedAt.has(label)) continue;
+      record.labelAddedAt.set(label, at);
+      record.labelAddedBy.set(label, editor === undefined ? record.pr.author : asActor(editor));
+    }
+    for (const label of record.labelAddedBy.keys()) {
+      if (patch.labels !== undefined && !patch.labels.includes(label)) {
+        record.labelAddedAt.delete(label);
+        record.labelAddedBy.delete(label);
+      }
     }
     record.pr = { ...record.pr, ...copy(patch), updatedAt: at };
   }
