@@ -131,6 +131,16 @@ describe("bitbucket webhook normalisation", () => {
     assert.equal(created?.dedupeKey, "octo-org/widgets#7@bb:comment:41");
     assert.equal(created?.payload.commentId, "41");
     assert.equal(created?.payload.body, "bot:fix");
+    const version = (times: Record<string, string>): unknown =>
+      parse(
+        "pullrequest:comment_updated",
+        envelope({ comment: { id: 41, content: { raw: "bot:fix" }, ...times } }),
+      )?.payload.editVersion;
+    const made = "2026-01-02T00:00:00.000000+00:00";
+    const changed = "2026-01-02T00:05:00.000000+00:00";
+    assert.equal(version({ created_on: made, updated_on: changed }), changed);
+    assert.equal(version({ created_on: made }), made);
+    assert.equal(version({}), undefined);
     const resolved = parse("pullrequest:comment_resolved", body);
     assert.equal(resolved?.kind, "review");
     assert.equal(resolved?.action, "thread_resolved");

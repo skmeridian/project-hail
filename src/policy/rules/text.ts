@@ -4,6 +4,9 @@ import type { ApprovalRecord, ApprovalSummary, PullRequest } from "../../forge/t
 /** Longest pull request text a rule inspects. Beyond it the text is cut, so matching time is bounded. */
 export const MAX_RULE_TEXT = 65_536;
 
+/** Longest added line a pattern is run over. */
+export const MAX_RULE_LINE = 1_000;
+
 /**
  * Untrusted text prepared for matching: cut to {@link MAX_RULE_TEXT},
  * CRLF and lone CR turned into LF, and HTML comments removed (a template's
@@ -22,6 +25,16 @@ export function visibleText(text: string): string {
     if (close < 0) return out;
     at = close + 3;
   }
+}
+
+/** The lines a unified diff adds, without the `+`, each cut to {@link MAX_RULE_LINE}. Accepts LF and CRLF. */
+export function addedLines(patch: string): string[] {
+  const lines: string[] = [];
+  for (const line of patch.split(/\r?\n/u)) {
+    if (line.startsWith("+") && !line.startsWith("+++"))
+      lines.push(line.slice(1, MAX_RULE_LINE + 1));
+  }
+  return lines;
 }
 
 /**

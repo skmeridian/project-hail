@@ -50,7 +50,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 
 ## Checking a configuration
 
-`checkConfig` (in `src/config/check.ts`) is the logic behind `hail config check`. The command itself is not wired into the CLI yet. Given the YAML text it reports:
+`hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and 1 when it does not load or cannot be read; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
@@ -466,7 +466,7 @@ Who may make Hail do work. Deny by default: an account holds a role only when a 
 | `rate_limits.per_pr`       | 30 an hour | Commands per pull request: `max` and `window`.                                                                                                                                                                                       |
 | `denial_notice`            | `once`     | A refused command gets one terse notice per account and pull request (`once`) or none (`silent`).                                                                                                                                    |
 
-`permissions` defaults: `opt-in`, `command.review`, `command.fix`, `consent.on`, `consent.off`, `hold`, `unhold`, `retry`, `approve-merge` and `override-finding` need `maintainer`; `change-budget` and `resume-breaker` need `operator`. No action can be opened to everyone, and `opt-in`, `consent.on`, `unhold`, `approve-merge`, `override-finding`, `change-budget` and `resume-breaker` cannot be set below `maintainer`.
+`permissions` defaults: `opt-in`, `command.review`, `command.fix`, `consent.on`, `consent.off`, `hold`, `unhold`, `retry`, `approve-merge`, `override-finding` and `waive` need `maintainer`; `change-budget` and `resume-breaker` need `operator`. No action can be opened to everyone, and `opt-in`, `consent.on`, `unhold`, `approve-merge`, `override-finding`, `waive`, `change-budget` and `resume-breaker` cannot be set below `maintainer`.
 
 ### `consent`
 
@@ -492,6 +492,7 @@ Command tags are plain words in comments, so they work on every forge. A tag cou
 | `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                               |
 | `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                           |
 | `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit. |
+| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id.  |
 
 ### `markers`
 
@@ -529,7 +530,7 @@ Each stage is `required`, `advisory` or `off`:
 - `advisory`: the stage runs and its verdict is posted, but it does not block a merge.
 - `off`: the stage never runs. No model and no reviewer is called.
 
-Any combination is allowed. The gate decides which verdicts it needs from these settings, never from a verdict being absent. With both stages `off`, Hail merges on checks and the other gate conditions alone, so the configuration loads only when `merge.allow_unreviewed` is `true` or `merge.mode` is `manual` or `dry-run`. `hail config check` warns about every stage that is `advisory` or `off`.
+Any combination is allowed. The gate decides which verdicts it needs from these settings, never from a verdict being absent. With both stages `off`, Hail merges on checks and the other gate conditions alone, so the configuration loads only when `merge.allow_unreviewed` is `true` or `merge.mode` is `manual` or `dry-run`. `hail config check` warns about every stage that is `advisory` or `off`, except an external stage that is off only because no reviewer is configured.
 
 | Key                     | Default                                       | Meaning                                                                                                                                                                                       |
 | ----------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

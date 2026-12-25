@@ -79,6 +79,8 @@ const commentResourceSchema = z.object({
     id: z.number(),
     content: z.string().nullish(),
     author: identitySchema.nullish(),
+    publishedDate: z.string().nullish(),
+    lastUpdatedDate: z.string().nullish(),
     _links: z
       .object({
         threads: z.object({ href: z.string().nullish() }).nullish(),
@@ -236,6 +238,10 @@ export class AdoWebhookSource implements WebhookSource {
       comment._links?.threads?.href ?? comment._links?.self?.href ?? "",
     );
     const commentId = threadId === null ? undefined : commentIdOf(threadId, comment.id);
+    // The comment's update time (its publication time when the service states
+    // none): the same fields the thread API reports, so a polled copy has the
+    // same version.
+    const editVersion = comment.lastUpdatedDate ?? comment.publishedDate;
     return this.prEvent(
       base,
       pullRequest,
@@ -243,6 +249,7 @@ export class AdoWebhookSource implements WebhookSource {
       "created",
       {
         ...(commentId === undefined ? {} : { commentId }),
+        ...(editVersion == null || editVersion === "" ? {} : { editVersion }),
         ...this.authorOf(comment.author),
         body: comment.content ?? "",
       },
