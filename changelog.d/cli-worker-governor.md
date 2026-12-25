@@ -1,0 +1,1 @@
+Added: `hail worker --capabilities agent` measures a labelled pull request and reviews it within the configured limits, in shadow mode. Measuring and the review share one git object cache, guarded by a Postgres advisory lock. No janitor enforces the size or the expiry of that cache yet.

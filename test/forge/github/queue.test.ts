@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { HostError, isHostError } from "../../../src/forge/types.js";
+import { nextQueueStep } from "../../../src/pipeline/merge/index.js";
 import { setup } from "./hostSetup.js";
 import { BASE, HEAD, R, pr, pullJson, repo } from "./restFixtures.js";
 import { data } from "./stubTransport.js";
@@ -14,6 +15,7 @@ describe("GitHub merge queue", () => {
   const queued = {
     state: "AWAITING_CHECKS",
     enqueuedAt: "2026-01-02T00:00:00Z",
+    // The batch commit: another commit than the head, as soon as the queue has built one.
     headCommit: { oid: BASE },
   };
 
@@ -28,13 +30,29 @@ describe("GitHub merge queue", () => {
       );
     assert.deepEqual(await host.mergeQueue.entry(pr), {
       pr,
-      headSha: BASE,
+      headSha: HEAD,
       state: "awaiting_checks",
       enqueuedAt: "2026-01-02T00:00:00Z",
     });
     assert.equal(await host.mergeQueue.entry(pr), null);
     assert.equal(await host.mergeQueue.enabledFor(repo, "main"), true);
     assert.equal(await host.mergeQueue.enabledFor(repo, "release"), false);
+  });
+
+  it("goes on waiting while the queue tests a batch commit that is not the head", async () => {
+    const { transport, host } = setup();
+    transport.onGraphql("mergeQueueEntry", () => entryReply(HEAD, queued));
+    const entry = await host.mergeQueue.entry(pr);
+    const step = nextQueueStep(
+      { head: HEAD, enqueuedAt: new Date("2026-01-02T00:00:00Z") },
+      {
+        pr: { ok: true, value: { state: "open", headSha: HEAD } },
+        entry: { ok: true, value: entry },
+      },
+      new Date("2026-01-02T00:05:00Z"),
+      { queueStuckAfterMs: 60 * 60_000 },
+    );
+    assert.deepEqual(step, { kind: "waiting" });
   });
 
   it("refuses a stale head before sending anything", async () => {

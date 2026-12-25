@@ -36,6 +36,8 @@ export interface GateStepInput {
   readonly forges: ForgeRegistry;
   readonly db: Db;
   readonly clock: Clock;
+  /** Both scans of a pull request's head (`composeScans`). */
+  readonly scans: Pick<GateFactSources, "scans" | "runScans">;
   /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
 }
@@ -117,7 +119,6 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  * - A fact is read now or reported as unreadable. A configured condition
  *   that is not composed (a policy plugin, a required rule, a risky-change
  *   approval) blocks with a notice that names the setting.
- * - No scanner is composed yet, so both scans are unreadable, never clean.
  * - A configured reviewer chain throws: null would mean "none is configured".
  * - A budget stops a merge only when it is exhausted and its policy ends in
  *   `stop`; one that pauses agents holds back agents only.
@@ -137,10 +138,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
 
   const facts: GateFactSources = {
     checks: (pull, runs) => Promise.resolve(checksInputOf(listed(pull.ref.repo), pull, runs)),
-    scans: (pull) => {
-      const unread = { head: pull.headSha, outcome: "unreadable" } as const;
-      return Promise.resolve({ secrets: unread, vulnerabilities: unread });
-    },
+    ...input.scans,
     budget: async (threadKey) => {
       const ref = prRefFromThreadKey(threadKey, forges.defaultForgeId);
       if (ref === null) throw new GatePartUnavailableError("budgets of an unreadable thread key");
