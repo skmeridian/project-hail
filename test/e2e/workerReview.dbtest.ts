@@ -36,6 +36,9 @@ describe("hail worker with an agent, in shadow mode", () => {
   let head: string;
   let record: string;
   let configFile: string;
+  /** Comments on the pull request, as GraphQL nodes. A test adds one to play the reviewer. */
+  const comments: { databaseId: number; body: string; createdAt: string }[] = [];
+  let pull: Record<string, unknown>;
 
   before(async () => {
     root = await makeTempRoot();
@@ -48,7 +51,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       cwd: origin.seed,
     });
     const repo = { full_name: SLUG };
-    const pull = pullJson({
+    pull = pullJson({
       user: { login: "alice", id: 101, type: "User" },
       head: { ref: BRANCH, sha: head, repo },
       base: { ref: "main", sha: base, repo },
@@ -101,7 +104,7 @@ describe("hail worker with an agent, in shadow mode", () => {
           },
           issueOrPullRequest: {
             __typename: "PullRequest",
-            comments: { pageInfo: PAGE, nodes: [] },
+            comments: { pageInfo: PAGE, nodes: comments },
             labels: { pageInfo: PAGE, nodes: [{ name: "hail" }] },
             timelineItems: {
               pageInfo: PAGE,
@@ -509,6 +512,70 @@ describe("hail worker with an agent, in shadow mode", () => {
       // A worker with a workspace that starts late still scans, and the gate goes on.
       const late = await drainAgent();
       assert.deepEqual(scansIn(late), ["clean", "not-scanned"]);
+    });
+  });
+
+  describe("with an external reviewer", () => {
+    // As a user configures a hosted service that is asked by comment.
+    const REVIEWER = {
+      type: "comment-pattern",
+      accounts: [{ id: "9001", login: "review-helper" }],
+      summon_comment: "@review-helper review {head}",
+      approve_pattern: "^No issues found",
+      changes_pattern: "^Found [0-9]+ issues?",
+      commit_pattern: "Reviewed commit:\\s*([0-9a-f]{7,40})",
+      silence: "30m",
+    };
+    /** Configures the reviewer and lets the internal review pass; both are undone afterwards. */
+    const withReviewer = async (run: () => Promise<void>): Promise<void> => {
+      const good = await readFile(configFile, "utf8");
+      const updated = pull["updated_at"];
+      const plain = JSON.parse(good) as { defaults: object };
+      const defaults = {
+        ...plain.defaults,
+        external_review: { reviewers: ["second-opinion"] },
+      };
+      try {
+        const reviewers = { "second-opinion": REVIEWER };
+        await writeFile(configFile, JSON.stringify({ ...plain, reviewers, defaults }));
+        await withPassingReview(run);
+      } finally {
+        comments.splice(0);
+        pull["updated_at"] = updated;
+        await writeFile(configFile, good);
+      }
+    };
+    const wouldPost = (text: string): string[] =>
+      eventsOf(text)
+        .filter((line) => line["event"] === "effect.would")
+        .map((line) => String((line["detail"] as { body?: unknown } | undefined)?.body));
+    const external = { kind: "run.external-review", state: "done", attempts: 1 };
+
+    it("a reviewer that never answers ends in one notice, by workers that start after the wait ran out", async () => {
+      await withReviewer(async () => {
+        let text = await drainAgent();
+        assert.deepEqual(await jobs(), [...reviewed, { ...external, reason: "external-waiting" }]);
+        const reasons = async (): Promise<string[]> =>
+          ((await jobs()) as { reason: string }[]).map((job) => job.reason);
+        for (let start = 0; start < 5 && !(await reasons()).includes("shadowed"); start += 1) {
+          // A day passes and no worker runs. Then one starts, does what is due and ends.
+          await scratch.db.query(
+            `UPDATE effect SET detail = detail || '{"at":"2026-01-01T00:00:00.000Z"}'
+             WHERE kind IN ('external-summon', 'head-seen')`,
+          );
+          await scratch.db.query("UPDATE thread_wait SET expires_at = now() - interval '1 day'");
+          text += await drainAgent();
+        }
+        const ended = await reasons();
+        assert.equal(ended.at(-1), "shadowed", text);
+        assert.equal(ended.filter((reason) => reason === "shadowed").length, 1);
+        assert.ok(!ended.includes("external-approved") && !ended.includes("gate-pass"));
+        const notices = wouldPost(text).filter((body) => body.includes("external review"));
+        assert.equal(notices.length, 1, notices.join("\n---\n"));
+        const verdicts = await scratch.db.query("SELECT source FROM verdict");
+        assert.deepEqual(verdicts.rows, [{ source: "internal" }], "no verdict of the reviewer");
+        assertNothingWritten(text);
+      });
     });
   });
 });

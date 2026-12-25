@@ -47,7 +47,7 @@ function sweepOf(instanceId: string): () => Promise<number> {
       const held = await ownership().owner(leaseKeyOf(repo));
       return held?.instanceId === instanceId
         ? { allowed: true, epoch: held.epoch }
-        : { allowed: false, reason: "not-owner" };
+        : { allowed: false, reason: "owned-by-another-instance" };
     },
   });
 }
