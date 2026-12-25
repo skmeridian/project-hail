@@ -1092,7 +1092,7 @@
               "default": {},
               "type": "object",
               "properties": {
-                "max": { "default": 1500, "type": "integer", "minimum": 1, "maximum": 20000 },
+                "max": { "default": 1000, "type": "integer", "minimum": 1, "maximum": 20000 },
                 "action": { "default": "stop", "type": "string", "enum": ["stop", "park", "warn"] }
               },
               "additionalProperties": false
@@ -1161,8 +1161,8 @@
               "default": {},
               "type": "object",
               "properties": {
-                "max": { "default": 5, "type": "integer", "minimum": 1, "maximum": 30 },
-                "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
+                "max": { "default": 8, "type": "integer", "minimum": 1, "maximum": 30 },
+                "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
               },
               "additionalProperties": false
             }
@@ -1186,8 +1186,8 @@
               "default": {},
               "type": "object",
               "properties": {
-                "max": { "default": 6, "type": "integer", "minimum": 1, "maximum": 40 },
-                "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
+                "max": { "default": 10, "type": "integer", "minimum": 1, "maximum": 40 },
+                "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
               },
               "additionalProperties": false
             }
@@ -1211,8 +1211,8 @@
               "default": {},
               "type": "object",
               "properties": {
-                "max": { "default": 6, "type": "integer", "minimum": 1, "maximum": 30 },
-                "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
+                "max": { "default": 8, "type": "integer", "minimum": 1, "maximum": 30 },
+                "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
               },
               "additionalProperties": false
             }
@@ -1233,7 +1233,7 @@
           "type": "object",
           "properties": {
             "max_repeated_findings": {
-              "default": 2,
+              "default": 3,
               "type": "integer",
               "minimum": 1,
               "maximum": 5
