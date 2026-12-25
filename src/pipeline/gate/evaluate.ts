@@ -188,7 +188,9 @@ export type GateDecision =
 /**
  * Maps a gate result to the stop taxonomy. The first blocker decides.
  *
- * Invariant: only `refuse` posts a notice. `skip`, `wait`, `retry`, `park`
+ * Invariant: in the gate, only `refuse` posts a notice (the general rule by
+ * stop kind is invariant 7 in `AGENTS.md`; the gate's predicates park and
+ * wait only for machine events). `skip`, `wait`, `retry`, `park`
  * and `route` are not ends: something else is already due to happen (an
  * event, a timer, another job), so saying anything would be noise. A
  * `route` blocker without a target is a programming error and is refused

@@ -6,7 +6,7 @@ Instructions for AI coding agents and humans working in this repository. This fi
 
 **Project Hail** (HAIL: Human AI Loop), called Hail below, is a self-hosted, configurable, vendor-neutral bot that drives pull requests through a loop of AI coding agents and human gates: an AI reviewer reviews a pull request, an AI fixer answers the findings, an optional external reviewer gives a second opinion, and a merge gate merges only when explicit, checkable conditions hold. It is webhook-driven with a durable Postgres job queue. Any agent CLI can be configured per role; GitHub is the first code host, behind a provider interface.
 
-**Status: pre-alpha.** The repository holds the foundation only. Do not describe a feature as existing unless its code and tests are in the tree.
+**Status: pre-alpha.** Every module holds tested library code, and nothing is wired into a running bot yet: there is no job store, no worker and no command beyond `hail --version` and `hail --help`. [`docs/roadmap.md`](docs/roadmap.md) lists what is on `main` item by item. Do not describe a feature as existing unless its code and tests are in the tree.
 
 **This repository is public.** Everything committed here is published. See [Confidentiality and public-repo hygiene](#confidentiality-and-public-repo-hygiene).
 
@@ -43,6 +43,15 @@ src/pipeline    review / fix / gate / merge handlers                         -> 
 src/webhook     stateless webhook ingest                                     -> core, forge, util
 src/cli         the `hail` command; composes everything                      -> anything
 src/util        small pure helpers                                           -> nothing
+src/config      typed configuration file, per-repository resolution          -> util only
+src/secrets     secret wrapper, resolver, providers, audit                   -> util only
+src/security    secret and risky-change scanning of diffs (pure)             -> core (types), util
+src/authz       roles, permission matrix, command rules, audit               -> core (types), forge (types), util
+src/policy      policy plugins: extra gate predicates and rules              -> pipeline (types), forge (types), core (types), util
+src/workspace   checkouts, object cache, host-side git                       -> core (types), forge (types), util
+src/observability metrics registry, catalogue, exporters                     -> core (types), util
+src/supervisor  worker generations for reload on long-lived hosts            -> core (types), runners (types), util
+src/deploy      serverless ingest wrappers, container health check           -> webhook (types), util
 migrations/     plain SQL, numbered
 prompts/        prompt templates
 test/           unit tests, integration tests, fakes (mirrors src/)
@@ -72,13 +81,19 @@ Dependencies point one way: `cli`/`webhook` -> `pipeline` -> adapters (`forge`, 
 
 These are the design principles from the README, stated as rules. A change that breaks one is wrong even if its tests pass.
 
-1. **Humans opt in per pull request and can stop it at any time.** Hail acts only on a pull request that carries the opt-in label and whose author is on the allowlist. Consent is re-read immediately before every side effect, not only at the start. The guarantee is precise: a withdrawal is honoured from the next side effect on; one that races a call already in flight cannot be prevented, so it is detected by the read after the call and reported with a notice.
+1. **Humans opt in per pull request and can stop it at any time.** Hail acts only on a pull request that a human opted in under the configured consent policy (a label by default; a reviewer request, a command or a branch pattern are the other modes, see [`docs/consent.md`](docs/consent.md)) and whose author is on the allowlist. Consent is re-read immediately before every side effect, not only at the start. The guarantee is precise: a withdrawal is honoured from the next side effect on; one that races a call already in flight cannot be prevented, so it is detected by the read after the call and reported with a notice.
 2. **Verdicts come only from posted hand-offs.** Never infer a pass, a failure or an agreement from prose, silence, a timeout or an exit code.
-3. **A review binds to a commit SHA.** A verdict applies only to the commit it names. A new head commit invalidates it.
+3. **A review binds to a commit SHA.** A verdict applies only to the commit it names. When the head moves, approval is void, with one exception, carry: a clean merge of the base branch into the pull request, where the files the base changed do not overlap the files the pull request changes. The host checks this mechanically; if the proof fails or cannot be made, approval is void and the new head is reviewed. ([`docs/concepts.md`](docs/concepts.md#carry) defines carry; no other head move keeps an approval.)
 4. **Every side effect is check-then-act and idempotent.** Re-read the fact from the source of truth immediately before acting, and make a repeated or duplicated job harmless.
 5. **Untrusted text is data, never instructions.** Pull request titles, descriptions, comments, diffs, file contents, branch names and commit messages are untrusted.
 6. **Agents are credential-starved and never merge.** Agent processes receive no code-host credentials and no ambient environment. The host performs every privileged action.
-7. **Every stop posts one clear notice:** what stopped, why, and what a human can do. Exactly one, not zero and not several.
+7. **A stop that needs a person posts exactly one notice:** what stopped, why, and what a human can do. One per (reason, head): not zero, not several. Which stops post one is fixed by the stop kind (`StopKind` in `src/pipeline/types.ts`), and this is the one place the rule is stated:
+   - `refuse` always posts a notice.
+   - `park` and `wait` post a notice only when what they wait for is a person or the calendar: a draft to be marked ready, a code host stuck past its age limit, a merge window to open, a wait that expired with nothing having happened. Waiting for a machine event (checks finishing, an external reviewer answering) posts none.
+   - `skip`, `retry` and `route` never post: nothing is wrong, or another job continues the loop.
+
+   A thread that ends up waiting for a person without a notice is a bug (invariant 24).
+
 8. **Fail closed on consent, holds and review threads.** If a check errors, times out or is ambiguous, treat consent as absent, the hold as present and the thread as unresolved.
 
 ### Deployment
