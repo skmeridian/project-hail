@@ -14,8 +14,8 @@ import type {
   LoopWarning,
 } from "./loopTypes.js";
 import { detectNoProgress } from "./progress.js";
-import { evaluateSizeLimits, SIZE_CEILING } from "./size.js";
-import type { UnmeasuredSize } from "./sizeTypes.js";
+import { evaluateSizeLimits, lineBounds, linesPerRound, SIZE_CEILING } from "./size.js";
+import type { SizeFacts, SizeLimitsConfig, UnmeasuredSize } from "./sizeTypes.js";
 import { workingMs } from "./workingTime.js";
 
 const whole = (value: number): number =>
@@ -166,6 +166,32 @@ const NO_PROGRESS_CEILING = {
   flipFlopRounds: LIMIT_BOUNDS["no_progress.flip_flop_rounds"].ceiling,
 };
 
+/**
+ * The room a fix has before it would pass a size limit: a fix that is stopped
+ * after its run has spent its tokens for nothing. Returns the limits with no
+ * room left, or else the lines the fix may change.
+ */
+function fixRoom(
+  grants: Grants,
+  size: SizeFacts,
+  config: SizeLimitsConfig,
+): { readonly halts: readonly Halt[]; readonly lines: number } {
+  const halts: Halt[] = [];
+  let lines = linesPerRound(config);
+  for (const { limit, action, actual, max } of lineBounds(size, config)) {
+    const ceiling = SIZE_CEILING[limit];
+    const halt = check(grants, limit, actual + 1, max, ceiling, { counter: false });
+    if (halt === null) {
+      lines = Math.min(lines, Math.min(ceiling, max + grants.inForce(limit)) - actual);
+      continue;
+    }
+    const configured = action === "park" ? "park" : "stop";
+    const finding = { limit, action: configured, fixable: false, actual, max } as const;
+    halts.push({ ...halt, actual, action: actionOf(halt, configured), finding, noRoom: true });
+  }
+  return { halts, lines };
+}
+
 /** At a hard ceiling the answer is `stop`: parking would wait for an extension that can never be granted. */
 function actionOf(halt: Omit<Halt, "action">, configured: BoundAction): BoundAction {
   return halt.atCeiling ? "stop" : configured;
@@ -214,6 +240,8 @@ function unmeasurable(size: UnmeasuredSize): Halt[] {
  *   action `stop`, or else the first with `park`, in a fixed order.
  * - A fix and the review that checks it are one unit: a fix is refused when
  *   no round is left for that review.
+ * - No fix starts without room for one more line under the size limits, and
+ *   a `continue` for a fix says how many lines it may change.
  * - A size finding never routes to a fixer: it stops, parks or warns.
  * - A change that could not be measured never continues: it stops when no
  *   later attempt could measure it, and is otherwise `unmeasured`.
@@ -275,6 +303,13 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     }
   }
 
+  let lineAllowance: number | undefined;
+  if (state.step === "fix" && !("unmeasured" in state.size)) {
+    const room = fixRoom(grants, state.size, config.size);
+    halts.push(...room.halts.filter(({ limit }) => !halts.some((halt) => halt.limit === limit)));
+    lineAllowance = room.lines;
+  }
+
   const progress = detectNoProgress(state.history, config.noProgress);
   if (progress.kind === "no-progress") {
     // Oscillation has no threshold and so no ceiling; the round limits bound it.
@@ -290,7 +325,10 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   if (decisive === undefined && unmeasured !== null) {
     return { kind: "unmeasured", reason: unmeasured.unmeasured, warnings };
   }
-  if (decisive === undefined) return { kind: "continue", warnings, consume: grants.uses() };
+  if (decisive === undefined) {
+    const room = lineAllowance === undefined ? {} : { lineAllowance };
+    return { kind: "continue", warnings, consume: grants.uses(), ...room };
+  }
   return {
     kind: decisive.action,
     limit: decisive.limit,

@@ -49,7 +49,14 @@ export interface LoopQuestion {
  * command. `reason` is a stable lowercase code and `detail` is host-written.
  */
 export type LoopVerdict =
-  | { readonly action: "continue" }
+  | {
+      readonly action: "continue";
+      /**
+       * Before a fix: how many lines it may change before a size limit would
+       * stop it. The fixer is told, and the host checks it before the push.
+       */
+      readonly lineAllowance?: number;
+    }
   | { readonly action: "stop"; readonly reason: string; readonly detail: string }
   | {
       readonly action: "park";

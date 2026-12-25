@@ -188,6 +188,11 @@ export type LoopDecision =
       readonly warnings: readonly LoopWarning[];
       /** Grant units this round uses. Record them, then run the round. */
       readonly consume: readonly GrantUse[];
+      /**
+       * Before a fix: the lines it may change without passing a size limit, at
+       * least 1. Tell the fixer, and check the result before it is pushed.
+       */
+      readonly lineAllowance?: number;
     }
   | {
       /**

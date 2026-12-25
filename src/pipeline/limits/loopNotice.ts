@@ -15,6 +15,8 @@ export interface Halt {
   readonly step?: LoopStep;
   readonly progress?: Extract<Progress, { kind: "no-progress" }>;
   readonly finding?: SizeFinding;
+  /** The limit is not passed, but nothing is left under it for a fix. */
+  readonly noRoom?: true;
   /**
    * Set when the change could not be measured file by file. `total`: the
    * figure is the code host's own total. Otherwise there is no figure, for
@@ -62,6 +64,13 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
       what: "The change is too large to be measured file by file, so no round was started.",
       why: `The code host's own total is ${halt.actual} against a hard ceiling of ${halt.max} (limits.${halt.limit}). Nothing is left out of that total, lockfiles and generated files included.`,
       first: ["Split the change into smaller pull requests."],
+    };
+  }
+  if (halt.noRoom === true) {
+    return {
+      what: "A fix would take the change over a size limit, so none was started.",
+      why: `${figures}, which leaves no room for another line.`,
+      first: ["Fix the open findings by hand, or split the change into smaller pull requests."],
     };
   }
   if (halt.finding !== undefined) {

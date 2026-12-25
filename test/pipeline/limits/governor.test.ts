@@ -61,7 +61,9 @@ const grant = (over: Partial<ExtendGrant>): ExtendGrant => ({
 });
 
 const CONFIG = DEFAULT_LOOP_LIMITS;
-const CONTINUE = { kind: "continue", warnings: [], consume: [] };
+/** The room of a small change is what one fix may change. */
+const ROOM = { lineAllowance: CONFIG.size.fix.maxChangedLinesPerRound.max };
+const CONTINUE = { kind: "continue", warnings: [], consume: [], ...ROOM };
 const A = { source: "internal", path: "src/a.ts", line: null, titleHash: "hash-a" } as const;
 const stuck: ReviewRound[] = [1, 2, 3].map((n) => ({
   headSha: `h${n}`,
@@ -166,6 +168,49 @@ describe("decideLoop", () => {
         assert.match(decision.notice.why, /New commits do not reset this count/u);
         assert.doesNotMatch(decision.notice.actions.join(" "), /push/iu);
       }
+    });
+  });
+
+  describe("the room a fix has", () => {
+    const LIMIT = CONFIG.size.pr.maxChangedLines.max;
+    const PER_ROUND = CONFIG.size.fix.maxChangedLinesPerRound.max;
+    const ask = (changed: number, over: Partial<LoopState> = {}, config = CONFIG) =>
+      decideLoop(state({ size: { pr: lines(changed) }, ...over }), config);
+    const room = (...args: Parameters<typeof ask>) => {
+      const decision = ask(...args);
+      return decision.kind === "continue" ? decision.lineAllowance : decision.kind;
+    };
+
+    it("no fix starts when it could not add a line, and the review of the same change does", () => {
+      assert.equal(room(LIMIT - 1), 1);
+      const full = ask(LIMIT);
+      assert.equal(full.kind, "stop");
+      assert.equal(full.limit, "pr.max_changed_lines");
+      assert.match(full.notice.what, /A fix would take the change over a size limit/u);
+      assert.match(full.notice.actions.join(" "), /bot:extend/u);
+      assert.equal(ask(LIMIT, { step: "review" }).kind, "continue");
+    });
+
+    it("a fix is told the smallest of what the limits leave", () => {
+      assert.equal(room(10), PER_ROUND);
+      assert.equal(room(LIMIT - 20), 20);
+      const fixes = { changedLinesAtOptIn: 100, changedLinesByFixes: 195 };
+      const { floorLines } = CONFIG.size.fix.maxGrowth;
+      assert.equal(room(10, { size: { pr: lines(10), fixes } }), floorLines - 195);
+      const spent = { ...fixes, changedLinesByFixes: floorLines };
+      const grown = ask(10, { size: { pr: lines(10), fixes: spent } });
+      assert.ok(grown.kind !== "continue");
+      assert.equal(grown.limit, "fix.max_growth");
+    });
+
+    it("an extension makes room, and a limit that only warns leaves it up to the ceiling", () => {
+      const more = grant({ limit: "pr.max_changed_lines", amount: 40 });
+      assert.equal(room(LIMIT, { grants: [more] }), 40);
+      const maxChangedLines = { max: LIMIT, action: "warn" } as const;
+      const size = { ...CONFIG.size, pr: { ...CONFIG.size.pr, maxChangedLines } };
+      const { ceiling } = LIMIT_BOUNDS["pr.max_changed_lines"];
+      assert.equal(room(ceiling - 5, {}, { ...CONFIG, size }), 5);
+      assert.equal(room(ceiling, {}, { ...CONFIG, size }), "stop");
     });
   });
 
@@ -395,7 +440,11 @@ describe("decideLoop", () => {
     it("a no-progress grant allows one more round, and a halt uses no grant", () => {
       const one = grant({ limit: "no_progress" });
       const decision = decideLoop(state({ step: "review", history: stuck, grants: [one] }), CONFIG);
-      assert.deepEqual(decision, { ...CONTINUE, consume: [{ grantId: "g1", units: 1 }] });
+      assert.deepEqual(decision, {
+        kind: "continue",
+        warnings: [],
+        consume: [{ grantId: "g1", units: 1 }],
+      });
       const halted = decideLoop(state({ history: stuck, roundsForPr: 99, grants: [one] }), CONFIG);
       assert.equal(halted.kind, "stop");
       assert.ok(!("consume" in halted));
@@ -439,7 +488,7 @@ describe("decideLoop", () => {
     );
     assert.equal(huge.kind, "stop");
     const big = decideLoop(
-      state({ size: { pr: lines(LIMIT_BOUNDS["pr.max_changed_lines"].ceiling) } }),
+      state({ step: "review", size: { pr: lines(LIMIT_BOUNDS["pr.max_changed_lines"].ceiling) } }),
       config,
     );
     assert.equal(big.kind, "continue");
@@ -519,7 +568,10 @@ describe("decideLoop", () => {
   });
 
   it("maps to the handler kit's verdict, and a park always has a bounded expiry", () => {
-    assert.deepEqual(toLoopVerdict(decideLoop(state(), CONFIG), T0, 1000), { action: "continue" });
+    assert.deepEqual(toLoopVerdict(decideLoop(state(), CONFIG), T0, 1000), {
+      action: "continue",
+      ...ROOM,
+    });
     const stop = toLoopVerdict(decideLoop(state({ roundsForPr: 99 }), CONFIG), T0, 1000);
     assert.equal(stop.action, "stop");
     assert.equal(stop.action === "stop" && stop.reason, "limit-fix-max-rounds-per-pr");

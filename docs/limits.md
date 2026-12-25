@@ -70,6 +70,14 @@ A file is left out of every size figure only when one of these holds. None of th
 
 What was left out is reported beside the counted figures.
 
+## Room for a fix
+
+A fix that a size limit stops after its run has used its tokens for nothing. So before a fix starts, Hail checks that it could change at least one more line under `pr.max_changed_lines`, and under `fix.max_growth` where the growth is known. If not, the loop stops or parks at that limit without starting the fixer, although the change itself is still within the limit. A review of the same change still runs.
+
+When there is room, the governor also says how many lines the fix may change: the smallest of `fix.max_changed_lines_per_round` and the room under those limits. A limit set to `warn` leaves room up to its ceiling.
+
+> The fixer is not told this number yet, and nothing compares its result with it before the push.
+
 ## What counts as working time
 
 `max_elapsed` counts the time since the pull request opted in, without the time in which it was parked. A pull request is parked while it waits for checks, a merge queue, a reviewer, a command or a person. So a pull request that waited a week for a person has not used up two days of work.
