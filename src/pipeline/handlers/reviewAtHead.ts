@@ -16,6 +16,18 @@ export const INTERNAL_SOURCE = "internal";
 export const DECLINE_SOURCE = "decline";
 
 /**
+ * The verdict source of a review of a commit that exists only in shadow mode.
+ *
+ * Invariant: no rule that lets a pull request go on reads this source, in any
+ * write mode. So such a verdict counts for nothing once the repository is
+ * live, nor when the same commit is later pushed by somebody.
+ */
+export const UNPUSHED_SOURCE = "internal-unpushed";
+
+/** The verdict sources Hail itself writes. A row under any other name is an external reviewer's. */
+export const OWN_SOURCES: readonly string[] = [INTERNAL_SOURCE, DECLINE_SOURCE, UNPUSHED_SOURCE];
+
+/**
  * The newest record at `head` that is an internal review or a pass from
  * accepted declines, or null. Pure.
  *
