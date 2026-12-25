@@ -204,7 +204,7 @@ export async function finishInCheckout(
     return stopWith(notice, "the secret scan refused the push");
   }
 
-  // A push is not a code-host call, so the write guard cannot hold it back: ask it first.
+  // The host's push asks the write guard too; asked here first, so shadow mode is a plain dry run.
   const live = writeModeOf(host, pr.repo) === "live";
   if (live) await leaveMergeQueue(deps, scene);
   const push = await checkout.push(live ? "send" : "dry-run");
@@ -212,7 +212,8 @@ export async function finishInCheckout(
   switch (push.kind) {
     case "would-push": {
       keep.work = false;
-      if (live) throw new Error("a push that was asked to send reported a dry run");
+      // The mode left `live` after it was read here: nothing was sent, and the retry runs in the new mode.
+      if (live) throw new TransientError("the write mode changed before the push");
       ctx.log.event("effect.would", {
         op: "git.push",
         repo: pr.repo.slug,
