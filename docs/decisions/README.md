@@ -26,6 +26,7 @@ Write an ADR when a choice is expensive to reverse, constrains many later choice
 | [0005](0005-deployment-cleanup-and-token-economy.md) | Deployment targets, cleanup and token economy | Accepted |
 | [0006](0006-policy-plugins-and-supervised-reload.md) | Policy plugins and supervised reload          | Accepted |
 | [0007](0007-requirements-r1-r11.md)                  | Requirements R1 to R11                        | Accepted |
+| [0008](0008-issue-to-pull-request-builder.md)        | A builder: from an issue to a pull request    | Proposed |
 
 ## Template
 
