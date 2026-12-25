@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { Comment, NormalisedEvent, PullRequest, Review } from "../../forge/types.js";
+import type { Actor, Comment, NormalisedEvent, PullRequest, Review } from "../../forge/types.js";
 import type { PollEventSpec } from "./events.js";
 import { pollEvent } from "./events.js";
 import type { ActivityMark, DiffOptions, RepoCursor, RepoObservation, SeenPr } from "./types.js";
@@ -22,6 +22,17 @@ export interface PollDiff {
 function digest(pr: PullRequest): string {
   const text = JSON.stringify([pr.title, pr.body, pr.baseBranch, pr.draft]);
   return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * Who caused an event, as the payload carries it: the login and, when the
+ * forge reports one, the stable account id. Webhook adapters set the same
+ * two fields, so the self-event guard treats both ingest paths alike.
+ */
+function actor(who: Actor): { author: string; authorId?: string } {
+  return who.id === undefined || who.id === ""
+    ? { author: who.login }
+    : { author: who.login, authorId: who.id };
 }
 
 function ms(time: string | null): number {
@@ -127,7 +138,9 @@ export function diffRepo(
 
     if (seen === undefined) {
       if (open && emitOnFirstSight) {
-        emit({ kind: "pr.opened", action: "opened", pin: pr.updatedAt, payload: head });
+        // Opening is the one pull request change whose actor a listing shows: the author.
+        const payload = { ...head, ...actor(pr.author) };
+        emit({ kind: "pr.opened", action: "opened", pin: pr.updatedAt, payload });
       }
     } else if (seen.state === "open" && !open) {
       const payload = { ...head, merged: pr.state === "merged" };
@@ -172,7 +185,7 @@ export function diffRepo(
           action: edited ? "edited" : "created",
           discriminator: id,
           pin: time,
-          payload: { commentId: id, author: comment.author.login, ...body(comment.body) },
+          payload: { commentId: id, ...actor(comment.author), ...body(comment.body) },
         });
       }
       const timedReviews = activity.value.reviews
@@ -188,7 +201,7 @@ export function diffRepo(
           payload: {
             reviewId: id,
             reviewState: review.state,
-            author: review.author.login,
+            ...actor(review.author),
             headSha: review.commit ?? pr.headSha,
             ...body(review.body),
           },

@@ -168,7 +168,7 @@ export function validateResult(
 export function parseResult<R extends ResultRole>(
   role: R,
   answer: string,
-  options: ExtractOptions = {},
+  options: ExtractOptions,
 ): ParsedResult<ResultByRole[R]> {
   const block = extractResultBlock(answer, options);
   return block.ok ? validateResult(role, block.value) : block;
@@ -177,23 +177,20 @@ export function parseResult<R extends ResultRole>(
 /** {@link parseResult} for the reviewer. */
 export function parseReviewResult(
   answer: string,
-  options: ExtractOptions = {},
+  options: ExtractOptions,
 ): ParsedResult<ReviewResult> {
   return parseResult("review", answer, options);
 }
 
 /** {@link parseResult} for the fixer. */
-export function parseFixResult(
-  answer: string,
-  options: ExtractOptions = {},
-): ParsedResult<FixResult> {
+export function parseFixResult(answer: string, options: ExtractOptions): ParsedResult<FixResult> {
   return parseResult("fix", answer, options);
 }
 
 /** {@link parseResult} for the conflict resolver. */
 export function parseResolveResult(
   answer: string,
-  options: ExtractOptions = {},
+  options: ExtractOptions,
 ): ParsedResult<ResolveResult> {
   return parseResult("resolve", answer, options);
 }
@@ -202,9 +199,9 @@ export function parseResolveResult(
  * Serialises a result value as a block. Used by in-process runners, fakes and
  * documentation; `parseResult` reads back what this writes.
  *
- * @throws {TypeError} if `nonce` is not a valid nonce.
+ * @throws {TypeError} if `nonce` is missing or not a valid nonce.
  */
-export function formatResultBlock(value: unknown, nonce?: string): string {
+export function formatResultBlock(value: unknown, nonce: string): string {
   return `${beginLine(nonce)}\n${JSON.stringify(value, null, 2)}\n${endLine(nonce)}`;
 }
 
@@ -214,11 +211,11 @@ export function formatResultBlock(value: unknown, nonce?: string): string {
  * turn costs a few tokens and repeats neither the context nor the agent's
  * text.
  *
- * @throws {TypeError} if `nonce` is not a valid nonce.
+ * @throws {TypeError} if `nonce` is missing or not a valid nonce.
  */
 export function repairMessage(
   failure: Extract<ParsedResult<never>, { ok: false }>,
-  nonce?: string,
+  nonce: string,
 ): string {
   return [
     `Your answer had no usable result block (${failure.why}): ${failure.detail}.`,

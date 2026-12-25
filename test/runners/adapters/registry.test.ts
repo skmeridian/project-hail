@@ -136,7 +136,8 @@ describe("enforcementTable", () => {
       "local-model": "tool-policy",
     });
     assert.deepEqual(enforcementTable(registry, "workspace-write"), {
-      reviewer: "tool-policy",
+      // Declared prompt-only until an operator has verified the permission rules and says so.
+      reviewer: "prompt-only",
       fixer: "prompt-only",
       "local-model": undefined,
     });

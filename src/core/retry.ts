@@ -10,6 +10,12 @@ import type { Outcome } from "./types.js";
 export interface RetryPolicy {
   /** A transient failure on this attempt or later is terminal. */
   readonly maxAttempts: number;
+  /**
+   * The same bound for a step that runs an agent. An agent run is paid work
+   * with an identical prompt, so it gets one automatic retry per head: the
+   * default is 2 attempts. Never raises `maxAttempts`.
+   */
+  readonly maxAgentAttempts: number;
   /** Backoff grows by this many seconds per spent attempt. */
   readonly backoffStepSeconds: number;
   /** Upper bound of the transient backoff. */
@@ -33,9 +39,13 @@ export interface RetryPolicy {
   readonly maxNotNowRequeues: number;
 }
 
-/** The defaults: six attempts, backoff `min(45 s x attempts, 300 s)`, paused jobs wait 30 minutes. */
+/**
+ * The defaults: six attempts (two for an agent step), backoff
+ * `min(45 s x attempts, 300 s)`, paused jobs wait 30 minutes.
+ */
 export const DEFAULT_RETRY_POLICY: RetryPolicy = {
   maxAttempts: 6,
+  maxAgentAttempts: 2,
   backoffStepSeconds: 45,
   backoffCapSeconds: 300,
   pausedDelaySeconds: 30 * 60,
@@ -118,6 +128,8 @@ export interface ErrorDecisionInput {
   readonly attempt: number;
   /** Refunded re-queues so far in the same scope, this one included, when known. */
   readonly notNowCount?: number;
+  /** True when the step runs an agent; it is then bounded by `maxAgentAttempts`. */
+  readonly agentStep?: boolean;
   /** When the job row was created; bounds how long attempts are refunded. */
   readonly createdAt: Date;
   readonly now: Date;
@@ -130,7 +142,11 @@ function spendAttempt(
   delaySeconds: number,
   exhaustedReason: string,
 ): ErrorDisposition {
-  if (input.attempt >= policy.maxAttempts) {
+  const limit =
+    input.agentStep === true
+      ? Math.min(policy.maxAttempts, Math.max(1, policy.maxAgentAttempts))
+      : policy.maxAttempts;
+  if (input.attempt >= limit) {
     return {
       action: "fail",
       error,
@@ -147,7 +163,8 @@ function spendAttempt(
  * Invariants:
  * - An error that declares no valid class is fatal, so a bug can never become
  *   an endless retry loop.
- * - Every path is bounded: transient failures by `maxAttempts`, refunded
+ * - Every path is bounded: transient failures by `maxAttempts` (an agent
+ *   step by `maxAgentAttempts`: one automatic retry per head), refunded
  *   re-queues by the job's age (`notNowBudgetSeconds`) and, when counted, by
  *   their number (`maxNotNowRequeues`).
  * - A stale plan (`replan`) is never a failure and never a notice. It cannot

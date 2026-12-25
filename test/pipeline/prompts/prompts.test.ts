@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { PROMPT_FILES, promptVersion, renderPrompt } from "../../../src/pipeline/prompts.js";
-import type { PromptRequest, PromptRole } from "../../../src/pipeline/prompts.js";
+import type { PromptOverlay, PromptRequest, PromptRole } from "../../../src/pipeline/prompts.js";
 import { parseResult } from "../../../src/pipeline/protocol/index.js";
 
 const promptsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "prompts");
@@ -70,8 +70,8 @@ describe("prompt templates", () => {
       const found = examples(role);
       assert.ok(found.length >= 1, `${role} has an example`);
       for (const json of found) {
-        const block = `HAIL-RESULT-BEGIN\n${json}\nHAIL-RESULT-END`;
-        const parsed = parseResult(roles[role], block);
+        const block = `HAIL-RESULT-BEGIN n1\n${json}\nHAIL-RESULT-END n1`;
+        const parsed = parseResult(roles[role], block, { nonce: "n1" });
         assert.deepEqual(parsed.ok ? "ok" : parsed.detail, "ok", `${role}: ${json}`);
       }
     }
@@ -186,7 +186,11 @@ describe("renderPrompt", () => {
 
   it("adds a repository overlay to the stable part and to the version", () => {
     const plain = renderPrompt(request());
-    const rendered = renderPrompt(request({ overlay: "Pay attention to migrations.\r\n" }));
+    const overlay = {
+      text: "Pay attention to migrations.\r\n",
+      source: { kind: "config" },
+    } as const;
+    const rendered = renderPrompt(request({ overlay }));
     assert.ok(rendered.stablePrefixChars > plain.stablePrefixChars);
     assert.ok(
       rendered.text
@@ -196,6 +200,45 @@ describe("renderPrompt", () => {
     assert.notEqual(rendered.version, plain.version);
     assert.equal(plain.version, promptVersion(load("reviewer")));
     assert.match(plain.version, /^[0-9a-f]{12}$/u);
+  });
+
+  it("accepts an overlay only from configuration or the base branch", () => {
+    const text = "Pay attention to migrations.";
+    const base = "b".repeat(40);
+    const fromBase = renderPrompt(
+      request({ overlay: { text, source: { kind: "base-branch", sha: base } } }),
+    );
+    assert.ok(fromBase.text.includes(`## Repository instructions\n\n${text}`));
+    const refused: unknown[] = [
+      { kind: "pr-head", sha: base },
+      { kind: "head" },
+      { kind: "base-branch" },
+      { kind: "base-branch", sha: "" },
+      { kind: "base-branch", sha: "main" },
+      // The commit under review, called "base".
+      { kind: "base-branch", sha: head },
+      undefined,
+      null,
+    ];
+    for (const source of refused) {
+      const overlay = { text, source } as PromptOverlay;
+      assert.throws(() => renderPrompt(request({ overlay })), TypeError, JSON.stringify(source));
+    }
+    // A bare string, as before this rule, is refused too.
+    assert.throws(
+      () => renderPrompt(request({ overlay: text as unknown as PromptOverlay })),
+      TypeError,
+    );
+  });
+
+  it("always puts the run's nonce on the result block's marker lines", () => {
+    const rendered = renderPrompt(request({ nonce: "r7Qx-21" }));
+    assert.ok(rendered.text.includes("- result block opening line: HAIL-RESULT-BEGIN r7Qx-21"));
+    assert.ok(rendered.text.includes("- result block closing line: HAIL-RESULT-END r7Qx-21"));
+    for (const nonce of [undefined, "", "a b"]) {
+      const bad = { ...request(), nonce } as PromptRequest;
+      assert.throws(() => renderPrompt(bad), TypeError);
+    }
   });
 });
 

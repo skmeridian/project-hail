@@ -67,8 +67,12 @@ export interface DataBlock {
 export interface PromptRequest {
   /** The role template: static text, no placeholders. */
   readonly template: string;
-  /** Extra instructions from trusted per-repository configuration. Never taken from a pull request. */
-  readonly overlay?: string;
+  /**
+   * Extra instructions for this repository. They are placed in the
+   * instruction section, so the caller must say where the text was read
+   * from, and only two sources are accepted; see {@link PromptOverlay}.
+   */
+  readonly overlay?: PromptOverlay;
   /** Instruction lines from a trusted pull request body. */
   readonly specLines?: readonly SpecLine[];
   /** Untrusted material, most important first: when the total cap is reached, later blocks are cut first. */
@@ -81,8 +85,56 @@ export interface PromptRequest {
    * data block and is refused here.
    */
   readonly run: Readonly<Record<string, string>>;
-  /** The per-run token for the result block's marker lines. */
-  readonly nonce?: string;
+  /** The per-run token for the result block's marker lines. Mandatory: a prompt never asks for a block without one. */
+  readonly nonce: string;
+}
+
+/**
+ * Where an overlay's text was read from.
+ *
+ * - `config`: the operator's configuration file.
+ * - `base-branch`: a file in the repository, read at commit `sha` of the
+ *   pull request's BASE branch.
+ *
+ * There is deliberately no way to name the pull request's head: a file a
+ * pull request can change is untrusted and belongs in a data block.
+ */
+export type OverlaySource =
+  { readonly kind: "config" } | { readonly kind: "base-branch"; readonly sha: string };
+
+/** Repository instructions together with their provenance. */
+export interface PromptOverlay {
+  readonly text: string;
+  readonly source: OverlaySource;
+}
+
+const COMMIT_ID = /^[0-9a-f]{7,64}$/u;
+
+/**
+ * Checks an overlay's provenance and returns its text.
+ *
+ * Invariant: text reaches the instruction section only from configuration or
+ * from the base branch. Anything else is refused: an unknown source, a
+ * base-branch source without a commit id, and a "base" commit that is the
+ * commit under review (`run.head`), because that is the pull request's own
+ * content under another name.
+ */
+function overlayText(overlay: PromptOverlay | undefined, run: PromptRequest["run"]): string {
+  if (overlay === undefined) return "";
+  // Checked at run time too: the value may come from code that bypassed the types.
+  const source: { readonly kind?: unknown; readonly sha?: unknown } | undefined = overlay.source;
+  if (typeof overlay.text !== "string") throw new TypeError("a prompt overlay must carry text");
+  if (source?.kind === "config") return overlay.text;
+  if (source?.kind !== "base-branch") {
+    throw new TypeError("a prompt overlay must come from configuration or the base branch");
+  }
+  if (typeof source.sha !== "string" || !COMMIT_ID.test(source.sha)) {
+    throw new TypeError("a base-branch prompt overlay must name the base commit it was read at");
+  }
+  if (source.sha === run["head"]) {
+    throw new TypeError("a prompt overlay must not be read at the pull request's head");
+  }
+  return overlay.text;
 }
 
 /** Which files a prompt showed whole and which it did not. */
@@ -161,6 +213,10 @@ export function promptVersion(template: string, overlay = ""): string {
  *   template with a placeholder is refused, and run parameters that are not
  *   plain single-line values are refused, so there is no path by which
  *   untrusted text reaches the instructions.
+ * - The overlay is the only other text in the instruction section, and it
+ *   is accepted only with a stated source that is configuration or the base
+ *   branch, never the pull request's head.
+ * - The result block's marker lines always carry the run's nonce.
  * - The stable part comes first and is byte-identical across runs: template,
  *   then overlay. Per-run values come last.
  * - Context that does not fit is cut and marked `TRUNCATED` outside the
@@ -170,7 +226,8 @@ export function promptVersion(template: string, overlay = ""): string {
  * Uses `\n` line endings.
  *
  * @throws {TypeError} if the template holds a placeholder, a run parameter
- * is not a plain host value, or a cap is not a non-negative integer.
+ * is not a plain host value, a cap is not a non-negative integer, the
+ * overlay's source is not acceptable, or the nonce is missing or invalid.
  */
 export function renderPrompt(request: PromptRequest): RenderedPrompt {
   const template = normalise(request.template);
@@ -181,7 +238,7 @@ export function renderPrompt(request: PromptRequest): RenderedPrompt {
   if (!Number.isSafeInteger(request.maxDataChars) || request.maxDataChars < 0) {
     throw new TypeError("maxDataChars must be a non-negative integer");
   }
-  const overlay = normalise(request.overlay ?? "");
+  const overlay = normalise(overlayText(request.overlay, request.run));
   const stable =
     overlay === "" ? template : `${template}\n\n## Repository instructions\n\n${overlay}`;
   const parts: string[] = [stable];

@@ -140,7 +140,8 @@ const reviewerPolicy = {
 export const reviewer = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("comment-pattern"),
-    logins: z.array(text).min(1),
+    /** The reviewer's accounts, by stable id. A verdict is trusted by account identity, never by login. */
+    accounts: z.array(account).min(1),
     approve_pattern: pattern,
     changes_pattern: pattern.optional(),
     decline_pattern: pattern.optional(),
@@ -150,7 +151,8 @@ export const reviewer = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("native-review"),
-    logins: z.array(text).min(1),
+    /** The reviewer's accounts, by stable id. A verdict is trusted by account identity, never by login. */
+    accounts: z.array(account).min(1),
     ...reviewerPolicy,
   }),
   z.strictObject({

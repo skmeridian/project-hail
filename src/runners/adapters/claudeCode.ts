@@ -1,5 +1,5 @@
 import type { AdapterSpecInput } from "../spec/schema.js";
-import { afterStatus, atLineStart } from "./anchor.js";
+import { afterStatus, anyOf, atLineStart } from "./anchor.js";
 
 /**
  * The only `git` subcommands a `workspace-write` run may start: enough to
@@ -18,14 +18,36 @@ export const CLAUDE_CODE_GIT_SUBCOMMANDS = [
 ] as const;
 
 /**
+ * The subcommands that print history or differences. `git` lets each of
+ * them start a program (an external diff driver or a text-conversion
+ * filter, both named by configuration and attributes inside the checkout)
+ * and write its output to any path (`--output`). They are allowed only in
+ * the form that begins with {@link CLAUDE_CODE_GIT_SAFE_DIFF}.
+ */
+export const CLAUDE_CODE_GIT_DIFF_SUBCOMMANDS = ["diff", "log", "show"] as const;
+
+/** The options a history or difference subcommand must begin with: no external diff driver, no text conversion. */
+export const CLAUDE_CODE_GIT_SAFE_DIFF = "--no-ext-diff --no-textconv";
+
+function isDiffSubcommand(subcommand: string): boolean {
+  return (CLAUDE_CODE_GIT_DIFF_SUBCOMMANDS as readonly string[]).includes(subcommand);
+}
+
+/**
  * Permission rules that allow each named subcommand, bare and with
- * arguments. The rule names the subcommand as the FIRST word after `git`, so
+ * arguments; `diff`, `log` and `show` only when they begin with
+ * {@link CLAUDE_CODE_GIT_SAFE_DIFF}. The rule names the subcommand as the FIRST word after `git`, so
  * an option placed before it (`git -c …`, `git -C …`, `git --exec-path=…`),
  * an alias and every other subcommand match no rule. With
  * `--permission-prompts none`, what matches no allow rule is denied.
  */
 export const CLAUDE_CODE_GIT_ALLOW: readonly string[] = CLAUDE_CODE_GIT_SUBCOMMANDS.flatMap(
-  (subcommand) => [`Bash(git ${subcommand})`, `Bash(git ${subcommand} *)`],
+  (subcommand) => {
+    const head = isDiffSubcommand(subcommand)
+      ? `git ${subcommand} ${CLAUDE_CODE_GIT_SAFE_DIFF}`
+      : `git ${subcommand}`;
+    return [`Bash(${head})`, `Bash(${head} *)`];
+  },
 );
 
 /**
@@ -47,6 +69,12 @@ export const CLAUDE_CODE_GIT_DENY: readonly string[] = [
   "Bash(git push *)",
   "Bash(git remote *)",
   "Bash(git submodule *)",
+  // A later option would undo the required prefix, and --output writes to any path.
+  ...CLAUDE_CODE_GIT_DIFF_SUBCOMMANDS.flatMap((subcommand) => [
+    `Bash(git ${subcommand} *--output*)`,
+    `Bash(git ${subcommand} *--ext-diff*)`,
+    `Bash(git ${subcommand} *--textconv*)`,
+  ]),
 ];
 
 /**
@@ -56,20 +84,28 @@ export const CLAUDE_CODE_GIT_DENY: readonly string[] = [
  * wording follow the vendor's published documentation and are not exercised
  * against a live session. See docs/runners.md for the verification record.
  *
- * Confinement is by tool policy: `--tools` limits which built-in tools exist
- * for the run and `--permission-prompts none` denies anything that would ask,
- * so a read-only run has no edit or shell tool at all. User-level tool
- * servers are excluded by `--strict-mcp-config`, and `--restricted` keeps the
- * settings files of the repository (which a pull request controls) from
- * adding permission rules.
+ * A `read-only` run is confined by tool policy: `--tools` limits which
+ * built-in tools exist for the run and `--permission-prompts none` denies
+ * anything that would ask, so the run has no edit or shell tool at all.
+ * User-level tool servers are excluded by `--strict-mcp-config`.
  *
- * A `workspace-write` run may edit files and start only the `git`
- * subcommands in {@link CLAUDE_CODE_GIT_SUBCOMMANDS}. That is a policy of
- * the CLI's permission layer, not a sandbox, and it has limits that
- * docs/runners.md states: an allowed subcommand still takes its own options,
- * `git commit` runs the repository's hooks, and how the CLI matches a rule
- * against a compound shell command was read in its documentation, not
- * observed.
+ * A `workspace-write` run is given permission rules that allow file edits
+ * and only the `git` subcommands in {@link CLAUDE_CODE_GIT_SUBCOMMANDS}.
+ * The profile is nevertheless declared `prompt-only`: whether those rules
+ * hold depends on how the CLI matches them (exact rules, deny over allow,
+ * compound shell commands, a `*` in the middle of a rule), which was read
+ * in its help and never observed. And `git commit` is a way to run code:
+ * it executes the hooks under `.git/hooks`, which the agent's file tools may
+ * be able to write. An operator who
+ * has checked those points on their CLI version may raise the runner to
+ * `tool-policy` with the `enforcement` override; docs/runners.md lists the
+ * checks.
+ *
+ * The `restricted` option (on by default) passes `--restricted`, which
+ * keeps the settings files of the repository, which a pull request
+ * controls, from adding permission rules. A CLI version without the flag
+ * rejects it; that failure is classified `outdated`, and the option can be
+ * turned off per runner.
  */
 export const claudeCode: AdapterSpecInput = {
   command: "claude",
@@ -78,16 +114,20 @@ export const claudeCode: AdapterSpecInput = {
   args: [
     ["--print", "--output-format", "stream-json", "--verbose"],
     ["--no-session-persistence", "--strict-mcp-config", "--permission-prompts", "none"],
-    ["--restricted"],
+    ["{option:restricted}"],
     ["--model", "{model}"],
     ["--effort", "{effort}"],
     ["{auth}"],
     ["{profile}"],
   ],
+  options: {
+    restricted: { default: true, args: ["--restricted"] },
+  },
   profiles: {
     "read-only": { enforcement: "tool-policy", args: ["--tools", "Read,Grep,Glob"] },
     "workspace-write": {
-      enforcement: "tool-policy",
+      // Not `tool-policy`: the rules below were never observed in a live session. See the note above.
+      enforcement: "prompt-only",
       args: [
         "--permission-mode",
         "acceptEdits",
@@ -170,11 +210,13 @@ export const claudeCode: AdapterSpecInput = {
     {
       class: "auth",
       self_exited_only: true,
-      pattern: atLineStart(
-        "invalid api key",
-        "not logged in",
-        "please run /login",
-        "(?:your )?oauth token (?:has )?expired",
+      pattern: anyOf(
+        atLineStart(
+          "invalid api key",
+          "not logged in",
+          "please run /login",
+          "(?:your )?oauth token (?:has )?expired",
+        ),
         afterStatus("authentication_error"),
       ),
     },
@@ -185,12 +227,16 @@ export const claudeCode: AdapterSpecInput = {
         "(?:this|your) (?:client|version|cli)[^\\n]{0,40}(?:needs|requires) an? (?:update|upgrade)",
         "(?:this|your) version (?:is )?no longer supported",
         "please (?:update|upgrade) claude",
+        // The option parser's answer to a flag this version does not have.
+        "unknown option '?--restricted\\b",
       ),
     },
     {
       class: "capacity",
-      pattern: atLineStart(
-        "(?:the )?(?:service|server|model|api) is (?:overloaded|at capacity|temporarily unavailable)",
+      pattern: anyOf(
+        atLineStart(
+          "(?:the )?(?:service|server|model|api) is (?:overloaded|at capacity|temporarily unavailable)",
+        ),
         afterStatus("overloaded_error|rate_limit_error"),
       ),
     },
