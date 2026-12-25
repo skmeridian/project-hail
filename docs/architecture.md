@@ -19,7 +19,7 @@ The process is coded; a model is called only for judgment. A webhook (or a poll)
 | Pipeline      | `src/pipeline`      | Snapshot, gate predicates, result protocol, handlers for each job kind, notices                       | `src/pipeline/types.ts`      | decisions as pure libraries; no handlers                                      |
 | Webhook       | `src/webhook`       | Stateless ingest: verify, normalise, enqueue                                                          | `src/webhook/types.ts`       | handler and server; no job store behind them                                  |
 | Workspace     | `src/workspace`     | Checkouts and host-side git (merge base, conflict detection, push)                                    | `src/workspace/types.ts`     | workspaces, cache, git runner; no merges or pushes                            |
-| Configuration | `src/config`        | Typed configuration file with per-repository overrides                                                | `src/config/types.ts`        | schema and loader; nothing consumes it                                        |
+| Configuration | `src/config`        | Typed configuration file with per-repository overrides                                                | `src/config/types.ts`        | schema, loader, `checkConfig`; nothing consumes it                            |
 | Secrets       | `src/secrets`       | One resolver for every secret, values that redact themselves                                          | `src/secrets/types.ts`       | implemented; not wired in                                                     |
 | Security      | `src/security`      | Secret and risky-change scanning of diffs                                                             | the functions themselves     | implemented, pure; not wired in                                               |
 | Authorization | `src/authz`         | Roles, the permission matrix, command rules, audit                                                    | `src/authz/types.ts`         | implemented; nothing calls it                                                 |
@@ -123,7 +123,7 @@ A pull request that a human opted in goes through these job kinds:
 4. `run.external-review`: optionally, a chain of external reviewers gives a second opinion (`all`, `any` or `quorum`).
 5. `run.merge`: the gate evaluates an ordered list of predicates over a fresh snapshot. If every one passes, the host merges with the expected head.
 
-Supporting kinds update a branch from its base (`run.update-branch`), resolve a real content conflict (`run.resolve-conflict`), clean up (`run.cleanup-workspace`) and recover from lost events (`reconcile.repo`).
+Supporting kinds update a branch from its base (`run.update-branch`), resolve a real content conflict (`run.resolve-conflict`), clean up (`run.cleanup-workspace`), recover from lost events (`reconcile.repo`) and post the one notice of a failed job (`run.notice`, stored in the same transaction as the failure).
 
 Every stop is one of six kinds (`skip`, `wait`, `retry`, `park`, `refuse`, `route`). A stop that needs a person posts exactly one notice saying what stopped, why, and what a human can do: `refuse` always; `park` and `wait` only when they wait for a person or the calendar; `skip`, `retry` and `route` never. [`AGENTS.md`](../AGENTS.md) invariant 7 is the binding statement of that rule.
 

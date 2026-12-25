@@ -12,24 +12,23 @@ export type AdvisoryLock = (key: string, signal?: AbortSignal) => Promise<Releas
  * Serialises work on one directory.
  *
  * Two layers: a first-in-first-out queue per key inside this process, then
- * the injected cross-process lock. Holding the in-process turn before asking
- * for the cross-process lock means one process never competes with itself
- * for it. Without an injected lock the guarantee is per process only, which
- * is enough for ephemeral workspaces (each job has its own directory) but
- * not for a shared mirror used by several workers on one host.
+ * the cross-process lock. Holding the in-process turn before asking for the
+ * cross-process lock means one process never competes with itself for it.
+ * The cross-process lock is required: several workers share one work root,
+ * and a lock that only one process honours would silently not be a lock.
  */
 export class KeyedLock {
   private readonly tails = new Map<string, Promise<void>>();
-  private readonly advisory: AdvisoryLock | undefined;
+  private readonly advisory: AdvisoryLock;
 
-  constructor(advisory?: AdvisoryLock) {
+  constructor(advisory: AdvisoryLock) {
     this.advisory = advisory;
   }
 
   /**
    * Waits for the lock for `key` and returns its release function. A waiter
-   * whose signal aborts gives up its turn without blocking those behind it.
-   * The caller must call the release function in a `finally`.
+   * whose signal aborts stops waiting at once and passes its turn on. The
+   * caller must call the release function in a `finally`.
    */
   async acquire(key: string, signal?: AbortSignal): Promise<ReleaseLock> {
     const previous = this.tails.get(key) ?? Promise.resolve();
@@ -44,13 +43,13 @@ export class KeyedLock {
       // Forget the key once nobody is queued behind this holder.
       if (this.tails.get(key) === tail) this.tails.delete(key);
     };
-    let advisory: ReleaseLock | undefined;
+    let advisory: ReleaseLock;
     try {
-      await previous;
-      if (signal?.aborted === true) throw abortReason(signal);
-      advisory = this.advisory === undefined ? undefined : await this.advisory(key, signal);
+      await waitFor(previous, signal);
+      advisory = await this.advisory(key, signal);
     } catch (error) {
-      leave();
+      // Those behind this waiter must still wait for the one in front of it.
+      void previous.then(leave);
       throw error;
     }
     let released = false;
@@ -58,7 +57,7 @@ export class KeyedLock {
       if (released) return;
       released = true;
       try {
-        await advisory?.();
+        await advisory();
       } finally {
         leave();
       }
@@ -79,6 +78,22 @@ export class KeyedLock {
   get activeKeys(): number {
     return this.tails.size;
   }
+}
+
+/** Resolves when `turn` does, or rejects as soon as the signal aborts. */
+function waitFor(turn: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (signal === undefined) return turn;
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(abortReason(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    void turn.then(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    });
+  });
 }
 
 function abortReason(signal: AbortSignal): Error {

@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { LineRedactor, Transcript, clip } from "../../../src/runners/process/transcript.js";
+
+function open(maxBytes?: number) {
+  const chunks: string[] = [];
+  let at = Date.parse("2026-01-01T00:00:00.000Z");
+  const transcript = new Transcript({
+    sink: { append: (text) => void chunks.push(text) },
+    now: () => new Date((at += 1_000)),
+    header: { runner: "widget-cli", role: "review", model: null },
+    ...(maxBytes === undefined ? {} : { maxBytes }),
+  });
+  return { transcript, lines: () => chunks.join("").split("\n").slice(0, -1), chunks };
+}
+
+// Assembled at run time so no credential-shaped literal sits in the repository.
+const FAKE_TOKEN = ["gh", "p_", "0123456789abcdefghij0123456789abcdef"].join("");
+const KEY_BEGIN = ["-----BEGIN ", "PRIVATE KEY-----"].join("");
+const KEY_END = ["-----END ", "PRIVATE KEY-----"].join("");
+
+describe("Transcript", () => {
+  it("writes a header, one timestamped line per event, and a closing line", () => {
+    const { transcript, lines } = open();
+    transcript.event({ kind: "init", model: "widget-large" });
+    transcript.event({ kind: "text", text: "Looking at the diff.\nTwo files changed." });
+    transcript.event({ kind: "tool", name: "read", input: { path: "src/a.ts" } });
+    transcript.event({ kind: "tool-result", ok: true, output: "42 lines" });
+    transcript.event({ kind: "usage", inputTokens: 10, outputTokens: 5, turns: 2 });
+    transcript.event({ kind: "raw", stream: "stderr", line: "warning" });
+    transcript.event({ kind: "final", text: "done" });
+    transcript.close("ok=true");
+    assert.deepEqual(lines(), [
+      "2026-01-01T00:00:01.000Z # hail transcript runner=widget-cli role=review",
+      "2026-01-01T00:00:02.000Z init        model=widget-large",
+      "2026-01-01T00:00:03.000Z say         Looking at the diff.\\nTwo files changed.",
+      '2026-01-01T00:00:04.000Z tool        read {"path":"src/a.ts"}',
+      "2026-01-01T00:00:05.000Z tool-result ok=true 42 lines",
+      "2026-01-01T00:00:06.000Z usage       in=10 out=5 turns=2",
+      "2026-01-01T00:00:07.000Z stderr      warning",
+      "2026-01-01T00:00:08.000Z final       error=false done",
+      "2026-01-01T00:00:09.000Z # end ok=true",
+    ]);
+  });
+
+  it("redacts secrets, before clipping", () => {
+    const { transcript, chunks } = open();
+    transcript.line("stdout", `token ${FAKE_TOKEN} seen`);
+    transcript.line("stdout", `${"x".repeat(1_990)}${FAKE_TOKEN}`);
+    transcript.event({ kind: "tool", name: "run", input: { env: `TOKEN=${FAKE_TOKEN}` } });
+    const text = chunks.join("");
+    assert.ok(!text.includes(FAKE_TOKEN.slice(0, 12)), "no part of the token survives a clip");
+    assert.match(text, /\[REDACTED:token\] seen/u);
+  });
+
+  it("redacts a private key printed over several lines", () => {
+    const { transcript, chunks } = open();
+    for (const line of [
+      "before",
+      KEY_BEGIN,
+      "MIIEvQIBADANBgkq",
+      "hkiG9w0BAQEFAASC",
+      KEY_END,
+      "after",
+    ]) {
+      transcript.line("stdout", line);
+    }
+    const text = chunks.join("");
+    assert.ok(!text.includes("MIIEvQ") && !text.includes("hkiG9w"));
+    assert.match(text, /before/u);
+    assert.match(text, /after/u);
+  });
+
+  it("stops at its size cap with one notice, and still writes the closing line", () => {
+    const { transcript, lines, chunks } = open(2_000);
+    for (let i = 0; i < 200; i += 1)
+      transcript.line("stdout", `line ${String(i)} ${"y".repeat(40)}`);
+    transcript.close("ok=false");
+    const all = lines();
+    assert.equal(transcript.truncated, true);
+    assert.equal(all.filter((line) => line.includes("transcript limit")).length, 1);
+    assert.match(all.at(-1) ?? "", /# end ok=false$/u);
+    assert.ok(Buffer.byteLength(chunks.join(""), "utf8") <= 2_000);
+  });
+
+  it("never throws when the sink fails", () => {
+    const transcript = new Transcript({
+      sink: {
+        append: () => {
+          throw new Error("disk full");
+        },
+      },
+      now: () => new Date(0),
+      header: {},
+    });
+    transcript.line("stdout", "text");
+    transcript.close("ok=true");
+  });
+});
+
+describe("LineRedactor and clip", () => {
+  it("resumes normal output after the key block ends", () => {
+    const redactor = new LineRedactor();
+    assert.equal(redactor.redact(KEY_BEGIN), "[REDACTED:private-key]");
+    assert.equal(redactor.redact("AAAA"), "[REDACTED:private-key]");
+    assert.equal(redactor.redact(KEY_END), "[REDACTED:private-key]");
+    assert.equal(redactor.redact("plain"), "plain");
+  });
+
+  it("says how much it cut", () => {
+    assert.equal(clip("abcdef", 4), "abcd …(+2 chars)");
+    assert.equal(clip("abcd", 4), "abcd");
+  });
+});

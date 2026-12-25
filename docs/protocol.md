@@ -26,7 +26,7 @@ Line endings may be `\n`, `\r\n` or `\r`.
 
 ### Nonce
 
-A prompt may give the agent a per-run token to put on both marker lines:
+Every prompt gives the agent a per-run token to put on both marker lines:
 
 ```text
 HAIL-RESULT-BEGIN r7Qx-21
@@ -34,7 +34,7 @@ HAIL-RESULT-BEGIN r7Qx-21
 HAIL-RESULT-END r7Qx-21
 ```
 
-When the host expects a nonce, only marker lines that carry exactly that token count. Reviewed material is untrusted and may itself contain a block (this page does); with a nonce, an echoed or planted block is plain text rather than a result or a `multiple` failure. A nonce is 1 to 64 characters from `A-Z a-z 0-9 _ -`.
+The nonce is mandatory: only marker lines that carry exactly the run's token count, and the host has no way to read a block without one. Reviewed material is untrusted and may itself contain a block (this page does); an echoed or planted block is plain text rather than a result or a `multiple` failure. A nonce is 1 to 64 characters from `A-Z a-z 0-9 _ -`.
 
 ## Common rules for all schemas
 
@@ -129,5 +129,5 @@ Everything in a fix result is a claim. The fixer cannot post, resolve a thread, 
 ## For runner authors
 
 - A runner needs no structured-output feature: the block works with any model that can write text. A runner that does have native structured output may hand the object to `validateResult(role, value)` directly; the same schemas apply.
-- `formatResultBlock(value, nonce?)` writes a block that `parseResult` reads back, which is useful for fakes and tests.
+- `formatResultBlock(value, nonce)` writes a block that `parseResult` reads back, which is useful for fakes and tests.
 - Do not post-process an agent's answer to "help" it parse. Tolerances belong in the protocol, where they are tested, or nowhere.
