@@ -49,6 +49,31 @@ function isNew(mark: ActivityMark, time: string, id: string): boolean {
   return mark.ids !== null && !mark.ids.includes(id);
 }
 
+/**
+ * True when this version of a review was not seen by an earlier poll.
+ *
+ * Once the versions are known they alone decide. Before that (the review
+ * predates the first read) the submission time does, except that a dismissed
+ * review is always reported: when it was dismissed cannot be told, and a
+ * dismissal must not be missed.
+ */
+function isNewReview(
+  seen: SeenPr | undefined,
+  mark: ActivityMark,
+  review: Review,
+  version: string,
+): boolean {
+  const known = seen?.reviewVersions;
+  if (known !== undefined) return !Object.hasOwn(known, review.id) || known[review.id] !== version;
+  return review.state === "dismissed" || isNew(mark, review.submittedAt, review.id);
+}
+
+/** The action a webhook would name for this change of a review. */
+function reviewAction(seen: SeenPr | undefined, review: Review): string {
+  if (review.state === "dismissed") return "dismissed";
+  return Object.hasOwn(seen?.reviewVersions ?? {}, review.id) ? "edited" : "submitted";
+}
+
 interface Timed {
   readonly id: string;
   readonly time: string;
@@ -170,9 +195,8 @@ export function diffRepo(
     const start: ActivityMark = { at: cursor?.since ?? pr.updatedAt, ids: null };
     let comments = seen?.comments ?? start;
     let reviews = seen?.reviews ?? start;
+    let reviewVersions = seen?.reviewVersions;
     if (wantActivity && activity.ok) {
-      const version = (value: string | undefined): { editVersion?: string } =>
-        value === undefined ? {} : { editVersion: value };
       const body = (text: string): { body?: string } =>
         text.length <= maxBody ? { body: text } : {};
       const timedComments = activity.value.comments.map((comment: Comment) => ({
@@ -199,18 +223,22 @@ export function diffRepo(
       }
       const timedReviews = activity.value.reviews
         .filter((review: Review) => review.state !== "pending")
-        .map((review) => ({ review, id: review.id, time: review.submittedAt }));
-      for (const { review, id, time } of timedReviews) {
-        if (!isNew(reviews, time, id)) continue;
+        .map((review) => {
+          // The same function the webhook adapter uses, so both paths spell one version alike.
+          const editVersion = reviewEditVersion(review.state, review.submittedAt, review.body);
+          const version = editVersion ?? `${review.state}:`;
+          return { review, id: review.id, time: review.submittedAt, editVersion, version };
+        });
+      for (const { review, id, editVersion, version } of timedReviews) {
+        if (!isNewReview(seen, reviews, review, version)) continue;
         emit({
           kind: "review",
-          action: "submitted",
+          action: reviewAction(seen, review),
           discriminator: id,
-          pin: `${review.state}:${time}`,
+          pin: version,
           payload: {
             reviewId: id,
-            // The same function the webhook adapter uses, so both paths spell one version alike.
-            ...version(reviewEditVersion(review.state, time)),
+            ...(editVersion === undefined ? {} : { editVersion }),
             reviewState: review.state,
             ...actor(review.author),
             headSha: review.commit ?? pr.headSha,
@@ -220,6 +248,7 @@ export function diffRepo(
       }
       comments = advance(comments, timedComments);
       reviews = advance(reviews, timedReviews);
+      reviewVersions = Object.fromEntries(timedReviews.map(({ id, version }) => [id, version]));
     }
     prs[key] = {
       state: pr.state,
@@ -229,6 +258,7 @@ export function diffRepo(
       updatedAt: pr.updatedAt,
       comments,
       reviews,
+      ...(reviewVersions === undefined ? {} : { reviewVersions }),
     };
   }
 

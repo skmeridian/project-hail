@@ -24,6 +24,12 @@ export interface SeenPr {
   readonly updatedAt: IsoTime;
   readonly comments: ActivityMark;
   readonly reviews: ActivityMark;
+  /**
+   * The version of every review at the last read, by review id. A dismissal
+   * or an edit keeps the submission time, so `reviews` alone cannot show it.
+   * Absent until the reviews were read once; `reviews` then decides.
+   */
+  readonly reviewVersions?: Readonly<Record<string, string>> | undefined;
 }
 
 /**
@@ -52,6 +58,7 @@ const seenSchema = z.strictObject({
   updatedAt: z.string(),
   comments: markSchema,
   reviews: markSchema,
+  reviewVersions: z.record(z.string(), z.string()).optional(),
 });
 const cursorSchema = z.strictObject({
   version: z.literal(1),

@@ -27,7 +27,8 @@ const normalise = (path: string): string => path.replaceAll("\\", "/").replace(/
  * file, with lockfiles and generated files left out.
  *
  * Invariants: a file is excluded only when it is a known lockfile with one
- * of its manifests in the same directory, when an operator-configured
+ * of its manifests in the same directory of both the base and the head
+ * tree, when an operator-configured
  * pattern matches it, or when the base branch itself marks it generated. An
  * author cannot hide size by choosing a file name or directory. An excluded
  * file adds nothing to any counted figure (regenerating a lockfile never
@@ -41,7 +42,8 @@ export function measureChange(
   tree: SizeTreeFacts,
 ): ChangeMeasure {
   const manifestsOf = new Map(exclusions.lockfiles.map((r) => [r.lockfile, r.manifests]));
-  const manifests = new Set(tree.manifestPaths.map(normalise));
+  const inBase = new Set(tree.baseManifestPaths.map(normalise));
+  const manifests = new Set(tree.manifestPaths.map(normalise).filter((path) => inBase.has(path)));
   const generated = new Set(tree.baseGeneratedPaths.map(normalise));
   const excluded = (path: string): boolean => {
     const clean = normalise(path);

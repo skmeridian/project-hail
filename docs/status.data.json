@@ -1023,12 +1023,17 @@
           "limits": "The prompts have never been given to a model, so nothing is known about the quality of the reviews or fixes they produce."
         },
         {
-          "item": "Size limits (measurement)",
+          "item": "Size limits, no-progress detector and loop governor",
           "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/limits/measure.test.ts"],
-          "limits": ""
+          "evidence": [
+            "test/pipeline/limits/measure.test.ts",
+            "test/pipeline/limits/size.test.ts",
+            "test/pipeline/limits/progress.test.ts",
+            "test/pipeline/limits/governor.test.ts"
+          ],
+          "limits": "Pure functions tested on invented figures. No handler builds the governor's state from the stores, so no real pull request has been measured or stopped."
         }
       ]
     },
