@@ -13,16 +13,22 @@ export function isTokenBotUsername(username: string): boolean {
 }
 
 /**
- * A GitLab user object as an `Actor`. `isBot` is set from the `bot` member
- * when the API includes it, or from the access-token bot username pattern;
- * otherwise it is left undefined, because GitLab did not say.
+ * A GitLab user object as an `Actor`. `id` is the numeric user id, which
+ * survives a rename; it is left out only when the object carries none, and
+ * such an actor holds no role. `isBot` is set from the `bot` member when the
+ * API includes it, or from the access-token bot username pattern; otherwise
+ * it is left undefined, because GitLab did not say.
  */
 export function actorOf(value: unknown, what: string): Actor {
   const user = asObject(value, what);
   const login = str(user, "username", what);
-  const bot = optBool(user, "bot");
-  if (bot !== undefined) return { login, isBot: bot };
-  return isTokenBotUsername(login) ? { login, isBot: true } : { login };
+  const id = optInt(user, "id");
+  const bot = optBool(user, "bot") ?? (isTokenBotUsername(login) ? true : undefined);
+  return {
+    login,
+    ...(id === undefined ? {} : { id: String(id) }),
+    ...(bot === undefined ? {} : { isBot: bot }),
+  };
 }
 
 function actorOrNull(value: unknown): Actor | null {
@@ -130,7 +136,12 @@ export function changedFileOf(value: unknown): ChangedFile {
   };
 }
 
-/** A note as a conversation comment. */
+/**
+ * A note as a conversation comment. The REST API reports no edit flag and no
+ * editor, only `updated_at`; the shared rule therefore treats a note as
+ * unedited only when both times are present and equal, and a note without
+ * `updated_at` is in an unknown edit state.
+ */
 export function commentOf(value: unknown): Comment {
   const note = asObject(value, "note");
   const updatedAt = optStr(note, "updated_at");
@@ -240,10 +251,15 @@ export function checkStateOf(
 }
 
 /**
- * Commit statuses (CI jobs and external statuses alike) as one `CheckRun` per
- * name. When a name occurs more than once (the same job in a branch pipeline
- * and a merge request pipeline), the status with the highest id, the newest,
- * wins.
+ * Commit statuses (CI jobs and external statuses alike) as `CheckRun`s, one
+ * per producer and name. Each carries the commit GitLab says it is for
+ * (`sha`; never the commit that was asked about) and a `sourceId` of the
+ * account that created it (`user:<id>`): for a CI job that is whoever
+ * started the pipeline, for an external status whoever posted it. A status
+ * without either stays without, and is then never current and never matches
+ * a producer-bound requirement. When one producer reports a name more than
+ * once (a branch pipeline and a merge request pipeline), the status with the
+ * highest id, the newest, wins.
  */
 export function checkRunsOf(statuses: readonly unknown[]): CheckRun[] {
   const newest = new Map<string, { id: number; run: CheckRun }>();
@@ -251,12 +267,19 @@ export function checkRunsOf(statuses: readonly unknown[]): CheckRun[] {
     const status = asObject(item, "commit status");
     const id = int(status, "id", "commit status");
     const name = str(status, "name", "commit status");
-    const previous = newest.get(name);
+    const author = optObject(status, "author");
+    const authorId = author === undefined ? undefined : optInt(author, "id");
+    const sourceId = authorId === undefined ? undefined : `user:${String(authorId)}`;
+    const key = JSON.stringify([sourceId ?? null, name]);
+    const previous = newest.get(key);
     if (previous !== undefined && previous.id > id) continue;
+    const headSha = optStr(status, "sha")?.toLowerCase();
     const pipelineId = optInt(status, "pipeline_id");
     const url = optStr(status, "target_url");
     const completedAt = optStr(status, "finished_at");
-    newest.set(name, {
+    const createdAt = optStr(status, "created_at");
+    const startedAt = optStr(status, "started_at");
+    newest.set(key, {
       id,
       run: {
         name,
@@ -264,6 +287,10 @@ export function checkRunsOf(statuses: readonly unknown[]): CheckRun[] {
         ...(pipelineId === undefined ? {} : { pipelineId: String(pipelineId) }),
         ...(url === undefined ? {} : { url }),
         ...(completedAt === undefined ? {} : { completedAt }),
+        ...(headSha === undefined || headSha === "" ? {} : { headSha }),
+        ...(createdAt === undefined ? {} : { createdAt }),
+        ...(startedAt === undefined ? {} : { startedAt }),
+        ...(sourceId === undefined ? {} : { sourceId }),
       },
     });
   }

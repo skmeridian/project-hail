@@ -1,0 +1,1 @@
+Added: Budgets: the usage ledger and an atomic reserve-and-settle budget ledger with Postgres stores, runner breakers, step budgets, the exhaustion policy and its notice, rule-based skipping of model calls and a context budgeter (`src/core`, `src/pipeline`). Documented in `docs/budgets.md` and `docs/token-economy.md`. No handler reserves or records usage yet.

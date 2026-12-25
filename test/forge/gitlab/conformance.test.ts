@@ -72,6 +72,8 @@ const diffs = world.open.files.map((file) => ({
 }));
 const statuses = world.open.checks.map((check, index) => ({
   id: index + 1,
+  sha: world.open.headSha,
+  author: user("alice"),
   name: check.name,
   status: check.status === "completed" ? "success" : "running",
 }));

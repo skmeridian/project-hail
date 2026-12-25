@@ -12,6 +12,63 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-24: Shared documents brought back in line with `main`
+
+About 85 pull requests merged in one day from parallel work that kept away from shared files, so the shared documents fell behind the tree. This entry is the current state; it replaces the "Current state" of every entry below.
+
+### What exists on `main`
+
+Every module under `src/` holds tested library code. Module READMEs carry the detail; [`roadmap.md`](../roadmap.md) has the item-by-item status.
+
+- `src/util`: thread keys, markers, command tags, quoting, redaction, durations, confined removal, disk measurement.
+- `src/core`: contracts (three revisions); the worker engine (claim loop in `loop`, `once` and `drain` modes, job runner, heartbeats, follow-up jobs in the finishing write, retry budgets per `(thread, head, step)`, the tick runner with `queue.reap`); the resource ledger with its Postgres store; the janitor; usage and budget ledgers, breakers and preserved-work stores on Postgres.
+- `src/config`: schema, loader (file or environment), per-repository resolution, `checkConfig`, a JSON Schema under `schema/`.
+- `src/secrets`: the wrapper, resolver, value registry, `env`, `file` and `exec` providers, experimental vault and cloud providers.
+- `src/security`: secret scanner, vulnerability policy, risky-change rules, gate predicates. The scanner also runs on this repository in CI.
+- `src/forge`: the interface, shared HTTP layer, a write guard for shadow mode, in-memory fake and conformance suite; GitHub webhooks, authentication and reads; experimental GitLab, Gitea/Forgejo, Azure DevOps and Bitbucket Cloud adapters.
+- `src/authz`: roles, permission matrix, command rules, rate limits, audit trail with Postgres stores.
+- `src/runners`: process host, agent executor with environment policy and transcript, declarative adapter specs for five agent CLIs, the direct runner, registry, role assignment, breaker handling.
+- `src/reviewers`: comment-summoned, native-review and status-check reviewers, chains, summon budget, registry, parser.
+- `src/workspace`: ephemeral workspaces, object cache, hardened git runner, host-side merges, the push policy and guarded push, preserved-work capture, the approval-carry proof.
+- `src/pipeline`: consent, trust, outbound guard, notices, result protocol, verdict acceptance, checks, gate predicates, merge plan and executor, budgets and exhaustion, skip rules, context budgeting, prompt rendering, polling ingest. All decisions; no handler.
+- `src/policy`: plugin contract, loader, gate composition, rule evaluation.
+- `src/observability`: registry, catalogue, Prometheus, OTLP and StatsD exporters, log sinks, tracer, status snapshot queries.
+- `src/supervisor`: worker-generation state machine, Postgres stores, supervisor shell, triggers, health probe.
+- `src/webhook` and `src/deploy`: the ingest function, a `node:http` server, serverless wrappers, a container health check; a container image and example manifests under `deploy/`.
+- Migrations `100` to `131` (see [`migrations/README.md`](../../migrations/README.md)); prompt templates for reviewer, fixer and resolver.
+
+### What is NOT wired
+
+**Nothing is composed into a runnable worker.** Read this list before describing Hail as able to do anything.
+
+- **No CLI composition.** `hail` has `--version` and `--help`. There is no `serve`, `worker`, `tick`, `gc`, `supervise`, `status`, `config check`, `secrets` or `policy` command; the text some of them would print exists as library functions, and `src/cli/compose` holds pure mappers from configuration to some modules' options that nothing calls.
+- **No pipeline handlers.** Routing, internal review, fixer, external review, merge, conflict resolution, notices and reconcile have their decisions written and no handler that calls them. No handler is registered with the worker.
+- **No Postgres job store.** There are no migrations or stores for deliveries, jobs, threads, effects, waits, verdicts or holds, and no migration runner. The worker engine has only run against the in-memory fake, and webhook ingest has nowhere to write.
+- **No live verification of any adapter.** Every forge adapter and every agent CLI adapter was written from published documentation and tested against stubs, fakes or scripted responses. The same holds for the direct runner, the vault and cloud secret providers and the metric exporters.
+- **Experimental adapters:** GitLab, Gitea/Forgejo, Azure DevOps and Bitbucket Cloud. The GitHub adapter, the intended reference, is the least complete: it has no writes, no review threads, no merge queue and no assembled `CodeHost`.
+- Gaps that hold features closed: no adapter implements `PermissionLookup` (forge-permission and team roles grant nothing) or `labelAppliedBy` (`label` consent grants nothing); no Postgres store for `command` consent or the polling cursor; the worker loop does not consult the supervisor's `ClaimGate`; nothing records a metric or a span.
+
+### What changed in this entry
+
+- `AGENTS.md` "Layout and dependency direction" lists every directory under `src/` with the imports its code makes, and `test/docs/layout.test.ts` fails when a directory has no row or no README, or when a module imports what its row does not allow.
+- `migrations/README.md` describes the real naming (`NNN_short_description.sql`, blocks of ten per area) and lists the files.
+- `README.md` "What exists today", `docs/roadmap.md`, `docs/README.md`, `examples/README.md` and a few module READMEs that contradicted the tree.
+
+### Next steps
+
+1. The core schema and Postgres stores (deliveries, jobs, threads, effects, waits, verdicts, holds) passing the same conformance suite as the in-memory fake, with a concurrency test against real Postgres, and a migration runner.
+2. GitHub writes, review threads and the assembled `CodeHost`, passing the forge conformance suite.
+3. The pipeline handlers, one at a time: routing with consent and authorization, internal review, fixer with the guarded push, merge gate and merge, notices, reconcile.
+4. CLI composition: `hail serve`, `hail worker` (loop, once, drain), `hail tick`, `hail gc`, then the reporting commands.
+5. A first end-to-end run against a real repository and a real agent CLI; only then drop "experimental" from whatever was verified.
+
+### Open questions
+
+- The open questions in the Foundation entry below all still stand.
+- Module READMEs still state "allowed dependencies" in their own words. The table in `AGENTS.md` is the checked one; where they differ, the table wins and the README should be corrected.
+
+---
+
 ## 2026-12-24: Requirements and decisions recorded
 
 ### Current state of `main`
@@ -126,3 +183,13 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - `AGENTS.md` has a "Supply chain" section; [`docs/supply-chain.md`](../supply-chain.md) lists what is enforced mechanically and what is rule only.
 - `pnpm check:supply-chain` (`scripts/check-supply-chain.mjs`, no dependencies) runs as the `supply-chain` CI job, required by the aggregate `ci` job. pnpm controls live in `pnpm-workspace.yaml`.
 - Open: repository settings the maintainer still has to turn on are listed at the end of `docs/supply-chain.md`. The `packageManager` field pins a version but carries no integrity hash yet. No release process exists, so the release rules are untested.
+
+---
+
+## 2026-12-24: Configuration, second pass
+
+- The schema now covers `secrets` (with `${secret:NAME}` references), `observability`, `policy.plugins`, `supervisor`, `routing.owned_repos`, a per-repository `mode` (`live`, `shadow`, `off`), `authz`, `markers` and `merge.allow_emulated_head_guard`. `src/config` imports `src/secrets` for the declaration rules.
+- Every trusted account in the configuration is a stable account id, or `{ id, login }` with the login for display only: maintainers, command authors, role members, blocked accounts, foreign bots, the bot (`bot_id`) and external reviewers (`reviewers.<id>.accounts`). A bare login is refused and nothing resolves a login to an id.
+- `checkConfig` (`src/config/check.ts`) is the logic of `hail config check`; `pnpm schema:write` regenerates the JSON Schema.
+- `src/cli/compose` holds pure mappers from configuration to module options. They are tested against `examples/full.yaml`; nothing calls them.
+- Open: no CLI command is wired (`hail config check` included). No mapper yet for the webhook server, worker, runners, reviewers, security gate, observability or supervisor. `routing.owned_repos` and shadow mode are decided by `routeRepo` but nothing enforces them at run time. Nothing checks that a secret source's scheme has a configured provider. The merge module has no `{author}` placeholder, so `toMergeConfig` refuses a template that uses it although the schema accepts it.

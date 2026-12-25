@@ -26,11 +26,19 @@ A consent policy has one of four modes. One policy applies per repository.
 
 The label and tag names are configurable. The defaults are the label `bot` and the tags `bot:on` and `bot:off`.
 
+### Accounts are identified by id
+
+Every identity question consent asks is answered on the code host's **stable account id**, never on a login: is the author on the allowlist, is this the bot's own account, may this account opt a pull request in, is the person who gave a command still trusted. A login can be renamed and then registered again by someone else; an id cannot.
+
+- An account the code host reports without an id is not trusted and is not recognised as anybody.
+- An allowlist entry without an id matches nobody.
+- The bot's own account id must be configured. Where a policy has to recognise the bot (`label`, `reviewer`, `command`) and no id is configured, there is no consent (`policy-invalid`); Hail does not assume that nobody is the bot.
+
 ### Who applied the label
 
 Under `label`, the label is not consent just by being there. On most code hosts anyone with triage rights, an automation or another bot can add a label, so Hail asks the code host who applied the consent label and decides on that account:
 
-- the account must be allowed to opt a pull request in **now** (the installation's role check, by the code host's stable account id; where no role check is configured, the account must be on the trusted-author allowlist);
+- the account must be allowed to opt a pull request in **now** (the installation's role check, by the code host's stable account id; where no role check is configured, the account's id must be on the trusted-author allowlist; a login is never consulted either way);
 - the bot's own account never opts a pull request in, so a label the bot added itself is not consent;
 - if the code host names nobody, the label is not consent;
 - if the answer cannot be read (an error, a rate limit, an event list that could not be read whole), there is no consent.
@@ -57,7 +65,7 @@ The pull request carries the configured label. The match is exact and case-sensi
 
 ### `reviewer`
 
-The bot's own account appears among the pull request's requested reviewers (or assignees, where the code host has no reviewer concept). Requests to other accounts do not count.
+The bot's own account, recognised by its account id, appears among the pull request's requested reviewers (or assignees, where the code host has no reviewer concept). Requests to other accounts do not count, whatever they are called.
 
 Some code hosts drop an account from the requested list once it submits a review. On such a host this policy would withdraw consent after the bot's first review, so the adapter for that host must report the bot through a signal that persists, or the installation should use another policy. Each adapter's documentation states which signal it reads.
 
@@ -70,7 +78,7 @@ A trusted author posts a comment with the `on` tag. A later comment with the `of
 - The bot's own comments are never commands.
 - A comment that contains both tags means `off`.
 - Comments are read as they are now. Editing the tag out of a comment withdraws that command.
-- The person who opted in must still be trusted when consent is checked. Removing someone from the allowlist withdraws the consent they gave.
+- The person who opted in must still be trusted when consent is checked. The stored state keeps their account id (and their login, for readers only); removing that account from the allowlist withdraws the consent it gave, and a stored state without an account id grants nothing.
 
 The current state is stored by Hail, one row per pull request, so checking it does not mean re-reading every comment. It is recomputed from the full comment list whenever a comment on the pull request is created, edited or deleted. The row is marked stale before the comments are read and the mark is cleared only when the new state is written; a stale row reads as "no consent". If the refresh fails half-way, consent stays closed until a later refresh succeeds.
 

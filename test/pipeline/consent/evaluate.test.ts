@@ -4,11 +4,11 @@ import { describe, it } from "node:test";
 import type { ConsentGrant, ConsentPolicy } from "../../../src/forge/types.js";
 import { consentFactsFrom, evaluateConsent } from "../../../src/pipeline/consent/index.js";
 import { toConsentState, toReadableConsent } from "../../../src/pipeline/consent/index.js";
-import type { CommandConsentRecord } from "../../../src/pipeline/consent/index.js";
+import type { CommandConsentRecord, ConsentContext } from "../../../src/pipeline/consent/index.js";
 import { compileBranchPattern } from "../../../src/pipeline/consent/index.js";
 import { readable, unreadable } from "../../../src/pipeline/types.js";
 import type { Readable } from "../../../src/pipeline/types.js";
-import { BOT, THREAD, ctx, grantBy, pull } from "./support.js";
+import { BOT, THREAD, actor, ctx, grantBy, pull } from "./support.js";
 
 const label: ConsentPolicy = { mode: "label", label: "bot" };
 const reviewer: ConsentPolicy = { mode: "reviewer" };
@@ -19,6 +19,7 @@ const record = (patch: Partial<CommandConsentRecord> = {}): CommandConsentRecord
   threadKey: THREAD,
   state: "on",
   by: "bob",
+  byId: "1003",
   commentId: "c1",
   at: "2026-01-01T00:00:00Z",
   ...patch,
@@ -72,7 +73,7 @@ describe("evaluateConsent", () => {
       ...ctx,
       mayOptIn: (actor: { id: string }) => {
         asked.push(actor.id);
-        return actor.id === "1002";
+        return actor.id === "1002" || actor.id === "4100";
       },
     };
     const decide = (grant: ConsentGrant) =>
@@ -85,7 +86,7 @@ describe("evaluateConsent", () => {
     assert.equal(decide(grantBy("alice", "1001")).reason, "granter-untrusted");
     assert.equal(decide(grantBy("renamed-maintainer", "1002")).granted, true);
     // The bot never opts a pull request in, whatever the role check would say.
-    assert.equal(decide(grantBy(BOT, "1002")).granted, false);
+    assert.equal(decide(grantBy(BOT)).granted, false);
     assert.deepEqual(asked, ["1001", "1002"]);
   });
 
@@ -94,12 +95,63 @@ describe("evaluateConsent", () => {
       evaluateConsent(
         reviewer,
         consentFactsFrom(
-          readable(pull({ requestedReviewers: logins.map((login) => ({ login })) })),
+          readable(pull({ requestedReviewers: logins.map((login) => actor(login)) })),
         ),
         ctx,
       );
     assert.equal(decide(["bob", BOT]).granted, true);
     assert.equal(decide(["bob"]).reason, "not-opted-in");
+    // An account that carries the bot's login but not its id is not the bot.
+    const lookalike = pull({
+      requestedReviewers: [{ login: BOT }, { login: BOT, id: "7777" }],
+    });
+    assert.equal(
+      evaluateConsent(reviewer, consentFactsFrom(readable(lookalike)), ctx).reason,
+      "not-opted-in",
+    );
+  });
+
+  it("decides every identity on the account id, never on a login", () => {
+    // The trusted login without an id, and with somebody else's id, is not the trusted author.
+    for (const author of [
+      { login: "alice" },
+      { login: "alice", id: "9999" },
+      { login: "alice", id: "" },
+    ]) {
+      const facts = consentFactsFrom(readable(pull({ author, headBranch: "hail/x" })));
+      assert.equal(evaluateConsent(branch, facts, ctx).reason, "author-untrusted");
+    }
+    // A renamed trusted account is still trusted.
+    const renamed = pull({ author: { login: "alice-renamed", id: "1001" }, headBranch: "hail/x" });
+    assert.equal(evaluateConsent(branch, consentFactsFrom(readable(renamed)), ctx).granted, true);
+    // The label grant has no login fallback: the allowlisted login with another id grants nothing.
+    assert.equal(
+      decideLabel(["bot"], readable(grantBy("alice", "9999"))).reason,
+      "granter-untrusted",
+    );
+    assert.equal(decideLabel(["bot"], readable(grantBy("whoever", "1003"))).granted, true);
+    // The bot's own pull request is not opted in even if its id is on the allowlist.
+    const botTrusted = { ...ctx, isTrustedAuthor: () => true };
+    const own = consentFactsFrom(readable(pull({ author: actor(BOT), headBranch: "hail/x" })));
+    assert.equal(evaluateConsent(branch, own, botTrusted).reason, "author-untrusted");
+  });
+
+  it("fails closed when the bot's account id is not configured", () => {
+    const none: string[][] = [[], [""]];
+    const modes: ConsentPolicy[] = [label, reviewer, command];
+    for (const selfAccountIds of none) {
+      const blind: ConsentContext = { ...ctx, selfAccountIds };
+      const facts = consentFactsFrom(
+        readable(pull({ labels: ["bot"], requestedReviewers: [actor(BOT)] })),
+        readable(record()),
+        byAlice,
+      );
+      for (const policy of modes) {
+        const decision = evaluateConsent(policy, facts, blind);
+        assert.equal(decision.granted, false, policy.mode);
+        assert.equal(decision.reason, "policy-invalid", policy.mode);
+      }
+    }
   });
 
   it("command: follows the stored record and re-checks who gave it", () => {
@@ -109,8 +161,14 @@ describe("evaluateConsent", () => {
     assert.equal(decide(null).reason, "not-opted-in");
     assert.equal(decide(record({ state: "off" })).reason, "opted-out");
     // mallory was trusted when the record was written and is not any more.
-    assert.equal(decide(record({ by: "mallory" })).granted, false);
-    assert.equal(decide(record({ by: BOT })).granted, false);
+    assert.equal(decide(record({ by: "mallory", byId: "1666" })).granted, false);
+    assert.equal(decide(record({ by: BOT, byId: "4100" })).granted, false);
+    // The login in the record is not consulted: a trusted name over an untrusted id grants nothing.
+    assert.equal(decide(record({ by: "bob", byId: "1666" })).granted, false);
+    assert.equal(decide(record({ by: "bob", byId: "" })).granted, false);
+    const legacy = { ...record(), byId: undefined } as unknown as CommandConsentRecord;
+    assert.equal(decide(legacy).granted, false);
+    assert.equal(decide(record({ by: "renamed", byId: "1003" })).granted, true);
   });
 
   it("command: is not granted when the store was never read", () => {
@@ -129,7 +187,7 @@ describe("evaluateConsent", () => {
 
   it("checks the author first: an untrusted author is refused whatever the signal says", () => {
     const facts = consentFactsFrom(
-      readable(pull({ author: { login: "mallory" }, labels: ["bot"], headBranch: "hail/x" })),
+      readable(pull({ author: actor("mallory"), labels: ["bot"], headBranch: "hail/x" })),
       readable(record()),
     );
     for (const policy of [label, command, branch]) {
@@ -151,7 +209,7 @@ describe("evaluateConsent", () => {
         assert.equal(decision.reason, why);
       }
     }
-    const author = readable("alice");
+    const author = readable(actor("alice"));
     const gone = unreadable();
     const partial = {
       author,
