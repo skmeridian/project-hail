@@ -43,11 +43,20 @@ export const NOT_AVAILABLE = "not-available-for-an-unpushed-commit";
 export const NOT_RUN = "not-run-for-an-unpushed-commit-yet";
 
 const UNIVERSAL: ReadonlySet<string> = new Set(UNIVERSAL_PREDICATES.map(({ id }) => id));
-/** Verdicts that rest on the configuration alone and so hold for every commit. */
-const CHECKS_BY_CONFIG: readonly string[] = [
-  "no-checks-allowed",
-  "no-checks-configured",
-  "required-unbound",
+/**
+ * The universal conditions for which this file knows what becomes of their
+ * facts at a commit that was not pushed. Whoever adds a condition to the gate
+ * decides here too; until then a pass of it proves nothing for this commit.
+ */
+export const DECIDED_CONDITIONS: ReadonlySet<string> = new Set([
+  ...["trusted-author", "consent", "open", "hold", "human-review", "review-policy"],
+  ...["approval-at-head", "external-review", "threads-resolved", "pending-instruction"],
+  ...["checks-green", "secrets-clean", "vulns-within-policy", "mergeable", "budget"],
+]);
+/** Verdicts that rest on the configuration or on the rules of the base branch, and so hold for every commit. */
+const CHECKS_BY_RULE: readonly string[] = [
+  ...["no-checks-allowed", "no-checks-configured", "required-unbound"],
+  ...["required-unread", "required-workflow", "unknown-rule"],
 ];
 
 /** What the gate is asked about a commit of shadow mode. */
@@ -110,7 +119,7 @@ async function factsAt(
     if (!earned) open.push(thread);
   }
 
-  const checksHold = CHECKS_BY_CONFIG.includes(inputs.checks.reason ?? "");
+  const checksHold = CHECKS_BY_RULE.includes(inputs.checks.reason ?? "");
   if (!checksHold) missing.set("checks-green", NOT_AVAILABLE);
   const vulnsOff = inputs.vulnerabilities.outcome === "not-scanned";
   if (!vulnsOff) missing.set("vulns-within-policy", NOT_RUN);
@@ -163,6 +172,23 @@ export function standing(blocker: Blocker, missing: ReadonlyMap<string, string>)
   // The optional rules read the files and commits of the head, which nobody can list for this one.
   if (!UNIVERSAL.has(predicate)) return open(NOT_AVAILABLE);
   throw new UndecidedError(`shadow gate: ${reason}`, { condition: predicate, reason });
+}
+
+/**
+ * An open condition for each universal one that passed and that nobody has
+ * decided about here: the fact it rests on may be one this file left out. Pure.
+ */
+export function undecidedConditions(
+  found: readonly Blocker[],
+  ids: Iterable<string> = UNIVERSAL,
+): Blocker[] {
+  const blocked = new Set(found.map(({ predicate }) => predicate));
+  return [...ids]
+    .filter((id) => !DECIDED_CONDITIONS.has(id) && !blocked.has(id))
+    .map((predicate) => ({
+      ...{ predicate, reason: NOT_AVAILABLE, stop: "park" },
+      message: "Hail does not know this condition for a commit that was not pushed.",
+    }));
 }
 
 /** What the merge step alone would add: the operator's stop, and a mode in which Hail does not merge. */
@@ -230,6 +256,7 @@ export async function decideUnpushed(
     const stopped = await deps.facts.killSwitch();
     const blockers = [
       ...found.map((blocker) => standing(blocker, facts.missing)),
+      ...undecidedConditions(found),
       ...mergeBlockers(stopped, setup.merge.mode),
     ];
     const refusals = blockers.filter(({ stop }) => stop === "refuse");

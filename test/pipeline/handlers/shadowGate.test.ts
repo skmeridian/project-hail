@@ -6,7 +6,13 @@ import type { StoredShadowDecision } from "../../../src/core/shadowDecisions.js"
 import type { PullRequest } from "../../../src/forge/types.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { UNPUSHED_SOURCE } from "../../../src/pipeline/handlers/reviewAtHead.js";
-import { NOT_AVAILABLE, NOT_RUN, standing } from "../../../src/pipeline/handlers/shadowGate.js";
+import {
+  DECIDED_CONDITIONS,
+  NOT_AVAILABLE,
+  NOT_RUN,
+  standing,
+  undecidedConditions,
+} from "../../../src/pipeline/handlers/shadowGate.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { answer } from "./support.js";
@@ -250,6 +256,37 @@ describe("the gate at a commit that was not pushed", () => {
     assert.deepEqual([facts?.head, facts?.files.ok], [COMMIT, false]);
     const last = (await s.row())?.onlyIf.at(-1);
     assert.deepEqual(last, { condition: "files-rule", reason: NOT_AVAILABLE });
+  });
+
+  it("a condition added to the gate later is decided about here, and until then never passes", () => {
+    const ids = UNIVERSAL_PREDICATES.map(({ id }) => id);
+    assert.deepEqual([...DECIDED_CONDITIONS].sort(), [...ids].sort(), "decide about it in factsAt");
+    const later = [...ids, "a-later-rule"];
+    const open = undecidedConditions([], later);
+    assert.deepEqual(
+      open.map(({ predicate, reason, stop }) => [predicate, reason, stop]),
+      [["a-later-rule", NOT_AVAILABLE, "park"]],
+    );
+    const refusal = {
+      predicate: "a-later-rule",
+      reason: "no",
+      message: "No.",
+      stop: "refuse" as const,
+    };
+    assert.deepEqual(undecidedConditions([refusal], later), [], "it is named once");
+    assert.equal(standing(refusal, new Map()).stop, "refuse");
+  });
+
+  it("a refusal that rests on a rule and not on the commit is never shown as an open condition", async () => {
+    const s = await scene((h) => {
+      h.world.checks = "missing";
+      h.world.checksReason = "required-unbound";
+    });
+    await s.run();
+    const row = await s.row();
+    assert.equal(row?.outcome, "would-not-merge");
+    assert.deepEqual(row.because, [{ condition: "checks-green", reason: "required-unbound" }]);
+    assert.ok(!row.onlyIf.some(({ condition }) => condition === "checks-green"));
   });
 
   it("no universal condition whose fact is missing can pass or refuse in silence", () => {
