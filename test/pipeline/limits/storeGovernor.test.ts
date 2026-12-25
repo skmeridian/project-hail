@@ -98,7 +98,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
       claims: [{ fingerprint: { ...print("a") }, claimed, judged }],
     });
   const may = async (step: LoopStep, headSha: string): Promise<string> => {
-    const base = step === "update" ? { baseSha: "base0" } : {};
+    const base = step === "update" ? { conflict: false } : {};
     const answer = await ask({ threadKey: THREAD, headSha, step, ...base });
     return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
   };
@@ -151,24 +151,16 @@ describe("storeGovernor", () => {
     assert.equal(await s.may("update", `h${updates}`), "park limit-update-max-rounds-per-pr");
   });
 
-  it("bounds conflict resolutions per tip of the base branch, whatever the head is", async () => {
+  it("refuses every conflict resolution, because nothing bounds repeated ones yet", async () => {
     const s = await setup();
-    const { max } = MAX.update.perHead;
-    const may = async (headSha: string, baseSha: string) => {
-      const answer = await s.ask({ threadKey: THREAD, headSha, step: "update", baseSha });
-      return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
-    };
-    for (let i = 0; i < max; i += 1) {
-      assert.equal(await may(`h${i}`, "base1"), "continue");
-      await s.spend("update", "base1");
+    const question = { threadKey: THREAD, headSha: "h1", step: "update" } as const;
+    for (const conflict of [{ conflict: true }, {}]) {
+      const answer = await s.ask({ ...question, ...conflict });
+      assert.ok(answer.action === "stop");
+      assert.equal(answer.reason, "conflict-resolution-unbounded");
+      assert.match(answer.detail, /by hand/u);
     }
-    assert.equal(await may("h9", "base1"), "stop limit-update-max-rounds-per-base");
-    assert.equal(await may("h9", "base2"), "continue");
-    // A question that leaves the base tip out is a mistake, not a pass.
-    await assert.rejects(
-      s.ask({ threadKey: THREAD, headSha: "h9", step: "update" }),
-      /base branch/u,
-    );
+    assert.equal((await s.ask({ ...question, conflict: false })).action, "continue");
   });
 
   it("clean updates by the host spend nothing while they lead to no new review", async () => {
@@ -186,7 +178,7 @@ describe("storeGovernor", () => {
       threadKey: "octo-org/widgets#8",
       headSha: "h1",
       step: "update",
-      baseSha: "base0",
+      conflict: false,
     } as const;
     await s.optIns.open(other.threadKey, START.toISOString());
     assert.equal((await s.ask(other)).action, "continue");
