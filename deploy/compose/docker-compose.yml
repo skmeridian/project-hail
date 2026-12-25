@@ -1,15 +1,14 @@
 # Project Hail on Docker Compose: every role as a container, state in Postgres.
 #
-# STATUS: target shape, never started. `migrate`, `serve` and `tick` run as
-# shown; `worker` has other flags than shown.
+# STATUS: never started. Every command shown exists; `worker` runs in shadow mode only.
 #
 # Usage, from the repository root:
 #   cp deploy/compose/.env.example deploy/compose/.env   # then fill it in (git ignores .env)
 #   docker compose -f deploy/compose/docker-compose.yml up --detach
 #
-# Scheduled work: nothing in Hail needs an in-process timer. Run the tick from
-# any scheduler on the host, for example every minute from cron:
-#   docker compose -f deploy/compose/docker-compose.yml run --rm tick
+# The workers poll and clean the database by themselves, so no scheduler is needed.
+# `ingest` is only needed for webhooks, and `worker-short` only when short jobs
+# should not wait for agent jobs.
 name: hail
 
 x-hail: &hail
@@ -68,7 +67,7 @@ services:
   # Short jobs: routing, gate, merge, notices. No workspace, no agent CLI.
   worker-short:
     <<: *hail
-    command: ["worker", "--loop", "--capabilities", "short"]
+    command: ["worker", "--mode", "loop", "--capabilities", "short"]
     tmpfs:
       - /tmp
 
@@ -77,7 +76,7 @@ services:
   # hail:local that installs the CLIs you configured, and use it here.
   worker-agent:
     <<: *hail
-    command: ["worker", "--loop", "--capabilities", "agent"]
+    command: ["worker", "--mode", "loop", "--capabilities", "agent"]
     # Its volume outlives the container, so its name must too (docs/deployment.md, "A host name
     # that stays"). Do not scale this service: each copy needs a name and a volume of its own.
     hostname: hail-worker-agent
@@ -86,14 +85,6 @@ services:
     volumes:
       # Cache and scratch only. Safe to delete at any time.
       - hail-work:/var/lib/hail
-
-  # One idempotent scheduler tick (reconcile, reap, janitor), then exit.
-  # Not started by `up`; run it from a scheduler (see the header).
-  tick:
-    <<: *hail
-    command: ["tick"]
-    restart: "no"
-    profiles: [tick]
 
 volumes:
   hail-pgdata:
