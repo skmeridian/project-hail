@@ -6,6 +6,7 @@ import { nodeConfigFiles } from "../config/nodeFiles.js";
 import { connectDb } from "../core/db.js";
 import { readMigrations } from "../core/migrate.js";
 import { createNewFile } from "../util/newFile.js";
+import { onOutputError } from "./closedPipe.js";
 import { systemClock } from "./compose/runtime.js";
 import { runCli } from "./run.js";
 
@@ -23,7 +24,9 @@ function readVersion(): string {
 
 // The only place in the command line that touches `process`: everything below
 // receives the environment, the file system and the output sinks as values.
-process.exitCode = await runCli(process.argv.slice(2), {
+const argv = process.argv.slice(2);
+process.stdout.on("error", onOutputError(argv));
+process.exitCode = await runCli(argv, {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
   env: process.env,
