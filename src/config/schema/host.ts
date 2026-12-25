@@ -7,7 +7,7 @@ import { count, duration, positiveInt, size, text } from "./primitives.js";
  */
 export const workspace = z
   .strictObject({
-    /** The work root. Omitted: a `hail` directory under the operating system's temporary directory. */
+    /** The work root, an existing directory. A worker that takes agent jobs does not start without it. */
     root: text.optional(),
     /**
      * The host root: where Hail keeps what agents must never write (the git
