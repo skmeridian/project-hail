@@ -1750,7 +1750,8 @@
                         "required": ["items", "id", "severity"],
                         "additionalProperties": false
                       },
-                      "timeout": { "default": "5m", "$ref": "#/$defs/__schema3" }
+                      "timeout": { "default": "5m", "$ref": "#/$defs/__schema3" },
+                      "config_files": { "default": [], "$ref": "#/$defs/__schema48" }
                     },
                     "required": ["type", "name", "run"],
                     "additionalProperties": false
