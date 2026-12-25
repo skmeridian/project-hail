@@ -127,6 +127,9 @@ function noteEvent(body: Wire): Draft | null {
     payload: defined({
       pr: int(mr, "iid", "merge_request"),
       commentId: id,
+      // The note's update time (its creation time when never edited): the same
+      // field the notes API reports, so a polled copy has the same version.
+      editVersion: optStr(attrs, "updated_at") ?? optStr(attrs, "created_at"),
       body: str(attrs, "note", "object_attributes"),
       author: optStr(optObject(body, "user") ?? {}, "username"),
       authorId: userIdOf(optObject(body, "user")),
