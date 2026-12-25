@@ -32,7 +32,7 @@
     "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and one end-to-end test takes an invented webhook through it. Every job handler except the ones that route events, run commands, post notices, run the internal review and run the fixer is a placeholder that ends a job as unhandled, and the worker composes no loop governor, without which no review or fix may start, so no pull request has ever been reviewed, fixed or merged by Hail.",
     "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
-    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail poll --once` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
+    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail kill-switch`, `hail poll --once` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
     "**Nothing has been deployed anywhere:** no VM, cluster, cloud account or Windows service. CI builds the container image and runs `hail --version` in it.",
     "**What is solid:** the Postgres job queue, migration runner, effect ledger, thread and wait stores, resource ledger, ownership lease and several other stores are tested against a real Postgres in CI; the process host, the agent executor, the workspace git code and the supervisor are tested with real child processes and real `git` on Linux and Windows.",
     "**macOS is not covered by CI at all.**"
@@ -1536,6 +1536,19 @@
           "evidence": ["test/cli/breaker.dbtest.ts", "test/cli/breaker.test.ts"],
           "limits": "Works against Postgres 17 in tests: lists open pauses, ends one with an audit row naming who did it, and queues the waiting pull requests again. No worker command exists yet that would open a pause or run those jobs.",
           "covers": ["command:breaker list", "command:breaker clear"]
+        },
+        {
+          "item": "`hail kill-switch status`, `on` and `off`",
+          "level": "integration",
+          "wired": "yes",
+          "date": "2026-12-25",
+          "evidence": ["test/cli/killSwitch.dbtest.ts", "test/core/killSwitch.test.ts"],
+          "limits": "Works against Postgres 17 in tests: sets and lifts the stop for all merging, with an audit row naming who did it. The worker composes no merge yet, so nothing reads the switch.",
+          "covers": [
+            "command:kill-switch status",
+            "command:kill-switch on",
+            "command:kill-switch off"
+          ]
         },
         {
           "item": "`hail status`",
