@@ -152,7 +152,7 @@ export const fixSchema = z
     }
   });
 
-/** The conflict resolver's result object. `resolved` needs a commit; not resolved needs a reason. */
+/** The conflict resolver's result object. Not resolved needs a reason. The host makes the merge commit, so none is asked for. */
 export const resolveSchema = z
   .object({
     resolved: z.boolean(),
@@ -162,9 +162,6 @@ export const resolveSchema = z
     reason: text.optional(),
   })
   .superRefine((value, ctx) => {
-    if (value.resolved && value.commit === undefined) {
-      ctx.addIssue({ code: "custom", path: ["commit"], message: "required when resolved is true" });
-    }
     if (!value.resolved && value.reason === undefined) {
       ctx.addIssue({
         code: "custom",

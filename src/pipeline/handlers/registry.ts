@@ -13,6 +13,7 @@ import { mergeHandler } from "./merge.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
+import { createResolveConflictHandler } from "./resolveConflict.js";
 import { scanHandler } from "./scan.js";
 import { createUpdateBranchHandler } from "./updateBranch.js";
 import { checksHandler } from "./wake.js";
@@ -76,7 +77,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
     const stage = gateDepsOf(deps);
     return gateHandler(stage, mergeHandler(stage));
   },
-  "run.resolve-conflict": notImplemented("run.resolve-conflict"),
+  "run.resolve-conflict": createResolveConflictHandler,
   "run.update-branch": createUpdateBranchHandler,
   "run.cleanup-workspace": notImplemented("run.cleanup-workspace"),
   "reconcile.repo": notImplemented("reconcile.repo"),

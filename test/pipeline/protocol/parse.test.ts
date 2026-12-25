@@ -248,8 +248,8 @@ describe("resolve schema", () => {
     });
   });
 
-  it("rejects resolved without a commit and unresolved without a reason", () => {
-    assert.match(detailOf(validateResult("resolve", { resolved: true, summary: "s" })), /commit/u);
+  it("asks for no commit, and rejects unresolved without a reason", () => {
+    assert.equal(validateResult("resolve", { resolved: true, summary: "s" }).ok, true);
     assert.match(detailOf(validateResult("resolve", { resolved: false, summary: "s" })), /reason/u);
     assert.equal(validateResult("resolve", { ...resolve, files: ["../x"] }).ok, false);
   });

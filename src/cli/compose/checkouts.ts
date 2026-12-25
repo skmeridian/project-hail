@@ -37,6 +37,7 @@ import type {
   CommitIdentity,
   HostGit,
   LockfileRegeneration,
+  MergeOptions,
   PushOutcome,
   PushPolicy,
   PushRequest,
@@ -93,6 +94,8 @@ export interface CheckoutPortOptions {
   readonly maxPatchBytes: number;
   /** Absent: claims are observed as `not-run`, so none is ever verified and no thread is resolved. */
   readonly runClaimedTest?: RunClaimedTest;
+  /** Rebuilds a conflicted lockfile. Absent: such a conflict needs a person. */
+  readonly regenerate?: MergeOptions["regenerate"];
   /** Runs `checks.commands` on the commit a push would send. Absent: asking for the checks fails. */
   readonly runFixChecks?: RunFixChecks;
 }
@@ -153,6 +156,8 @@ function isRepoPath(text: string): boolean {
  * - No credential is part of anything handed to an agent.
  * - A commit of shadow mode is checked out only when the stored one was built
  *   on the requested head and passes every check of `unbundleCommit`.
+ * - An agent works in the checkout of a base merge only on a conflict the
+ *   host laid out, and the host makes the merge commit from its files.
  * - A base merge is pushed as the merge of the tip this checkout fetched, so
  *   the push policy never judges what the base branch brought in.
  */
@@ -215,24 +220,42 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     const { signal, pull } = request;
     const { repo } = pull.ref;
     const hostGit = options.hostGitFor(repo);
-    let mergedBase: string | null = null;
+    const { regenerate } = options;
+    const how = { signal, ...(regenerate === undefined ? {} : { regenerate }) };
+    /** The fetched tip of the base branch, and the merge of it that is on the branch. */
+    let theirs: string | null = null;
+    let merge: Pick<PushRequest, "mergedBase" | "regenerated"> | null = null;
+    const fetched = (): string => {
+      if (theirs === null) throw new Error("the base branch was not merged yet");
+      return theirs;
+    };
     return {
-      release: () => lease.release(),
+      ...directories(lease),
+      regenerates: regenerate !== undefined,
       mergeBase: async () => {
         const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
         const auth = {
           url: workspace.remoteUrl,
           ...(credentials === null ? {} : { credentials }),
         };
-        const merged = await hostGit.mergeBase(workspace, pull.baseBranch, auth, { signal });
+        const merged = await hostGit.mergeBase(workspace, pull.baseBranch, auth, how);
         const { kind, theirs: baseSha } = merged;
+        theirs = baseSha;
         if (kind !== "merged") return { kind, baseSha };
-        mergedBase = baseSha;
+        merge = { mergedBase: baseSha, regenerated: merged.regenerated };
         return { kind, baseSha, head: merged.head };
       },
+      openConflict: () => hostGit.openConflict(workspace, fetched(), signal),
+      conclude: async () => {
+        const mergedBase = fetched();
+        const done = await hostGit.concludeMerge(workspace, mergedBase, how);
+        if (done.kind === "unresolved") return done;
+        merge = { mergedBase, regenerated: done.regenerated };
+        return { kind: "merged", head: done.head };
+      },
       push: async (mode) => {
-        if (mergedBase === null) throw new Error("there is no base merge to push");
-        const outcome = await pushFrom(workspace, hostGit, mode, { mergedBase, signal });
+        if (merge === null) throw new Error("there is no base merge to push");
+        const outcome = await pushFrom(workspace, hostGit, mode, { ...merge, signal });
         return outcome === null ? { kind: "unknown" } : toFixOutcome(outcome);
       },
     };
@@ -469,6 +492,7 @@ export interface ComposeCheckoutsInput {
   >;
   /** Replaces the way a claim is checked. Tests only. */
   readonly runClaimedTest?: RunClaimedTest;
+  readonly regenerate?: MergeOptions["regenerate"];
   /** Replaces the process boundary git runs through. Tests only. */
   readonly exec?: Exec;
 }
@@ -521,6 +545,7 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     shadowCommits: input.shadowCommits,
     ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
+    ...(input.regenerate === undefined ? {} : { regenerate: input.regenerate }),
     ...(runFixChecks === undefined ? {} : { runFixChecks }),
   });
 }

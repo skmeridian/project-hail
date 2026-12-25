@@ -59,6 +59,11 @@ export interface TurnRun {
   readonly headSha: string;
   readonly signal: AbortSignal;
   readonly onActivity: () => void;
+  /**
+   * Set to false by the caller; true as soon as a model may have started in
+   * one of the runs. A run that threw counts as one that may have.
+   */
+  readonly evidence?: { mayHaveStarted: boolean };
 }
 
 type TurnDeps = Pick<
@@ -224,7 +229,11 @@ export async function runTurn(
     ticket ??= await openTicket(deps, input);
     if ("kind" in ticket) return ticket;
     started.push(ticket.runner.id);
+    const { evidence = { mayHaveStarted: true } } = run;
+    const before = evidence.mayHaveStarted;
+    evidence.mayHaveStarted = true;
     const result = await runTicket(deps, input, ticket, run);
+    if (result.neverStarted === true) evidence.mayHaveStarted = before;
     const failure = result.failure;
     const event = result.ok
       ? null

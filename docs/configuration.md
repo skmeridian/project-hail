@@ -892,7 +892,7 @@ What to do when the base branch has moved. An update is always a merge of the ba
 | -------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human`: one notice asks a human. `never`: leave it.                                    |
 | `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                            |
-| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role. **No effect yet.**                                                                 |
+| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role.                                                                                    |
 | `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice.                                                                           |
 | `backoff`            | `10m`        | The delay between those attempts.                                                                                                      |
 | `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). |

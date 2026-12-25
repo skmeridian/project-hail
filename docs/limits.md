@@ -86,7 +86,21 @@ Every run of an agent counts, whatever caused it and whatever became of its answ
 
 A pull request that stays open for long in a busy repository can reach `update.max_rounds_per_pr` through no fault of its own, so that limit parks and does not stop. A merge queue avoids it: the queue tests each pull request together with what merges before it, so the branch itself need not be updated again and again.
 
-> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. No handler resolves conflicts yet: that of `run.resolve-conflict` must name the conflicting files when it asks, record the attempt before the model starts and confirm it after the push (`ConflictTries`). `hail worker` runs updates in shadow mode only: nothing is pushed there, so nothing is counted either.
+### Conflicts in the same file
+
+A file that conflicts again and again is the sign of two pull requests that change the same lines. Resolving it once more costs a run and a new review and solves nothing, so `update.max_attempts_per_file` counts for each file:
+
+- **The count goes up before the model starts,** for every file that conflicts, and is stored first. A crash, a failed run, a refused push and an unknown outcome stay counted. Only when it is certain that the model never started (a usage limit, an overload) does the attempt go back to its files. It still counts for the pull request, so this cannot repeat without end.
+- **Only a confirmed success clears it,** and only for the files that conflicted then: Hail has read back from the code host that the merge of exactly that commit and that commit of the base branch arrived. A new commit, a push by Hail and a base branch that moved clear nothing. In shadow mode nothing is pushed, so there a passed dry run of the push clears the shadow count, which is separate from the live one.
+- **One file at its limit stops the whole resolution.** Files that conflict for the first time start at zero, but they do not rescue one that is used up. The notice names the file, the other pull request where it is known, and the advice to merge one after the other.
+- **A renamed file keeps its count** where git reports the rename. Where git does not, `update.max_rounds_per_pr` is the backstop. That count is never cleared, not by a success either.
+- **Lockfiles are not counted.** They are regenerated without a model. When only lockfiles conflict, no attempt is used.
+
+From the second conflict in the same file on, the normal status text of the pull request says so and names the other pull request. That stops nothing and is no comment of its own: it stands in the comment of the internal review of the commit that resolved the conflict, and in the notice when the resolution stops. Where the internal review is off, only a notice says it. Nothing reads the number of the other pull request yet, so it is left out.
+
+When both limits are reached, one `extend` command allows the one attempt.
+
+> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. The handler of `run.resolve-conflict` names the conflicting files when it asks, records the attempt before the model starts, confirms it after the push, and gives it back to the files when the model certainly never started. `hail worker` runs both in shadow mode only, on the shadow counts.
 
 ## Room for a fix
 

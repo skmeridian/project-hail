@@ -37,7 +37,7 @@ import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
 import { toTrustPolicy } from "./access.js";
-import { toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
+import { toAgentRepoSettings, toFixSettings, toResolverSettings } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeCheckouts } from "./checkouts.js";
 import { claimSettingsFor } from "./claimTests.js";
@@ -71,7 +71,7 @@ export interface AgentStepInput {
   readonly forges: ForgeRegistry;
   readonly db: Db;
   /** From `createStateStores`. */
-  readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs" | "shadowCommits">;
+  readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs" | "shadowCommits" | "conflicts">;
   /** Checked in the transaction of every budget reservation: a stale owner starts no paid run. */
   readonly fence: WriteFence;
   readonly tracker: TwoPhaseResourceTracker;
@@ -222,6 +222,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const readPrompt = input.readPrompt ?? readBundledPrompt;
   const reviewer = await readPrompt(PROMPT_FILES.reviewer);
   const fixer = await readPrompt(PROMPT_FILES.fixer);
+  const resolver = await readPrompt(PROMPT_FILES.resolver);
   const identity = commitIdentity(config);
   const git = new GitRunner({ exec: new NodeExec(), hostEnv: env });
   const gitVersion = await git.text(["--version"], { cwd: layout.hostRoot });
@@ -258,14 +259,23 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     return settings;
   };
   // Settings that cannot be honoured stop the worker here, not the first fix job.
-  for (const repo of Object.values(config.repos)) fixSettingsOf(repo);
+  for (const repo of Object.values(config.repos)) {
+    fixSettingsOf(repo);
+    toResolverSettings(config, repo, resolver);
+  }
   const assignmentOf = (repo: RepoRef, role: string): RoleAssignment | undefined => {
     const found = repoOf(repo);
     if (found === null) return undefined;
     return [
       toAgentRepoSettings(config, found, reviewer).review?.assignment,
       fixSettingsOf(found)?.fix.assignment,
+      toResolverSettings(config, found, resolver)?.assignment,
     ].find((assignment) => assignment?.role === role);
+  };
+  const syncSettingsFor: AgentStepPorts["sync"]["settingsFor"] = (repo) => {
+    const found = repoOf(repo);
+    if (found === null) return null;
+    return toSyncSettings(found, toResolverSettings(config, found, resolver));
   };
 
   const candidates = async (subject: {
@@ -378,14 +388,12 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     },
     fixCheckouts,
     sync: {
-      settingsFor: (repo) => {
-        const found = repoOf(repo);
-        return found === null ? null : toSyncSettings(found);
-      },
+      settingsFor: syncSettingsFor,
       acquire: async (request) => {
         assertShadow(request.pull.ref.repo, "branch updates");
         return composed.syncCheckouts.acquire(request);
       },
+      tries: stores.conflicts,
     },
     hostName: hostname,
     newNonce: () => randomBytes(24).toString("base64url"),

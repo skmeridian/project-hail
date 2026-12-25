@@ -472,9 +472,12 @@ export class GitHost implements HostGit {
     const files: ConflictedFile[] = [];
     const merge = { tree, ours, theirs, conflictedPaths };
     const lockfiles = await this.lockfilesToRebuild(workspace, merge, signal);
+    const renamed = await this.renamedFiles(workspace, merge, signal);
     for (const file of conflictedPaths) {
       if (lockfiles.includes(file)) continue;
-      files.push({ path: file, text: await this.conflictText(workspace, merge, file, signal) });
+      const text = await this.conflictText(workspace, merge, file, signal);
+      const renamedFrom = renamed.get(file);
+      files.push({ path: file, text, ...(renamedFrom === undefined ? {} : { renamedFrom }) });
     }
     // The tree and the paths come first, then an empty line, then what git has to say.
     const messages = told.stdout.replace(/^[\s\S]*?\r?\n\r?\n/u, "").trim();
@@ -579,6 +582,32 @@ export class GitHost implements HostGit {
     return [...new Set([...conflictedPaths, ...both])].filter(
       (file) => this.lockfileRule(file) !== undefined,
     );
+  }
+
+  /**
+   * The name before a rename, by new name, for the files either side renamed
+   * since the two parted: git's own rename detection.
+   */
+  private async renamedFiles(
+    workspace: Workspace,
+    { ours, theirs }: Pick<ConflictedMerge, "ours" | "theirs">,
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<string, string>> {
+    const { git } = this.options;
+    const local = at(workspace, signal);
+    const forked = await git.run(["merge-base", ours, theirs], { ...local, okExitCodes: [0, 1] });
+    const fork = forked.stdout.trim();
+    const found = new Map<string, string>();
+    if (fork === "") return found;
+    const flags = ["--no-ext-diff", "--find-renames", "--diff-filter=R", "--name-status", "-z"];
+    for (const side of [theirs, ours]) {
+      const listed = await git.run(["diff", ...flags, fork, side], local);
+      const fields = splitOutput(listed.stdout, "nul");
+      for (let i = 0; i + 2 < fields.length; i += 3) {
+        found.set(fields[i + 2] ?? "", fields[i + 1] ?? "");
+      }
+    }
+    return found;
   }
 
   /** A conflicted file as git merged it; null unless it is there and it and both sides are text. */

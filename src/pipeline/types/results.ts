@@ -199,7 +199,7 @@ export interface FixResult {
 export interface ResolveResult {
   readonly resolved: boolean;
   readonly summary: string;
-  /** The merge commit the resolver made, when `resolved`. */
+  /** A commit the resolver names. Not used: the host makes the merge commit from the files. */
   readonly commit?: string;
   /** Files whose conflicts were resolved by judgment (not regenerated). */
   readonly files: readonly string[];

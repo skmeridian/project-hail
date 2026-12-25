@@ -385,6 +385,30 @@ describe("composeCheckouts", () => {
       });
     });
 
+    it("lets an agent settle a conflict, and commits and pushes it as the host", async () => {
+      const request = await requestFor();
+      const baseSha = await moveBase({ "src/a.txt": "another line of the base\n" });
+      await updating(request, async (checkout) => {
+        assert.deepEqual(await checkout.mergeBase(), { kind: "conflict", baseSha });
+        assert.equal(checkout.regenerates, false);
+        const conflict = await checkout.openConflict();
+        assert.deepEqual(
+          conflict.files.map(({ path: file }) => file),
+          ["src/a.txt"],
+        );
+        const left = { kind: "unresolved", reasons: ["markers-left"] };
+        assert.deepEqual(await checkout.conclude(), left);
+        await assert.rejects(checkout.push("send"), /no base merge/u);
+        await writeFile(path.join(checkout.cwd, "src", "a.txt"), "both lines\n", "utf8");
+        const done = await checkout.conclude();
+        assert.ok(done.kind === "merged");
+        assert.deepEqual(await checkout.push("send"), {
+          ...{ kind: "pushed", head: done.head, files: 1 },
+        });
+        assert.equal(await remoteHead(request.branch), done.head);
+      });
+    });
+
     it("pushes nothing after a conflict, without a merge, or when somebody pushed first", async () => {
       const request = await requestFor();
       const baseSha = await moveBase({ "src/a.txt": "the base's own line\n" });

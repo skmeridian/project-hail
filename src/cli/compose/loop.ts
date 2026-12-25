@@ -119,12 +119,16 @@ export function externalWaitMs(config: HailConfig, repo: RepoConfig): number {
  * Maps `sync` onto what the branch update decides from. A fast-forward merge
  * needs an up-to-date branch whatever `sync` says, as it does at the gate.
  */
-export function toSyncSettings({ merge, sync }: Pick<RepoConfig, "merge" | "sync">): SyncSettings {
+export function toSyncSettings(
+  { merge, sync }: Pick<RepoConfig, "merge" | "sync">,
+  resolver: SyncSettings["resolver"],
+): SyncSettings {
   return {
     policy: sync.policy,
     requireUpToDate: sync.require_up_to_date || merge.strategy === "fast-forward",
     maxAttempts: sync.max_attempts,
     backoffMs: parseDuration(sync.backoff),
+    resolver: sync.resolve_conflicts ? resolver : null,
   };
 }
 

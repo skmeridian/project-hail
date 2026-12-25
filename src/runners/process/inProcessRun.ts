@@ -50,6 +50,7 @@ export async function runInProcess(
     ...(request.onActivity === undefined ? {} : { onActivity: request.onActivity }),
     onLoop: () => stop("loop"),
   });
+  observer.silenceIsProof = true;
 
   const readable = new Set(request.auth.passthroughEnv ?? []);
   if (request.auth.mode === "api-key")

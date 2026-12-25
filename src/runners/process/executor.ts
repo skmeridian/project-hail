@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import type { PreservedWork } from "../../core/types.js";
-import type { AgentExecutor, RunResult, Runner } from "../types.js";
+import type { AgentExecutor, FailureClass, RunResult, Runner } from "../types.js";
 import { runCli } from "./cliRun.js";
 import type { ExecutorDeps, HostRunRequest, RunEnding } from "./executorTypes.js";
 import { runInProcess } from "./inProcessRun.js";
@@ -55,6 +55,21 @@ export function transcriptPathProblem(
 const RESULT_NONCE = /^[A-Za-z0-9_-]{16,64}$/u;
 /** The run's row is heartbeaten on activity at most this often. */
 const HEARTBEAT_MS = 15_000;
+
+/** Failures that can come before the model does anything. */
+const REFUSALS: readonly FailureClass[] = ["usage-exhausted", "capacity", "auth", "outdated"];
+
+/** Whether it is certain that the model never started. An ordinary failure proves nothing. */
+function neverStarted(
+  { ok, failure }: Pick<RunEnding, "ok" | "failure">,
+  observer: Pick<RunObserver, "provesNoOutput">,
+): boolean {
+  if (ok) return false;
+  if (failure.class === "launch") return true;
+  return (
+    failure.replyLost !== true && REFUSALS.includes(failure.class) && observer.provesNoOutput()
+  );
+}
 
 /**
  * Builds the {@link AgentExecutor}: the single entry point for running an
@@ -278,6 +293,7 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
         ...(ending.resultPath === undefined ? {} : { resultPath: ending.resultPath }),
         ...(request.headSha === undefined ? {} : { headSha: request.headSha }),
         ...(ending.finalMessageTruncated === true ? { finalMessageTruncated: true } : {}),
+        ...(neverStarted(ending, observer) ? { neverStarted: true } : {}),
       };
     },
   };

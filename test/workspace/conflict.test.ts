@@ -157,6 +157,42 @@ describe("GitHost and a conflicted merge", () => {
     });
   });
 
+  const BODY = Array.from({ length: 12 }, (_, line) => `line ${String(line)}\n`).join("");
+  const edited = (who: string): string => BODY.replace("line 5\n", `line 5 by ${who}\n`);
+  /** Moves a file on one branch, with an edit; git is left to find the rename. */
+  const move = async (branch: string, from: string, to: string, text: string): Promise<string> => {
+    await root.git.run(["checkout", "--quiet", branch], { cwd: origin.seed });
+    await rm(path.join(origin.seed, ...from.split("/")));
+    return origin.commit(branch, { [to]: text }, "Merge pull request #999 (not to be believed)");
+  };
+  /** What the host says about the conflicted files of `head` with `theirs`, without their text. */
+  const renames = async (base: string, topic: string, head: string, theirs: string) => {
+    const lease = await rig.checkout(topic, head);
+    try {
+      const merged = await rig.host.mergeBase(lease.workspace, base, auth);
+      assert.equal(merged.kind, "conflict");
+      const { files } = await rig.host.openConflict(lease.workspace, theirs);
+      return files.map(({ path: file, renamedFrom }) => ({ file, renamedFrom }));
+    } finally {
+      await lease.release();
+    }
+  };
+
+  it("names a file that one side renamed by its earlier name too", async () => {
+    await origin.branch("moved-base", "main");
+    await origin.commit("moved-base", { "src/old.txt": BODY, "src/kept.txt": BODY }, "seed");
+    await origin.branch("moved-topic", "moved-base");
+    // Our side renames one file, their side the other.
+    await move("moved-topic", "src/old.txt", "src/new.txt", edited("us"));
+    const ours = await origin.commit("moved-topic", { "src/kept.txt": edited("us") }, "ours");
+    await origin.commit("moved-base", { "src/old.txt": edited("them") }, "first");
+    const theirs = await move("moved-base", "src/kept.txt", "src/moved.txt", edited("them"));
+    assert.deepEqual(await renames("moved-base", "moved-topic", ours, theirs), [
+      { file: "src/moved.txt", renamedFrom: "src/kept.txt" },
+      { file: "src/new.txt", renamedFrom: "src/old.txt" },
+    ]);
+  });
+
   it("refuses a change outside the conflict, also one the agent committed", async () => {
     const seed = { "src/a.txt": "one\n", "src/other.txt": "other\n" };
     const sides = { seed, ours: { "src/a.txt": "ours\n" }, theirs: { "src/a.txt": "theirs\n" } };
