@@ -87,6 +87,7 @@ export function testRuntime(overrides: Partial<HostRuntime> = {}): {
     fetch: () => assert.fail("no network in this test"),
     clock: new FakeClock(),
     connectDb: () => assert.fail("no database in this test"),
+    readMigrations: () => Promise.resolve([]),
     hostname: "host-a",
     pid: 1,
     logLine: (line) => {

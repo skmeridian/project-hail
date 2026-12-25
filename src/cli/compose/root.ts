@@ -4,6 +4,8 @@ import { PgAuditStore, PgCommandSpendStore } from "../../authz/pgStores.js";
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
+import { schemaStatus } from "../../core/migrate.js";
+import type { SchemaStatus } from "../../core/migrate.js";
 import { createHandlerRegistry } from "../../core/handlers.js";
 import { JOB_FAILED_NOTICE } from "../../core/jobEndings.js";
 import { createLogger } from "../../core/log.js";
@@ -212,6 +214,37 @@ function loose(db: Queryable): {
   return { query: (text, values) => db.query(text, values as readonly SqlParam[]) };
 }
 
+/**
+ * Refuses to go on unless the database's schema is exactly the one this
+ * build ships: every migration applied, none unknown, none edited.
+ *
+ * Invariant: a process that reads and writes job and lease rows never runs
+ * against a schema it was not written for, and never migrates by itself. On
+ * any other answer, including a failure to ask, the pool is closed and the
+ * process does not start. The message names files and the command to run.
+ */
+export async function assertSchemaCurrent(
+  db: Db,
+  runtime: Pick<HostRuntime, "readMigrations">,
+): Promise<void> {
+  let status: SchemaStatus;
+  try {
+    status = await schemaStatus(db, await runtime.readMigrations());
+  } catch (error) {
+    await db.close().catch(() => undefined);
+    throw error;
+  }
+  if (status.state === "current") return;
+  await db.close().catch(() => undefined);
+  const detail =
+    status.state === "behind"
+      ? `${String(status.pending.length)} migration(s) are not applied; run \`hail migrate\` first`
+      : status.state === "ahead"
+        ? `the database has migrations this build does not know (${status.unknown.join(", ")}); it was migrated by a newer build, so run that build (\`hail migrate\` of this build refuses too)`
+        : `applied migrations differ from the shipped files (${status.changed.join(", ")}); restore them, then run \`hail migrate\``;
+  throw new ComposeError(`the database schema is not current: ${detail}`);
+}
+
 /** Wraps a registry so that `after` runs when any handler ends, however it ends. */
 function flushingRegistry(after: () => Promise<void>): HandlerRegistry {
   const inner = createHandlerRegistry();
@@ -327,6 +360,7 @@ export async function composeWorker(
       log.event("db.idle-error", { error: err.name });
     },
   });
+  await assertSchemaCurrent(db, runtime);
   const jobs = new PgJobStore(db, {
     onExhausted: exhaustedNotice,
     maxAttempts: config.jobs.max_attempts,

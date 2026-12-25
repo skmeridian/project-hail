@@ -30,13 +30,13 @@ These rules make the roles separable:
 
 ### What the worker can do today
 
-`hail worker --mode loop|once|drain [--capabilities short|agent] [--config <file>] [--schema <name>] --ephemeral-state` composes the whole graph (secrets, database, job queue, GitHub code host behind the write guard, repository ownership lease, handlers) and runs it. It reads the connection string from `HAIL_DATABASE_URL` and needs `routing.instance_id` in the configuration. Exit code 0 means the worker ended as asked, including "nothing to do"; 1 means it could not start or ended on an error.
+`hail worker --mode loop|once|drain [--capabilities short|agent] [--config <file>] [--schema <name>] --ephemeral-state` composes the whole graph (secrets, database, job queue, GitHub code host behind the write guard, repository ownership lease, handlers) and runs it. It reads the connection string from `HAIL_DATABASE_URL` and needs `routing.instance_id` in the configuration. It never migrates: it refuses to start unless the database schema is exactly the one its build ships (every migration applied, none unknown, none edited), and the message says to run `hail migrate`. Exit code 0 means the worker ended as asked, including "nothing to do"; 1 means it could not start or ended on an error.
 
 What it is not yet:
 
 - **Shadow mode only.** The stores for thread, wait, effect, hold, opt-in, limit-grant and command-consent state have no Postgres implementation in the tree. Without `--ephemeral-state` the worker refuses to start. With it, that state lives in the process's memory, the worker prints a warning, and it refuses to start while any served repository has `mode: live`. In shadow mode every write to the code host is logged as `effect.would` and nothing is sent.
 - **GitHub only.** A served repository on another forge kind is refused at start.
-- **Few handlers.** A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
+- **Few handlers.** The notice step (`run.notice`) is real. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
 - **No metrics export and no scheduled work.** Metrics are recorded in memory; `hail tick`, `hail gc` and `hail serve` do not exist.
 - A worker started with `--capabilities agent` checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
 

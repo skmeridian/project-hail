@@ -34,6 +34,7 @@ export function runtimeOf(context: CliContext): HostRuntime {
     fetch: context.fetch,
     clock: context.clock,
     connectDb: context.connectDb,
+    readMigrations: context.readMigrations,
     hostname: context.hostname,
     pid: context.pid,
     logLine: (line) => {

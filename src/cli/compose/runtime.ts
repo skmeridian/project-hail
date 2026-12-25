@@ -1,5 +1,6 @@
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
 import type { ConnectOptions, Db } from "../../core/db.js";
+import type { Migration } from "../../core/migrate.js";
 import type { Clock } from "../../core/types.js";
 import type { FetchFn } from "../../forge/transport.js";
 
@@ -19,6 +20,8 @@ export interface HostRuntime {
   readonly clock: Clock;
   /** Opens a database pool. Lazy: nothing connects until the first statement. */
   readonly connectDb: (options: ConnectOptions) => Db;
+  /** The migrations this build ships, to compare the database's schema against. Never applied here. */
+  readonly readMigrations: () => Promise<Migration[]>;
   /** This host's name and process id, for the worker id. */
   readonly hostname: string;
   readonly pid: number;

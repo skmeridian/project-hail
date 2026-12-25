@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { composeForges, forgesInUse, writeModeFor } from "../../../src/cli/compose/forges.js";
 import {
   assertRootIsolation,
+  assertSchemaCurrent,
   composeWorker,
   exhaustedNotice,
   servedRepos,
@@ -13,6 +14,8 @@ import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
+import type { Db } from "../../../src/core/db.js";
+import { migrationChecksum } from "../../../src/core/migrate.js";
 import type { Job } from "../../../src/core/types.js";
 import { isShadowId } from "../../../src/forge/writeGuard.js";
 import type { RootProbe } from "../../../src/workspace/preflight.js";
@@ -318,5 +321,71 @@ describe("exhaustedNotice", () => {
       },
     });
     assert.deepEqual(exhaustedNotice(job("run.notice"), "claims-abandoned"), []);
+  });
+});
+
+describe("the schema check before a worker starts", () => {
+  const shipped = [
+    { name: "001_a.sql", sql: "CREATE TABLE a ();" },
+    { name: "002_b.sql", sql: "CREATE TABLE b ();" },
+  ];
+  /** A database that records the given migrations and counts how often it was closed. */
+  const dbWith = (rows: readonly { name: string; checksum: string | null }[]) => {
+    const state = { closed: 0 };
+    const db: Db = {
+      query: <R extends object>(text: string) => {
+        const result = text.includes("to_regclass")
+          ? [{ present: true, checksum: true }]
+          : [...rows];
+        return Promise.resolve({ rows: result as R[], rowCount: result.length });
+      },
+      transaction: () => assert.fail("a status read opens no transaction"),
+      retry: (_safety, fn) => fn(1),
+      close: () => {
+        state.closed += 1;
+        return Promise.resolve();
+      },
+    };
+    return { db, state };
+  };
+  const recorded = shipped.map((m) => ({ name: m.name, checksum: migrationChecksum(m.sql) }));
+  const runtime = { readMigrations: () => Promise.resolve(shipped) };
+  const refusal = async (rows: readonly { name: string; checksum: string | null }[]) => {
+    const { db, state } = dbWith(rows);
+    const error = await assertSchemaCurrent(db, runtime).then(
+      () => assert.fail("expected a refusal"),
+      (caught: unknown) => caught,
+    );
+    assert.ok(error instanceof ComposeError);
+    assert.equal(state.closed, 1, "the pool is closed on a refusal");
+    return error.message;
+  };
+
+  it("passes when every shipped migration is recorded unchanged, and leaves the pool open", async () => {
+    const { db, state } = dbWith(recorded);
+    await assertSchemaCurrent(db, runtime);
+    assert.equal(state.closed, 0);
+  });
+
+  it("refuses a database that is behind, naming hail migrate", async () => {
+    assert.match(
+      await refusal(recorded.slice(0, 1)),
+      /1 migration\(s\) are not applied; run `hail migrate`/u,
+    );
+  });
+
+  it("refuses a database that is ahead of this build, naming the unknown file", async () => {
+    const message = await refusal([...recorded, { name: "003_c.sql", checksum: "x" }]);
+    assert.match(message, /does not know \(003_c\.sql\)/u);
+    assert.match(message, /hail migrate/u);
+  });
+
+  it("refuses when an applied migration was edited, naming the file", async () => {
+    const message = await refusal([
+      recorded[0] ?? assert.fail(),
+      { name: "002_b.sql", checksum: "x" },
+    ]);
+    assert.match(message, /differ from the shipped files \(002_b\.sql\)/u);
+    assert.match(message, /hail migrate/u);
   });
 });

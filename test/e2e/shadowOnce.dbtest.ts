@@ -1,0 +1,222 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+
+import { composeWorker } from "../../src/cli/compose/root.js";
+import type { ComposedWorker } from "../../src/cli/compose/root.js";
+import { ComposeError, systemClock } from "../../src/cli/compose/runtime.js";
+import { parseConfig } from "../../src/config/parse.js";
+import { connectDb } from "../../src/core/db.js";
+import { readMigrations } from "../../src/core/migrate.js";
+import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
+import type { Job } from "../../src/core/types.js";
+import { signGitHubBody } from "../../src/forge/github/signature.js";
+import { createWebhookHandler } from "../../src/webhook/handler.js";
+import { minimal } from "../config/fixtures.js";
+import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
+import type { TestDb } from "../core/support/testDb.js";
+import { HEAD, pullJson } from "../forge/github/restFixtures.js";
+import { pullRequestBody } from "../forge/github/webhookFixtures.js";
+import { memoryFetch, testRuntime } from "../cli/support.js";
+
+// The first end-to-end path: a migrated database, one event through webhook
+// ingest, and `worker --mode once` on the composed graph, with the real
+// GitHub adapter talking to an in-memory network. The repository is in shadow
+// mode, so the proof is that work happens and nothing is sent.
+
+const THREAD = "octo-org/widgets#7";
+const PULL_URL = "https://api.github.com/repos/octo-org/widgets/pulls/7";
+const ENV = {
+  HAIL_BOT_CREDENTIAL: "invented-bot-credential-value",
+  HAIL_WEBHOOK_SECRET: "invented-webhook-secret-value",
+};
+
+const config = parseConfig(
+  minimal({
+    secrets: { bot: "env:HAIL_BOT_CREDENTIAL", hook: "env:HAIL_WEBHOOK_SECRET" },
+    forges: {
+      main: {
+        kind: "github",
+        auth: { type: "token", token: "${secret:bot}" },
+        bot_id: "4000",
+        webhook: { secret: "${secret:hook}" },
+      },
+    },
+    routing: { instance_id: "hail-e2e" },
+    defaults: {
+      trust: { maintainers: [{ id: "101", login: "alice" }] },
+      roles: { review: { agents: ["helper"] }, fix: { agents: ["helper"] } },
+      consent: { mode: "branch", pattern: "feature/*" },
+    },
+    repos: { "octo-org/widgets": { mode: "shadow" } },
+  }),
+);
+
+interface LogLine {
+  readonly event: string;
+  readonly [field: string]: unknown;
+}
+
+describe("shadow mode, end to end: ingest, then worker --mode once", () => {
+  let scratch: TestDb;
+  const network = memoryFetch({
+    [`GET ${PULL_URL}`]: pullJson({ user: { login: "alice", id: 101, type: "User" } }),
+  });
+  const lines: string[] = [];
+  const warnings: string[] = [];
+
+  before(async () => {
+    scratch = await openTestDb();
+  });
+  after(async () => {
+    await scratch.close();
+  });
+
+  const events = (): LogLine[] => lines.map((line) => JSON.parse(line) as LogLine);
+  const compose = (schema = scratch.schema): Promise<ComposedWorker> => {
+    const { runtime } = testRuntime({
+      env: { ...ENV, HAIL_DATABASE_URL: testDatabaseUrl() },
+      fetch: network.fetch,
+      clock: systemClock,
+      connectDb,
+      readMigrations: () => readMigrations(),
+      logLine: (line) => lines.push(line),
+    });
+    return composeWorker(config, runtime, {
+      mode: "once",
+      capabilities: new Set(),
+      ephemeralState: true,
+      schema,
+      warn: (text) => warnings.push(text),
+    });
+  };
+  /** One `worker --mode once`: composes a fresh process-worth of graph, runs it, and lets it close everything. */
+  const once = async (): Promise<number> => (await (await compose()).run()).claimed;
+  const jobs = async (): Promise<Job[]> => {
+    const worker = await compose();
+    try {
+      return await worker.jobs.list({});
+    } finally {
+      await worker.close();
+    }
+  };
+  const only = (all: readonly Job[], kind: string): Job => {
+    const found = all.filter((job) => job.kind === kind);
+    assert.equal(found.length, 1, `expected exactly one ${kind} job`);
+    return found[0] as Job;
+  };
+
+  it("refuses to start on a database nobody migrated, naming hail migrate", async () => {
+    const empty = await openTestDb({ migrate: false });
+    try {
+      await assert.rejects(compose(empty.schema), (error: unknown) => {
+        assert.ok(error instanceof ComposeError);
+        assert.match(error.message, /schema is not current: .*run `hail migrate` first/u);
+        return true;
+      });
+    } finally {
+      await empty.close();
+    }
+  });
+
+  it("takes a signed webhook delivery in and queues one job", async () => {
+    const worker = await compose();
+    try {
+      const handle = createWebhookHandler({
+        sourceFor: (forgeId) =>
+          worker.forges.ids().includes(forgeId) ? worker.forges.get(forgeId).webhooks : undefined,
+        store: worker.jobs,
+        processedEvents: createProcessedEventStore({
+          // The store declares a wider parameter type than the driver's; its values are all text.
+          query: (text, values) => worker.db.query(text, values as string[] | undefined),
+        }),
+        log: worker.log,
+        clock: systemClock,
+        maxBodyBytes: 1_000_000,
+      });
+      const rawBody = new TextEncoder().encode(
+        JSON.stringify(pullRequestBody("labeled", { label: { name: "bot" } })),
+      );
+      const response = await handle({
+        method: "POST",
+        path: "/webhook/main",
+        headers: {
+          "x-github-event": "pull_request",
+          "x-github-delivery": "00000000-0000-4000-8000-000000000001",
+          "x-hub-signature-256": signGitHubBody(rawBody, ENV.HAIL_WEBHOOK_SECRET),
+          "content-type": "application/json",
+        },
+        rawBody,
+      });
+      assert.equal(response.status, 202, response.body);
+      const queued = await worker.jobs.list({});
+      assert.deepEqual(
+        queued.map((job) => [job.kind, job.threadKey, job.state]),
+        [["pr.labeled", THREAD, "queued"]],
+      );
+    } finally {
+      await worker.close();
+    }
+  });
+
+  it("claims that one job, runs its handler and records the ending", async () => {
+    assert.equal(await once(), 1);
+    const job = only(await jobs(), "pr.labeled");
+    assert.equal(job.state, "done");
+    assert.ok(job.outcome !== null, "a finished job carries its typed outcome");
+    assert.equal(await once(), 0, "once with an empty queue claims nothing and exits");
+  });
+
+  it("ends a step nobody implements as failed, with its notice job in the same write", async () => {
+    const worker = await compose();
+    try {
+      await worker.jobs.enqueue({
+        kind: "run.merge",
+        threadKey: THREAD,
+        dedupeKey: `${THREAD}:run.merge`,
+        payload: { headSha: HEAD },
+      });
+    } finally {
+      await worker.close();
+    }
+    assert.equal(await once(), 1);
+    const all = await jobs();
+    const failed = only(all, "run.merge");
+    assert.equal(failed.state, "failed");
+    assert.equal(failed.outcome?.reason, "unhandled");
+    const notice = only(all, "run.notice");
+    assert.equal(notice.state, "queued", "the follow-up exists as soon as the failure does");
+    assert.equal(notice.payload["failedJobId"], failed.id);
+  });
+
+  it("runs the notice through the real handler: effect.would is logged and nothing is sent", async () => {
+    lines.length = 0;
+    assert.equal(await once(), 1);
+    const notice = only(await jobs(), "run.notice");
+    assert.equal(notice.state, "done");
+    assert.equal(notice.outcome?.reason, "shadowed");
+
+    const would = events().filter((line) => line.event === "effect.would");
+    assert.equal(would.length, 1, "exactly one write was held back");
+    assert.equal(would[0]?.["op"], "comments.post");
+    assert.equal(would[0]?.["repo"], "octo-org/widgets");
+
+    // NOTHING was sent: every request the adapter made is a read of the pull request.
+    assert.ok(
+      network.seen.length > 0,
+      "the handler must have read the pull request from the forge",
+    );
+    for (const request of network.seen) {
+      assert.equal(request.method, "GET", `a ${request.method} request reached the forge`);
+      assert.equal(request.url, PULL_URL);
+    }
+  });
+
+  it("never lets a credential reach a log line, and says loudly that state is in memory", () => {
+    const everything = lines.join("\n") + warnings.join("\n");
+    for (const value of [...Object.values(ENV), testDatabaseUrl()]) {
+      assert.ok(!everything.includes(value), "a credential was logged");
+    }
+    assert.ok(warnings.length > 0);
+    for (const warning of warnings) assert.match(warning, /^WARNING: --ephemeral-state/u);
+  });
+});
