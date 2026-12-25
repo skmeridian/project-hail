@@ -80,6 +80,7 @@ export function toAgentRepoSettings(
     ),
     advisoryFindings: "fix",
     fixSeverities: repo.review.blocking_severities,
+    distinctFromFixer: repo.review.distinct_from_fixer,
     maxAutoRetries: repo.review.max_unusable_results,
   };
 }

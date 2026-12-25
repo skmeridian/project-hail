@@ -126,6 +126,10 @@ describe("settings and instructions", () => {
     const settings = toAgentRepoSettings(config, repo, "template");
     assert.equal(settings?.review.assignment.profile, "read-only");
     assert.deepEqual(settings.fixSeverities, ["BLOCKER", "MAJOR"]);
+    assert.equal(settings.distinctFromFixer, "require");
+    const review = { ...repo.review, distinct_from_fixer: "prefer" } as const;
+    const prefer = toAgentRepoSettings(config, { ...repo, review }, "template");
+    assert.equal(prefer?.distinctFromFixer, "prefer");
     assert.equal(toAgentRepoSettings(config, { ...repo, roles: {} }, "template"), null);
   });
 

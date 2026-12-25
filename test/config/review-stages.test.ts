@@ -13,7 +13,7 @@ import { assertIssue, minimal, widgets } from "./fixtures.js";
 import type { Raw } from "./fixtures.js";
 import { REVIEW_STAGE_CASES, STAGE_COMBINATIONS } from "./reviewStageCases.js";
 
-const REVIEWER = { type: "status-check", check: "second-opinion" };
+const REVIEWER = { type: "status-check", check: "second-opinion", source: "app:4242" };
 
 /** The minimal configuration with extra `defaults` sections, and optionally one configured reviewer. */
 const withDefaults = (sections: Raw, reviewer = false): Raw => {
@@ -149,7 +149,9 @@ describe("review stages", () => {
     const report = (sections: Raw) => {
       const check = checkConfig(withDefaults(sections, true));
       assert.equal(check.ok, true, JSON.stringify(check.problems));
-      return { warnings: check.warnings, notes: check.notes };
+      // The fixture has one agent for both roles, which has a warning of its own.
+      const own = check.warnings.filter((one) => !one.path.endsWith("distinct_from_fixer"));
+      return { warnings: own, notes: check.notes };
     };
     const REVIEW = 'repos["octo-org/widgets"].review';
 
