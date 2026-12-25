@@ -18,6 +18,7 @@ import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import { MemoryScanResultStore } from "../../fakes/scanResultStore.js";
+import { AUDIT_PRESETS } from "../../../src/security/vuln/presets.js";
 import { SAMPLES } from "../../security/samples.js";
 import type { Origin, TempRoot } from "../../workspace/support/harness.js";
 import {
@@ -225,6 +226,14 @@ describe("composeScans", () => {
     await assert.rejects(short.runScans(pull, job()), /no workspace/u);
     await full.runScans(pull, job());
     assert.equal((await short.scans(pull)).secrets.outcome, "clean");
+  });
+
+  it("accepts every ready-made audit format, and one with a mapping of its own", async () => {
+    for (const name of Object.keys(AUDIT_PRESETS)) {
+      const source = { type: "command", name, run: ["widget-audit"], format: name };
+      await compose({ vulnerabilities: { sources: [source] } });
+    }
+    await compose(audited("60s"));
   });
 
   it("refuses at start what it could not honour", async () => {
