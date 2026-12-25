@@ -49,6 +49,7 @@ export function planEnv(spec: AdapterSpec, request: RunRequest): ChildEnvPlan {
   const configHome = request.auth.configHomeEnv ?? spec.auth.config_home_env;
   const known = [...spec.auth.api_key_env, ...(request.auth.apiKeyEnv ?? [])];
   const passthrough = [...mode.inherit, ...(request.auth.passthroughEnv ?? [])];
+  const token = mode.token_env === undefined ? {} : { tokenEnv: mode.token_env };
   const set: Record<string, string> = {};
   for (const [name, value] of Object.entries({ ...mode.set, ...profileEnv })) {
     set[name] = expandScratch(value, request.scratchDir);
@@ -57,13 +58,18 @@ export function planEnv(spec: AdapterSpec, request: RunRequest): ChildEnvPlan {
   if (request.auth.mode === "subscription") {
     const inherit = configHome === undefined ? passthrough : [configHome, ...passthrough];
     const strip = unique(known);
-    return { inherit: unique(inherit).filter((name) => !strip.includes(name)), set, strip };
+    return {
+      inherit: unique(inherit).filter((name) => !strip.includes(name)),
+      set,
+      strip,
+      ...token,
+    };
   }
   const inherit = unique([...(request.auth.apiKeyEnv ?? []), ...passthrough]);
   if (mode.isolate_config_home && configHome !== undefined) {
     set[configHome] = join(request.scratchDir, ISOLATED_HOME);
   }
-  return { inherit, set, strip: unique(known).filter((name) => !inherit.includes(name)) };
+  return { inherit, set, strip: unique(known).filter((name) => !inherit.includes(name)), ...token };
 }
 
 /**
