@@ -177,14 +177,19 @@ describe("review stages", () => {
       });
     }
 
-    it("warns for an advisory internal review with no reviewers, whoever merges", () => {
+    it("warns when Hail merges unreviewed, and only notes it when a person merges", () => {
       const auto = report({ review: { internal: "advisory" }, merge: { allow_unreviewed: true } });
       assert.equal(auto.warnings.length, 1);
       assert.match(auto.warnings[0]?.message ?? "", /Hail merges such a pull request itself/u);
-      const manual = report({ review: { enabled: false }, merge: { mode: "manual" } });
-      assert.equal(manual.warnings.length, 1);
-      assert.match(manual.warnings[0]?.message ?? "", /a person merges \(merge\.mode manual\)/u);
-      assert.deepEqual(manual.notes, []);
+      assert.deepEqual(auto.notes, []);
+      for (const mode of ["manual", "dry-run"]) {
+        const person = report({ review: { enabled: false }, merge: { mode } });
+        assert.deepEqual(person.warnings, [], mode);
+        assert.equal(person.notes.length, 1, mode);
+        const message = person.notes[0]?.message ?? "";
+        assert.match(message, /^NO REVIEW IS REQUIRED: /u);
+        assert.ok(message.includes(`a person merges (merge.mode ${mode}), and that person is`));
+      }
     });
 
     it("notes, without warning, a stage set to advisory or off while another is required", () => {
