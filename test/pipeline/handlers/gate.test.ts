@@ -173,6 +173,24 @@ describe("run.merge handler: the gate", () => {
     assert.equal(queued[0]?.payload["notice"], "limit-reached");
   });
 
+  it("route: a park by the loop governor waits with an expiry and tells people once", async () => {
+    const s = scene(internalRequired);
+    const until = new Date(s.h.clock.now().getTime() + 3_600_000);
+    s.h.governor = () => ({
+      action: "park",
+      reason: "max-total-rounds",
+      detail: "Ten rounds ran.",
+      until,
+    });
+    const { job, queued } = await s.run();
+    assert.equal(job.state, "done");
+    const [wait, ...more] = await s.h.waits.list(s.key);
+    assert.deepEqual([wait?.expiresAt, more.length], [until, 0]);
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.equal(queued[0]?.payload["notice"], "limit-parked");
+    assert.equal(queued[0]?.payload["reason"], "max-total-rounds");
+  });
+
   it("route: a required stage that is switched off is a notice, never a loop", async () => {
     const s = scene((h) => {
       h.gateConfig = { ...h.gateConfig, internalReview: "required" };

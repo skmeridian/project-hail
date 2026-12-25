@@ -203,6 +203,35 @@ describe("run.external-review handler", () => {
     assert.deepEqual(kinds(after), ["run.notice"], "one notice job per (reason, head)");
   });
 
+  it("tells people once when the loop governor parks it, and says nothing when the stage is advisory", async () => {
+    for (const mode of ["required", "advisory"] as const) {
+      const s = scene(mode);
+      const until = new Date(s.h.clock.now().getTime() + 60 * MINUTE);
+      s.h.governor = () => ({
+        action: "park",
+        reason: "external-limit",
+        detail: "Two requests were made.",
+        until,
+      });
+      const { queued } = await s.run();
+      const waits = await s.h.waits.list(s.key);
+      if (mode === "advisory") {
+        assert.deepEqual(kinds(queued), ["run.merge"], "nothing stops: the gate goes on");
+        assert.equal(waits.length, 0);
+        continue;
+      }
+      assert.deepEqual(
+        waits.map((wait) => wait.expiresAt),
+        [until],
+      );
+      assert.deepEqual(kinds(queued), ["run.notice"]);
+      assert.equal(queued[0]?.payload["notice"], "limit-parked");
+      await s.run();
+      const after = await s.h.store.list({ states: ["queued"] });
+      assert.deepEqual(kinds(after), ["run.notice"], "one notice job per (reason, head)");
+    }
+  });
+
   it("records the same answer once when the log returns its keys in another order", async () => {
     const s = scene("advisory");
     s.h.host.addThread(s.pr.ref, { author: HELPER });

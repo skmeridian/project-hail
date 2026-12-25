@@ -189,21 +189,22 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       const loop = await deps.loopGovernor({ threadKey, headSha: head, step });
       if (loop.action === "continue") return null;
       if (mode === "advisory") {
+        // Nothing stops here: the pull request goes on to the gate, so a stop notice would be untrue.
         const summary = `not asked again (${loop.reason}, advisory)`;
         return { kind: "done", reason: "external-limited", summary, followUps: toGate };
       }
+      const kind = limitNoticeKind(loop.action);
+      const notice = roundBrakeNotice(context, loop.reason, loop.detail, kind);
       if (loop.action === "park" && loop.until > deps.clock.now()) {
         await deps.waits.wait(threadKey, head, loop.reason, ["command", "push"], loop.until, {
           onExpiry: "resume",
           followUp: { kind: "run.external-review", payload: { headSha: head } },
         });
         const summary = `parked by the loop governor (${loop.reason})`;
-        return { kind: "done", reason: "external-parked", summary, followUps: [] };
+        // A park at a limit waits for a person, so the person is told when it begins.
+        return { kind: "done", reason: "external-parked", summary, followUps: [stopJob(notice)] };
       }
-      return stop(
-        roundBrakeNotice(context, loop.reason, loop.detail, limitNoticeKind(loop.action)),
-        "the loop limit was reached",
-      );
+      return stop(notice, "the loop limit was reached");
     };
 
     const chain = { deps, target, setup, threadKey, activity, headSince: since };

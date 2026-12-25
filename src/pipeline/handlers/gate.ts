@@ -286,14 +286,13 @@ async function act(
       }
       if (step !== null) {
         const loop = await deps.loopGovernor({ threadKey, headSha: head, step });
-        if (loop.action === "park" && loop.until > deps.clock.now()) {
-          await park(loop.reason, loop.until);
-          return done(`parked by the loop governor: ${loop.reason}`);
-        }
         if (loop.action !== "continue") {
-          return refuse(
-            roundBrakeNotice(on, loop.reason, loop.detail, limitNoticeKind(loop.action)),
-          );
+          const kind = limitNoticeKind(loop.action);
+          const notice = roundBrakeNotice(on, loop.reason, loop.detail, kind);
+          if (loop.action === "stop" || loop.until <= deps.clock.now()) return refuse(notice);
+          // A park at a limit waits for a person, so the person is told when it begins.
+          await park(loop.reason, loop.until);
+          return done(`parked by the loop governor: ${loop.reason}`, [stopJob(on.notice(notice))]);
         }
       }
       const next = stepJob(to, threadKey, head);
