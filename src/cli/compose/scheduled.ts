@@ -22,7 +22,7 @@ import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
 import type { ProcessBase } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
-import { toRetentionDays } from "./host.js";
+import { toQueueLimits, toRetentionDays } from "./host.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 
@@ -50,7 +50,7 @@ function ingestQueueOf(config: HailConfig, db: Db): PgJobStore {
   return new PgJobStore(db, {
     fence: ownershipWriteFence(() => null),
     onExhausted: exhaustedNotice,
-    maxAttempts: config.jobs.max_attempts,
+    ...toQueueLimits(config),
   });
 }
 

@@ -24,6 +24,9 @@ const FALLBACKS: Fallbacks = {
     value === "native" ? null : "the head is re-read before the merge and verified after",
   mergeQueue: missing("direct merge only"),
   checks: missing("checks are unreadable; the gate blocks unless configuration allows no checks"),
+  requiredChecks: missing(
+    "only checks that reported or are named in checks.required count; the forge enforces its own rules at the merge",
+  ),
   approvals: (value) =>
     value === "commit-bound" ? null : "approval is bound to a commit by Hail's stored verdict",
   webhookAuth: (value) => (value === "none" ? "polling ingest" : null),
@@ -60,6 +63,7 @@ export function capabilityRows(
     row("drafts"),
     row("approvals"),
     row("checks"),
+    row("requiredChecks"),
     row("mergeHeadGuard"),
     row("mergeQueue"),
     row("branchSync"),

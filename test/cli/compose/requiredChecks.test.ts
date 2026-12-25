@@ -60,6 +60,23 @@ describe("the required checks that fail at a head", () => {
     );
   });
 
+  it("include one only the code host's rules name, as the gate does", async () => {
+    const lint = run({ name: "lint" });
+    const requiredFor = () => Promise.resolve({ checks: [{ name: "lint" }], unread: null });
+    const checks = { atCommit: () => Promise.resolve([lint]), requiredFor };
+    const host = { checks } as unknown as Pick<CodeHost, "checks">;
+    const found = await failingChecksAt(host, repo, pull);
+    assert.deepEqual(
+      found.map(({ name }) => name),
+      ["lint"],
+    );
+    const unasked = { ...repo, checks: { ...repo.checks, use_branch_protection: false } };
+    assert.deepEqual(await failingChecksAt(host, unasked, pull), []);
+    const limited = new HostError("rate_limited", "slow down");
+    const later = { checks: { ...checks, requiredFor: () => Promise.reject(limited) } };
+    await assert.rejects(failingChecksAt(later, repo, pull), limited);
+  });
+
   it("are never an empty list when they cannot be read or judged", async () => {
     const error = new HostError("forbidden", "no access to checks");
     await assert.rejects(

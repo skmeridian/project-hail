@@ -307,9 +307,15 @@ export class PgThreadStore implements ThreadStoreExt {
         `SELECT ${COLUMNS} FROM thread
          WHERE ($1::text IS NULL OR repo = $1::text)
            AND ($2::text[] IS NULL OR phase = ANY($2::text[]))
+           AND ($4::text IS NULL OR head_sha = $4::text)
          ORDER BY updated_at DESC, thread_key
          LIMIT $3`,
-        [filter.repo ?? null, filter.phases === undefined ? null : [...filter.phases], limit],
+        [
+          filter.repo ?? null,
+          filter.phases === undefined ? null : [...filter.phases],
+          limit,
+          filter.headSha ?? null,
+        ],
       ),
     );
     return result.rows.map(toThread);
