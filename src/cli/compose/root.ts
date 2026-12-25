@@ -9,10 +9,10 @@ import { PgThreadStore } from "../../core/threads.js";
 import { PgWaitStore } from "../../core/waits.js";
 import { DecisionFence } from "../../core/decisionFence.js";
 import { createHandlerRegistry } from "../../core/handlers.js";
-import { defaultFailureNotice } from "../../core/jobEndings.js";
 import { createMemoryGate } from "../../core/memoryGate.js";
 import { systemMemoryProbe } from "../../core/memoryProbe.js";
 import { holdOwnership, repoIdOfLease } from "../../core/ownership.js";
+import type { OwnershipDecision } from "../../core/ownership.js";
 import { createRepoOwnershipStore } from "../../core/ownershipPg.js";
 import { PgJobStore } from "../../core/queue.js";
 import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
@@ -21,7 +21,7 @@ import type { HandlerRegistry, JobKind, JobNeed, Logger, WorkerMode } from "../.
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
-import type { ForgeRegistry } from "../../forge/types.js";
+import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue.js";
 import { noopExporter } from "../../observability/noop.js";
 import { MetricRegistry } from "../../observability/registry.js";
@@ -33,18 +33,20 @@ import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
-import { exhaustedNotice } from "./exhaustedNotice.js";
+import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
+import { expiredWaitsSweep } from "./expiredWaits.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
-import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
+import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeScans } from "./scans.js";
-import { assertRootIsolation } from "./startChecks.js";
+import { assertRootIsolation, warnUncheckedFixes } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
+import { warnLeftBehind } from "./queueLeftBehind.js";
 import { claimWindow } from "./timeLimit.js";
 import type { ClaimWindow, TimeLimit } from "./timeLimit.js";
 
@@ -169,6 +171,7 @@ export async function composeWorker(
       ? undefined
       : claimWindow(config, options.capabilities, options.timeLimit);
   await assertRootIsolation(config, options);
+  warnUncheckedFixes(config, options);
 
   const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
   const metrics = new MetricRegistry({
@@ -192,14 +195,16 @@ export async function composeWorker(
   const jobs = new PgJobStore(db, {
     fence,
     onExhausted: lostNotices.onExhausted(exhaustedNotice),
-    maxAttempts: config.jobs.max_attempts,
+    ...toQueueLimits(config),
   });
   const ownership = createRepoOwnershipStore(db);
-  const identities = repoIdentities(
-    forges,
-    served.map((slug) => ({ forgeId: config.repos[slug]?.forge ?? config.default_forge, slug })),
-    log,
-  );
+  const repos = served.map((slug) => ({
+    forgeId: config.repos[slug]?.forge ?? config.default_forge,
+    slug,
+  }));
+  const identities = repoIdentities(forges, repos, log);
+  const decide = (repo: RepoRef): Promise<OwnershipDecision> =>
+    ownershipOf({ config, forges, ownership, identities, instanceId }, repo);
   const state = createStateStores(db, forges, fence);
   const effects = new PgEffectLedger(db, { fence });
   const closeAndThrow = async (error: unknown): Promise<never> => {
@@ -224,6 +229,7 @@ export async function composeWorker(
       : {}),
   }).catch(closeAndThrow);
   const threadStore = new PgThreadStore(db, { fence });
+  const waits = new PgWaitStore(db, { fence });
   const runtimeConfig = new PgRuntimeConfigStore(db);
   const deps = composeHandlerDeps({
     config,
@@ -237,7 +243,7 @@ export async function composeWorker(
       }),
       threads: threadStore,
       effects,
-      waits: new PgWaitStore(db, { fence }),
+      waits,
       holds: new PgHoldStore(db, { fence }),
       optIns: state.optIns,
       limitGrants: state.limitGrants,
@@ -294,6 +300,7 @@ export async function composeWorker(
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
         }
+        await warnLeftBehind(db, config, instanceId, log);
         // Renewal is a convenience, not a guard: every job and every write reads the lease again.
         const renew = (): void => {
           if (released) return;
@@ -318,15 +325,14 @@ export async function composeWorker(
             registry,
             clock,
             log,
-            failureNotice: defaultFailureNotice,
+            failureNotice,
             retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
-              decide: (repo) =>
-                ownershipOf({ config, forges, ownership, identities, instanceId }, repo),
+              decide,
               onOwned: async ({ job }, repo, epoch) => {
                 const repoId = identities.leaseKeyOf(repo);
                 if (repoId === null) return;
@@ -340,6 +346,11 @@ export async function composeWorker(
               log,
             }),
             ...(window === undefined ? {} : { excludeKinds: closing(window) }),
+            takeExpiredWaits: expiredWaitsSweep({
+              ...{ decisions, waits, repos, instanceId, decide, now },
+              defaultForgeId: forges.defaultForgeId,
+              leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
+            }),
             onJobError: (...failure) => {
               failed += 1;
               return lostNotices.onJobError(...failure);
