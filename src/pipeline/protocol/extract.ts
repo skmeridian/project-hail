@@ -5,11 +5,12 @@ import type { ParsedResult } from "../types.js";
 export interface ExtractOptions {
   /**
    * The per-run token the prompt asked the agent to repeat on both marker
-   * lines. When set, only marker lines carrying exactly this token count, so
-   * a block that sits in the reviewed material and is echoed by the agent is
-   * ordinary text, not a result.
+   * lines. Mandatory: only marker lines carrying exactly this token count,
+   * so a block that sits in the reviewed material and is echoed by the agent
+   * is ordinary text, not a result. There is no way to read a block without
+   * one.
    */
-  readonly nonce?: string;
+  readonly nonce: string;
   /** Largest accepted block body in UTF-16 code units. Defaults to {@link MAX_RESULT_CHARS}. */
   readonly maxChars?: number;
 }
@@ -28,18 +29,19 @@ export function isValidNonce(nonce: string): boolean {
   return NONCE_RE.test(nonce);
 }
 
-/** The exact line that opens a result block, with the run's nonce when there is one. */
-export function beginLine(nonce?: string): string {
-  return nonce === undefined ? RESULT_BEGIN : `${RESULT_BEGIN} ${assertNonce(nonce)}`;
+/** The exact line that opens a result block: the marker and the run's nonce. */
+export function beginLine(nonce: string): string {
+  return `${RESULT_BEGIN} ${assertNonce(nonce)}`;
 }
 
-/** The exact line that closes a result block, with the run's nonce when there is one. */
-export function endLine(nonce?: string): string {
-  return nonce === undefined ? RESULT_END : `${RESULT_END} ${assertNonce(nonce)}`;
+/** The exact line that closes a result block: the marker and the run's nonce. */
+export function endLine(nonce: string): string {
+  return `${RESULT_END} ${assertNonce(nonce)}`;
 }
 
 function assertNonce(nonce: string): string {
-  if (!isValidNonce(nonce)) {
+  // The type says string; a caller without types must not get a block with no nonce.
+  if (typeof nonce !== "string" || !isValidNonce(nonce)) {
     throw new TypeError("invalid result nonce: expected 1 to 64 letters, digits, `_` or `-`");
   }
   return nonce;
@@ -65,8 +67,9 @@ function unfence(lines: readonly string[]): readonly string[] {
  * returns its JSON value, unvalidated.
  *
  * Invariant: a result exists only when the answer holds exactly one block,
- * opened and closed by marker lines that stand alone on their line, whose
- * body is one JSON object. No block, several blocks, an unclosed block, a
+ * opened and closed by marker lines that stand alone on their line and carry
+ * this run's nonce, whose body is one JSON object. A block with bare marker
+ * lines, or with another nonce, is ordinary text. No block, several blocks, an unclosed block, a
  * body that is not a JSON object or an oversized body is not a result, and
  * nothing is ever repaired or guessed. Prose around the block is ignored.
  * Accepts `\n`, `\r\n` and `\r` line endings.
@@ -74,12 +77,9 @@ function unfence(lines: readonly string[]): readonly string[] {
  * The failure detail never quotes the agent's text, so it is safe to log and
  * to send back in a repair turn.
  *
- * @throws {TypeError} if `options.nonce` is not a valid nonce.
+ * @throws {TypeError} if `options.nonce` is missing or not a valid nonce.
  */
-export function extractResultBlock(
-  text: string,
-  options: ExtractOptions = {},
-): ParsedResult<unknown> {
+export function extractResultBlock(text: string, options: ExtractOptions): ParsedResult<unknown> {
   const begin = beginLine(options.nonce);
   const end = endLine(options.nonce);
   const maxChars = options.maxChars ?? MAX_RESULT_CHARS;
