@@ -36,8 +36,12 @@ function diskLine(label: string, verdict: DiskVerdict): string {
 
 /** One line per table: how many rows went, or for a dry run would go. */
 export function retentionLines(results: readonly RetentionResult[], dryRun: boolean): string[] {
+  const verb = dryRun ? "would delete" : "deleted";
   return results.map((result) => {
-    const verb = dryRun ? "would delete" : "deleted";
+    if (result.status === "failed" || result.status === "skipped") {
+      const why = result.status === "failed" ? "FAILED" : "skipped, the table does not exist";
+      return `  database: ${result.table} ${why} (${result.code ?? "unknown"})`;
+    }
     const note = result.status === "done" ? "" : ` [${result.status}]`;
     return `  database: ${verb} ${String(result.rows)} rows from ${result.table}${note}`;
   });

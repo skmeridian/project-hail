@@ -141,7 +141,7 @@ describe("hail gc --dry-run against Postgres and real directories", () => {
     assert.equal(code, EXIT_OK);
     assert.match(out, /no directory was looked at: workspace\.root and workspace\.host_root/u);
     assert.match(out, /database: would delete 0 rows from job\n/u);
-    assert.doesNotMatch(out, /\[failed\]/u);
+    assert.doesNotMatch(out, /FAILED|skipped/u);
   });
 
   it("refuses a missing root, and a run without --dry-run", async () => {

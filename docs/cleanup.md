@@ -84,7 +84,7 @@ Two limits: a budget for everything under the managed directories together, and 
 
 ## Database retention
 
-`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effect and audit rows, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped.
+`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effect and audit rows, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
 
 Deleting old deliveries also forgets their ids. Keep the delivery limit at least as long as your code host may redeliver a webhook.
 
@@ -106,7 +106,7 @@ disk before: accepting agent jobs; free 51.2 GiB, used by managed roots 2.4 GiB
 - **Where it looks.** Only in the directories Hail makes itself: `jobs`, `threads` and `deps` in `workspace.root`, and `jobs`, `threads`, `runs` and `cache` in `workspace.host_root`. Anything else you keep directly in a root is never listed. Run it on the host whose disk it is about, with that host's name and configuration. On a host where neither root is configured it looks only at the database.
 - **What it needs.** `HAIL_DATABASE_URL` and the configuration file. It calls no code host and reads none of its credentials.
 - **Output.** The report goes to standard output, structured log lines to standard error.
-- **Exit code.** 0 when everything could be read, whatever was found. 1 when it could not start, or when a table, the leases or a directory could not be read; the report then says which (`[failed]`, `owners-unreadable`, `root-unreadable`). 2 for a wrong option.
+- **Exit code.** 0 when everything could be read, whatever was found. 1 when it could not start, or when a table, the leases or a directory could not be read; the report then says which (`FAILED`, `owners-unreadable`, `root-unreadable`). 2 for a wrong option.
 - **What it leaves out.** Only a real pass may end the run of a host that has gone, so what such a run owns is not in the report yet.
 
 ## Log events
