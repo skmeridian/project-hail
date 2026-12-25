@@ -265,6 +265,7 @@ describe("webhook contracts", () => {
     };
     const log = new MemoryLogger();
     const handle = create({
+      serves: () => true,
       sourceFor: (forgeId) =>
         forgeId === "main"
           ? {

@@ -253,7 +253,7 @@ export class PgResourceStore implements ResourceStore {
   async extend(id: string, expiresAt: Date): Promise<void> {
     if (!isId(id)) return;
     await this.db.query(
-      `UPDATE resource SET expires_at = $2, updated_at = $3, version = version + 1
+      `UPDATE resource SET expires_at = $2, last_used_at = $3, updated_at = $3, version = version + 1
        WHERE id = $1::bigint AND state = 'active'`,
       [id, expiresAt, this.now()],
     );
