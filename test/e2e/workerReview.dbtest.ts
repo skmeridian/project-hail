@@ -335,6 +335,27 @@ describe("hail worker with an agent, in shadow mode", () => {
     assert.equal((await agentRuns()).length, 1, "the job was only waiting");
   });
 
+  it("refuses a read token that is the token that writes, and claims nothing", async () => {
+    const good = await readFile(configFile, "utf8");
+    const one = '"token":"${secret:bot}"';
+    assert.ok(good.includes(one));
+    try {
+      await writeFile(
+        configFile,
+        good.replace(one, () => `${one},"read_token":"\${secret:bot}"`),
+      );
+      assert.equal((await hail("poll", "--once")).code, 0);
+      const before = await jobs();
+      const { code, text } = await hail("worker", "--mode", "once", "--capabilities", "agent");
+      assert.equal(code, 1);
+      assert.match(text, /forges\.main\.auth\.read_token is the same token as auth\.token/u);
+      assert.ok(!text.includes(CREDENTIAL));
+      assert.deepEqual(await jobs(), before);
+    } finally {
+      await writeFile(configFile, good);
+    }
+  });
+
   it("hail serve queues what a signed delivery reports, once, and a worker reviews it", async () => {
     const good = await readFile(configFile, "utf8");
     const secret = "invented-webhook-secret-value";

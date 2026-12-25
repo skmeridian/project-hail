@@ -36,6 +36,18 @@ Credential sources:
 - **Operator token**: a personal access token for the few actions an App cannot take.
 - **`gh` command-line client, optional**: `auth: { operator_token: gh-cli }` reads the operator token by running `gh auth token` (with `--hostname` and `--user` when configured). The token is read from the command's output, cached for five minutes, and never logged. `gh` is a credential source only; it is never the API transport.
 
+### A token that can only read
+
+With `auth.type: token`, `auth.read_token` names a second token of the same account. Reads and clones use it, also in shadow mode, where Hail hands git no credential that could push. So it must not be able to write. A worker that runs agent jobs looks at it at its start and sends nothing but `GET /repos/{owner}/{repo}` for each repository it serves:
+
+| Token               | What GitHub tells                                                                                                                                                | Hail                                                                                           |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Classic             | [Its scopes](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps), with every answer (`X-OAuth-Scopes`)                         | Refuses to start on every scope but `read:...` and `user:email`                                |
+| Fine-grained        | Not its permissions. But the merge settings of a repository [are shown only with `contents:write`](https://docs.github.com/en/rest/repos/repos#get-a-repository) | Refuses to start when it sees them; otherwise starts and warns that nothing proves "read only" |
+| The same as `token` |                                                                                                                                                                  | Refuses to start                                                                               |
+
+A classic token that can read a private repository can also write to it (`repo`), so for a private repository the read token must be a fine-grained one. **Only a GitHub App guarantees a credential that cannot write:** Hail asks for each clone's token with reading as its only permission. Hail never tries a write to find out, and starts no such worker when GitHub gives no answer. The value of the setting never appears in a log or a message; the names of the scopes may.
+
 ### App permissions by operation
 
 Repository permissions, from GitHub's permissions reference. "Read" tokens need only the first column.
@@ -218,6 +230,7 @@ It was run on 2026-12-24 against a public repository: every read path passed. Th
 
 - No write was sent anywhere. The write table rests on the documentation alone.
 - Review threads with content, a queued merge-queue entry and the compare call were not exercised live.
+- What GitHub shows a fine-grained token was read in the documentation, not tried with one. An anonymous request is not shown the merge settings, and a classic token sees them only where its account can push (seen on 2026-12-25).
 - App installation tokens were not used live; the live run used a user token.
 - GitHub Enterprise Server is not covered. The API and web URLs are options, but nothing was checked against it.
 - Whether editing the text of a review, or dismissing one, moves the pull request's `updated_at` is unknown. The REST reference for pull requests and reviews, the webhook reference and the GraphQL schema were searched on 2026-12-24 and do not say; the schema only describes `updatedAt` as when "the object was last updated". Polling therefore also reads the reviews of an opted-in pull request again every hour, so without webhooks such a change is noticed within about an hour.
