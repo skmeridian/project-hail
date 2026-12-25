@@ -1009,6 +1009,8 @@
       "default": {},
       "type": "object",
       "properties": {
+        "internal": { "type": "string", "enum": ["required", "advisory", "off"] },
+        "external": { "type": "string", "enum": ["required", "advisory", "off"] },
         "enabled": { "default": true, "type": "boolean" },
         "incremental": { "default": true, "type": "boolean" },
         "full_every_rounds": { "default": 3, "$ref": "#/$defs/__schema9" },
@@ -1300,6 +1302,7 @@
           "enum": ["direct", "auto-merge", "queue", "manual", "dry-run"]
         },
         "allow_emulated_head_guard": { "default": false, "type": "boolean" },
+        "allow_unreviewed": { "default": false, "type": "boolean" },
         "title_template": { "$ref": "#/$defs/__schema63" },
         "body_template": { "$ref": "#/$defs/__schema63" },
         "co_author_trailers": { "default": true, "type": "boolean" },

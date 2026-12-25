@@ -29,6 +29,8 @@ export interface RetentionDays {
   readonly effect: number | null;
   readonly audit: number | null;
   readonly resource: number | null;
+  /** Processed object versions (`processed_event`). */
+  readonly processedEvent: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -39,6 +41,7 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   effect: 180,
   audit: 365,
   resource: 30,
+  processedEvent: 30,
 };
 
 /**
@@ -47,11 +50,14 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
  *
  * Deleting old deliveries also forgets their ids, so a webhook redelivered
  * after the limit would be accepted again; keep `delivery` at least as long
- * as the code host may redeliver.
+ * as the code host may redeliver. The same holds for `processed_event`:
+ * once a row is gone, the same comment version delivered again, by webhook
+ * or by a poll that looks back that far, is taken in again.
  */
 export function retentionRules(days: RetentionDays): RetentionRule[] {
   return [
     { table: "delivery", timeColumn: "received_at", keepDays: days.delivery },
+    { table: "processed_event", timeColumn: "recorded_at", keepDays: days.processedEvent },
     {
       table: "agent_run",
       timeColumn: "finished_at",

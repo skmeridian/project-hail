@@ -28,6 +28,7 @@ import { deliveryOf, jobOf } from "../../src/forge/types.js";
 import type { NormalisedEvent } from "../../src/forge/types.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
+import { MemoryProcessedEventStore } from "../fakes/processedEventStore.js";
 
 const head = "a".repeat(40);
 const ref = { repo: { forgeId: "main", slug: "octo-org/widgets" }, number: 7 };
@@ -276,6 +277,7 @@ describe("webhook contracts", () => {
         ingest: (delivery) =>
           Promise.resolve({ duplicate: false, deliveryId: delivery.deliveryId, jobs: [] }),
       },
+      processedEvents: new MemoryProcessedEventStore(),
       log,
       clock: new FakeClock(),
       maxBodyBytes: 1024,

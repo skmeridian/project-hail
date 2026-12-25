@@ -77,6 +77,7 @@ export const commentSchema = z.object({
   isDeleted: z.boolean().nullish(),
   publishedDate: text,
   lastUpdatedDate: text,
+  lastContentUpdatedDate: text,
 });
 /** Decoded `Comment`. */
 export type WireComment = z.infer<typeof commentSchema>;
@@ -106,6 +107,7 @@ export const statusSchema = z.object({
   creationDate: text,
   updatedDate: text,
   iterationId: z.number().nullish(),
+  createdBy: identitySchema.nullish(),
 });
 /** Decoded `GitStatus` or `GitPullRequestStatus`. */
 export type WireStatus = z.infer<typeof statusSchema>;
