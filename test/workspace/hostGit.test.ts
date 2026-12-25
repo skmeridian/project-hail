@@ -9,6 +9,7 @@ import { NodeExec } from "../../src/workspace/exec.js";
 import { GitRunner } from "../../src/workspace/git.js";
 import { GitHost } from "../../src/workspace/hostGit.js";
 import { PushOutcomeUnknownError } from "../../src/workspace/types.js";
+import type { PushAuth } from "../../src/workspace/types.js";
 import { guardWrites } from "../../src/forge/writeGuard.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../fakes/logger.js";
@@ -25,13 +26,14 @@ import type { HostRig } from "./support/rig.js";
 import { makeHostRig, MemoryArtifacts, TEST_LOCKFILES, TEST_POLICY } from "./support/rig.js";
 
 /** A guarded host that sends: these tests are about what a live push does. */
-const liveHost = guardWrites(new FakeCodeHost(), () => "live", { log: new MemoryLogger() });
+const fakeHost = new FakeCodeHost();
+const liveHost = guardWrites(fakeHost, () => "live", { log: new MemoryLogger() });
 
 describe("GitHost", () => {
   let root: TempRoot;
   let origin: Origin;
   let rig: HostRig;
-  let auth: { url: string };
+  let auth: PushAuth;
   let branchNo = 0;
 
   /** A fresh branch off `main` with one commit, so tests do not affect each other. */
@@ -54,7 +56,9 @@ describe("GitHost", () => {
       "seed",
     );
     rig = await makeHostRig(root, origin, "work");
-    auth = { url: origin.url };
+    // The only credential a push accepts: issued by the guarded host, for this repository.
+    const repo = fakeHost.addRepo("octo-org/widgets");
+    auth = { url: origin.url, credentials: await liveHost.identity.pushCredentials(repo) };
   });
   after(async () => {
     assert.deepEqual(await readdir(path.join(rig.workRoot, "jobs")), []);

@@ -6,6 +6,7 @@ import type { PullRequest, Target } from "../../../src/forge/types.js";
 import {
   SUMMON_COMMENT_EFFECT,
   SUMMON_EFFECT,
+  retryExternal,
 } from "../../../src/pipeline/handlers/externalChain.js";
 import { EXTERNAL_PENDING } from "../../../src/pipeline/handlers/externalReview.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
@@ -449,6 +450,23 @@ describe("run.external-review handler", () => {
     await s.run();
     const after = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
     assert.equal(after.length, 1);
+  });
+
+  it("a trusted retry after a stall starts the stage again at the same head", async () => {
+    const s = scene();
+    await s.run();
+    for (let n = 0; n < 2; n += 1) {
+      s.h.clock.advance(20 * MINUTE);
+      await s.run();
+    }
+    assert.equal((await s.run()).job.outcome?.reason, "external-stalled");
+    // What the command handler does for a trusted retry.
+    await retryExternal(s.h.deps, s.key, s.pr.headSha);
+    const asked = s.summons().length;
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "external-waiting", "the reviewer is waited for again");
+    assert.equal(s.summons().length, asked + 1, "and asked again");
+    assert.equal(new Set(s.summons()).size, asked + 1, "with a marker of its own");
   });
 
   it("stops with one notice when a reviewer that never falls silent passes the overall limit", async () => {

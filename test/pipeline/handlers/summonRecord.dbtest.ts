@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import { PgEffectLedger } from "../../../src/core/effects.js";
-import { summonRecord } from "../../../src/pipeline/handlers/externalChain.js";
+import {
+  SUMMON_COMMENT_EFFECT,
+  summonRecord,
+} from "../../../src/pipeline/handlers/externalChain.js";
 import type { SummonRecord } from "../../../src/reviewers/types.js";
 import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
@@ -20,7 +23,13 @@ after(async () => {
 
 /** A record as a new process would build it: nothing is carried over but the database. */
 const open = (key: string, live = true): SummonRecord =>
-  summonRecord(new PgEffectLedger(testDb.db), THREAD, key, () => Promise.resolve(["c-0"]), live);
+  summonRecord(
+    new PgEffectLedger(testDb.db),
+    THREAD,
+    { key, head: "abc" },
+    () => Promise.resolve(["c-0"]),
+    live,
+  );
 
 describe("summonRecord over PgEffectLedger", () => {
   it("survives a restart in every state, keeps the earliest absence, and forgets it on request", async () => {
@@ -43,6 +52,8 @@ describe("summonRecord over PgEffectLedger", () => {
     await open(key).confirm("c-9");
     await open(key).begin(new Date());
     assert.deepEqual(await open(key).read(), { state: "posted", commentId: "c-9" });
+    const cleared = new PgEffectLedger(testDb.db).clearHead(THREAD, SUMMON_COMMENT_EFFECT, "abc");
+    assert.equal(await cleared, 1, "the record is bound to the head");
   });
 
   it("stores nothing while the repository is not live", async () => {

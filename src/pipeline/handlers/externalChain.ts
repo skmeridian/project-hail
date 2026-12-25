@@ -8,10 +8,11 @@ import type { MemberState } from "../../reviewers/chain.js";
 import { canSummonAgain, decideSummon } from "../../reviewers/summonBudget.js";
 import { createSummonContext } from "../../reviewers/summonContext.js";
 import type { ChainVerdict, ExternalReviewer, PrActivity } from "../../reviewers/types.js";
-import type { SummonReceipt, SummonRecord } from "../../reviewers/types.js";
+import type { ReviewerPolicy, SummonReceipt, SummonRecord } from "../../reviewers/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
 import { describeEffect, effect, standingRow } from "./effect.js";
+import { HEAD_SEEN_EFFECT } from "./stageKit.js";
 import type { ExternalReviewSetup, StageDeps, StageTarget } from "./stageKit.js";
 
 /** Effect kind of one summon: key `<reviewer>:<head>:<attempt>`, detail `{ at }`. */
@@ -20,6 +21,45 @@ export const SUMMON_EFFECT = "external-summon";
 export const SUMMON_COMMENT_EFFECT = "external-summon-comment";
 /** Effect kind noting that a read-back did not find that comment: same key, detail `{ at }` (null: forgotten). */
 export const SUMMON_ABSENT_EFFECT = "external-summon-absent";
+
+/** Effect kind of one more round of asking, granted by a trusted `retry`: key `<head>:<n>`, bound to the head. */
+export const EXTERNAL_RETRY_EFFECT = "external-retry";
+
+/** How many extra rounds of asking a trusted person granted at `head`. */
+async function retriesGranted(
+  effects: EffectLedger,
+  threadKey: string,
+  head: string,
+): Promise<number> {
+  let n = 0;
+  while (await effects.has(threadKey, EXTERNAL_RETRY_EFFECT, `${head}:${String(n + 1)}`)) n += 1;
+  return n;
+}
+
+/**
+ * What a trusted `retry` means for the external review of `head`: every
+ * reviewer may be asked `maxSummonsPerHead` times more, and the overall wait
+ * starts afresh.
+ *
+ * Invariant: earlier summons stay on record. Attempts keep counting up, so a
+ * new request has a marker of its own and an old one is never taken for it.
+ */
+export async function retryExternal(
+  deps: Pick<StageDeps, "effects">,
+  threadKey: string,
+  head: string,
+): Promise<void> {
+  const next = `${head}:${String((await retriesGranted(deps.effects, threadKey, head)) + 1)}`;
+  await deps.effects.reserve(threadKey, EXTERNAL_RETRY_EFFECT, next, head);
+  await deps.effects.confirm(threadKey, EXTERNAL_RETRY_EFFECT, next);
+  await deps.effects.clearHead(threadKey, HEAD_SEEN_EFFECT, head);
+}
+
+/** The reviewer's policy with the requests a trusted person granted at this head added. Pure. */
+function grantedPolicy(reviewer: ExternalReviewer, retries: number): ReviewerPolicy {
+  const { policy } = reviewer;
+  return { ...policy, maxSummonsPerHead: policy.maxSummonsPerHead * (1 + retries) };
+}
 
 const summonKey = (reviewerId: string, head: string, attempt: number): string =>
   `${reviewerId}:${head}:${String(attempt)}`;
@@ -74,13 +114,14 @@ async function readSummons(
   deps: StageDeps,
   target: StageTarget,
   threadKey: string,
-  reviewer: ExternalReviewer,
+  reviewerId: string,
+  policy: ReviewerPolicy,
   head: string,
 ): Promise<Summons> {
   const receipts: SummonReceipt[] = [];
   let unsettled: Summons["unsettled"] = null;
-  for (let attempt = 1; attempt <= reviewer.policy.maxSummonsPerHead; attempt += 1) {
-    const key = summonKey(reviewer.id, head, attempt);
+  for (let attempt = 1; attempt <= policy.maxSummonsPerHead; attempt += 1) {
+    const key = summonKey(reviewerId, head, attempt);
     const row = await standingRow(deps, target, { threadKey, kind: SUMMON_EFFECT, key });
     if (row === null) break;
     if (row.state === "confirmed") {
@@ -105,7 +146,8 @@ async function readSummons(
 export function summonRecord(
   effects: EffectLedger,
   threadKey: string,
-  key: string,
+  /** The summon key, and the head both rows are bound to. */
+  { key, head }: { readonly key: string; readonly head: string },
   taken: () => Promise<readonly string[]>,
   live: boolean,
 ): SummonRecord {
@@ -129,12 +171,13 @@ export function summonRecord(
       };
     },
     async begin() {
-      if (live) await effects.reserve(threadKey, SUMMON_COMMENT_EFFECT, key);
+      if (live) await effects.reserve(threadKey, SUMMON_COMMENT_EFFECT, key, head);
     },
     async noteAbsent(at) {
       if (!live) return;
       // The earliest failed read-back is kept; null forgets it before a new post.
       if (at !== null && (await absentSince()) !== null) return;
+      await effects.reserve(threadKey, SUMMON_ABSENT_EFFECT, key, head);
       await effects.confirm(threadKey, SUMMON_ABSENT_EFFECT, key, {
         at: at === null ? null : at.toISOString(),
       });
@@ -182,7 +225,8 @@ export interface ChainReading {
  *   ledger, fenced by the lease. One whose outcome was never learned is run
  *   again only because the reviewer reads its own summon back before
  *   posting, so it is settled by a read and never sent twice.
- * - A reviewer is asked at most `maxSummonsPerHead` times per head.
+ * - A reviewer is asked at most `maxSummonsPerHead` times per head, and as
+ *   many times again for each trusted `retry` ({@link retryExternal}).
  * - In shadow mode the reviewer's writes are held back by the guard and the
  *   summon is recorded flagged, so the thread waits, asks again and stalls
  *   exactly as it would live. A flagged summon is no receipt once the
@@ -195,11 +239,13 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const members: MemberState[] = [];
   const summoned: string[] = [];
   let nextSilenceAt: Date | null = null;
+  const retries = await retriesGranted(deps.effects, threadKey, head);
 
   for (const id of setup.chain.reviewers) {
     const reviewer = setup.reviewers.get(id);
     if (reviewer === undefined) continue; // evaluateChain reports the missing member as stalled.
-    const summons = await readSummons(deps, target, threadKey, reviewer, head);
+    const policy = grantedPolicy(reviewer, retries);
+    const summons = await readSummons(deps, target, threadKey, reviewer.id, policy, head);
     let receipts = summons.receipts;
     // A reviewer that reviews every push by itself is timed from the first sighting of the head.
     const implicit: SummonReceipt = { head, attempt: 0, at: run.headSince.toISOString() };
@@ -216,7 +262,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
       const due =
         summons.unsettled !== null
           ? { action: "summon" as const, attempt: summons.unsettled.attempt }
-          : decideSummon({ policy: reviewer.policy, head, receipts, ...state });
+          : decideSummon({ policy, head, receipts, ...state });
       if (due.action === "summon") {
         const receipt = await summon(run, reviewer, due.attempt, summons.unsettled, ctx);
         summoned.push(id);
@@ -224,7 +270,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
         state = judge();
       }
     }
-    members.push({ id, ...state, canSummonAgain: canSummonAgain(reviewer.policy, receipts, head) });
+    members.push({ id, ...state, canSummonAgain: canSummonAgain(policy, receipts, head) });
 
     const asked = newest();
     const minutes = reviewer.policy.silenceMinutes;
@@ -256,8 +302,10 @@ async function summon(
     comment.author.id !== undefined && self.includes(comment.author.id);
   const taken = async (): Promise<string[]> => {
     const ids: string[] = [];
+    const retries = await retriesGranted(deps.effects, threadKey, head);
     for (const other of setup.chain.reviewers) {
-      const max = setup.reviewers.get(other)?.policy.maxSummonsPerHead ?? 0;
+      const member = setup.reviewers.get(other);
+      const max = member === undefined ? 0 : grantedPolicy(member, retries).maxSummonsPerHead;
       for (let n = 1; n <= max; n += 1) {
         const otherKey = summonKey(other, head, n);
         if (otherKey === key) continue;
@@ -269,7 +317,7 @@ async function summon(
     }
     return ids;
   };
-  const record = summonRecord(deps.effects, threadKey, key, taken, live);
+  const record = summonRecord(deps.effects, threadKey, { key, head }, taken, live);
   // Built only by the reviewers' own helper, from the guarded host: a summon obeys the write mode.
   const context = createSummonContext(host, {
     pr: ref,

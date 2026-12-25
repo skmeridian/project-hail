@@ -201,6 +201,10 @@ export function receipt(minute: number, attempt = 1, head: string = HEAD): Summo
 /** What {@link recordingContext} varies besides the attempt and the own comments. */
 export interface RecordingOptions {
   readonly head?: string;
+  /** The injected time of the summon. Defaults to minute 0. */
+  readonly now?: Date;
+  /** The stored record, to summon again over the same one. Defaults to a new one. */
+  readonly record?: MemorySummonRecord;
   /** The id the forge answers a posted comment with; a function of the call number. */
   readonly postedId?: (call: number) => string;
   /** Replaces the read of Hail's own comments, to model a read that fails. */
@@ -224,10 +228,8 @@ export function recordingContext(
   calls: { kind: "comment" | "request"; value: string; as?: ForgeIdentity }[];
   record: MemorySummonRecord;
   log: MemoryLogger;
-  /** The context of the same summon run again `seconds` later. A copied context would be refused. */
-  later: (seconds: number) => SummonContext;
 } {
-  const record = new MemorySummonRecord();
+  const record = options.record ?? new MemorySummonRecord();
   const calls: { kind: "comment" | "request"; value: string; as?: ForgeIdentity }[] = [];
   const postedId = options.postedId ?? ((call: number): string => `posted-${String(call)}`);
   const stub = {
@@ -259,16 +261,15 @@ export function recordingContext(
   } as unknown as CodeHost;
   const log = new MemoryLogger();
   const host = guardWrites(stub, () => options.mode ?? "live", { log });
-  const later = (seconds: number): SummonContext =>
-    createSummonContext(host, {
-      pr: { repo: { forgeId: "main", slug: "octo-org/widgets" }, number: 7 },
-      head: options.head ?? HEAD,
-      attempt,
-      now: new Date(Date.parse(at(0)) + seconds * 1000),
-      markerNamespace: "hail",
-      listOwnComments: options.listOwnComments ?? (() => Promise.resolve(own)),
-      summonRecord: record,
-      outbound: (body) => body,
-    });
-  return { context: later(0), calls, record, log, later };
+  const context = createSummonContext(host, {
+    pr: { repo: { forgeId: "main", slug: "octo-org/widgets" }, number: 7 },
+    head: options.head ?? HEAD,
+    attempt,
+    now: options.now ?? new Date(at(0)),
+    markerNamespace: "hail",
+    listOwnComments: options.listOwnComments ?? (() => Promise.resolve(own)),
+    summonRecord: record,
+    outbound: (body) => body,
+  });
+  return { context, calls, record, log };
 }
