@@ -1,6 +1,6 @@
 # core
 
-**Responsibility:** the durable heart of Hail: the Postgres job queue (claim, lease, heartbeat, retry), the per-pull-request thread state machine, the resource ledger, and typed configuration loading and validation.
+**Responsibility:** the durable heart of Hail: the Postgres job queue (claim, lease, heartbeat, retry), the per-pull-request thread state machine, and the resource ledger. Typed configuration loading and validation live in [`src/config`](../config/README.md), not here; core keeps only the few settings that change at run time (`RuntimeConfigStore`).
 
 **Allowed dependencies:** `src/util` and third-party libraries (`pg`, `zod`, `yaml`). Core depends on nothing else in this repository: it knows nothing about code hosts, agent CLIs, reviewers, webhooks or the command line.
 

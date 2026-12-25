@@ -1,0 +1,169 @@
+import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
+import { looksLikeSecret } from "../util/redact.js";
+import { secretDeclarations } from "./checks/secrets.js";
+import { ConfigError, formatPath } from "./errors.js";
+import type { ConfigIssue } from "./errors.js";
+import { isPlainObject } from "./merge.js";
+import { parseConfig, readYaml } from "./parse.js";
+import type { HailConfig } from "./types.js";
+
+/** One effective setting: its path and its value as text. */
+export interface EffectiveSetting {
+  /** Dotted path inside the repository's view or the installation, such as `merge.mode`. */
+  readonly path: string;
+  /** The value as it would be written in the file; {@link HIDDEN} for a secret-like setting. */
+  readonly value: string;
+}
+
+/** What `hail config check` reports. Safe to print: it never contains a secret-like value. */
+export interface ConfigCheck {
+  /** True when the configuration loads. */
+  readonly ok: boolean;
+  /** Why the configuration does not load. Empty when `ok`. */
+  readonly problems: readonly ConfigIssue[];
+  /** Things worth fixing that do not stop loading, such as a declared secret nothing refers to. */
+  readonly warnings: readonly ConfigIssue[];
+  /** The installation-wide settings with every default applied. Empty unless `ok`. */
+  readonly installation: readonly EffectiveSetting[];
+  /** Per repository, by slug: its settings with defaults and overrides applied. Empty unless `ok`. */
+  readonly effective: Readonly<Record<string, readonly EffectiveSetting[]>>;
+}
+
+/** Printed in place of the value of a secret-like setting. */
+export const HIDDEN = "(set, not shown)";
+
+/** Setting names that hold a credential or a reference to one: `secret`, `token`, `private_key`, `access_key_id`. */
+const SECRET_LIKE = /(?:^|_)(?:secret|token|password|credential|key|key_id)$/iu;
+
+/**
+ * True when the value at `path` must not be printed: the setting's own name
+ * is secret-like (`webhook.secret`, `operator_token`, `private_key`), or it
+ * sits under `headers`, whose values may carry a credential. A name that only
+ * mentions a secret (`secret_scan`, `api_key_env`) holds none and is shown.
+ *
+ * A declaration under `secrets` is judged differently, because its key is a
+ * name the operator chose and its value says where the secret lives: the
+ * source is shown, and the arguments of an `exec` command never are.
+ */
+export function isSecretLike(path: readonly PropertyKey[]): boolean {
+  if (path[0] === "secrets" && path.length > 1 && path[1] !== "providers") {
+    return path[2] === "command";
+  }
+  const leaf = path.findLast((part) => typeof part === "string");
+  return (typeof leaf === "string" && SECRET_LIKE.test(leaf)) || path.includes("headers");
+}
+
+function render(value: unknown): string {
+  return typeof value === "string" ? JSON.stringify(value) : String(value);
+}
+
+/**
+ * Flattens settings into one line per scalar. A secret-like setting is
+ * reported as present and never shown; so is any text that looks like a
+ * credential wherever it sits, as a second net under the loader's refusal.
+ */
+export function flattenSettings(value: unknown, path: PropertyKey[] = []): EffectiveSetting[] {
+  if (Array.isArray(value)) {
+    if (value.length === 0) return [{ path: formatPath(path), value: "[]" }];
+    if (isSecretLike(path)) return [{ path: formatPath(path), value: HIDDEN }];
+    if (value.every((item) => typeof item !== "object" || item === null)) {
+      const shown = value.map((item) =>
+        typeof item === "string" && looksLikeSecret(item) ? HIDDEN : render(item),
+      );
+      return [{ path: formatPath(path), value: `[${shown.join(", ")}]` }];
+    }
+    return value.flatMap((item, index) => flattenSettings(item, [...path, index]));
+  }
+  if (isPlainObject(value)) {
+    const entries = Object.entries(value);
+    if (entries.length === 0) return [{ path: formatPath(path), value: "{}" }];
+    if (isSecretLike(path)) return [{ path: formatPath(path), value: HIDDEN }];
+    return entries.flatMap(([key, item]) => flattenSettings(item, [...path, key]));
+  }
+  if (value === undefined) return [];
+  const hide = isSecretLike(path) || (typeof value === "string" && looksLikeSecret(value));
+  return [{ path: formatPath(path), value: hide ? HIDDEN : render(value) }];
+}
+
+function secretWarnings(config: HailConfig): ConfigIssue[] {
+  const { secrets, ...rest } = config;
+  const declared = secretDeclarations(secrets).map((declaration) => declaration.name);
+  const strings = [
+    ...collectConfigStrings(rest),
+    ...collectConfigStrings(secrets.providers, "secrets.providers"),
+  ];
+  const audit = auditSecrets(declared, collectSecretReferences(strings), []);
+  return audit.unused.map((name) => ({
+    path: formatPath(["secrets", name]),
+    message: "is declared but nothing refers to it",
+  }));
+}
+
+/**
+ * The logic of `hail config check`: validates a configuration exactly as the
+ * loader does (unknown keys are refused) and, when it loads, reports the
+ * effective value of every setting per repository. Pure: text or plain data
+ * in, a report out. It never throws for a bad configuration.
+ *
+ * Invariant: the report repeats no secret-like value. Problems name settings
+ * and never values; effective settings with a secret-like name are reported
+ * only as present.
+ *
+ * @param source the YAML text of the configuration, or the same document as plain data
+ */
+export function checkConfig(source: unknown): ConfigCheck {
+  let config: HailConfig;
+  try {
+    config = parseConfig(typeof source === "string" ? readYaml(source) : source);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    return { ok: false, problems: error.issues, warnings: [], installation: [], effective: {} };
+  }
+  const { repos, ...installation } = config;
+  const warnings = secretWarnings(config);
+  for (const repo of Object.values(repos)) {
+    if (!repo.owned) {
+      warnings.push({
+        path: formatPath(["repos", repo.slug]),
+        message: "is not in routing.owned_repos, so this instance drops its events",
+      });
+    }
+  }
+  return {
+    ok: true,
+    problems: [],
+    warnings,
+    installation: flattenSettings(installation),
+    effective: Object.fromEntries(
+      Object.entries(repos).map(([slug, repo]) => [slug, flattenSettings(repo)]),
+    ),
+  };
+}
+
+/**
+ * The text `hail config check` prints: problems, then warnings, then one
+ * block of `path = value` lines for the installation and for each
+ * repository. Lines end with `\n` only.
+ */
+export function formatConfigCheck(check: ConfigCheck): string {
+  const lines: string[] = [];
+  const list = (title: string, issues: readonly ConfigIssue[]): void => {
+    if (issues.length === 0) return;
+    lines.push(`${title} (${String(issues.length)}):`);
+    for (const issue of issues) {
+      lines.push(
+        issue.path === "" ? `  - ${issue.message}` : `  - ${issue.path}: ${issue.message}`,
+      );
+    }
+  };
+  lines.push(check.ok ? "configuration is valid" : "configuration is NOT valid");
+  list("problems", check.problems);
+  list("warnings", check.warnings);
+  const block = (title: string, settings: readonly EffectiveSetting[]): void => {
+    lines.push("", `${title}:`);
+    for (const setting of settings) lines.push(`  ${setting.path} = ${setting.value}`);
+  };
+  if (check.ok) block("installation", check.installation);
+  for (const [slug, settings] of Object.entries(check.effective)) block(`repo ${slug}`, settings);
+  return `${lines.join("\n")}\n`;
+}
