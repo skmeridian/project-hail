@@ -186,7 +186,7 @@ describe("PgAgentRunStore", () => {
     const fenced: string[] = [];
     const stale = store({
       fence: async (tx, threadKey) => {
-        await tx.query("SELECT 1");
+        await tx.query("SELECT 1", []);
         fenced.push(threadKey);
         throw new Error("stale lease");
       },
