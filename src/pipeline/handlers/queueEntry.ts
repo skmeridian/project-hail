@@ -18,23 +18,29 @@ export function isFollowed(row: Pick<EffectRecord, "state" | "detail">): boolean
 /** How far Hail's clock and the code host's may be apart for one moment of queueing. */
 const SAME_MOMENT_MS = 2 * 60_000;
 
+/** What a merge record says about the entry Hail made. */
+export type QueueRecord = Pick<EffectRecord, "head" | "key" | "detail">;
+
 /** Whose entry stands in the merge queue: the one Hail made, somebody else's, or not certain. */
 export type EntryOwner = "hail" | "other" | "unsure";
 
 /**
  * Compares an entry the code host reports now with what Hail recorded when it
- * queued the pull request (`detail` of the merge record). Pure.
+ * queued the pull request (`record`, the merge record). Pure.
  *
  * Invariant: `hail` needs both the account id and the entry itself to agree.
  * The account alone is not enough: a person may use the same account, or
  * queue the same commit again after Hail's entry left. The entry is told by
- * its id, or, where one of the two ids is missing, by the time it was queued.
+ * its id, or, where one of the two ids is missing, by the head and the time it
+ * was queued. The recorded id decides before the head: Hail's own entry stays
+ * Hail's when a code host keeps it after a push.
  */
 export function ownerOfEntry(
   ownIds: readonly string[],
-  entry: Pick<MergeQueueEntry, "id" | "enqueuedAt" | "enqueuedBy">,
-  detail: JsonObject | null,
+  entry: Pick<MergeQueueEntry, "id" | "headSha" | "enqueuedAt" | "enqueuedBy">,
+  record: QueueRecord | null,
 ): EntryOwner {
+  const detail = record?.detail;
   const by = entry.enqueuedBy?.id;
   if (by !== undefined && by !== "" && !ownIds.includes(by)) return "other";
   const recorded = detail?.["entryId"];
@@ -43,6 +49,7 @@ export function ownerOfEntry(
   }
   if (by === undefined || by === "") return "unsure";
   if (typeof recorded === "string" && entry.id === recorded) return "hail";
+  if (record !== null && entry.headSha !== (record.head ?? record.key)) return "other";
   const at = detail?.["enqueuedAt"];
   const apart = Date.parse(entry.enqueuedAt ?? "") - Date.parse(typeof at === "string" ? at : "");
   return Math.abs(apart) <= SAME_MOMENT_MS ? "hail" : "unsure";
@@ -52,11 +59,11 @@ export function ownerOfEntry(
 export async function readOwner(
   deps: Pick<HandlerDeps, "self">,
   scope: Scope,
-  detail: JsonObject | null,
+  record: QueueRecord | null,
 ): Promise<EntryOwner | null> {
   const entry = (await scope.host.mergeQueue?.entry(scope.pr)) ?? null;
   if (entry === null) return null;
-  return ownerOfEntry(deps.self(scope.repo.forgeId).accountIds, entry, detail);
+  return ownerOfEntry(deps.self(scope.repo.forgeId).accountIds, entry, record);
 }
 
 /** True when Hail's entry is certainly gone: the queue holds none, or somebody else's. */

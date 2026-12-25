@@ -12,6 +12,7 @@ const LATER = "2026-01-01T12:10:00Z";
 it("an entry is Hail's only when the account and the entry itself agree", () => {
   const byId = { entryId: "e1", enqueuedAt: AT };
   const byTime = { enqueuedAt: AT };
+  const next = { headSha: "c2" };
   for (const [entry, detail, owner] of [
     [{ id: "e1", enqueuedAt: LATER, enqueuedBy: HAIL }, byId, "hail"],
     [{ id: "e2", enqueuedAt: SOON, enqueuedBy: HAIL }, byId, "other"],
@@ -24,7 +25,14 @@ it("an entry is Hail's only when the account and the entry itself agree", () => 
     [{ id: "e1", enqueuedBy: HAIL }, byTime, "unsure"],
     [{ enqueuedAt: SOON, enqueuedBy: { login: HAIL.login } }, byTime, "unsure"],
     [{ id: "e1", enqueuedAt: SOON, enqueuedBy: HAIL }, null, "unsure"],
+    // Somebody who shares the account pushed, and queued the new head within two minutes.
+    [{ ...next, id: "e2", enqueuedAt: SOON, enqueuedBy: HAIL }, byTime, "other"],
+    [{ ...next, enqueuedAt: SOON, enqueuedBy: HAIL }, byId, "other"],
+    // The code host kept Hail's own entry after a push.
+    [{ ...next, id: "e1", enqueuedAt: AT, enqueuedBy: HAIL }, byId, "hail"],
   ] as const) {
-    assert.equal(ownerOfEntry(["41"], entry, detail), owner, JSON.stringify({ entry, detail }));
+    const record = detail === null ? null : { key: "c1", head: "c1", detail };
+    const found = ownerOfEntry(["41"], { headSha: "c1", ...entry }, record);
+    assert.equal(found, owner, JSON.stringify({ entry, detail }));
   }
 });

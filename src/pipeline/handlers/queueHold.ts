@@ -126,7 +126,7 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
   ];
   let left = false;
   try {
-    const owner = await readOwner(deps, scope, row.detail);
+    const owner = await readOwner(deps, scope, row);
     if (owner === "other" || owner === "unsure") return hold === "held" ? heldByOther(run) : null;
     if (owner === "hail") await leaveQueue(run, row);
     if ((await scope.host.mergeQueue.entry(scope.pr)) === null) {

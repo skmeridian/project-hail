@@ -13,7 +13,7 @@ Hail may make **one write** after the permission to merge has ended: take **its 
 
 - It applies when consent is gone (label removed, `off` command, author no longer allowed), when the repository is in shadow mode, and when the kill switch is on.
 - Consent or a kill switch that cannot be read counts as a stop. Hail reads it three times, two seconds apart, before it acts on that. After a rate limit it waits for the reset the code host names, but five minutes at most: one burst must not empty the queue, and five minutes is the time between two regular looks at an entry. When it can be read again and nothing stops the merge, the gate may queue the same commit again.
-- An entry is Hail's only when Hail's record of a live request for that commit agrees with what the code host reports directly before the write: the account id that queued it, and the entry itself, by its id or, where an id is missing, by the time it was queued (within two minutes). The account alone is not enough, because a person may share it. Any other entry, and one that is not certain, is left alone.
+- An entry is Hail's only when Hail's record of a live request for that commit agrees with what the code host reports directly before the write: the account id that queued it, and the entry itself, by its id or, where an id is missing, by the head and the time it was queued (within two minutes). The account alone is not enough, because a person may share it. Any other entry, and one that is not certain, is left alone.
 - Nothing else is written to the code host because of it. After withdrawn consent Hail posts nothing.
 - The instance must still hold the repository's lease, read directly before the write.
 - In shadow mode the write guard has a single named function for it, `leaveQueueAfterStop`. The operation is fixed in that function, it demands the record of the request, and it logs `effect.after_stop`. It gives no access to any other write.
@@ -25,4 +25,5 @@ Hail may make **one write** after the permission to merge has ended: take **its 
 - "A person can stop Hail at any time" now also holds for what Hail already asked the code host to do.
 - The rule "no write without consent, none in shadow mode" has an exception. It is acceptable because it only takes back something Hail started. A second exception needs its own record.
 - A repository with `mode: off` is not covered. Hail gives up the lease of a repository it does not serve and may write nothing there. The order is therefore: shadow first, then off.
+- A small race stays. The removal request names the pull request, not the entry, so when a person queues it again between Hail's last read and the request, their entry comes out. Nothing merges by that, and they can queue it once more.
 - A code host that does not say who queued an entry gets no removal after a stop.
