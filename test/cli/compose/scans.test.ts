@@ -18,9 +18,11 @@ import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import { MemoryScanResultStore } from "../../fakes/scanResultStore.js";
+import { AUDIT_PRESETS } from "../../../src/security/vuln/presets.js";
 import { SAMPLES } from "../../security/samples.js";
 import type { Origin, TempRoot } from "../../workspace/support/harness.js";
 import {
+  commitFiles,
   makeOrigin,
   makeTempRoot,
   systemClock,
@@ -225,6 +227,49 @@ describe("composeScans", () => {
     await assert.rejects(short.runScans(pull, job()), /no workspace/u);
     await full.runScans(pull, job());
     assert.equal((await short.scans(pull)).secrets.outcome, "clean");
+  });
+
+  it("keeps a clean result when the base moves forward, and scans again when it was force-pushed", async () => {
+    const scans = await compose(audited());
+    await origin.branch("release", "main");
+    await origin.branch("topic-release", "release");
+    const headSha = await origin.commit("topic-release", { "src/r.ts": "one\n" }, "change");
+    const pull = host.addPr({
+      ...{ slug: "octo-org/widgets", headBranch: "topic-release", headSha },
+      baseBranch: "release",
+    });
+    const count = (name: string) => log.events.filter((entry) => entry.name === name).length;
+    const outcomes = async () => {
+      const { secrets, vulnerabilities } = await scans.runScans(pull, job());
+      return [secrets.outcome, vulnerabilities.outcome];
+    };
+    assert.deepEqual(await outcomes(), ["clean", "clean"]);
+    assert.deepEqual([count("scan.done"), count("scan.kept")], [2, 0]);
+
+    await origin.commit("release", { "src/other.ts": "two\n" }, "somebody else's change");
+    assert.equal((await scans.scans(pull)).secrets.outcome, "pending", "the gate waits for it");
+    assert.deepEqual(await outcomes(), ["clean", "clean"]);
+    assert.deepEqual([count("scan.done"), count("scan.kept")], [2, 2]);
+    assert.equal((await scans.scans(pull)).secrets.outcome, "clean");
+
+    const cwd = origin.seed;
+    await root.git.run(["checkout", "--quiet", "-B", "release", "main"], { cwd });
+    const files = { "src/other.ts": "three\n" };
+    await commitFiles(root.git, cwd, files, "instead of it");
+    await root.git.run(["push", "--quiet", "--force", "origin", "HEAD:refs/heads/release"], {
+      cwd,
+    });
+    assert.deepEqual(await outcomes(), ["clean", "clean"]);
+    assert.deepEqual([count("scan.done"), count("scan.kept")], [4, 2], "both ran again");
+    await nothingLeft();
+  });
+
+  it("accepts every ready-made audit format, and one with a mapping of its own", async () => {
+    for (const name of Object.keys(AUDIT_PRESETS)) {
+      const source = { type: "command", name, run: ["widget-audit"], format: name };
+      await compose({ vulnerabilities: { sources: [source] } });
+    }
+    await compose(audited("60s"));
   });
 
   it("refuses at start what it could not honour", async () => {

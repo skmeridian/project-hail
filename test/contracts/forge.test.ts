@@ -30,6 +30,7 @@ export function minimalCodeHost(): CodeHost {
     mergeHeadGuard: "emulated",
     mergeQueue: false,
     checks: true,
+    requiredChecks: false,
     approvals: "unbound",
     webhookAuth: "token-header",
     editHistory: false,

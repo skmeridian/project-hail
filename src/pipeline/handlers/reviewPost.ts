@@ -163,17 +163,39 @@ export async function publish(
     summary: `review of ${headSha.slice(0, 12)}: ${verdict}${advisory ? " (advisory)" : ""}`,
     followUps: [next],
   });
-  if (verdict === "pass") return done("review-pass", onward);
-  const blocking = findings.filter((finding) => finding.severity !== "MINOR");
-  const fixable = blocking.filter((finding) => !isSizeFinding(finding));
-  if (advisory && settings.stages.advisoryFindings === "post-only") {
-    return done("review-advisory", onward);
+  const routed = afterVerdict(settings, verdict, findings);
+  if (routed.next === "onward") return done(routed.reason, onward);
+  if (routed.next === "fix") return done(routed.reason, stepJob("run.fixer", threadKey, headSha));
+  return sizeStop({ threadKey, head: headSha }, findings);
+}
+/** Where a verdict sends the thread: past the review, to the fixer, or to a person because of the size. Pure. */
+export function afterVerdict(
+  settings: Pick<AgentStepSettings, "stages">,
+  verdict: "pass" | "changes",
+  findings: readonly Finding[],
+): { readonly next: "onward" | "fix" | "size"; readonly reason: string } {
+  if (verdict === "pass") return { next: "onward", reason: "review-pass" };
+  const advisory = settings.stages.internal === "advisory";
+  const fixable = findings.some(
+    (finding) => finding.severity !== "MINOR" && !isSizeFinding(finding),
+  );
+  if (advisory && (settings.stages.advisoryFindings === "post-only" || !fixable)) {
+    return { next: "onward", reason: "review-advisory" };
   }
-  if (fixable.length > 0) return done("review-changes", stepJob("run.fixer", threadKey, headSha));
-  if (advisory) return done("review-advisory", onward);
+  return fixable
+    ? { next: "fix", reason: "review-changes" }
+    : { next: "size", reason: "size-limit" };
+}
+
+/** The stop when nothing but the size of the change blocks. */
+export function sizeStop(
+  at: { readonly threadKey: string; readonly head: string },
+  findings: readonly Finding[],
+): OutcomeWithFollowUps {
+  const blocking = findings.filter((finding) => finding.severity !== "MINOR");
   const notice = stopNotice(
     "gate-blocked",
-    { threadKey, head: headSha },
+    at,
     {
       reason: "size-limit",
       what: "The review found the change too large and nothing else to fix.",

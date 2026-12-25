@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { describe, it } from "node:test";
 
 import { composeForges } from "../../../src/cli/compose/forges.js";
@@ -84,5 +85,66 @@ describe("composed forges: conditional reads", () => {
       [undefined, '"v1"', undefined],
     );
     assert.equal(new Set(seen.map(({ credential }) => credential)).size, 2);
+  });
+});
+
+describe("composed forges: signing in as an app", () => {
+  it("exchanges a signed token for an installation token, and reads with that one", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const config = parseConfig(
+      minimal({
+        forges: {
+          main: {
+            kind: "github",
+            auth: { type: "app", app_id: 4242, private_key: "${env:APP_KEY}" },
+            bot_id: "4000",
+            webhook: { secret: "${env:HOOK}" },
+          },
+        },
+        repos: { "octo-org/widgets": { mode: "shadow" } },
+      }),
+    );
+    const clock = new FakeClock();
+    const seen: string[] = [];
+    const answers: Readonly<Record<string, object>> = {
+      "/repos/octo-org/widgets/installation": { id: 77 },
+      "/app/installations/77/access_tokens": {
+        token: "invented-installation-value",
+        expires_at: new Date(clock.now().getTime() + 3_600_000).toISOString(),
+      },
+      "/repos/octo-org/widgets": { id: 5001, default_branch: "main" },
+    };
+    const fetch: FetchFn = (url, init) => {
+      const { pathname } = new URL(url);
+      const [scheme, credential = ""] = (init.headers["authorization"] ?? "").split(" ");
+      const minted = credential === "invented-installation-value";
+      seen.push(`${pathname} ${String(scheme)} ${minted ? "installation" : "signed"}`);
+      const body = answers[pathname];
+      return Promise.resolve({
+        status: body === undefined ? 404 : 200,
+        headers: {
+          forEach: (callback) => {
+            callback("application/json", "content-type");
+          },
+        },
+        text: () => Promise.resolve(JSON.stringify(body ?? {})),
+      });
+    };
+    const env = { APP_KEY: pem, HOOK: "invented-webhook-secret-value" };
+    const files = new FakeConfigFiles({});
+    const forges = await composeForges(config, {
+      secrets: composeSecrets(config, { env, files, now: () => clock.now() }),
+      ...{ fetch, clock, log: new MemoryLogger() },
+    });
+    const branch = await forges
+      .get("main")
+      .repo.defaultBranch({ forgeId: "main", slug: "octo-org/widgets" });
+    assert.equal(branch, "main");
+    assert.match(seen.at(-1) ?? "", /^\/repos\/octo-org\/widgets \S+ installation$/u);
+    assert.ok(
+      seen.some((line) => /access_tokens \S+ signed$/u.test(line)),
+      seen.join("; "),
+    );
   });
 });

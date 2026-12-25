@@ -13,6 +13,9 @@ export const RUNTIME_KEY_KILL_SWITCH = "merge.kill_switch";
  */
 export const KILL_SWITCH_REASON = "kill-switch";
 
+/** In the payload of the job that follows Hail's entry in a merge queue (`payload.waitsFor`). */
+export const FOLLOWS_QUEUE = "merge-queue";
+
 const isOn = (value: JsonValue | null): boolean => value !== null && value !== false;
 
 /**
@@ -30,11 +33,15 @@ export async function killSwitchOn(config: Pick<RuntimeConfigStore, "get">): Pro
   return isOn(await config.get(RUNTIME_KEY_KILL_SWITCH));
 }
 
+const WAKE = `UPDATE job SET available_at = now(), updated_at = now()
+  WHERE kind = 'run.merge' AND state = 'queued' AND available_at > now()
+    AND payload->>'waitsFor' = $1`;
+
 /** What {@link setKillSwitch} did. */
 export interface KillSwitchChange {
   /** False when the switch already stood as asked. */
   readonly changed: boolean;
-  /** Merges that waited for the switch and are due now. */
+  /** Lifted: merges that waited for the switch and are due now. Switched on: merge-queue entries looked at now. */
   readonly woken: number;
 }
 
@@ -53,6 +60,8 @@ export interface KillSwitchChange {
  *   instance that owns a repository is gone. It decides nothing for them. It
  *   makes jobs due that exist already, each of which checks ownership and
  *   consent before it acts, and removes only what this very stop left behind.
+ * - Stopping makes the jobs due that follow Hail's entries in a merge queue,
+ *   which take them out.
  * - Lifting a switch that is off changes no setting and still wakes what waits.
  */
 export function setKillSwitch(
@@ -67,7 +76,11 @@ export function setKillSwitch(
     if (changed) {
       await writeRuntimeKey(tx, RUNTIME_KEY_KILL_SWITCH, old, on ? true : null, actor);
     }
-    if (on) return { changed, woken: 0 };
+    if (on) {
+      // What Hail already put into a merge queue must come out: look at those entries now.
+      const due = await tx.query(WAKE, [FOLLOWS_QUEUE]);
+      return { changed, woken: due.rowCount };
+    }
     await tx.query(
       `UPDATE job SET state = 'done', outcome = $1::jsonb, finished_at = now(), updated_at = now()
        WHERE kind = 'run.notice' AND state = 'queued' AND payload->>'reason' = $2`,
@@ -79,12 +92,7 @@ export function setKillSwitch(
            OR (kind = $2 AND detail->>'reason' = $3))`,
       [stops.notice, stops.terminal, KILL_SWITCH_REASON],
     );
-    const woken = await tx.query(
-      `UPDATE job SET available_at = now(), updated_at = now()
-       WHERE kind = 'run.merge' AND state = 'queued' AND available_at > now()
-         AND payload->>'waitsFor' = $1`,
-      [KILL_SWITCH_REASON],
-    );
+    const woken = await tx.query(WAKE, [KILL_SWITCH_REASON]);
     return { changed, woken: woken.rowCount };
   });
 }
