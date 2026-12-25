@@ -34,7 +34,12 @@ interface Scene {
   run(): Promise<RunReport>;
 }
 
-/** Registers a merge executor that only ends its job, as composition would register the real one. */
+/** Registers the gate alone, without a merge executor. */
+const gateOnly = (stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> => ({
+  "run.merge": () => (ctx) => gateHandler(stage())(ctx),
+});
+
+/** Registers a merge executor that only ends its job. */
 const withExecutor = (stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> => ({
   "run.merge": () => (ctx) =>
     gateHandler(stage(), () => Promise.resolve({ kind: "done", reason: "stub", summary: "" }))(ctx),
@@ -70,7 +75,7 @@ const internalRequired = (h: StageHarness): void => {
 
 describe("run.merge handler: the gate", () => {
   it("pass: without a merge executor the gate decides and queues nothing nobody would handle", async () => {
-    const s = scene();
+    const s = scene(undefined, gateOnly);
     const { job, queued } = await s.run();
     assert.equal(job.outcome?.kind, "done");
     assert.equal(job.outcome?.reason, "gate-pass");
