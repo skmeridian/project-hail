@@ -1,0 +1,1 @@
+Fixed: On Windows, the cleanup after an agent process no longer kills the children of an unrelated process that was given the ended process's id within 2.5 seconds. Start times are compared to 50 ms there, only what started before the root ended counts as its leftover, and a root that ended while the host was looking at the process table is no longer killed by its id.

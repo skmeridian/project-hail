@@ -133,21 +133,24 @@ describe("GitHub pull requests: list", () => {
     assert.match(transport.calls[0] ?? "", /state=closed/u);
   });
 
-  it("stops at the first pull request older than updatedSince", async () => {
+  it("applies updatedSince to every row and stops only after a page with nothing recent", async () => {
     const { transport, prs } = setup();
-    transport.on("GET", /\/pulls\?/u, {
-      json: [
-        pullJson({ number: 3, updated_at: "2026-01-05T00:00:00Z" }),
-        pullJson({ number: 2, updated_at: "2026-01-01T00:00:00Z" }),
-      ],
-      headers: { link: `<${API}${R}/pulls?page=2>; rel="next"` },
+    const page = (next: number, ...rows: unknown[]) => ({
+      json: rows,
+      headers: { link: `<${API}${R}/pulls?page=${String(next)}>; rel="next"` },
     });
+    const row = (number: number, day: number) =>
+      pullJson({ number, updated_at: `2026-01-0${String(day)}T00:00:00Z` });
+    // Out of order: 4 is newer than 2, which is listed before it, and so is 5 on the next page.
+    transport.on("GET", /\/pulls\?page=2/u, page(3, row(1, 1), row(5, 4)));
+    transport.on("GET", /\/pulls\?page=3/u, page(4, row(6, 2), row(7, 1)));
+    transport.on("GET", /\/pulls\?state/u, page(2, row(3, 5), row(2, 1), row(4, 5)));
     const list = await prs.list(repo, { updatedSince: "2026-01-04T00:00:00Z" });
     assert.deepEqual(
       list.map((pull) => pull.ref.number),
-      [3],
+      [3, 4, 5],
     );
-    assert.equal(transport.requests.length, 1);
+    assert.equal(transport.requests.length, 3);
     assert.match(transport.calls[0] ?? "", /sort=updated&direction=desc/u);
   });
 });
