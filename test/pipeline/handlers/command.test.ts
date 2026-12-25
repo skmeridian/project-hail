@@ -96,6 +96,24 @@ describe("command handler", () => {
     assert.deepEqual(out.harness.host.writes(), []);
   });
 
+  it("names the thread by the repository id in every call", async () => {
+    const harness = createHarness();
+    const { forgeId } = harness.host;
+    harness.host.repoRef = (slug = "octo-org/widgets") => ({ forgeId, slug, id: "101" });
+    const pr = harness.addOptedInPr();
+    const seen: string[] = [];
+    const ensure = harness.threads.ensure.bind(harness.threads);
+    harness.threads.ensure = (key, repo, number, id) => {
+      seen.push(`ensure ${id ?? "without an id"}`);
+      return ensure(key, repo, number, id);
+    };
+    harness.clock.advance(60_000);
+    const comment = harness.host.addComment({ kind: "pr", ...pr.ref }, MONA, "bot:fix");
+    await harness.run(harness.jobFor("comment", pr.ref, { commentId: comment.id }, comment.id));
+    assert.ok(seen.length > 0);
+    assert.deepEqual([...new Set(seen)], ["ensure 101"]);
+  });
+
   it("runs one comment once when it arrives by webhook and again by polling", async () => {
     const s = await setup();
     const first = await s.say(MONA, "bot:fix");

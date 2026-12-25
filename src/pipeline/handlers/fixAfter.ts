@@ -102,6 +102,7 @@ export async function judgeClaims(
       const observed = await checkout.observeClaim({
         sha: claim.sha,
         ...(claim.test === undefined ? {} : { test: claim.test }),
+        ...(claim.testName === undefined ? {} : { testName: claim.testName }),
       });
       check = judgeFixClaim(claim, observed, settings.claimPolicy);
     } catch {

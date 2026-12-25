@@ -10,6 +10,8 @@
  * after the commit.
  */
 import type { Db, Queryable, ReplaySafety } from "./db.js";
+import { repoIdOfLease } from "./ownership.js";
+import { holdThreadKey, ThreadRenamedError } from "./threadNames.js";
 import type { ClassifiedError, OwnershipFence } from "./types.js";
 
 /**
@@ -69,8 +71,15 @@ export async function fenceOwnership(tx: FenceTransaction, fence: OwnershipFence
  * before the first write, it throws when this instance may no longer write
  * for the thread, which rolls the transaction back. The one seam for every
  * store of repository state.
+ *
+ * `takingFor` is given only by the write that settles whose key it is: the
+ * immutable id of the repository that has the name now. It must be the leased one.
  */
-export type WriteFence = (tx: FenceTransaction, threadKey: string) => Promise<void>;
+export type WriteFence = (
+  tx: FenceTransaction,
+  threadKey: string,
+  takingFor?: string,
+) => Promise<void>;
 
 /** The option every fenced store requires, so none can be built without a decision about the fence. */
 export interface FencedStoreOptions {
@@ -84,16 +93,23 @@ export interface FencedStoreOptions {
  * instance holds none, which refuses the write. It must not answer with a
  * lease read afresh for a job that is already running: a worker that lost
  * the repository and took it back would then pass with stale decisions.
+ *
+ * It also refuses a key that is not, or no longer, a thread of the leased
+ * repository ({@link holdThreadKey}). This is the one place that does, for
+ * every store.
  * `DecisionFence` keeps that rule for a worker; `() => null` suits a process
  * that owns nothing, such as webhook ingest.
  */
 export function ownershipWriteFence(
   fenceFor: (threadKey: string) => OwnershipFence | null,
 ): WriteFence {
-  return async (tx, threadKey) => {
+  return async (tx, threadKey, takingFor) => {
     const held = fenceFor(threadKey);
     if (held === null) throw new OwnershipLostError(threadKey);
     await fenceOwnership(tx, held);
+    const repoId = repoIdOfLease(held.repoId);
+    if (takingFor === undefined) await holdThreadKey(tx, threadKey, repoId);
+    else if (takingFor !== repoId) throw new ThreadRenamedError();
   };
 }
 
@@ -111,7 +127,7 @@ export function unfenced(reason: string): WriteFence {
 /**
  * Runs one write of a thread's state in a transaction, after the fence.
  *
- * Invariant: the ownership row is locked before any other row or advisory
+ * Invariant: the ownership row, then the thread row, is locked before any other row or advisory
  * lock, in every store, so fenced writes cannot deadlock with each other.
  * `fn` gets the try number (see `withDbRetry`).
  */
@@ -121,10 +137,11 @@ export function fencedWrite<T>(
   threadKey: string,
   safety: ReplaySafety,
   fn: (tx: Queryable, attempt: number) => Promise<T>,
+  takingFor?: string,
 ): Promise<T> {
   return db.retry(safety, (attempt) =>
     db.transaction(async (tx) => {
-      await fence(tx, threadKey);
+      await fence(tx, threadKey, takingFor);
       return fn(tx, attempt);
     }),
   );

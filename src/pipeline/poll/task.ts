@@ -7,7 +7,7 @@ import type { Actor, Comment, PrFilter, PrRef, PullRequest } from "../../forge/t
 import type { RepoRef, Review, ReviewThread, Target } from "../../forge/types.js";
 import type { OptInStore } from "../handlers/deps.js";
 import { readable, unreadable } from "../types.js";
-import { diffRepo, needsActivity, rereadDue } from "./diff.js";
+import { diffRepo, completeReadDue, needsActivity } from "./diff.js";
 import type { DiffOptions, ObservedPr, PollCursorStore } from "./types.js";
 import type { RepoCursor, RepoObservation } from "./types.js";
 
@@ -32,8 +32,9 @@ export interface PollOptions extends DiffOptions {
    */
   readonly maxActivityReads?: number;
   /**
-   * The comments and reviews of an opted-in pull request are read again after
-   * this long although its update time did not move. Default 1 hour.
+   * The activity of an opted-in pull request is read again, completely, this
+   * long after the last complete read, although its update time did not move.
+   * Default 1 hour.
    */
   readonly rereadActivityMs?: number;
 }
@@ -52,8 +53,12 @@ export interface PollDeps {
    */
   readonly processedEvents: ProcessedEventStore;
   readonly defaultForgeId: string;
-  /** The opt-in records. Limits the hourly re-read to opted-in pull requests; absent, every open one is re-read. */
-  readonly optIns?: Pick<OptInStore, "get">;
+  /**
+   * The opt-in records. Only opted-in pull requests are read again every
+   * hour. Required, so that no composition re-reads every open pull request
+   * because it forgot to say which ones matter.
+   */
+  readonly optIns: Pick<OptInStore, "get">;
   readonly options?: PollOptions;
 }
 
@@ -76,7 +81,7 @@ export interface RepoPollResult {
 export interface ObserveLimits {
   /** Most activity reads, and separately most reads of pull requests missing from the listing. */
   readonly maxReads: number;
-  /** Activity older than this is read again although nothing seems to have changed. */
+  /** A complete read older than this is repeated although nothing seems to have changed. */
   readonly rereadMs: number;
   /** How far before the last known point the activity of a pull request met for the first time is listed. */
   readonly marginMs: number;
@@ -113,6 +118,9 @@ const NO_CURSOR: RepoCursor = { version: 1, since: null, baselineAt: null, prs: 
  *   the next poll tries again. A rate limit stops further reads. A failed
  *   listing throws.
  * - Pull requests that changed are read before those read again for age.
+ * - A read for age lists every comment, whatever the mark says. So does the
+ *   read of a changed pull request once it is due, or a busy one would never
+ *   be read completely.
  */
 export async function observeRepo(
   source: PollSource,
@@ -120,7 +128,7 @@ export async function observeRepo(
   repo: RepoRef,
   observedAt: Date,
   limits: ObserveLimits,
-  optedIn: (pr: PrRef) => Promise<boolean> = () => Promise.resolve(true),
+  optedIn: (pr: PrRef) => Promise<boolean>,
 ): Promise<{ observation: RepoObservation; rateLimitedUntil?: Date }> {
   // Keyed by number: a pull request that moves while the listing is paged can be listed twice.
   const found = new Map<number, PullRequest>();
@@ -147,8 +155,10 @@ export async function observeRepo(
   const changed = listed.filter((pr) => needsActivity(cursor, pr));
   const lastRead = (pr: PullRequest): string =>
     cursor?.prs[String(pr.ref.number)]?.activityAt ?? "";
+  const due = (pr: PullRequest): boolean =>
+    completeReadDue(cursor, pr, observedAt, limits.rereadMs);
   const aged = listed
-    .filter((pr) => rereadDue(cursor, pr, observedAt, limits.rereadMs))
+    .filter((pr) => !needsActivity(cursor, pr) && due(pr))
     .sort((a, b) => (lastRead(a) < lastRead(b) ? -1 : lastRead(a) > lastRead(b) ? 1 : 0));
   for (const pr of [...changed, ...aged]) {
     const { number } = pr.ref;
@@ -162,14 +172,14 @@ export async function observeRepo(
     }
     if (!needsActivity(cursor, pr) && !(await optedIn(pr.ref))) continue;
     reads += 1;
-    const mark = listFrom(cursor, number, limits.marginMs);
+    const mark = due(pr) ? undefined : listFrom(cursor, number, limits.marginMs);
     try {
       const [comments, reviews, threads] = await Promise.all([
         source.listComments({ kind: "pr", ...pr.ref }, mark === undefined ? {} : { since: mark }),
         source.listReviews(pr.ref),
         source.listThreads(pr.ref),
       ]);
-      activity.set(number, readable({ comments, reviews, threads }));
+      activity.set(number, readable({ comments, reviews, threads, complete: mark === undefined }));
     } catch (err) {
       if (err instanceof RateLimited) limited = err.resetAt;
       const why = err instanceof RateLimited ? "rate-limited" : "unreadable";
@@ -217,7 +227,7 @@ export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promis
   const { optIns } = deps;
   const optedIn = async (pr: PrRef): Promise<boolean> => {
     try {
-      return (await optIns?.get(threadKeyFor(pr, deps.defaultForgeId))) !== null;
+      return (await optIns.get(threadKeyFor(pr, deps.defaultForgeId))) !== null;
     } catch {
       return true; // Unknown: one read too many is harmless, a missed change is not.
     }
