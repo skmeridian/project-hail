@@ -191,7 +191,7 @@ describe("run.merge handler: the gate", () => {
       asked.push(question);
       return {
         action: "stop",
-        reason: "conflict-resolution-unbounded",
+        reason: "limit-update-max-rounds-per-pr",
         detail: "Limit reached.",
       };
     };
