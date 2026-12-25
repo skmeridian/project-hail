@@ -69,14 +69,18 @@ export interface FixCheckout extends Checkout {
   /**
    * Applies the host's diff policy and, with `send`, pushes without force,
    * guarded by the starting head. With `dry-run` the policy runs and nothing
-   * is sent: the answer is `would-push` in place of `pushed`. A push is not
-   * a code-host method, so the write guard cannot hold it back; the handler
-   * asks for `send` only when the repository's write mode is `live`.
+   * is sent: the answer is `would-push` in place of `pushed`. The
+   * handler asks for `send` only when the repository's write mode is `live`,
+   * and the host's push asks the write guard once more: when the mode changed
+   * in between, `send` answers `would-push` and nothing left the host.
    */
   push(mode: "send" | "dry-run"): Promise<FixPushOutcome>;
   /** Saves every unpushed and uncommitted change as a patch tied to the thread and the starting head. */
   preserve(reason: string): Promise<PreserveOutcome>;
-  /** Measures a `fixed` claim against the pushed branch. The agent's word is not an input. */
+  /**
+   * Measures a `fixed` claim against the pushed branch, or after a dry run
+   * against the local head. The agent's word is not an input.
+   */
   observeClaim(claim: {
     readonly sha: string;
     readonly test?: string;
