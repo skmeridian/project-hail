@@ -112,6 +112,11 @@ export interface WorkerDeps {
    * never reaps another host's work.
    */
   readonly hostWorkerIds?: () => Promise<readonly string[]>;
+  /**
+   * Hands over the waits that ran out (`WaitStore.takeExpired`) and answers
+   * how many. Without it a parked thread that nobody answers stays parked.
+   */
+  readonly takeExpiredWaits?: () => Promise<number>;
   /** See `JobRunnerDeps.replanJob`. */
   readonly replanJob?: JobRunnerDeps["replanJob"];
 }
@@ -213,7 +218,9 @@ function reapCounts(result: ReapResult): { requeued: number; superseded: number 
  *   after the one job of `once`. A holder that dies while every other worker
  *   keeps running is recovered too, without a restart and without a tick.
  *   Several workers may reap at once: the store takes each lease only once.
- * - A failed reap is logged and never stops the worker; the next one follows.
+ * - Waits that ran out are handed over at the same times, so a thread that
+ *   waits for an answer that never comes gets its next job in every mode.
+ * - A failed reap or hand-over is logged and never stops the worker; the next one follows.
  * - Shutdown is graceful first: claiming stops, in-flight jobs finish, and
  *   only an explicit request or the grace period aborts them.
  */
@@ -242,8 +249,25 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
       return false;
     }
   };
+  /** @returns whether a wait ran out, so that its follow-up can be claimed now. */
+  const takeExpiredWaits = async (): Promise<boolean> => {
+    try {
+      const count = (await deps.takeExpiredWaits?.()) ?? 0;
+      if (count > 0) log.event("worker.waits-expired", { count });
+      return count > 0;
+    } catch (err) {
+      log.event("worker.waits-expired.error", { error: errorText(err) });
+      // Some may have been handed over before the failure: worth one more look at the queue.
+      return true;
+    }
+  };
+  /** Both kinds of upkeep. @returns whether there is something new to claim. */
+  const upkeep = async (source: string): Promise<boolean> => {
+    const reaped = await reapStale(source);
+    return (await takeExpiredWaits()) || reaped;
+  };
   if (options.reapOnStart !== false) {
-    await reapStale("stale");
+    await upkeep("stale");
     try {
       if (deps.liveWorkerIds !== undefined && deps.hostWorkerIds !== undefined) {
         const live = [...(await deps.liveWorkerIds()), options.workerId];
@@ -262,7 +286,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
   const reapLater = (): void => {
     if (ended) return;
     reapTimer = clock.setTimer(() => {
-      reaping = reapStale("periodic").then(reapLater);
+      reaping = upkeep("periodic").then(reapLater);
     }, reapEveryMs(staleSeconds));
   };
 
@@ -281,8 +305,8 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
           });
         };
         const claimed = await claim();
-        // An empty queue ends these modes, so look once more for what a dead holder left.
-        if (claimed !== null || options.mode === "loop" || !(await reapStale("idle"))) {
+        // An empty queue ends these modes, so look once more for what a dead holder or a wait left.
+        if (claimed !== null || options.mode === "loop" || !(await upkeep("idle"))) {
           return claimed;
         }
         return claim();
@@ -331,7 +355,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
     reapTimer?.cancel();
     // The caller closes the database next.
     await reaping;
-    if (summary.end === "once") await reapStale("end");
+    if (summary.end === "once") await upkeep("end");
     log.event("worker.stop", { end: summary.end, claimed: summary.claimed });
     return { workerId: options.workerId, end: summary.end, claimed: summary.claimed };
   });

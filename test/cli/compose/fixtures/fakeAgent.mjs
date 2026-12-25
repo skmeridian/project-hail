@@ -4,7 +4,7 @@
 //
 //   node fakeAgent.mjs <mode> <record file>
 //
-// Modes: `review` answers with one finding; `pass` with none; `fix` closes the widget in a
+// Modes: `review` answers with one finding; `pass` with none; `judge` with one until the widget is closed; `fix` closes the widget in a
 // commit and says so; `fix-tested` also adds a test that it names;
 // `fix-script` also edits what the test command runs; `exhausted` reports a used-up
 // allowance; `hang` prints nothing until it is killed.
@@ -36,7 +36,9 @@ if (mode === "hang") {
 } else if (mode?.startsWith("fix")) {
   const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
   const startHead = git("rev-parse", "HEAD");
-  writeFileSync(file, "const widget = 2;\n");
+  // One more than it was, so every round has something to commit.
+  const count = Number(/\d+/u.exec(seen.file ?? "")?.[0] ?? 1) + 1;
+  writeFileSync(file, `const widget = ${String(count)};\n`);
   if (mode === "fix-script") writeFileSync("package.json", '{"scripts":{"test":"true"}}\n');
   const test = "test/widget.test.mjs";
   if (mode === "fix-tested") {
@@ -76,7 +78,8 @@ if (mode === "hang") {
       line: 1,
     },
   ];
-  const passes = mode === "pass";
+  const closed = seen.file === "const widget = 2;\n";
+  const passes = mode === "pass" || (mode === "judge" && closed);
   const result = {
     verdict: passes ? "pass" : "changes",
     head,
