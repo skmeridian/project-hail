@@ -16,7 +16,7 @@ import type { MergeFacts, MergePlan } from "./types.js";
  * 3. `reserveEffect`, then `markAttempted` immediately before the call.
  * 4. Exactly one of `merge`, `armAutoMerge`, `enqueue`, `markReady` (none for `dry-run`).
  * 5. `readAfter`, then `interpretMergeResult`: `confirmEffect`, `releaseEffect`, or leave it attempted and come back.
- * 6. Only after a confirmed merge: `deleteBranch` if the plan says so, and the follow-up jobs.
+ * 6. Only after a confirmed merge: `deleteBranch` if `decideBranchDeletion` says so on a fresh read, and the follow-up jobs.
  *
  * Implementations never throw to signal an outcome they can describe: a call
  * that got no usable answer returns `unknown`, a failed read returns an
@@ -45,7 +45,7 @@ export interface MergeExecutorDeps {
   /** Marks the pull request ready for a person to merge (status, label or comment). */
   markReady(plan: MergePlan): Promise<MergeCallOutcome>;
 
-  /** Deletes the head branch. Called only when the plan's deletion decision says so. */
+  /** Deletes the head branch. Called only when `decideBranchDeletion` says so on a fresh read. */
   deleteBranch(branch: string): Promise<void>;
   /** Posts a notice once per (reason, head). */
   postNotice(notice: Notice): Promise<void>;

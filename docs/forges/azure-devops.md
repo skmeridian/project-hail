@@ -110,6 +110,7 @@ Paths are relative to `https://dev.azure.com/{organization}/{project}/_apis` (or
 | Pull request statuses         | `GET .../pullRequests/{id}/statuses`                                                             | A status pinned to an older iteration is dropped.                                                                          |
 | Policy evaluations            | `GET policy/evaluations?artifactId=vstfs:///CodeReview/CodeReviewId/{projectId}/{id}&$top&$skip` | Preview API version. Build validation, required reviewers, comment resolution and status policies all appear here.         |
 | Repository, default branch    | `GET git/repositories/{repo}`                                                                    |                                                                                                                            |
+| Immutable repository id       | `GET git/repositories/{repo}`                                                                    | `id`, a GUID, in lower case. The instance owns the repository under it.                                                    |
 | Branch head                   | `GET git/repositories/{repo}/refs?filter=heads/{branch}&$top=1000`                               | The filter is a prefix match; the exact name is picked from the answer. A full page without the name is `truncated`.       |
 
 ### What maps cleanly
@@ -225,20 +226,21 @@ Checked against the service hook events page on **2026-12-24**.
 
 ## Capability declaration
 
-| Capability        | Value                          | Why                                                                                          |
-| ----------------- | ------------------------------ | -------------------------------------------------------------------------------------------- |
-| `labels`          | `true`                         | Pull request labels                                                                          |
-| `hiddenMarkers`   | `false`                        | Not documented that HTML comments survive in comment text; state lives in the database       |
-| `threadResolve`   | `true`                         | Thread status                                                                                |
-| `drafts`          | `native`                       | `isDraft`                                                                                    |
-| `mergeHeadGuard`  | `emulated`                     | See "Completing a pull request"                                                              |
-| `mergeQueue`      | `false`                        |                                                                                              |
-| `checks`          | `true`                         | Statuses and policy evaluations                                                              |
-| `approvals`       | `unbound`                      | Votes do not name a commit                                                                   |
-| `webhookAuth`     | `basic-auth` or `token-header` | As configured                                                                                |
-| `editHistory`     | `false`                        | Neither who last edited a description nor who applied a label is exposed; see "Trust fields" |
-| `reviewerRequest` | `true`                         | By identity id                                                                               |
-| `branchSync`      | `false`                        | The host merges the base locally and pushes                                                  |
+| Capability        | Value                          | Why                                                                                                                                                                 |
+| ----------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `labels`          | `true`                         | Pull request labels                                                                                                                                                 |
+| `hiddenMarkers`   | `false`                        | Not documented that HTML comments survive in comment text; state lives in the database                                                                              |
+| `threadResolve`   | `true`                         | Thread status                                                                                                                                                       |
+| `drafts`          | `native`                       | `isDraft`                                                                                                                                                           |
+| `mergeHeadGuard`  | `emulated`                     | See "Completing a pull request"                                                                                                                                     |
+| `mergeQueue`      | `false`                        |                                                                                                                                                                     |
+| `checks`          | `true`                         | Statuses and policy evaluations                                                                                                                                     |
+| `requiredChecks`  | `false`                        | Policies are read as evaluations of a pull request. The reference gives no fixed shape for the settings of a status policy, so no list of names is derived from it. |
+| `approvals`       | `unbound`                      | Votes do not name a commit                                                                                                                                          |
+| `webhookAuth`     | `basic-auth` or `token-header` | As configured                                                                                                                                                       |
+| `editHistory`     | `false`                        | Neither who last edited a description nor who applied a label is exposed; see "Trust fields"                                                                        |
+| `reviewerRequest` | `true`                         | By identity id                                                                                                                                                      |
+| `branchSync`      | `false`                        | The host merges the base locally and pushes                                                                                                                         |
 
 ## Conformance
 

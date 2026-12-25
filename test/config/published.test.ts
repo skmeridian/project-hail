@@ -29,11 +29,18 @@ describe("example configurations", () => {
 
   it("no example draws a warning from config check, unless its README row says it demonstrates one", () => {
     const rows = read("examples", "README.md").split(/\r?\n/u);
+    const trials = ["single-developer.yaml", "try-shadow-mode.yaml"];
     for (const name of names) {
       const row = rows.find((line) => line.startsWith("|") && line.includes(`](${name})`));
       assert.ok(row !== undefined, `${name} has no row in examples/README.md`);
       const check = checkConfig(read("examples", name));
       assert.equal(check.ok, true, name);
+      // Only the files for a trial take the weaker guarantee; whoever copies another one has to choose.
+      assert.deepEqual(
+        check.startProblems.map((problem) => problem.path),
+        trials.includes(name) ? [] : ["workspace.accept_detection_only"],
+        name,
+      );
       if (/demonstrates a warning/iu.test(row)) {
         assert.notEqual(check.warnings.length, 0, `${name} claims a warning and has none`);
       } else {
@@ -42,7 +49,7 @@ describe("example configurations", () => {
     }
   });
 
-  it("minimal.yaml relies on defaults for everything but identity, one agent and the allowlist", () => {
+  it("minimal.yaml relies on defaults for everything but identity, directories, one agent, the allowlist, the mode and a test command", () => {
     const config = parseConfigText(read("examples", "minimal.yaml"));
     assert.deepEqual(Object.keys(config.agents), ["helper"]);
     const repo = configFor(config, "octo-org/widgets");

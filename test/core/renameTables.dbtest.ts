@@ -2,7 +2,7 @@
 // thread or a repository is either moved with the thread or listed here with
 // the reason it is not. A new such table fails this test until it is handled.
 import assert from "node:assert/strict";
-import { after, before, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 
 import { createBreakerStore } from "../../src/core/breakerStore.js";
 import type { Db, SqlParam } from "../../src/core/db.js";
@@ -25,6 +25,7 @@ const LEFT_ALONE: Readonly<Record<string, string>> = {
   processed_event:
     "written at ingest, before the thread is known; a version seen again under the new name is taken in once more, which is harmless",
   repo_ownership: "keyed by the immutable repository id",
+  scan_result: "keyed by the immutable repository id",
   resource: "names a checkout on one host; the janitor removes it when it expires",
 };
 
@@ -52,6 +53,19 @@ const driver = (): Queryable => ({
   query: (text, values) => testDb.db.query(text, values as readonly SqlParam[] | undefined),
 });
 
+/** Stores a poll cursor for a repository key, recognisable by `since`. */
+const poll = (key: string, since: string) =>
+  testDb.db.query("INSERT INTO poll_cursor (repo_key, cursor, revision) VALUES ($1, $2, 5)", [
+    key,
+    JSON.stringify({ version: 1, since, baselineAt: null, prs: {} }),
+  ]);
+const cursors = async (): Promise<unknown[]> =>
+  (
+    await testDb.db.query(
+      "SELECT repo_key, cursor->>'since' AS since, revision::int FROM poll_cursor ORDER BY 1",
+    )
+  ).rows;
+
 /** The tables whose naming column a rename writes, taken from the statements it really runs. */
 async function movedTables(): Promise<Set<string>> {
   const moved = new Set<string>();
@@ -64,7 +78,7 @@ async function movedTables(): Promise<Set<string>> {
         fn({
           query: (text, params) => {
             const write =
-              /^\s*(?:UPDATE (\w+)(?: \w+)?\s+SET (?:thread_key|scope_id) = \$2|INSERT INTO (\w+) \((?:thread_key|forge, repo_id, repo\b))/u.exec(
+              /^\s*(?:UPDATE (\w+)(?: \w+)?\s+SET (?:thread_key|scope_id) = \$2|INSERT INTO (\w+) \((?:thread_key|repo_key|forge, repo_id, repo\b))/u.exec(
                 text,
               );
             const table = write?.[1] ?? write?.[2];
@@ -75,7 +89,9 @@ async function movedTables(): Promise<Set<string>> {
       ),
   };
   await see(OLD, 1);
+  await poll(OLD, "moves");
   await see(NEW, 1, watching);
+  await testDb.db.query("DELETE FROM poll_cursor");
   return moved;
 }
 
@@ -134,5 +150,61 @@ describe("a repository rename", () => {
     await see(NEW, 9);
     assert.equal((await breakers.get("thread", `${NEW}#9`))?.reason, "newer");
     assert.equal(await breakers.get("thread", `${OLD}#9`), null);
+  });
+
+  describe("and its poll cursor", () => {
+    const A = "octo-org/first";
+    const B = "octo-org/second";
+    const as = (repoId: string, repo: string, pr: number, forge = "") =>
+      new PgThreadStore(testDb.db, { fence: unfenced("rename tests without an owner") }).ensure(
+        `${repo}#${String(pr)}${forge}`,
+        repo,
+        pr,
+        repoId,
+      );
+    beforeEach(async () => {
+      await testDb.db.query("TRUNCATE poll_cursor, repo_name, thread CASCADE");
+    });
+
+    it("moves to the new name, whichever pull request is seen first", async () => {
+      await as("1", A, 1);
+      await poll(A, "seen");
+      // A pull request nobody met before: its thread is created, not re-keyed.
+      await as("1", B, 2);
+      assert.deepEqual(await cursors(), [{ repo_key: B, since: "seen", revision: 5 }]);
+      await as("1", B, 1);
+      assert.deepEqual(await cursors(), [{ repo_key: B, since: "seen", revision: 5 }]);
+    });
+
+    it("keeps the code host in the key", async () => {
+      await as("1", A, 1, "@second-host");
+      await poll(`${A}@second-host`, "seen");
+      await poll(A, "of the default forge");
+      await as("1", B, 1, "@second-host");
+      assert.deepEqual(await cursors(), [
+        { repo_key: A, since: "of the default forge", revision: 5 },
+        { repo_key: `${B}@second-host`, since: "seen", revision: 5 },
+      ]);
+    });
+
+    it("is dropped under both names when both have one", async () => {
+      await as("1", A, 1);
+      await poll(A, "old name");
+      await poll(B, "new name");
+      await as("1", B, 1);
+      assert.deepEqual(await cursors(), []);
+    });
+
+    it("is not inherited by another repository that takes the name", async () => {
+      await as("1", A, 1);
+      await poll(A, "of the first repository");
+      await as("2", A, 2);
+      assert.deepEqual(await cursors(), []);
+      await poll(A, "of the second repository");
+      await as("1", B, 1);
+      assert.deepEqual(await cursors(), [
+        { repo_key: A, since: "of the second repository", revision: 5 },
+      ]);
+    });
   });
 });

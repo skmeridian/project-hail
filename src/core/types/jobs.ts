@@ -20,6 +20,8 @@ export const JOB_KINDS = [
   "run.fixer",
   "run.internal-review",
   "run.external-review",
+  "run.measure",
+  "run.scan",
   "run.merge",
   "run.resolve-conflict",
   "run.update-branch",
@@ -72,6 +74,10 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "run.fixer": ["workspace", "agent"],
   "run.internal-review": ["workspace", "agent"],
   "run.external-review": [],
+  // Reads the size of a change from a checkout; starts no agent.
+  "run.measure": ["workspace"],
+  // Security scans of a checkout; starts no agent.
+  "run.scan": ["workspace"],
   "run.merge": [],
   "run.resolve-conflict": ["workspace", "agent"],
   "run.update-branch": ["workspace"],
@@ -91,22 +97,35 @@ export const LONG_KINDS: ReadonlySet<JobKind> = new Set(
 );
 
 /**
+ * Kinds that load the machine they run on for minutes: every agent run, and
+ * the work on a checkout that a pull request waits for. `run.scan` clones the
+ * repository afresh and runs the configured audit programs over two trees.
+ * `run.measure` fetches the repository, and clones it where no object cache
+ * is kept.
+ */
+export const HEAVY_KINDS: ReadonlySet<JobKind> = new Set([
+  ...LONG_KINDS,
+  "run.measure",
+  "run.scan",
+]);
+
+/**
  * Which kinds compete with each other for a claim. Repositories take turns
  * per lane, so one repository's flood of webhook events does not use up the
  * turn of its own agent work, and the other way round.
  *
- * - `agent`: starts an agent ({@link LONG_KINDS}).
+ * - `heavy`: what loads the machine for minutes ({@link HEAVY_KINDS}).
  * - `sync`: background work nobody waits for: bringing a branch up to date
  *   with its base, re-deriving a repository's state.
  * - `short`: everything else.
  */
-export type ClaimLane = "agent" | "sync" | "short";
+export type ClaimLane = "heavy" | "sync" | "short";
 
 const SYNC_KINDS: ReadonlySet<JobKind> = new Set(["run.update-branch", "reconcile.repo"]);
 
 /** The {@link ClaimLane} of a kind. */
 export function claimLane(kind: JobKind): ClaimLane {
-  if (LONG_KINDS.has(kind)) return "agent";
+  if (HEAVY_KINDS.has(kind)) return "heavy";
   return SYNC_KINDS.has(kind) ? "sync" : "short";
 }
 
@@ -153,6 +172,8 @@ export interface Outcome {
   readonly summary: string;
   readonly reason?: string;
   readonly blockers?: readonly OutcomeBlocker[];
+  /** Set when the job failed only because it waited too long: the code of what it waited for. */
+  readonly waitedFor?: string;
 }
 
 /**

@@ -13,7 +13,7 @@ import { assertIssue, minimal, widgets } from "./fixtures.js";
 import type { Raw } from "./fixtures.js";
 import { REVIEW_STAGE_CASES, STAGE_COMBINATIONS } from "./reviewStageCases.js";
 
-const REVIEWER = { type: "status-check", check: "second-opinion" };
+const REVIEWER = { type: "status-check", check: "second-opinion", source: "app:4242" };
 
 /** The minimal configuration with extra `defaults` sections, and optionally one configured reviewer. */
 const withDefaults = (sections: Raw, reviewer = false): Raw => {
@@ -149,7 +149,11 @@ describe("review stages", () => {
     const report = (sections: Raw) => {
       const check = checkConfig(withDefaults(sections, true));
       assert.equal(check.ok, true, JSON.stringify(check.problems));
-      return { warnings: check.warnings, notes: check.notes };
+      // The fixture has one agent for both roles, and a fixer without `checks.commands` and
+      // `checks.claim_tests`. Each of these is reported on its own.
+      const own = (one: { path: string }) =>
+        !/\.checks\.\w+$|\.distinct_from_fixer$/u.test(one.path);
+      return { warnings: check.warnings.filter(own), notes: check.notes.filter(own) };
     };
     const REVIEW = 'repos["octo-org/widgets"].review';
 
@@ -177,14 +181,19 @@ describe("review stages", () => {
       });
     }
 
-    it("warns for an advisory internal review with no reviewers, whoever merges", () => {
+    it("warns when Hail merges unreviewed, and only notes it when a person merges", () => {
       const auto = report({ review: { internal: "advisory" }, merge: { allow_unreviewed: true } });
       assert.equal(auto.warnings.length, 1);
       assert.match(auto.warnings[0]?.message ?? "", /Hail merges such a pull request itself/u);
-      const manual = report({ review: { enabled: false }, merge: { mode: "manual" } });
-      assert.equal(manual.warnings.length, 1);
-      assert.match(manual.warnings[0]?.message ?? "", /a person merges \(merge\.mode manual\)/u);
-      assert.deepEqual(manual.notes, []);
+      assert.deepEqual(auto.notes, []);
+      for (const mode of ["manual", "dry-run"]) {
+        const person = report({ review: { enabled: false }, merge: { mode } });
+        assert.deepEqual(person.warnings, [], mode);
+        assert.equal(person.notes.length, 1, mode);
+        const message = person.notes[0]?.message ?? "";
+        assert.match(message, /^NO REVIEW IS REQUIRED: /u);
+        assert.ok(message.includes(`a person merges (merge.mode ${mode}), and that person is`));
+      }
     });
 
     it("notes, without warning, a stage set to advisory or off while another is required", () => {
@@ -204,11 +213,11 @@ describe("review stages", () => {
       });
     });
 
-    it("prints notes after warnings, and a switched-off repository has neither", () => {
+    it("prints notes after warnings, and a switched-off repository has only the one about that", () => {
       const text = formatConfigCheck(checkConfig(withDefaults({ review: { external: "off" } })));
       assert.match(
         text,
-        /\nnotes \(1\):\n {2}- repos\["octo-org\/widgets"\]\.review\.external: is off/u,
+        /\nnotes \(3\):\n {2}- repos\["octo-org\/widgets"\]\.review\.external: is off/u,
       );
       const off = minimal({
         repos: {
@@ -220,7 +229,10 @@ describe("review stages", () => {
         },
       });
       const check = checkConfig(off);
-      assert.deepEqual([check.warnings, check.notes], [[], []]);
+      assert.deepEqual(check.warnings, []);
+      const [note, ...others] = check.notes;
+      assert.deepEqual([note?.path, others], ['repos["octo-org/widgets"].mode', []]);
+      assert.match(note?.message ?? "", /mode: shadow first.* then set off/u);
     });
   });
 
@@ -255,7 +267,10 @@ describe("review stages", () => {
       internalReview: "advisory",
       externalReview: "advisory",
       allowUnreviewed: true,
+      fixOnRedChecks: true,
     });
+    const without = parseConfig(withDefaults({ fix: { enabled: false } }, false));
+    assert.equal(toGateReviewConfig(without, "octo-org/widgets")?.fixOnRedChecks, false);
     assert.equal(toGateReviewConfig(parseConfig(minimal()), "octo-org/unlisted"), undefined);
   });
 });

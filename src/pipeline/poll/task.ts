@@ -7,7 +7,7 @@ import type { Actor, Comment, PrFilter, PrRef, PullRequest } from "../../forge/t
 import type { RepoRef, Review, ReviewThread, Target } from "../../forge/types.js";
 import type { OptInStore } from "../handlers/deps.js";
 import { readable, unreadable } from "../types.js";
-import { diffRepo, needsActivity, rereadDue } from "./diff.js";
+import { diffRepo, completeReadDue, needsActivity } from "./diff.js";
 import type { DiffOptions, ObservedPr, PollCursorStore } from "./types.js";
 import type { RepoCursor, RepoObservation } from "./types.js";
 
@@ -19,6 +19,11 @@ export interface PollSource {
   listComments(target: Target, options?: { since?: string }): Promise<Comment[]>;
   listReviews(pr: PrRef): Promise<Review[]>;
   listThreads(pr: PrRef): Promise<ReviewThread[]>;
+  /**
+   * The forge's immutable id of the repository that has the name now. Absent where the adapter
+   * cannot read one; a cursor is then taken for the repository's by its name alone.
+   */
+  stableId?(repo: RepoRef): Promise<string>;
   /** Who applied a label the pull request carries (`EditHistory.labelAppliedBy`). Absent where the forge cannot say. */
   labelAppliedBy?(pr: PrRef, label: string): Promise<Actor | null>;
 }
@@ -32,8 +37,9 @@ export interface PollOptions extends DiffOptions {
    */
   readonly maxActivityReads?: number;
   /**
-   * The comments and reviews of an opted-in pull request are read again after
-   * this long although its update time did not move. Default 1 hour.
+   * The activity of an opted-in pull request is read again, completely, this
+   * long after the last complete read, although its update time did not move.
+   * Default 1 hour.
    */
   readonly rereadActivityMs?: number;
 }
@@ -52,8 +58,18 @@ export interface PollDeps {
    */
   readonly processedEvents: ProcessedEventStore;
   readonly defaultForgeId: string;
-  /** The opt-in records. Limits the hourly re-read to opted-in pull requests; absent, every open one is re-read. */
-  readonly optIns?: Pick<OptInStore, "get">;
+  /**
+   * The opt-in records. Only opted-in pull requests are read again every
+   * hour. Required, so that no composition re-reads every open pull request
+   * because it forgot to say which ones matter.
+   */
+  readonly optIns: Pick<OptInStore, "get">;
+  /**
+   * Asks for the sole right to poll a repository now. Null: another process
+   * is polling it, and this pass leaves it out. It saves requests; two polls
+   * at once would still queue each change once.
+   */
+  readonly claimRepo?: (repoKey: string) => Promise<(() => Promise<void>) | null>;
   readonly options?: PollOptions;
 }
 
@@ -76,7 +92,7 @@ export interface RepoPollResult {
 export interface ObserveLimits {
   /** Most activity reads, and separately most reads of pull requests missing from the listing. */
   readonly maxReads: number;
-  /** Activity older than this is read again although nothing seems to have changed. */
+  /** A complete read older than this is repeated although nothing seems to have changed. */
   readonly rereadMs: number;
   /** How far before the last known point the activity of a pull request met for the first time is listed. */
   readonly marginMs: number;
@@ -113,6 +129,9 @@ const NO_CURSOR: RepoCursor = { version: 1, since: null, baselineAt: null, prs: 
  *   the next poll tries again. A rate limit stops further reads. A failed
  *   listing throws.
  * - Pull requests that changed are read before those read again for age.
+ * - A read for age lists every comment, whatever the mark says. So does the
+ *   read of a changed pull request once it is due, or a busy one would never
+ *   be read completely.
  */
 export async function observeRepo(
   source: PollSource,
@@ -120,7 +139,7 @@ export async function observeRepo(
   repo: RepoRef,
   observedAt: Date,
   limits: ObserveLimits,
-  optedIn: (pr: PrRef) => Promise<boolean> = () => Promise.resolve(true),
+  optedIn: (pr: PrRef) => Promise<boolean>,
 ): Promise<{ observation: RepoObservation; rateLimitedUntil?: Date }> {
   // Keyed by number: a pull request that moves while the listing is paged can be listed twice.
   const found = new Map<number, PullRequest>();
@@ -147,8 +166,10 @@ export async function observeRepo(
   const changed = listed.filter((pr) => needsActivity(cursor, pr));
   const lastRead = (pr: PullRequest): string =>
     cursor?.prs[String(pr.ref.number)]?.activityAt ?? "";
+  const due = (pr: PullRequest): boolean =>
+    completeReadDue(cursor, pr, observedAt, limits.rereadMs);
   const aged = listed
-    .filter((pr) => rereadDue(cursor, pr, observedAt, limits.rereadMs))
+    .filter((pr) => !needsActivity(cursor, pr) && due(pr))
     .sort((a, b) => (lastRead(a) < lastRead(b) ? -1 : lastRead(a) > lastRead(b) ? 1 : 0));
   for (const pr of [...changed, ...aged]) {
     const { number } = pr.ref;
@@ -162,14 +183,14 @@ export async function observeRepo(
     }
     if (!needsActivity(cursor, pr) && !(await optedIn(pr.ref))) continue;
     reads += 1;
-    const mark = listFrom(cursor, number, limits.marginMs);
+    const mark = due(pr) ? undefined : listFrom(cursor, number, limits.marginMs);
     try {
       const [comments, reviews, threads] = await Promise.all([
         source.listComments({ kind: "pr", ...pr.ref }, mark === undefined ? {} : { since: mark }),
         source.listReviews(pr.ref),
         source.listThreads(pr.ref),
       ]);
-      activity.set(number, readable({ comments, reviews, threads }));
+      activity.set(number, readable({ comments, reviews, threads, complete: mark === undefined }));
     } catch (err) {
       if (err instanceof RateLimited) limited = err.resetAt;
       const why = err instanceof RateLimited ? "rate-limited" : "unreadable";
@@ -209,31 +230,36 @@ export async function observeRepo(
  * compare-and-set. A crash in between, or a second host doing the same poll,
  * replays events whose delivery ids are already recorded, so nothing runs
  * twice and nothing is lost.
+ *
+ * The cursor is stored under the repository's name but belongs to its
+ * immutable id. When another repository has taken the name, what the last
+ * poll saw is not about it: it starts with a first pass.
  */
 export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promise<RepoPollResult> {
   const repoKey = repoKeyFor(repo, deps.defaultForgeId);
   const stored = await deps.cursors.load(repoKey);
-  const cursor = stored?.cursor ?? null;
+  let cursor = stored?.cursor ?? null;
+  let repoId: string | undefined;
+  const source = deps.sourceFor(repo.forgeId);
   const { optIns } = deps;
   const optedIn = async (pr: PrRef): Promise<boolean> => {
     try {
-      return (await optIns?.get(threadKeyFor(pr, deps.defaultForgeId))) !== null;
+      return (await optIns.get(threadKeyFor(pr, deps.defaultForgeId))) !== null;
     } catch {
       return true; // Unknown: one read too many is harmless, a missed change is not.
     }
   };
-  const { observation, rateLimitedUntil } = await observeRepo(
-    deps.sourceFor(repo.forgeId),
-    cursor,
-    repo,
-    now,
-    {
-      maxReads: deps.options?.maxActivityReads ?? 50,
-      rereadMs: deps.options?.rereadActivityMs ?? 60 * 60_000,
-      marginMs: deps.options?.clockSkewMs ?? 5 * 60_000,
-    },
-    optedIn,
-  ).catch(async (err: unknown) => {
+  const limits = {
+    maxReads: deps.options?.maxActivityReads ?? 50,
+    rereadMs: deps.options?.rereadActivityMs ?? 60 * 60_000,
+    marginMs: deps.options?.clockSkewMs ?? 5 * 60_000,
+  };
+  const observe = async () => {
+    repoId = await source.stableId?.(repo);
+    if (repoId !== undefined && cursor?.repoId !== repoId) cursor = null;
+    return observeRepo(source, cursor, repo, now, limits, optedIn);
+  };
+  const { observation, rateLimitedUntil } = await observe().catch(async (err: unknown) => {
     if (err instanceof RateLimited) {
       const notBefore = pauseUntil(err.resetAt, now).toISOString();
       const paused = { ...(cursor ?? NO_CURSOR), notBefore };
@@ -250,10 +276,13 @@ export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promis
     if (result.duplicate) duplicates += 1;
     else enqueued += 1;
   }
-  const next: RepoCursor =
-    rateLimitedUntil === undefined
-      ? diff.cursor
-      : { ...diff.cursor, notBefore: pauseUntil(rateLimitedUntil, now).toISOString() };
+  const next: RepoCursor = {
+    ...diff.cursor,
+    ...(repoId === undefined ? {} : { repoId }),
+    ...(rateLimitedUntil === undefined
+      ? {}
+      : { notBefore: pauseUntil(rateLimitedUntil, now).toISOString() }),
+  };
   const cursorSaved = await deps.cursors.save(repoKey, next, stored?.revision ?? null);
   const result = {
     events: diff.events.length,
@@ -266,7 +295,7 @@ export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promis
   return rateLimitedUntil === undefined ? result : { ...result, rateLimitedUntil };
 }
 
-/** The id of the polling tick task. */
+/** The id of the polling tick task. A process that polls several forges adds the forge id to it. */
 export const POLL_TASK_ID = "ingest.poll";
 
 /**
@@ -304,7 +333,13 @@ export function createPollTask(deps: PollDeps): TickTask {
         if (ctx.signal.aborted) break;
         if (limitedForges.has(repo.forgeId)) continue;
         const fields = { repo: repo.slug, forge: repo.forgeId };
+        let release: (() => Promise<void>) | null | undefined;
         try {
+          release = await deps.claimRepo?.(repoKeyFor(repo, deps.defaultForgeId));
+          if (release === null) {
+            ctx.log.event("poll.repo.busy", fields);
+            continue;
+          }
           const result = await pollRepo(deps, repo, ctx.clock.now());
           counts.repos += 1;
           counts.events += result.events;
@@ -337,6 +372,9 @@ export function createPollTask(deps: PollDeps): TickTask {
             ...fields,
             error: isHostError(err) ? err.kind : "error",
           });
+        } finally {
+          // A lock whose connection was lost is gone already, and nothing done under it depends on it.
+          await release?.().catch(() => undefined);
         }
       }
       const summary = `polled ${String(counts.repos)} repositories, ${String(counts.enqueued)} new events`;

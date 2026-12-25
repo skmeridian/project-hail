@@ -25,6 +25,22 @@ export function holdStoreSuite(name: string, make: () => Promise<HoldStore>): vo
       assert.deepEqual(await holds.active(T2), []);
     });
 
+    it("keeps when a hold was asked for, and says so when that is not known", async () => {
+      const holds = await make();
+      const said = new Date("2026-01-02T03:04:05.000Z");
+      assert.deepEqual((await holds.place(T1, "h1", "freeze", ALICE, said)).saidAt, said);
+      assert.equal((await holds.place(T1, "h2", "freeze", ALICE)).saidAt, null);
+      await holds.place(T1, "h1", "freeze", ALICE, new Date("2026-02-02T03:04:05.000Z"));
+      const times = (await holds.active(T1)).map((hold) => [hold.id, hold.saidAt]);
+      assert.deepEqual(
+        new Map(times as [string, Date | null][]),
+        new Map([
+          ["h1", said],
+          ["h2", null],
+        ]),
+      );
+    });
+
     it("tells two holds of one thread apart and lifts them separately", async () => {
       const holds = await make();
       await holds.place(T1, "h1", "first", ALICE);

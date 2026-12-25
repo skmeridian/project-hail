@@ -1,0 +1,1 @@
+Changed: in shadow mode, a finding that comes back after every fix now stops the loop at the same place as it would live. Answers recorded in shadow mode still count for nothing once a repository is live.

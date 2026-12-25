@@ -9,6 +9,7 @@
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type {
+  AccountPlace,
   AgentRunStore,
   BreakerStore,
   BudgetLedger,
@@ -17,7 +18,7 @@ import type {
   UsageAmount,
   VerdictLog,
 } from "../../core/types.js";
-import type { CodeHost, PullRequest, RepoRef } from "../../forge/types.js";
+import type { ChangedFile, CodeHost, PullRequest, RepoRef } from "../../forge/types.js";
 import type {
   CapabilityProfile,
   RoleAssignment,
@@ -28,10 +29,10 @@ import type {
   Runner,
 } from "../../runners/types.js";
 import type { PromptOverlay } from "../prompts.js";
-import type { Severity } from "../types.js";
+import type { IgnoredSpecLines, Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
-import type { FixCheckoutPort, FixSettings } from "./fixPorts.js";
+import type { FixCheckout, FixCheckoutPort, FixSettings } from "./fixPorts.js";
 
 /** The stage policy of a repository, with what happens to the findings of an advisory internal review. */
 export interface ReviewStagePolicy extends StagePolicy {
@@ -58,7 +59,8 @@ export interface RoleSettings {
  * repository has no agent configuration, and nothing is run.
  */
 export interface AgentRepoSettings {
-  readonly review: RoleSettings;
+  /** The internal review's role, or null when the repository has none (`review.internal: off`). */
+  readonly review: RoleSettings | null;
   /** `review.advisory_findings`: what happens to the findings of an advisory internal review. */
   readonly advisoryFindings: "fix" | "post-only";
   /**
@@ -66,6 +68,12 @@ export interface AgentRepoSettings {
    * must have to be worth a fix round. A finding of an external reviewer ranks as MAJOR.
    */
   readonly fixSeverities: readonly Severity[];
+  /**
+   * `review.distinct_from_fixer`: a head Hail's own fixer pushed is never
+   * reviewed by an agent that worked on it (`require`), or only when no other
+   * agent can run now (`prefer`).
+   */
+  readonly distinctFromFixer: "require" | "prefer" | "off";
   /** Automatic re-runs of a step that produced no usable result, per head. */
   readonly maxAutoRetries: number;
 }
@@ -97,6 +105,8 @@ export interface CheckoutRequest {
   readonly jobId: string;
   readonly profile: CapabilityProfile;
   readonly signal: AbortSignal;
+  /** Called when host work in the checkout, such as a claimed test, shows progress. */
+  readonly onActivity?: () => void;
 }
 
 /**
@@ -116,6 +126,32 @@ export interface Checkout {
 /** The only way a handler gets a checkout. Throws a classified error when the head is not the requested commit. */
 export interface CheckoutPort {
   acquire(request: CheckoutRequest): Promise<Checkout>;
+}
+
+/** A checkout of a commit that only shadow mode made, with its change against the base branch. */
+export interface UnpushedCheckout extends Checkout {
+  readonly files: readonly ChangedFile[];
+  readonly diff: string;
+}
+
+/** The only way a handler gets at a commit of shadow mode. */
+export interface UnpushedCheckoutPort {
+  /**
+   * Checks out `commitSha`, which was built on `headSha`. Null: the stored
+   * commit is gone or damaged, and nothing was created that is left behind.
+   */
+  acquire(request: UnpushedCheckoutRequest): Promise<UnpushedCheckout | null>;
+  /**
+   * The same, for a further fix round. A commit made in it is checked and
+   * kept like the first one, against the head on the code host; nothing in
+   * this checkout can be sent.
+   */
+  acquireFix(request: UnpushedCheckoutRequest): Promise<(UnpushedCheckout & FixCheckout) | null>;
+}
+
+/** Names the stored commit beside the head of the pull request it was built on. */
+export interface UnpushedCheckoutRequest extends CheckoutRequest {
+  readonly commitSha: string;
 }
 
 /** A run request with its mandatory result nonce, as the agent executor reads it. */
@@ -143,6 +179,8 @@ export interface StepLedger {
 export interface TrustedInstructions {
   /** `Spec:` lines taken from a body whose last editor is trusted; empty otherwise. */
   readonly specLines: readonly string[];
+  /** `Spec:` lines that do not count. The handlers log it, and a review says so in its summary. */
+  readonly ignoredSpecLines?: IgnoredSpecLines;
   readonly overlay?: PromptOverlay;
 }
 
@@ -154,7 +192,7 @@ export interface TrustedInstructions {
 export interface AgentStepPorts {
   /** The agent settings of a repository, or null when it has none (nothing is run). */
   settingsFor(repo: RepoRef): AgentRepoSettings | null;
-  /** The fix step's settings, or null when the repository has no fixer (nothing is run). */
+  /** The fix step's settings, or null when the repository has no fixer: nothing is run, and open findings go to a person. */
   fixSettingsFor(repo: RepoRef): FixSettings | null;
   /** Reads what may instruct the agent for this pull request. Text of the pull request itself is never among it unless trusted. */
   instructionsFor(pull: PullRequest): Promise<TrustedInstructions>;
@@ -164,6 +202,8 @@ export interface AgentStepPorts {
   readonly breakers: BreakerStore;
   readonly runners: RunnerRegistry;
   runnerAuth(runnerId: string): RunnerAuth;
+  /** The account behind a runner's sign-in, or null for a runner that shares none (an API key). */
+  accountOf(runnerId: string): AgentAccount | null;
   /**
    * Applies the exhaustion policy to a provider-side exhaustion event. It
    * must open the breaker the policy names before it resolves: assignment
@@ -174,15 +214,27 @@ export interface AgentStepPorts {
     event: ExhaustionEvent,
     subject: { readonly threadKey: string; readonly role: string },
   ): Promise<void>;
-  readonly runs: Pick<AgentRunStore, "start" | "finish">;
+  readonly runs: Pick<AgentRunStore, "start" | "startWithin" | "finish">;
   readonly agents: AgentPort;
   readonly checkouts: CheckoutPort;
+  /** Checkouts of the commits shadow mode keeps. */
+  readonly unpushedCheckouts: UnpushedCheckoutPort;
   /** Checkouts for write-profile runs, which the host commits in and pushes from. */
   readonly fixCheckouts: FixCheckoutPort;
   /** This host's name, for the agent-run row. */
   readonly hostName: string;
+  /**
+   * A new file for the log of one agent run, where only the host writes. It
+   * is named, not made: the executor registers it before it exists.
+   */
+  transcriptFor(run: { readonly threadKey: string; readonly role: string }): string;
   /** A fresh, unguessable result nonce: 16 to 64 letters, digits, `_` or `-`. */
   newNonce(): string;
+}
+
+/** The account behind a runner's sign-in, and what to do when it has no free place. */
+export interface AgentAccount extends AccountPlace {
+  readonly whenBusy: "wait" | "failover";
 }
 
 /** What the review and fix handlers work with: their own ports and the kit they came in. */

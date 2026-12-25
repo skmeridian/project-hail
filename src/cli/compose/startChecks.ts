@@ -1,13 +1,16 @@
 import path from "node:path";
 
+import { uncheckedFixRepos } from "../../config/checks/fixChecks.js";
+import { weakestWriteEnforcement } from "../../config/checks/workerStart.js";
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
 import { schemaStatus } from "../../core/migrate.js";
 import type { SchemaStatus } from "../../core/migrate.js";
+import { JOB_NEEDS } from "../../core/types.js";
 import type { JobNeed } from "../../core/types.js";
 import { checkRootIsolation } from "../../workspace/preflight.js";
-import type { RootProbe, RunnerEnforcement } from "../../workspace/preflight.js";
+import type { RootProbe } from "../../workspace/preflight.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 
@@ -22,31 +25,6 @@ export interface IsolationOptions {
 /** The repositories this instance serves (listed, routed here, not off), by slug. */
 export function servedRepos(config: HailConfig): string[] {
   return Object.keys(config.repos).filter((slug) => routeRepo(config, slug) !== "drop");
-}
-
-const ENFORCEMENT_ORDER: readonly RunnerEnforcement[] = ["prompt-only", "tool-policy", "sandboxed"];
-
-/**
- * The weakest enforcement a role that writes a workspace (`fix`, `resolve`)
- * accepts in any served repository. A role that states none accepts anything,
- * which is the weakest answer. Null when no served repository has such a role.
- */
-export function weakestWriteEnforcement(config: HailConfig): RunnerEnforcement | null {
-  let weakest: RunnerEnforcement | null = null;
-  for (const slug of servedRepos(config)) {
-    const roles = config.repos[slug]?.roles;
-    for (const role of [roles?.fix, roles?.resolve]) {
-      if (role === undefined) continue;
-      const level = role.min_enforcement ?? "prompt-only";
-      if (
-        weakest === null ||
-        ENFORCEMENT_ORDER.indexOf(level) < ENFORCEMENT_ORDER.indexOf(weakest)
-      ) {
-        weakest = level;
-      }
-    }
-  }
-  return weakest;
 }
 
 /**
@@ -95,6 +73,26 @@ export async function assertRootIsolation(
       "refused. Set workspace.root and workspace.host_root to separate directories that agents " +
       "cannot write, require `sandboxed` runners for the fix and resolve roles, run this worker " +
       "without the workspace capability, or accept detection only with workspace.accept_detection_only",
+  );
+}
+
+/**
+ * Says at start which served repositories get fixes that Hail checks with
+ * nothing ({@link uncheckedFixRepos}, which `hail config check` asks too). The
+ * setting reads as a check, so the worker does not start quietly without one.
+ * Says nothing on a worker that runs no fixes.
+ */
+export function warnUncheckedFixes(
+  config: HailConfig,
+  options: Pick<IsolationOptions, "capabilities" | "warn">,
+): void {
+  if (!JOB_NEEDS["run.fixer"].every((need) => options.capabilities.has(need))) return;
+  const unchecked = uncheckedFixRepos(config);
+  if (unchecked.length === 0) return;
+  options.warn(
+    `WARNING: fixes are pushed UNCHECKED for ${unchecked.join(", ")}: fix.verify_checks is on, ` +
+      "but checks.commands is empty, so nothing is run before a push. Configure " +
+      "checks.commands, or set fix.verify_checks to false to accept this.\n",
   );
 }
 

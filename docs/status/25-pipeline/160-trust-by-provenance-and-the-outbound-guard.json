@@ -1,0 +1,12 @@
+{
+  "item": "Trust by provenance and the outbound guard",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/pipeline/trust/trust.test.ts",
+    "test/pipeline/trust/outboundGuard.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": ""
+}

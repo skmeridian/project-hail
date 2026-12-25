@@ -339,7 +339,7 @@ describe("push decision and host findings", () => {
     };
     const decision = decidePush(many);
     assert.ok(!decision.push);
-    assert.match(decision.why, /25 possible secrets/u);
+    assert.match(decision.why, /has 25 findings/u);
     assert.match(decision.why, /and 5 more/u);
     assert.ok(!/[@<>`]|\n\.ts/u.test(decision.why.replace(/\n- /gu, " ")));
     assert.equal(safePath(hostile), "src/?alice???--?hail??x?--???rm??.ts");
@@ -358,6 +358,20 @@ describe("push decision and host findings", () => {
     assert.deepEqual(
       risky.map((finding) => [finding.severity, finding.title, finding.file]),
       [["MAJOR", "Risky change (lockfile-only)", "pnpm-lock.yaml"]],
+    );
+  });
+});
+
+describe("a scan that did not see everything", () => {
+  const incomplete = { findings: [], suppressed: 0, incomplete: true } as const;
+
+  it("refuses a push, and refuses the gate", () => {
+    const decision = decidePush(incomplete);
+    assert.equal(decision.push, false);
+    assert.equal(decision.push ? null : decision.reason, "scan-incomplete");
+    assert.deepEqual(
+      reasons(input({ secretScan: { ok: true, value: { head: HEAD, result: incomplete } } })),
+      ["secrets-clean:secret-scan-incomplete:refuse"],
     );
   });
 });

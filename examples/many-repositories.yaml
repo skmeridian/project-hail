@@ -22,8 +22,6 @@ forges:
       private_key: ${secret:app_key}
     webhook:
       secret: ${secret:webhook_secret}
-    # Every repository shares one account's limits at the code host.
-    pacing: { write_spacing: 2s, min_remaining: 500 }
 
 agents:
   alpha:
@@ -42,15 +40,22 @@ budgets:
     - { scope: repo, window: per_day, unit: agent_runs, limit: 60 }
     - { scope: global, window: per_day, unit: agent_runs, limit: 200 }
 
-workspace:
-  # More repositories need a larger cache of git objects.
-  max_disk: 60GB
-  min_free_disk: 10GB
-  cache: { max_size: 20GB }
-
 jobs:
   # Per worker. To run more, add a worker on another machine.
   concurrency: 4
+
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
 
 defaults:
   trust:
@@ -69,15 +74,21 @@ defaults:
   merge:
     # A person merges, unless a repository below says otherwise.
     mode: manual
-    ready_label: ready-to-merge
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   # List every repository: an event for one that is missing here is dropped.
   # This one has proved itself, so Hail merges.
   octo-org/widgets:
+    mode: shadow
     merge: { mode: direct }
   # Live, with a person merging.
-  octo-org/gadgets: {}
+  octo-org/gadgets: { mode: shadow }
   # New: decide and log only.
   octo-org/gears: { mode: shadow }
   octo-org/sprockets: { mode: shadow }

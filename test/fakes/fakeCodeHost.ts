@@ -4,12 +4,19 @@ import type { Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
 import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
-import type { MergeQueue, MergeQueueEntry, Mergeability } from "../../src/forge/types.js";
+import { withoutUndefined } from "../../src/forge/github/json.js";
+import type {
+  MergeQueue,
+  MergeQueueEntry,
+  Mergeability,
+  QueueRemoval,
+} from "../../src/forge/types.js";
 import type { NormalisedEvent, PipelineRun, PrRef, PrSize } from "../../src/forge/types.js";
 import type { PullRequest, PullRequests, RateBudget, RepoGraph } from "../../src/forge/types.js";
 import type {
   RepoMeta,
   RepoRef,
+  RequiredChecks,
   Review,
   ReviewThread,
   ReviewThreads,
@@ -36,6 +43,11 @@ export { FAKE_WEBHOOK_HEADER } from "./codeHost/repoServices.js";
 export { FULL_CAPABILITIES } from "./codeHost/options.js";
 export type { FakeCodeHostOptions, SeedPr } from "./codeHost/options.js";
 export type { FailureMatch, FakeCall, FakeOp } from "./codeHost/world.js";
+
+/** Fields of a queue entry to change; undefined removes one. */
+export type QueueEntryChange = {
+  readonly [K in keyof MergeQueueEntry]?: MergeQueueEntry[K] | undefined;
+};
 
 /** The optional members of `CodeHost`. */
 export type OptionalService =
@@ -248,7 +260,7 @@ export class FakeCodeHost implements CodeHost {
     return copy(review);
   }
 
-  /** Adds a review thread, unresolved unless stated. */
+  /** Adds a review thread, unresolved and never edited unless stated. */
   addThread(
     pr: PrRef,
     seed: Partial<Omit<ReviewThread, "id" | "author">> & { author?: string | Actor } = {},
@@ -261,7 +273,9 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(seed.author ?? "bob"),
       body: seed.body ?? "Please rename this.",
       createdAt: seed.createdAt ?? this.world.now(),
-      replies: [...(seed.replies ?? [])],
+      replies: (seed.replies ?? []).map((reply) => ({ edited: false, ...reply })),
+      edited: seed.edited ?? false,
+      ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
       ...(seed.outdated === undefined ? {} : { outdated: seed.outdated }),
       ...(seed.reviewId === undefined ? {} : { reviewId: seed.reviewId }),
       ...(seed.reviewCommit === undefined ? {} : { reviewCommit: seed.reviewCommit }),
@@ -275,6 +289,11 @@ export class FakeCodeHost implements CodeHost {
     const checks = this.world.repo(repo).checks;
     const others = (checks.get(sha) ?? []).filter((entry) => entry.name !== run.name);
     checks.set(sha, [...others, { headSha: sha, ...run }]);
+  }
+
+  /** Sets what the forge answers when asked which checks a branch requires. */
+  setRequiredChecks(repo: RepoRef, branch: string, required: RequiredChecks): void {
+    this.world.repo(repo).requiredChecks.set(branch, required);
   }
 
   /** Simulates a push to the pull request branch: the head moves and earlier verdicts no longer apply to it. */
@@ -393,6 +412,18 @@ export class FakeCodeHost implements CodeHost {
     const record = this.world.pr(pr);
     record.queue =
       state === null ? null : { ...(record.queue ?? { pr, headSha: record.pr.headSha }), state };
+  }
+
+  /** Changes fields of the queue entry, as when somebody else queued the pull request again. */
+  editQueueEntry(pr: PrRef, change: QueueEntryChange): void {
+    const record = this.world.pr(pr);
+    if (record.queue === null) throw new Error("the pull request is not in the queue");
+    record.queue = withoutUndefined<MergeQueueEntry>({ ...record.queue, ...change });
+  }
+
+  /** Sets what `mergeQueue.lastRemoval` answers. */
+  setQueueRemoval(pr: PrRef, removal: QueueRemoval | null): void {
+    this.world.pr(pr).queueRemoval = removal;
   }
 
   /** Sets what `identity.rateBudget` reports. */

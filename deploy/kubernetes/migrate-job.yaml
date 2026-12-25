@@ -1,4 +1,4 @@
-# STATUS: target shape; `hail migrate` is not implemented yet. See README.md.
+# STATUS: never run on a cluster. See README.md.
 apiVersion: batch/v1
 kind: Job
 metadata:

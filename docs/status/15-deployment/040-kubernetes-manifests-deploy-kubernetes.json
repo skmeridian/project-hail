@@ -1,0 +1,13 @@
+{
+  "item": "Kubernetes manifests (`deploy/kubernetes`)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/deploy/manifests.test.ts",
+    "deploy/kubernetes/README.md",
+    "docs/deployment.md"
+  ],
+  "limits": "Never applied to a cluster and not validated against a Kubernetes schema. A test checks that every command of the containers exists, with its flags. `hail worker` runs in shadow mode only.",
+  "covers": ["deploy:kubernetes"]
+}

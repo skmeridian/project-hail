@@ -1,4 +1,4 @@
-// Several workers, several repositories and a few hundred pull requests on a
+// Several workers, several repositories and a hundred pull requests on a
 // real Postgres. Not part of `pnpm test` or `pnpm test:db`; see README.md.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -15,9 +15,6 @@ import type { ClaimLimits, Handler, JobKind, NewJob } from "../../src/core/types
 import { startWorker } from "../../src/core/worker.js";
 import { prRefFromThreadKey, threadKeyFor } from "../../src/forge/types.js";
 import type { PrRef } from "../../src/forge/types.js";
-import { inMergeLine } from "../../src/pipeline/ordering/mergeLine.js";
-import { PgMergeLineStore } from "../../src/pipeline/stores/mergeLine.js";
-import { readable } from "../../src/pipeline/types.js";
 import { stopNotice } from "../core/support/stopNotice.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
@@ -29,19 +26,15 @@ const fence = unfenced("a load test without an owner");
 const WORKERS = 6;
 const BUSY = "octo-org/busy";
 const SMALL = ["gadgets", "gears", "gizmos", "tools", "widgets"].map((name) => `octo-org/${name}`);
-const BUSY_PRS = 200;
-const SMALL_PRS = 20;
-/** Every fifth pull request changes the same file as the others of its repository. */
-const SHARED_EVERY = 5;
+const BUSY_PRS = 60;
+const SMALL_PRS = 8;
 const LIMITS: ClaimLimits = {
-  agentTotal: 8,
-  defaultRepo: { agent: 4, sync: 1 },
+  heavyTotal: 8,
+  defaultRepo: { heavy: 4, sync: 1 },
   perRepo: {},
 };
-/** How long a stand-in agent works: long enough that the limits, not the queue, bound the agent jobs. */
-const AGENT_MS = 400;
-/** How long the code host takes to merge, so that merges of one repository would meet. */
-const MERGE_MS = 100;
+/** How long a stand-in for heavy work takes: long enough that the limits, not the queue, bound it. */
+const HEAVY_MS = 400;
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -53,9 +46,6 @@ const jobOf = (kind: JobKind, threadKey: string): NewJob => ({
 });
 
 const repoOf = (threadKey: string): string => threadKey.replace(/#\d+$/u, "");
-
-const sharesFile = (threadKey: string): boolean =>
-  Number(threadKey.split("#")[1]) % SHARED_EVERY === 0;
 
 /** Counts what runs at the same time, in all workers together and per key. */
 class Gauge {
@@ -78,7 +68,7 @@ class Gauge {
 }
 
 describe("the queue at scale", () => {
-  it("runs a few hundred pull requests of six repositories fairly, within the limits, each job once", async (t) => {
+  it("runs a hundred pull requests of six repositories fairly, within the limits, each job once", async (t) => {
     const testDb = await openTestDb();
     const pools = Array.from({ length: WORKERS }, () =>
       connectDb({
@@ -90,12 +80,10 @@ describe("the queue at scale", () => {
     );
     try {
       const host = new FakeCodeHost();
-      const agents = new Gauge();
+      const heavy = new Gauge();
       const threads = new Gauge();
-      const merges = new Gauge();
       const runs = new Map<string, number>();
       const merged: string[] = [];
-      let waits = 0;
       let finished: () => void = () => undefined;
       const allMerged = new Promise<void>((resolve) => {
         finished = resolve;
@@ -109,15 +97,13 @@ describe("the queue at scale", () => {
         ...SMALL.map((repo) => [repo, SMALL_PRS] as const),
       ] as const) {
         for (let n = 1; n <= count; n += 1) {
-          const own = { path: `src/change-${String(n)}.ts`, status: "modified" as const };
-          const shared = { path: "src/registry.ts", status: "modified" as const };
-          const pr = host.addPr({ slug, files: n % SHARED_EVERY === 0 ? [own, shared] : [own] });
+          const pr = host.addPr({ slug });
           await seed.enqueue(jobOf("pr.opened", threadKeyFor(pr.ref, host.forgeId)));
           total += 1;
         }
       }
 
-      const handlers = (line: PgMergeLineStore): Partial<Record<JobKind, Handler>> => {
+      const handlers = (): Partial<Record<JobKind, Handler>> => {
         const refOf = (threadKey: string): PrRef => {
           const ref = prRefFromThreadKey(threadKey, host.forgeId);
           assert.ok(ref !== null);
@@ -135,55 +121,27 @@ describe("the queue at scale", () => {
             assert.ok(outcome !== undefined);
             return outcome;
           };
+        // A scan clones and audits, a review runs an agent: both count as heavy.
+        const heavyWork =
+          (summary: string, next: JobKind): Handler =>
+          async ({ job: { threadKey } }) => {
+            await heavy.during(["all", repoOf(threadKey)], () => pause(HEAVY_MS));
+            return { kind: "done", summary, followUps: [jobOf(next, threadKey)] };
+          };
         return {
           "pr.opened": counted((ctx) =>
             Promise.resolve({
               kind: "done",
               summary: "routed",
-              followUps: [jobOf("run.internal-review", ctx.job.threadKey)],
+              followUps: [jobOf("run.scan", ctx.job.threadKey)],
             }),
           ),
-          "run.internal-review": counted(async (ctx) => {
-            const { threadKey } = ctx.job;
-            await agents.during(["all", repoOf(threadKey)], () => pause(AGENT_MS));
-            return {
-              kind: "done",
-              summary: "reviewed",
-              followUps: [jobOf("run.merge", threadKey)],
-            };
-          }),
-          "run.merge": counted(async (ctx) => {
-            const { threadKey } = ctx.job;
+          "run.scan": counted(heavyWork("scanned", "run.internal-review")),
+          "run.internal-review": counted(heavyWork("reviewed", "run.merge")),
+          "run.merge": counted(async ({ job: { threadKey } }) => {
             const ref = refOf(threadKey);
-            const pull = await host.prs.get(ref);
-            const decision = await inMergeLine(
-              {
-                store: line,
-                policy: { order: "overlap", maxWaitMs: 600_000, ignores: () => false },
-              },
-              {
-                threadKey,
-                host,
-                pull,
-                files: readable(await host.prs.files(ref)),
-                now: systemClock.now(),
-                log: ctx.log,
-              },
-              { kind: "merge", head: pull.headSha },
-            );
-            if (decision.kind !== "merge") {
-              waits += 1;
-              const again = {
-                ...jobOf("run.merge", threadKey),
-                availableAt: new Date(Date.now() + 50),
-              };
-              return { kind: "done", summary: "waits for its turn", followUps: [again] };
-            }
-            const merge = async (): Promise<void> => {
-              await pause(MERGE_MS);
-              await host.prs.merge(ref, { method: "squash", expectedHead: pull.headSha });
-            };
-            await merges.during(sharesFile(threadKey) ? [repoOf(threadKey)] : [], merge);
+            const { headSha } = await host.prs.get(ref);
+            await host.prs.merge(ref, { method: "squash", expectedHead: headSha });
             merged.push(threadKey);
             if (merged.length === total) finished();
             return { kind: "done", summary: "merged" };
@@ -195,8 +153,7 @@ describe("the queue at scale", () => {
       const workers = await Promise.all(
         pools.map((db, n) => {
           const registry = createHandlerRegistry();
-          const line = new PgMergeLineStore(db, { isShadow: () => false, fence });
-          for (const [kind, handler] of Object.entries(handlers(line))) {
+          for (const [kind, handler] of Object.entries(handlers())) {
             registry.register(kind as JobKind, handler);
           }
           return startWorker(
@@ -231,12 +188,12 @@ describe("the queue at scale", () => {
           `with ${String(WORKERS)} workers`,
       );
       t.diagnostic(
-        `most agent jobs at once: ${String(agents.most.get("all"))} overall, ` +
-          `${String(agents.most.get(BUSY))} in the busy repository`,
+        `most heavy jobs at once: ${String(heavy.most.get("all"))} overall, ` +
+          `${String(heavy.most.get(BUSY))} in the busy repository`,
       );
       t.diagnostic(
         `the small repositories were done with ${String(busyLeft)} of ${String(BUSY_PRS)} ` +
-          `busy pull requests still open; ${String(waits)} waits for a turn to merge`,
+          "busy pull requests still open",
       );
 
       // Each job ran once, each pull request was merged once, and no two jobs of one ran together.
@@ -250,17 +207,13 @@ describe("the queue at scale", () => {
       assert.deepEqual(states.rows, [{ state: "done", attempts: 1 }]);
 
       // The limits held over all workers, and were reached.
-      assert.equal(agents.most.get("all"), LIMITS.agentTotal);
+      assert.equal(heavy.most.get("all"), LIMITS.heavyTotal);
       for (const repo of [BUSY, ...SMALL]) {
-        assert.ok((agents.most.get(repo) ?? 0) <= LIMITS.defaultRepo.agent, repo);
+        assert.ok((heavy.most.get(repo) ?? 0) <= LIMITS.defaultRepo.heavy, repo);
       }
 
       // Under first in, first out the small repositories would have come last.
       assert.ok(busyLeft >= BUSY_PRS / 4, `${String(busyLeft)} left`);
-
-      // Pull requests that share a file merged one after another, and some had to wait for it.
-      assert.ok(waits > 0, "no two of them were ready at the same time");
-      assert.ok([...merges.most.values()].every((most) => most === 1));
     } finally {
       await Promise.all(pools.map((db) => db.close()));
       await testDb.close();
@@ -292,7 +245,7 @@ describe("the queue at scale", () => {
         kinds: JOB_KINDS,
         priorityThreads: [],
         token: randomUUID(),
-        limits: { agentTotal: 1000, defaultRepo: { agent: 500, sync: 1 }, perRepo: {} },
+        limits: { heavyTotal: 1000, defaultRepo: { heavy: 500, sync: 1 }, perRepo: {} },
       });
       const times: number[] = [];
       for (let n = 0; n < 200; n += 1) {

@@ -3,29 +3,29 @@ import { isDeepStrictEqual } from "node:util";
 import type { Handler, JsonObject, NewJob } from "../../core/types.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import type { FindingRef } from "../../reviewers/types.js";
-import { limitNoticeKind } from "../limits/verdict.js";
-import { buildNotice, roundBrakeNotice } from "../notices.js";
+import { buildNotice } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
-import { ROUND_STEPS } from "../limits/roundSteps.js";
-import { UNANSWERED_STEP, readActivity, readChain, spendOnce } from "./externalChain.js";
+import { ROUND_STEPS, UNANSWERED_STEP } from "../limits/roundSteps.js";
+import { externalLimit } from "./externalLimit.js";
+import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
-import { DECLINE_SOURCE, INTERNAL_SOURCE } from "./reviewAtHead.js";
+import { OWN_SOURCES } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";
-import { ignore, isOutcome } from "./common.js";
+import { TERMINAL_NOTICE_EFFECT, ignore, isOutcome } from "./common.js";
+import { isDone } from "./effect.js";
+import { PARK_LOOK_MS } from "./gate.js";
 import { consentStop, headSince, openStage, stopJob } from "./stageKit.js";
 import type { StageDeps, StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Wait reason of a thread parked on its external reviewers. */
 export const EXTERNAL_PENDING = "external-pending";
-/** The shortest wait registered, so an expiry that is already due cannot spin the queue. */
+/** The wait registered in place of an expiry that is already due, so that it cannot spin the queue. */
 const MIN_WAIT_MS = 60_000;
 /** Log event of a job this handler ended without acting. */
 const EVENT = "external.skipped";
 
-/** Verdict sources Hail itself writes. A reviewer under one of these names would speak for the internal review. */
-const RESERVED_SOURCES: readonly string[] = [INTERNAL_SOURCE, DECLINE_SOURCE];
 /** Longest stored text of an agent reviewer's finding. */
 const MAX_STORED_BODY = 10_000;
 
@@ -135,6 +135,12 @@ async function recordVerdicts(
  * - A chain that is still waiting leaves a wait WITH an expiry whose
  *   follow-up is this stage again; past the configured limit the stage stops
  *   with one notice instead of waiting on.
+ * - While a reviewer is awaited whose answer no event reports, the stage looks
+ *   again every hour (`PARK_LOOK_MS`). It is this same job: it asks nobody who
+ *   is not due anyway, and moves no limit.
+ * - In shadow mode nobody was asked, so no request is late or refused: the
+ *   stage says whom it would have asked, takes an answer to anybody's
+ *   request, and goes on listening after the notice at the limit.
  * - Consent is read immediately before the first summon; without it nothing
  *   is asked and nothing is said.
  * - Nobody is asked before the loop governor agreed to one more `external`
@@ -157,14 +163,13 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       summary,
       followUps: [stopJob(notice)],
     });
-    const context = { threadKey, head, retryTag: settings.tags.retry };
 
     if (mode === "off") {
       const skipped = ignore(ctx, EVENT, "stage-off", "external review is switched off here");
       return { ...skipped, followUps: toGate };
     }
     const setup = deps.externalReview(ref.repo);
-    if (setup === null || setup.chain.reviewers.some((id) => RESERVED_SOURCES.includes(id))) {
+    if (setup === null || setup.chain.reviewers.some((id) => OWN_SOURCES.includes(id))) {
       return stop(
         buildNotice({
           kind: "config-invalid",
@@ -184,27 +189,8 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       headSince(deps, target, threadKey, head),
       deps.threads.ensure(threadKey, ref.repo.slug, ref.number, ref.repo.id),
     ]);
-    /** Asks the governor for one more `step`: null, or the outcome that ends this job instead. */
-    const govern = async (step: "fix" | "external"): Promise<StageOutcome | null> => {
-      const loop = await deps.loopGovernor({ threadKey, headSha: head, step });
-      if (loop.action === "continue") return null;
-      if (mode === "advisory") {
-        const summary = `not asked again (${loop.reason}, advisory)`;
-        return { kind: "done", reason: "external-limited", summary, followUps: toGate };
-      }
-      if (loop.action === "park" && loop.until > deps.clock.now()) {
-        await deps.waits.wait(threadKey, head, loop.reason, ["command", "push"], loop.until, {
-          onExpiry: "resume",
-          followUp: { kind: "run.external-review", payload: { headSha: head } },
-        });
-        const summary = `parked by the loop governor (${loop.reason})`;
-        return { kind: "done", reason: "external-parked", summary, followUps: [] };
-      }
-      return stop(
-        roundBrakeNotice(context, loop.reason, loop.detail, limitNoticeKind(loop.action)),
-        "the loop limit was reached",
-      );
-    };
+    const govern = (step: "fix" | "external"): Promise<StageOutcome | null> =>
+      externalLimit(deps, target, threadKey, step);
 
     const chain = { deps, target, setup, threadKey, activity, headSince: since };
     let reading: ChainReading = await readChain(chain);
@@ -225,16 +211,27 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     }
     await recordVerdicts(deps, target, threadKey, head, reading.members);
     const { verdict } = reading;
+    // An answer ends the wait for one: left behind, it would only ask for this look again.
+    if (verdict.kind !== "waiting") await deps.waits.clear(threadKey);
     ctx.log.event("external.verdict", {
       head,
       verdict: verdict.kind,
       summoned: [...reading.summoned],
       mode,
     });
+    const { unrequested } = reading;
+    if (unrequested.length > 0) {
+      ctx.log.event("external.unrequested", { head, reviewers: unrequested });
+    }
+    // Who asked is on no record that Hail could read, so the text claims no more than that.
+    const origin =
+      unrequested.length > 0
+        ? `; Hail did not ask ${unrequested.join(", ")} about commit ${head.slice(0, 12)} (shadow mode): somebody else did, or nobody`
+        : "";
     const done = (summary: string, followUps: readonly NewJob[]): StageOutcome => ({
       kind: "done",
       reason: `external-${verdict.kind}`,
-      summary,
+      summary: `${summary}${origin}`,
       followUps,
     });
 
@@ -270,8 +267,34 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       case "waiting": {
         const now = deps.clock.now().getTime();
         const deadline = since.getTime() + Math.max(0, setup.waitMs);
+        const park = (until: number): Promise<void> =>
+          deps.waits.wait(
+            threadKey,
+            head,
+            EXTERNAL_PENDING,
+            ["comment", "review", "checks", "command"],
+            new Date(until > now ? until : now + MIN_WAIT_MS),
+            {
+              onExpiry: "resume",
+              followUp: { kind: "run.external-review", payload: { headSha: head } },
+            },
+          );
+        const { unasked, uncounted } = reading;
+        // The host's reasons, never the reviewer's words.
+        const why =
+          uncounted.length > 0 ? ` An answer did not count (${uncounted.join("; ")}).` : "";
+        if (uncounted.length > 0) ctx.log.event("external.uncounted", { head, answers: uncounted });
+        const wouldAsk = `Hail runs in shadow mode and asked nobody. It would have asked ${unasked.join(", ")} about commit ${head.slice(0, 12)}`;
+        if (unasked.length > 0) ctx.log.event("external.would-ask", { head, reviewers: unasked });
         if (now >= deadline) {
           if (mode === "advisory") return done("no answer in time (advisory)", toGate);
+          if (unasked.length > 0) {
+            // No request was sent, so nothing ends for good here: an answer to somebody else's
+            // request is still taken, however late. The notice is recorded once.
+            await park(now + setup.waitMs);
+            const told = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
+            if (await isDone(deps, target, told)) return done(wouldAsk, []);
+          }
           return stop(
             buildNotice({
               kind: "external-review-stalled",
@@ -279,7 +302,10 @@ export function externalReviewHandler(deps: StageDeps): Handler {
               head,
               reason: `${EXTERNAL_PENDING}-expired`,
               what: "The external review did not complete.",
-              why: `No answer came within the configured limit from: ${verdict.on.join(", ")}.`,
+              why:
+                unasked.length > 0
+                  ? `${wouldAsk}. No answer to somebody else's request that counts came within the configured limit.${why} A later answer for this commit still counts.`
+                  : `No answer that counts came within the configured limit from: ${verdict.on.join(", ")}.${why}`,
               actions: [
                 "Ask the external reviewer yourself, or check that it is installed and running.",
                 `Comment \`${settings.tags.retry}\` to ask again at this commit, or push a new commit.`,
@@ -288,20 +314,13 @@ export function externalReviewHandler(deps: StageDeps): Handler {
             "the external reviewers did not answer in time",
           );
         }
-        const silence = reading.nextSilenceAt?.getTime() ?? deadline;
-        const expiresAt = new Date(Math.max(now + MIN_WAIT_MS, Math.min(silence, deadline)));
-        await deps.waits.wait(
-          threadKey,
-          head,
-          EXTERNAL_PENDING,
-          ["comment", "review", "checks", "command"],
-          expiresAt,
-          {
-            onExpiry: "resume",
-            followUp: { kind: "run.external-review", payload: { headSha: head } },
-          },
-        );
-        return done(`waiting on ${verdict.on.join(", ")}`, []);
+        const limit = Math.min(reading.nextSilenceAt?.getTime() ?? deadline, deadline);
+        // The look is one more expiry of the same wait. Both limits count from times on record,
+        // so however often the step looks, the wait ends when it would have ended without.
+        const unreported = verdict.on.some((id) => setup.unreported?.includes(id) === true);
+        await park(unreported ? Math.min(now + PARK_LOOK_MS, limit) : limit);
+        const on = `waiting on ${verdict.on.join(", ")}`;
+        return done(unasked.length > 0 ? `${on}. ${wouldAsk}` : on, []);
       }
     }
   };

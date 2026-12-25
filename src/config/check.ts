@@ -1,11 +1,23 @@
 import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
+import { canMention } from "../util/mentions.js";
 import { looksLikeSecret } from "../util/redact.js";
+import { claimTestNotes } from "./checks/claimTests.js";
+import { fixCheckNotes, uncheckedFixWarnings } from "./checks/fixChecks.js";
+import { unreadHostRuleNotes } from "./checks/hostRules.js";
+import { repoOffNotes } from "./checks/repoOff.js";
+import { noEffectWarnings } from "./checks/noEffect.js";
+import { noPassWarnings } from "./checks/noPass.js";
+import { noRequiredCheckFindings } from "./checks/noRequiredCheck.js";
 import { secretDeclarations } from "./checks/secrets.js";
-import { ConfigError, formatPath } from "./errors.js";
+import { unboundCheckWarnings } from "./checks/unboundChecks.js";
+import { workerStartProblems } from "./checks/workerStart.js";
+import { ConfigError, formatPath, issueLines } from "./errors.js";
 import type { ConfigIssue } from "./errors.js";
 import { isPlainObject } from "./merge.js";
 import { parseConfig, readYaml } from "./parse.js";
 import { anyReviewRequired, reviewStagesOf } from "./reviewStages.js";
+import { formatStages, personMerges, stagesOf } from "./stages.js";
+import type { StageSummary } from "./stages.js";
 import type { HailConfig } from "./types.js";
 
 /** One effective setting: its path and its value as text. */
@@ -22,10 +34,14 @@ export interface ConfigCheck {
   readonly ok: boolean;
   /** Why the configuration does not load. Empty when `ok`. */
   readonly problems: readonly ConfigIssue[];
+  /** Why `hail worker` does not start with it, although it loads. Such a configuration fails the check. */
+  readonly startProblems: readonly ConfigIssue[];
   /** Things worth fixing that do not stop loading, such as a declared secret nothing refers to. */
   readonly warnings: readonly ConfigIssue[];
   /** Choices worth seeing that are not problems, such as a review stage set to advisory. Never fail `--strict`. */
   readonly notes: readonly ConfigIssue[];
+  /** Which stages run for each repository and who merges, in file order. Empty unless `ok`. */
+  readonly stages: readonly StageSummary[];
   /** The installation-wide settings with every default applied. Empty unless `ok`. */
   readonly installation: readonly EffectiveSetting[];
   /** Per repository, by slug: its settings with defaults and overrides applied. Empty unless `ok`. */
@@ -150,9 +166,11 @@ const STAGE_NOTE = {
 /**
  * What `hail config check` says about the review stages of each repository.
  *
- * One warning per repository when no stage is `required`: nothing then
+ * One finding per repository when no stage is `required`: nothing then
  * reviews a change in a way that can block its merge, whatever combination
- * of `advisory` and `off` produced that. The default (internal required, no
+ * of `advisory` and `off` produced that. It is a warning when Hail merges
+ * (`merge.allow_unreviewed`), and a note when a person does: a person who
+ * merges is the review, so that is a choice and not a problem. The default (internal required, no
  * external reviewer configured) says nothing. A stage somebody set to
  * `advisory` or `off` while another stage is still required is a note: a
  * choice worth seeing, not a problem.
@@ -167,11 +185,11 @@ function reviewStageFindings(config: HailConfig): {
     if (repo.mode === "off") continue;
     const stages = reviewStagesOf(repo);
     if (!anyReviewRequired(stages)) {
-      const merges =
-        repo.merge.mode === "manual" || repo.merge.mode === "dry-run"
-          ? `a person merges (merge.mode ${repo.merge.mode})`
-          : "Hail merges such a pull request itself (merge.allow_unreviewed is true)";
-      warnings.push({
+      const byPerson = personMerges(repo);
+      const merges = byPerson
+        ? `a person merges (merge.mode ${repo.merge.mode}), and that person is the only reviewer`
+        : "Hail merges such a pull request itself (merge.allow_unreviewed is true)";
+      (byPerson ? notes : warnings).push({
         path: formatPath(["repos", repo.slug, "review"]),
         message: `NO REVIEW IS REQUIRED: internal is ${stages.internal} and external is ${stages.external}, so no review can block a merge; ${merges}`,
       });
@@ -191,6 +209,40 @@ function reviewStageFindings(config: HailConfig): {
     }
   }
   return { warnings, notes };
+}
+
+/**
+ * One warning per repository whose review would stop after a fix because the
+ * only agents that may review are also the ones that fix.
+ *
+ * `review.distinct_from_fixer: require` keeps an agent from reviewing its own change,
+ * so for every agent that may fix there must be another that may review.
+ */
+function selfReviewWarnings(config: HailConfig): ConfigIssue[] {
+  const warnings: ConfigIssue[] = [];
+  for (const repo of Object.values(config.repos)) {
+    const { review, fix } = repo.roles;
+    if (repo.mode === "off" || !repo.fix.enabled || repo.review.distinct_from_fixer !== "require") {
+      continue;
+    }
+    if (reviewStagesOf(repo).internal === "off" || review === undefined || fix === undefined) {
+      continue;
+    }
+    const able = (role: typeof review): string[] => [
+      ...(role.pinned === undefined ? role.agents : [role.pinned]),
+      ...role.failover,
+    ];
+    const stuck = [...new Set(able(fix))].filter((id) => able(review).every((one) => one === id));
+    if (stuck.length === 0) continue;
+    warnings.push({
+      path: formatPath(["repos", repo.slug, "review", "distinct_from_fixer"]),
+      message:
+        `is require, and ${stuck.join(", ")} is the only agent that may review what it fixed: ` +
+        "every review after such a fix stops with a notice. Add a second agent to roles.review " +
+        "(agents or failover), or set this to prefer to accept a review by the change's own author when there is no other",
+    });
+  }
+  return warnings;
 }
 
 /**
@@ -214,16 +266,35 @@ export function checkConfig(source: unknown): ConfigCheck {
     return {
       ok: false,
       problems: error.issues,
+      startProblems: [],
       warnings: [],
       notes: [],
+      stages: [],
       installation: [],
       effective: {},
     };
   }
   const { repos, ...installation } = config;
   const stageFindings = reviewStageFindings(config);
-  const warnings = [...secretWarnings(config), ...stageFindings.warnings];
+  const checkFindings = noRequiredCheckFindings(config);
+  const warnings = [
+    ...secretWarnings(config),
+    ...stageFindings.warnings,
+    ...selfReviewWarnings(config),
+    ...noPassWarnings(config),
+    ...checkFindings.warnings,
+    ...unboundCheckWarnings(config),
+    ...uncheckedFixWarnings(config),
+    ...noEffectWarnings(config),
+  ];
   for (const repo of Object.values(repos)) {
+    const kind = config.forges[repo.forge]?.kind;
+    if (kind !== undefined && repo.mentions.teams.length > 0 && !canMention(kind, "team")) {
+      warnings.push({
+        path: formatPath(["repos", repo.slug, "mentions", "teams"]),
+        message: `has no effect: Hail cannot mention a team on ${kind}; list people instead`,
+      });
+    }
     if (!repo.owned) {
       warnings.push({
         path: formatPath(["repos", repo.slug]),
@@ -234,8 +305,17 @@ export function checkConfig(source: unknown): ConfigCheck {
   return {
     ok: true,
     problems: [],
+    startProblems: workerStartProblems(config, true),
     warnings,
-    notes: stageFindings.notes,
+    notes: [
+      ...stageFindings.notes,
+      ...checkFindings.notes,
+      ...fixCheckNotes(config),
+      ...claimTestNotes(config),
+      ...unreadHostRuleNotes(config),
+      ...repoOffNotes(config),
+    ],
+    stages: Object.values(repos).map(stagesOf),
     installation: flattenSettings(installation),
     effective: Object.fromEntries(
       Object.entries(repos).map(([slug, repo]) => [slug, flattenSettings(repo)]),
@@ -244,29 +324,27 @@ export function checkConfig(source: unknown): ConfigCheck {
 }
 
 /**
- * The text `hail config check` prints: problems, then warnings, then one
- * block of `path = value` lines for the installation and for each
+ * The text `hail config check` prints: problems, warnings and notes, then
+ * the stages of each repository, then one block of `path = value` lines for the installation and for each
  * repository. Lines end with `\n` only.
  */
 export function formatConfigCheck(check: ConfigCheck): string {
   const lines: string[] = [];
   const list = (title: string, issues: readonly ConfigIssue[]): void => {
     if (issues.length === 0) return;
-    lines.push(`${title} (${String(issues.length)}):`);
-    for (const issue of issues) {
-      lines.push(
-        issue.path === "" ? `  - ${issue.message}` : `  - ${issue.path}: ${issue.message}`,
-      );
-    }
+    lines.push(`${title} (${String(issues.length)}):`, issueLines(issues));
   };
-  lines.push(check.ok ? "configuration is valid" : "configuration is NOT valid");
+  const verdict = check.startProblems.length > 0 ? "loads" : "is valid";
+  lines.push(`configuration ${check.ok ? verdict : "is NOT valid"}`);
   list("problems", check.problems);
+  list("hail worker does not start with it", check.startProblems);
   list("warnings", check.warnings);
   list("notes", check.notes);
   const block = (title: string, settings: readonly EffectiveSetting[]): void => {
     lines.push("", `${title}:`);
     for (const setting of settings) lines.push(`  ${setting.path} = ${setting.value}`);
   };
+  if (check.ok) lines.push("", "stages:", ...formatStages(check.stages));
   if (check.ok) block("installation", check.installation);
   for (const [slug, settings] of Object.entries(check.effective)) block(`repo ${slug}`, settings);
   return `${lines.join("\n")}\n`;

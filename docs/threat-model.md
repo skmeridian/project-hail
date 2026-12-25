@@ -50,6 +50,7 @@ Titles, descriptions, comments, diffs, file contents, branch names and commit me
 
 - Untrusted text enters a prompt only inside clearly delimited, quoted blocks, and the prompt says it is data.
 - Only text from trusted authors acts as instruction.
+- A stranger's review comment does not reach the fixer at all, not even quoted. See [authorization.md](authorization.md#whose-review-comments-the-fixer-reads).
 - The design does not depend on the model resisting injection. An agent that has been fully subverted still cannot merge, approve, label, close, resolve a review thread or edit the pull request description, because it has no credentials and the host performs none of those on an agent's say-so.
 - A fixer's statement that a review thread is answered is a claim. The host resolves the thread only after it re-read the reply as published and verified the fix the reply rests on by running it, and never for a thread opened by an external reviewer unless that reviewer's policy allows it. Otherwise the reply is posted and the thread stays open.
 - How firmly an agent is confined to its workspace depends on the runner's enforcement level: `sandboxed` prevents writes outside the workspace and scratch directory, `tool-policy` only makes the agent's own tools refuse them, and `prompt-only` confines nothing. The host does not rely on confinement: it inspects the resulting commits and applies its checks before any push.
@@ -81,8 +82,9 @@ A contributor posts text that looks like a ruling, a hold being lifted, or one o
 A model may repeat something it saw; a failing command may print an environment variable.
 
 - Everything Hail posts to a code host passes through one outbound guard that redacts secret-shaped strings and limits length.
+- The log of a failed check is redacted before the fixer gets it. Patterns can miss a credential of your CI system that Hail does not know; see [checks.md](checks.md#the-log-of-a-failed-check).
 - Secrets are never logged and environment values are never echoed. Logs name a setting, not its value.
-- Transcripts may contain repository content. They are subject to retention and removed by the janitor.
+- The [log of an agent run](observability.md#the-log-of-an-agent-run) may contain repository content. It is written only under the host root, readable by the worker's account, redacted, and removed after three days by default.
 
 ### Merging the wrong commit
 

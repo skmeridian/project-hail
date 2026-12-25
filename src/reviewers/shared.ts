@@ -28,14 +28,15 @@ export const MAX_SCANNED_CHARS = 65_536;
  * spell an app's login like a person's with a suffix; none of that can make
  * one account pass for another here. `login` is for people reading the file.
  * `bot` says what kind of account the id belongs to and is compared too.
+ * Without it the kind is not compared: the id alone names one account.
  */
 export interface ReviewerAccount {
   /** The forge's stable account id. */
   readonly id: string;
   /** Display only. Never compared, never resolved to an id. */
   readonly login?: string;
-  /** True: an app, bot or service account. False: a person. */
-  readonly bot: boolean;
+  /** True: an app, bot or service account. False: a person. Absent: not stated, so not compared. */
+  readonly bot?: boolean;
 }
 
 // Digits, or a UUID with or without braces: the forms forges use for account ids. A login never fits.
@@ -50,7 +51,7 @@ export function isAccountId(value: string): boolean {
  * Builds the membership test for a reviewer's accounts.
  *
  * Invariant: an actor is the reviewer's only when the forge reports the same
- * stable account id AND the same kind of account. An actor without an id
+ * stable account id AND, where the entry states it, the same kind of account. An actor without an id
  * matches nobody. A bot entry matches only an actor the forge marks as a bot,
  * so a person can never answer as a bot reviewer; a person entry never
  * matches an actor the forge marks as a bot. Logins are not consulted.
@@ -65,7 +66,7 @@ export function actorMatcher(
   if (accounts.length === 0) {
     throw new ReviewerSpecError(reviewerId, "needs at least one account");
   }
-  const botById = new Map<string, boolean>();
+  const botById = new Map<string, boolean | undefined>();
   for (const account of accounts) {
     if (!isAccountId(account.id)) {
       throw new ReviewerSpecError(
@@ -73,8 +74,7 @@ export function actorMatcher(
         "an account needs its stable id (digits or a UUID), not a login",
       );
     }
-    const seen = botById.get(account.id);
-    if (seen !== undefined && seen !== account.bot) {
+    if (botById.has(account.id) && botById.get(account.id) !== account.bot) {
       throw new ReviewerSpecError(
         reviewerId,
         "one account id is listed both as a bot and as a person",
@@ -84,8 +84,9 @@ export function actorMatcher(
   }
   return (actor) => {
     if (actor.id === undefined) return false;
+    if (!botById.has(actor.id)) return false;
     const bot = botById.get(actor.id);
-    if (bot === undefined) return false;
+    if (bot === undefined) return true;
     return bot ? actor.isBot === true : actor.isBot !== true;
   };
 }
@@ -113,7 +114,7 @@ export function commitMatchesHead(named: string, head: Sha): boolean {
 /**
  * Compiles a configured pattern (case-insensitive, multi-line, Unicode).
  * Refuses an empty, over-long or invalid source, and, when `captures` is
- * given, one without that many capture groups.
+ * given, one with another number of capture groups.
  */
 export function compilePattern(
   reviewerId: string,
@@ -129,8 +130,11 @@ export function compilePattern(
   }
   try {
     const groups = (new RegExp(`${source}|`, "imu").exec("")?.length ?? 1) - 1;
-    if (groups < captures) {
-      throw new ReviewerSpecError(reviewerId, `${what} needs ${String(captures)} capture group(s)`);
+    if (captures > 0 && groups !== captures) {
+      throw new ReviewerSpecError(
+        reviewerId,
+        `${what} needs exactly ${String(captures)} capture group(s)`,
+      );
     }
     return new RegExp(source, "imu");
   } catch (err) {
@@ -140,12 +144,68 @@ export function compilePattern(
 }
 
 /**
- * Prepares untrusted text for matching: CRLF and lone CR become LF so
- * line-anchored patterns behave the same on every platform, and the text is
- * cut to {@link MAX_SCANNED_CHARS}.
+ * Prepares untrusted text for the patterns that take an approval away (a
+ * finding, a refusal, work in progress): everything that could pass for a line
+ * end becomes one, so that such a pattern finds as much as it can. The text is
+ * cut to {@link MAX_SCANNED_CHARS}. What may approve is read from
+ * {@link ownLines} instead.
  */
 export function scannable(body: string): string {
-  return body.slice(0, MAX_SCANNED_CHARS).replace(/\r\n?/gu, "\n");
+  return body.slice(0, MAX_SCANNED_CHARS).replace(/\r\n?|[\u2028\u2029]/gu, "\n");
+}
+
+/**
+ * Characters that some readers take for a line end and others do not. JavaScript's multi-line `^`
+ * matches after them; a title or a message can hold them in the middle of a line.
+ */
+const SOFT_BREAK = /[\r\u2028\u2029]/u;
+
+/** List marks in front of a line's own text: `- `, `2. `, `- [ ] `, also nested. */
+const LIST_MARKS = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)*/u;
+
+/** What begins a quote or a block of code: `>` or a fence, and the HTML elements that hold either. */
+const QUOTE_START = /^(?:>|`{3}|~{3})/u;
+const HTML_QUOTE = /<\/?(?:blockquote|pre|details)(?![\w-])/iu;
+const INDENTED_CODE = /^(?: {4}| {0,3}\t)/u;
+
+/**
+ * The lines that are surely the writer's own: everything before the first
+ * `>` quote (also behind a list mark), fenced code block, `<blockquote>`,
+ * `<pre>` or `<details>`, without indented lines. Pure. Takes the text as the
+ * code host returned it.
+ *
+ * Invariant: **what grants something is read narrowly, what stops something is
+ * read widely.** A pattern whose match can approve is matched against these
+ * lines one at a time, without the multi-line flag. A pattern whose match
+ * takes an approval away is matched against the whole {@link scannable} text.
+ * A new pattern follows the same rule, and so do commands (`surelyBegins` in
+ * `src/util/tags.ts`).
+ *
+ * Only `\n` and `\r\n` begin a line here. A lone `\r`, U+2028 or U+2029 does
+ * not: it is a space, so what follows it inside a repeated title is no line of
+ * the writer. But a quote or a block that would begin after one is taken for a
+ * quote all the same.
+ *
+ * Invariant: whoever writes the pull request can make a reviewer quote text
+ * of their choice, so quoted text never speaks for the reviewer. Where a
+ * quote ends proves nothing: the text inside can hold a closing fence or tag
+ * and open a new one, which leaves every mark in balance, and it can hold a
+ * blank line, which ends a quote with `>` before its first line only. So
+ * nothing after the first quote counts. A lone closing tag is treated the
+ * same way.
+ */
+export function ownLines(body: string): string[] {
+  const own: string[] = [];
+  for (const line of body.slice(0, MAX_SCANNED_CHARS).split(/\r?\n/u)) {
+    const parts = line.split(SOFT_BREAK);
+    if (parts.some((part) => QUOTE_START.test(part.replace(LIST_MARKS, "")))) break;
+    const tag = line.search(HTML_QUOTE);
+    const mine = tag < 0 ? line : line.slice(0, tag);
+    // Not an end: the lines of a nested list are indented as well.
+    own.push(INDENTED_CODE.test(line) ? "" : mine.split(SOFT_BREAK).join(" "));
+    if (tag >= 0) break;
+  }
+  return own;
 }
 
 /** Milliseconds of an ISO time, or null when it does not parse. A time that cannot be read orders nothing. */

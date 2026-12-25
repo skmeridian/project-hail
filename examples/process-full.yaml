@@ -1,0 +1,89 @@
+# Project Hail: every stage switched on, and Hail merges.
+#
+# All values are invented placeholders. Hail is pre-alpha: this file validates,
+# but the loop is not runnable yet. Every combination of stages is described in
+# docs/stages.md.
+
+version: 1
+
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+  webhook_secret: env:HAIL_WEBHOOK_SECRET
+
+forges:
+  main:
+    kind: github
+    bot_id: "4000"
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: ${secret:app_key}
+    webhook:
+      secret: ${secret:webhook_secret}
+
+agents:
+  writer:
+    type: cli
+    adapter: example-cli-a
+    auth: { mode: subscription }
+  checker:
+    type: cli
+    adapter: example-cli-b
+    auth: { mode: subscription }
+
+reviewers:
+  second-opinion:
+    type: native-review
+    accounts:
+      - { id: "5150", login: review-service }
+    silence: 30m
+
+budgets:
+  limits:
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
+    - { scope: global, window: per_day, unit: agent_runs, limit: 60 }
+
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
+
+defaults:
+  trust:
+    maintainers:
+      - { id: "1001", login: alice }
+  roles:
+    review: { agents: [checker] }
+    fix: { agents: [writer] }
+  # The four switches: internal review, external review, fixer, merge.
+  review:
+    internal: required
+    external: required
+  external_review:
+    reviewers: [second-opinion]
+  fix:
+    enabled: true
+    test_paths: ["test/**"]
+  merge:
+    mode: direct
+  checks:
+    # Name what must be green, and which app must have reported it.
+    required:
+      - { name: build, source: "app:4242" }
+      - { name: test, source: "app:4242" }
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
+
+repos:
+  octo-org/widgets: { mode: shadow }

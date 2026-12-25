@@ -63,6 +63,8 @@ export interface ResourceIntent extends Omit<NewResource, "locator" | "generatio
    * janitor finds the child by this marker instead of by a pid it never learnt.
    */
   readonly marker: string;
+  /** What else a later look at the row needs, such as who started the process. */
+  readonly meta?: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -102,6 +104,6 @@ export interface ResourceTracker {
   register(resource: NewResource): Promise<ResourceRecord>;
   /** Marks a resource as released after it was removed. Idempotent. */
   release(resourceId: string): Promise<void>;
-  /** Extends a time-to-live, for a resource reused on purpose. */
+  /** Extends a time-to-live, for a resource reused on purpose. This counts as a use. */
   extend(resourceId: string, expiresAt: Date): Promise<void>;
 }

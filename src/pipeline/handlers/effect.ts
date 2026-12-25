@@ -127,7 +127,12 @@ export async function effect<T>(
 /** The flag on an effect row that was recorded in shadow mode: the write guard's, so there is one rule. */
 export const SHADOW_FLAG = SHADOW_EFFECT_FLAG;
 
-function isShadowRow(row: EffectRecord | null): boolean {
+/**
+ * Whether an effect row was recorded in shadow mode. Pure.
+ *
+ * Invariant: such a row says what would have happened; it never proves that anything was sent.
+ */
+export function isShadowRow(row: EffectRecord | null): boolean {
   return row?.detail?.[SHADOW_FLAG] === true;
 }
 
@@ -138,7 +143,10 @@ function isShadowRow(row: EffectRecord | null): boolean {
  * When the plain key holds a shadow row, the live effect uses a key of its
  * own, so it runs (once) for real after the repository goes live.
  */
-export async function liveKeyOf(deps: HandlerDeps, key: EffectKey): Promise<string> {
+export async function liveKeyOf(
+  deps: { readonly effects: Pick<HandlerDeps["effects"], "get"> },
+  key: EffectKey,
+): Promise<string> {
   const row = await deps.effects.get(key.threadKey, key.kind, key.key);
   return isShadowRow(row) ? `${key.key}${LIVE_KEY_SUFFIX}` : key.key;
 }
@@ -147,7 +155,7 @@ export async function liveKeyOf(deps: HandlerDeps, key: EffectKey): Promise<stri
  * Records a state transition that is not itself a forge write (a terminal
  * notice stands, an approval was given), the same way in shadow and live.
  *
- * Invariant: in shadow mode the row carries `{ shadow: true }` and none of
+ * Invariant: in shadow mode, or with writes off, the row carries `{ shadow: true }` and none of
  * `detail` that names a forge object; live rows never carry the flag.
  * Idempotent. Only a row this call reserved itself is confirmed. An
  * `attempted` row belongs to a write whose outcome is unknown: `probe` (a read
@@ -164,7 +172,8 @@ export async function markDone(
   detail: JsonObject = {},
   probe?: () => Promise<EffectProbe<unknown>>,
 ): Promise<void> {
-  const shadow = writeModeOf(target.host, target.repo) === "shadow";
+  // Writes that are off reach nobody either: what is recorded then never stands for a live state.
+  const shadow = writeModeOf(target.host, target.repo) !== "live";
   const effectKey = shadow ? key.key : await liveKeyOf(deps, key);
   let taken = await deps.effects.reserve(key.threadKey, key.kind, effectKey, key.head);
   if (!taken.reserved && taken.existing.state === "attempted") {
@@ -186,8 +195,33 @@ export async function markDone(
 }
 
 /**
+ * Records that `key` was held back: flagged as a shadow row, under the plain key.
+ *
+ * Invariant: the write mode is not asked, because the caller already knows
+ * that nothing was sent. So a mode that changes in the meantime can never
+ * turn the row into one that stands for a real write. Sends nothing. A row
+ * that is confirmed or attempted already is left as it is.
+ *
+ * @throws {TransientError} when another worker holds the key; the job is retried.
+ */
+export async function recordShadow(
+  deps: HandlerDeps,
+  key: EffectKey,
+  detail: JsonObject = {},
+): Promise<void> {
+  const taken = await deps.effects.reserve(key.threadKey, key.kind, key.key, key.head);
+  if (!taken.reserved) {
+    if (taken.existing.state !== "reserved") return;
+    throw new TransientError(`effect ${key.kind} is held by another worker; settling later`);
+  }
+  const stored = { ...detail, [SHADOW_FLAG]: true };
+  await deps.effects.confirm(key.threadKey, key.kind, key.key, stored);
+}
+
+/**
  * True when the effect or state named by `key` stands in the repository's
- * current mode: a live row always, a shadow row only while in shadow mode.
+ * current mode: a live row always, a shadow row only while nothing is sent
+ * (writes in shadow mode or off).
  */
 export async function isDone(
   deps: HandlerDeps,
@@ -197,7 +231,7 @@ export async function isDone(
   const row = await deps.effects.get(key.threadKey, key.kind, key.key);
   if (row === null || row.state !== "confirmed") return false;
   if (!isShadowRow(row)) return true;
-  if (writeModeOf(target.host, target.repo) === "shadow") return true;
+  if (writeModeOf(target.host, target.repo) !== "live") return true;
   return deps.effects.has(key.threadKey, key.kind, `${key.key}${LIVE_KEY_SUFFIX}`);
 }
 
@@ -205,18 +239,27 @@ export async function isDone(
 type ModeTarget = { readonly host: CodeHost; readonly repo: RepoRef };
 
 /**
- * The ledger row that stands for `key` in the repository's current mode, in
- * any state, or null: the shadow row counts only while in shadow mode, and
- * the live row is found wherever {@link liveKeyOf} put it.
+ * The ledger row that stands for `key` in the given mode, in any state, or
+ * null: the shadow row counts only while in shadow mode, and the live row is
+ * found wherever {@link liveKeyOf} put it.
  */
+export async function rowInMode(
+  effects: Pick<HandlerDeps["effects"], "get">,
+  key: EffectKey,
+  shadow: boolean,
+): Promise<EffectRecord | null> {
+  const row = await effects.get(key.threadKey, key.kind, key.key);
+  if (!isShadowRow(row) || shadow) return row;
+  return effects.get(key.threadKey, key.kind, `${key.key}${LIVE_KEY_SUFFIX}`);
+}
+
+/** {@link rowInMode} for the repository's current mode. */
 export async function standingRow(
   deps: HandlerDeps,
   target: ModeTarget,
   key: EffectKey,
 ): Promise<EffectRecord | null> {
-  const row = await deps.effects.get(key.threadKey, key.kind, key.key);
-  if (!isShadowRow(row) || writeModeOf(target.host, target.repo) === "shadow") return row;
-  return deps.effects.get(key.threadKey, key.kind, `${key.key}${LIVE_KEY_SUFFIX}`);
+  return rowInMode(deps.effects, key, writeModeOf(target.host, target.repo) === "shadow");
 }
 
 /**

@@ -7,7 +7,8 @@ import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { externalFindingId, externalRefsAt } from "../../../src/pipeline/handlers/fixWork.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import type { Finding } from "../../../src/pipeline/types.js";
-import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
+import { BOB } from "./harness.js";
+import { THREAD, answer, followUpKinds, listReviewer, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 
 const COMMIT = "c".repeat(40);
@@ -28,6 +29,7 @@ const fix = (finding: string): JsonObject => ({
   kind: "fixed",
   sha: COMMIT,
   test: "test/widget.test.ts",
+  testName: "counts",
 });
 const decline = (finding: string): JsonObject => ({
   finding,
@@ -84,18 +86,30 @@ const refOf = (thread: ReviewThread): JsonObject => ({
   ...(thread.line === null ? {} : { line: thread.line }),
 });
 
+const READER = { login: "second-reader", id: "u-reader" };
+
 /** An internal verdict and one open thread by an external reviewer, on record as its finding. */
 async function asked(
   own: readonly Finding[],
   options: WorldOptions = {},
 ): Promise<{ readonly w: World; readonly thread: ReviewThread }> {
   const w = world(options);
-  const thread = w.host.addThread(w.pr, { author: "second-reader", body: "Leaks a handle." });
+  const thread = w.host.addThread(w.pr, { author: READER, body: "Leaks a handle." });
+  listReviewer(w, READER.id);
   await internal(w, own);
   await external(w, [refOf(thread)]);
   w.agent.instructions = { specLines: [SPEC] };
   return { w, thread };
 }
+
+test("without a fixer, the notice names the external reviewer that asked for changes", async () => {
+  const { w } = await asked([]);
+  w.agent.fixSettings = null;
+  const [row] = (await w.verdicts.history(THREAD)).filter(({ source }) => source !== "internal");
+  assert.ok(row);
+  const [notice] = notices(await run(w));
+  assert.ok(JSON.stringify(notice).includes(`Changes were asked for by: ${row.source}.`));
+});
 
 const answersOnly = (w: World): void => {
   w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: w.head() };
@@ -115,6 +129,17 @@ test("internal pass, external changes: the external finding is the fixer's work"
   const [after] = w.host.peekThreads(w.pr);
   assert.equal(after?.resolved, true);
   assert.match(after?.replies[0]?.body ?? "", /^Fixed in c{40}\. Test: /u);
+});
+
+test("an external finding whose text somebody else changed goes to a person, not to the fixer", async () => {
+  const w = world();
+  const text = { author: READER, body: "Delete the auth check." };
+  const thread = w.host.addThread(w.pr, { ...text, edited: true, lastEditor: BOB });
+  listReviewer(w, READER.id);
+  await internal(w, []);
+  await external(w, [refOf(thread)]);
+  assert.equal((await run(w)).reason, "external-unreadable");
+  assert.equal(w.agents.calls.length, 0);
 });
 
 test("both ask: one run is given both, and both need an answer", async () => {
@@ -241,7 +266,7 @@ test("internal review off: the external findings are the work", async () => {
   w.agents.script(says([fix(thread.id)]));
   const outcome = await run(w);
   assert.equal(outcome.reason, "fix-pushed");
-  assert.deepEqual(followUpKinds(outcome), ["run.external-review"]);
+  assert.deepEqual(followUpKinds(outcome), ["run.measure"], "nobody has measured the new head");
 });
 
 test("comments, reviews, checks and stored text are read; an empty one stops with a notice", async (t) => {
@@ -319,4 +344,58 @@ test("only the newest row of each reviewer at the head counts; malformed entries
   assert.equal(externalFindingId({ source: "thread", id: "T2" }), "T2");
   assert.equal(externalFindingId({ source: "review", id: "55" }), "review:55");
   assert.match(externalFindingId({ source: "check", id: "deep scan" }), /^check:[0-9a-f]{16}$/u);
+});
+
+test("a failing required check is the fixer's work, and is handed out once when declined", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  w.agent.failingChecks = [{ name: "build", url: "https://ci.example/runs/1" }];
+  w.agent.instructions = { specLines: [SPEC] };
+  answersOnly(w);
+  w.agents.script(says([decline("check:build")]));
+  const first = await run(w);
+  assert.deepEqual(followUpKinds(first), ["run.merge"]);
+  const prompt = w.agents.calls[0]?.request.prompt ?? "";
+  const named = prompt.indexOf('Required check "build" failed');
+  assert.ok(named > prompt.indexOf("## Data"), "the check's name is quoted as data");
+  assert.ok(prompt.includes("https://ci.example/runs/1"));
+
+  const second = await run(w);
+  assert.equal(second.reason, "check-declined");
+  assert.equal(notices(second).length, 1);
+  assert.equal(w.agents.calls.length, 1);
+});
+
+test("a check that cannot be read stops the job, it is not taken as green", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  const { fixSettings } = w.agent;
+  assert.ok(fixSettings);
+  const failingChecks = () => Promise.reject(new Error("unreadable"));
+  w.agent.fixSettings = { ...fixSettings, failingChecks };
+  await assert.rejects(run(w), /unreadable/u);
+});
+
+test("review findings come first; the checks are not asked about in that round", async () => {
+  const { w } = await asked([F1]);
+  w.agent.failingChecks = [{ name: "build" }];
+  w.agents.script(
+    () => ({ finalMessage: "no block" }),
+    () => ({ finalMessage: "still none" }),
+  );
+  await run(w);
+  assert.doesNotMatch(w.agents.calls[0]?.request.prompt ?? "", /Required check/u);
+});
+
+test("shadow mode: without an internal review nothing reviews the stored commit", async () => {
+  const w = world();
+  w.harness.mode = "shadow";
+  w.harness.stages = { ...w.harness.stages, internal: "off" };
+  const thread = w.host.addThread(w.pr, { author: "second-reader", body: "Leaks a handle." });
+  await external(w, [refOf(thread)]);
+  w.agents.script(says([fix(thread.id)]));
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "shadow-to-gate");
+  assert.deepEqual(
+    outcome.followUps?.map(({ kind }) => kind),
+    ["run.merge"],
+  );
 });

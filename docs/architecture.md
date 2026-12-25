@@ -17,7 +17,7 @@ The process is coded; a model is called only for judgment. A webhook (or a poll)
 | Runners       | `src/runners`       | Agent adapters (CLI and in-process), process supervision, role assignment                             | `src/runners/types.ts`       | implemented as libraries; nothing starts a run                                |
 | Reviewers     | `src/reviewers`     | External reviewers and how several combine                                                            | `src/reviewers/types.ts`     | comment-summoned reviewer and chain; no handler                               |
 | Pipeline      | `src/pipeline`      | Snapshot, gate predicates, result protocol, handlers for each job kind, notices                       | `src/pipeline/types.ts`      | decisions as pure libraries; no handlers                                      |
-| Webhook       | `src/webhook`       | Stateless ingest: verify, normalise, enqueue                                                          | `src/webhook/types.ts`       | handler and server; no job store behind them                                  |
+| Webhook       | `src/webhook`       | Stateless ingest: verify, normalise, enqueue                                                          | `src/webhook/types.ts`       | handler and server, run by `hail serve`                                       |
 | Workspace     | `src/workspace`     | Checkouts and host-side git (merge base, conflict detection, push)                                    | `src/workspace/types.ts`     | workspaces, cache, git runner; no merges or pushes                            |
 | Configuration | `src/config`        | Typed configuration file with per-repository overrides                                                | `src/config/types.ts`        | schema, loader, `checkConfig`; nothing consumes it                            |
 | Secrets       | `src/secrets`       | One resolver for every secret, values that redact themselves                                          | `src/secrets/types.ts`       | implemented; not wired in                                                     |
@@ -60,7 +60,7 @@ flowchart TD
 5. **An agent** works in a prepared workspace with a prompt in which all untrusted text is quoted as data. It ends with one structured result block. No block, several blocks or an invalid block means the step did not happen.
 6. **The host** verifies the result (commits, checks, claims), then performs the side effects itself: comments, thread replies, pushes, merges.
 
-Where a code host cannot send webhooks, a planned polling ingest run by `hail tick` produces the same `NormalisedEvent`s with the same dedupe keys, so webhook and poll together never run a job twice.
+Where a code host cannot send webhooks, polling ingest, run by a worker or by `hail tick`, produces the same `NormalisedEvent`s with the same dedupe keys, so webhook and poll together never run a job twice.
 
 ## Keys
 
@@ -123,7 +123,7 @@ A pull request that a human opted in goes through these job kinds:
 4. `run.external-review`: optionally, a chain of external reviewers gives a second opinion (`all`, `any` or `quorum`).
 5. `run.merge`: the gate evaluates an ordered list of predicates over a fresh snapshot. If every one passes, the host merges with the expected head.
 
-Supporting kinds update a branch from its base (`run.update-branch`), resolve a real content conflict (`run.resolve-conflict`), clean up (`run.cleanup-workspace`), recover from lost events (`reconcile.repo`) and post the one notice of a failed job (`run.notice`, stored in the same transaction as the failure).
+Supporting kinds measure a change before an external review where the internal one is switched off (`run.measure`), scan a head for secrets and vulnerabilities before the gate can pass (`run.scan`), update a branch from its base (`run.update-branch`), resolve a real content conflict (`run.resolve-conflict`), clean up (`run.cleanup-workspace`), recover from lost events (`reconcile.repo`) and post the one notice of a failed job (`run.notice`, stored in the same transaction as the failure).
 
 Every stop is one of six kinds (`skip`, `wait`, `retry`, `park`, `refuse`, `route`). A stop that needs a person posts exactly one notice saying what stopped, why, and what a human can do: `refuse` always; `park` and `wait` only when they wait for a person or the calendar; `skip`, `retry` and `route` never. [`AGENTS.md`](../AGENTS.md) invariant 7 is the binding statement of that rule.
 
@@ -142,13 +142,13 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 9. **All state lives in Postgres.**
 10. **Ingest is stateless** and only verifies, normalises and enqueues.
 11. **No handler assumes a long-lived process.**
-12. **Scheduled work is idempotent** and driven by an external timer through `hail tick`.
+12. **Scheduled work is idempotent.** A running worker begins what is due, and an external timer can do the same through `hail tick`. What is due stands in Postgres.
 13. **Register before create, release in `finally`.**
 14. **Budgets are enforced.** Exceeding one is a stop with a notice, never a silent overrun.
 15. **An unknown outcome is not a failure.** Effects move `reserved` → `attempted` → `confirmed`, fenced by the job lease; an `attempted` effect is settled by a read before any retry.
 16. **A fix claim is verified by running it,** with "at least one test ran" as part of a pass and an infrastructure error as a third outcome.
 17. **The host applies a diff policy before every push:** ancestry from the run's starting head, no rewrite, and a list of changes that are refused or routed to a human (`PushRefusal`).
-18. **Budgets for retries and rounds are per (thread, head, step).** Rounds are derived from the verdict log and the fixer runs that handed back at each head (`fixRounds`), so a failed or hung run is not a round and a fixer that never moves the head still uses rounds up.
+18. **Budgets for retries and rounds are per (thread, head, step).** Only the loop governor (`src/pipeline/limits/`) counts rounds, from the runs that gave a final answer at each head, so a failed or hung run is not a round and a fixer that never moves the head still uses rounds up.
 19. **An opted-in open pull request is always in a job, a wait with an expiry, or a terminal notice** (`ThreadStanding`). Follow-up jobs are enqueued in the same transaction as the finish, resume or expiry.
 20. **Trust follows provenance, not login.** Bot-authored text is never a command; a command needs a trusted author and a trusted last editor (`commandAuthors`).
 21. **Hail's own writes never trigger work by themselves.**
@@ -170,6 +170,8 @@ The contracts encode several of these directly: `Readable<T>` has no default val
 | Pull request titles, bodies, comments, diffs, file contents, branch names   | Untrusted data. Quoted in delimited blocks wherever they enter a prompt.                          |
 | Agent output and external reviewer output                                   | Untrusted data. Validated against a schema; passed through an outbound guard before it is posted. |
 | Webhook requests                                                            | Untrusted until verified over the raw bytes. Payload fields are hints; facts are re-read.         |
+
+A `Spec:` line in a pull request description instructs the reviewer and the fixer only when the description's last editor is known for certain and trusted. If nobody edited it, that is its author. When Hail itself edited the description last, the lines recorded with the last verdict stay in force and none are added. The lines do not count when the last editor is another app, when that account is deleted or hidden, when the edit history could not be read, or when the code host does not report the last editor at all: today only GitHub does. They count again when a trusted person edits the description. When Hail leaves such lines out it says so: the log has `instructions.ignored` with the number of lines and the reason, and the review summary has one sentence.
 
 Agents start with an environment built from an allowlist. In `subscription` mode the agent CLI uses its own signed-in session and API-key variables are stripped; in `api-key` mode only the named variables are passed. In neither mode does an agent receive a code-host credential. An agent's profile (`read-only` or `workspace-write`) never includes pushing; a role can require a minimum enforcement level (`sandboxed`, `tool-policy`, `prompt-only`) and a runner that cannot meet it is not used.
 

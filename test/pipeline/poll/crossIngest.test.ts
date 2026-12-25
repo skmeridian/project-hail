@@ -62,6 +62,7 @@ function rig() {
     secrets: [SECRET],
   });
   const handle = createWebhookHandler({
+    serves: () => true,
     sourceFor: (forgeId) => (forgeId === DEFAULT_FORGE ? github : undefined),
     store: queue,
     processedEvents,
@@ -83,6 +84,7 @@ function rig() {
     cursors: new MemoryPollCursorStore(),
     jobs: queue,
     processedEvents,
+    optIns: { get: () => Promise.resolve(null) },
     defaultForgeId: DEFAULT_FORGE,
   };
   let delivery = 0;

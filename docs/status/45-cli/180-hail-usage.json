@@ -1,0 +1,9 @@
+{
+  "item": "`hail usage`",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["src/cli/README.md"],
+  "limits": "Would report token use and spend.",
+  "covers": ["planned-command:usage"]
+}

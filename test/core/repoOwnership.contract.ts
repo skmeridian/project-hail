@@ -5,18 +5,16 @@ import { beforeEach, describe, it } from "node:test";
 
 import type { RepoOwnershipStore } from "../../src/core/types.js";
 
-/** A store under test and a way to let its clock pass. */
+/** A store under test and a way to let its leases age without waiting. */
 export interface OwnershipSubject {
   readonly store: RepoOwnershipStore;
-  /** Resolves once the store's clock is at least `ms` further on. */
+  /** Makes every stored lease `ms` older, as if that much time had passed. */
   readonly advance: (ms: number) => Promise<void>;
 }
 
 const REPO = "https://forge.example#id:101";
 const OTHER_REPO = "https://forge.example#id:202";
 const LONG = 60_000;
-/** Short enough to wait out against a real database; only used where expiry is the point. */
-const SHORT = 200;
 
 /** Registers the shared ownership tests. `make` returns an empty store. */
 export function repoOwnershipContract(name: string, make: () => Promise<OwnershipSubject>): void {
@@ -54,18 +52,20 @@ export function repoOwnershipContract(name: string, make: () => Promise<Ownershi
     });
 
     it("extends the holder's own lease on claim and on renew, keeping the first claim time", async () => {
-      const first = await store.claim(REPO, "hail-a", LONG);
-      assert.ok(first.held);
+      assert.ok((await store.claim(REPO, "hail-a", LONG)).held);
       await advance(20);
+      const first = await store.owner(REPO);
+      assert.ok(first);
       const again = await store.claim(REPO, "hail-a", LONG);
       assert.ok(again.held);
       assert.equal(again.taken, false);
-      assert.equal(again.ownership.claimedAt.getTime(), first.ownership.claimedAt.getTime());
-      assert.ok(again.ownership.expiresAt.getTime() > first.ownership.expiresAt.getTime());
+      assert.equal(again.ownership.claimedAt.getTime(), first.claimedAt.getTime());
+      assert.ok(again.ownership.expiresAt.getTime() > first.expiresAt.getTime());
       await advance(20);
+      const aged = await store.owner(REPO);
       assert.equal(await store.renew(REPO, "hail-a", LONG), true);
       const owner = await store.owner(REPO);
-      assert.ok(owner !== null && owner.expiresAt.getTime() > again.ownership.expiresAt.getTime());
+      assert.ok(aged && owner && owner.expiresAt.getTime() > aged.expiresAt.getTime());
     });
 
     it("fences renew and release by instance id", async () => {
@@ -85,8 +85,8 @@ export function repoOwnershipContract(name: string, make: () => Promise<Ownershi
     });
 
     it("allows a takeover only after the lease expired, and then fences the old holder out", async () => {
-      await store.claim(REPO, "hail-a", SHORT);
-      await advance(SHORT + 50);
+      await store.claim(REPO, "hail-a", LONG);
+      await advance(LONG);
       assert.equal(await store.owner(REPO), null);
       assert.equal(await store.renew(REPO, "hail-a", LONG), false);
       const taken = await store.claim(REPO, "hail-b", LONG);
@@ -98,12 +98,15 @@ export function repoOwnershipContract(name: string, make: () => Promise<Ownershi
     });
 
     it("counts a claim of the holder's own expired lease as a new one", async () => {
-      const first = await store.claim(REPO, "hail-a", SHORT);
-      await advance(SHORT + 50);
+      const first = await store.claim(REPO, "hail-a", LONG);
+      await advance(LONG);
       const again = await store.claim(REPO, "hail-a", LONG);
       assert.ok(first.held && again.held);
       assert.equal(again.taken, true);
-      assert.ok(again.ownership.claimedAt.getTime() > first.ownership.claimedAt.getTime());
+      // The claim time is the new one: an old one, aged by `advance`, would leave twice as long.
+      // Comparing it with the first claim would fail when both fall in one millisecond.
+      const { claimedAt, expiresAt } = again.ownership;
+      assert.equal(expiresAt.getTime() - claimedAt.getTime(), LONG);
     });
 
     it("raises the epoch on every newly taken lease and on nothing else", async () => {
@@ -120,13 +123,13 @@ export function repoOwnershipContract(name: string, make: () => Promise<Ownershi
       assert.equal(await epoch(), start);
       // A release does not reset it, not even for the same instance.
       await store.release(REPO, "hail-a");
-      await store.claim(REPO, "hail-a", SHORT);
+      await store.claim(REPO, "hail-a", LONG);
       assert.equal(await epoch(), start + 1);
       // Takeover after expiry, by another instance and back again.
-      await advance(SHORT + 50);
-      await store.claim(REPO, "hail-b", SHORT);
+      await advance(LONG);
+      await store.claim(REPO, "hail-b", LONG);
       assert.equal(await epoch(), start + 2);
-      await advance(SHORT + 50);
+      await advance(LONG);
       const back = await store.claim(REPO, "hail-a", LONG);
       assert.ok(back.held && back.ownership.epoch === start + 3);
     });

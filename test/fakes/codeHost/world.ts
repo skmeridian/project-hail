@@ -6,7 +6,13 @@ import type {
   Comment,
   ForgeCapabilities,
 } from "../../../src/forge/types.js";
-import type { ForgeKind, Issue, MergeQueueEntry, Mergeability } from "../../../src/forge/types.js";
+import type {
+  ForgeKind,
+  Issue,
+  MergeQueueEntry,
+  Mergeability,
+  QueueRemoval,
+} from "../../../src/forge/types.js";
 import type {
   HostErrorKind,
   PipelineRun,
@@ -17,6 +23,7 @@ import type {
 import type {
   RateBudget,
   RepoRef,
+  RequiredChecks,
   Review,
   ReviewThread,
   Sha,
@@ -31,14 +38,15 @@ export type FakeOp =
   | `reviews.${"list" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
-  | `repo.${"defaultBranch" | "branchHead" | "deleteBranch"}`
+  | "checks.requiredFor"
+  | `repo.${"stableId" | "defaultBranch" | "branchHead" | "deleteBranch"}`
   | `identity.${"whoami" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
   | `ci.${"list" | "failedLog"}`
   | "ciReruns.rerun"
-  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue"}`
+  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval"}`
   | `editHistory.${"lastEditors" | "labelAddedAt" | "labelAppliedBy"}`;
 
 /** Operations that change forge state. Everything else is a read. */
@@ -95,6 +103,8 @@ export interface PrRecord {
   reviews: Review[];
   threads: ReviewThread[];
   queue: MergeQueueEntry | null;
+  /** What `mergeQueue.lastRemoval` answers; set it with the test. */
+  queueRemoval: QueueRemoval | null;
   bodyEditor: Actor | null;
   /** The body was changed after the pull request was opened. */
   bodyEdited: boolean;
@@ -113,6 +123,8 @@ export interface IssueRecord {
 
 /** The fake's record of one repository. */
 export interface RepoRecord {
+  /** The immutable id, invented when the repository is added. */
+  readonly id: string;
   readonly slug: string;
   defaultBranch: string;
   readonly branches: Map<string, Sha>;
@@ -121,6 +133,8 @@ export interface RepoRecord {
   readonly issues: Map<number, IssueRecord>;
   readonly comments: Map<string, Comment[]>;
   readonly checks: Map<Sha, CheckRun[]>;
+  /** What each branch requires; a branch without an entry requires nothing. */
+  readonly requiredChecks: Map<string, RequiredChecks>;
   readonly commits: Map<Sha, { parents: readonly Sha[]; committedAt: string }>;
   readonly behind: Map<string, number>;
   readonly compare: Map<string, ChangedFile[]>;
@@ -352,6 +366,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     reviews: [],
     threads: [],
     queue: null,
+    queueRemoval: null,
     bodyEditor: pr.author,
     bodyEdited: false,
     titleEditor: pr.author,
@@ -364,6 +379,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
 /** An empty repository record with only its default branch. */
 export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): RepoRecord {
   return {
+    id: `id-of-${slug.toLowerCase()}`,
     slug,
     defaultBranch,
     branches: new Map([[defaultBranch, head]]),
@@ -372,6 +388,7 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
     issues: new Map(),
     comments: new Map(),
     checks: new Map(),
+    requiredChecks: new Map(),
     commits: new Map(),
     behind: new Map(),
     compare: new Map(),

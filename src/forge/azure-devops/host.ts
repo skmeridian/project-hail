@@ -79,6 +79,7 @@ export function azureDevOpsCapabilities(secrets: AdoWebhookSecrets): ForgeCapabi
     mergeHeadGuard: "emulated",
     mergeQueue: false,
     checks: true,
+    requiredChecks: false,
     approvals: "unbound",
     webhookAuth: webhookAuthKindOf(secrets),
     editHistory: false,
@@ -149,6 +150,7 @@ export function createAzureDevOpsHost(
     },
     checks: { atCommit: (repo, sha) => checks.atCommit(repo, sha) },
     repo: {
+      stableId: (repo) => repoReads.stableId(repo),
       defaultBranch: (repo) => repoReads.defaultBranch(repo),
       branchHead: (repo, branch) => repoReads.branchHead(repo, branch),
       deleteBranch: (repo, branch) => repoWrites.deleteBranch(repo, branch),

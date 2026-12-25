@@ -63,6 +63,18 @@ describe("deriveCommandConsent", () => {
     assert.equal(renamed?.byId, "1001");
   });
 
+  it("counts an edited off from its edit, and an on from its creation", () => {
+    const early = comment("alice", "bot:off");
+    const later = comment("bob", "bot:on");
+    const edited = { edited: true, updatedAt: "2027-01-01T00:00:00Z" };
+    assert.equal(derive([early, later])?.state, "on");
+    assert.equal(derive([{ ...early, ...edited }, later])?.state, "off");
+    assert.equal(derive([{ ...early, ...edited, edited: false }, later])?.state, "on");
+    // An old comment that is changed to say on does not start what a newer off stopped.
+    const on = { ...early, ...edited, body: "bot:on" };
+    assert.equal(derive([on, { ...later, body: "bot:off" }])?.state, "off");
+  });
+
   it("reads bodies as they are now, so an edited-out command is gone", () => {
     const on = comment("alice", "bot:on");
     assert.equal(derive([{ ...on, body: "never mind" }]), null);

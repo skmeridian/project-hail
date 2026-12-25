@@ -1,11 +1,13 @@
+import { tailBytes } from "../logTail.js";
 import { HostError, isHostError } from "../types.js";
 import type { CiPipelines, CiReruns, MergeQueue, MergeQueueEntry } from "../types.js";
 import type { PipelineRun, PrRef, RepoRef } from "../types.js";
 import type { GitLabApi } from "./api.js";
-import { checkStateOf } from "./map.js";
+import { actorOf, checkStateOf } from "./map.js";
 import { mergeRequestPath } from "./reads.js";
-import { asObject, int, optBool, optStr, str } from "./wire.js";
+import { asObject, int, optBool, optInt, optStr, str } from "./wire.js";
 import { remap } from "./writes.js";
+import { ownValue } from "../../util/ownValue.js";
 
 /** Train statuses that mean the merge request is still on the train. */
 const ON_TRAIN: Readonly<Record<string, MergeQueueEntry["state"]>> = {
@@ -53,11 +55,17 @@ export function gitlabMergeTrains(api: GitLabApi): MergeQueue {
         "merge request",
       );
       const enqueuedAt = optStr(train, "created_at");
+      const id = optInt(train, "id");
+      const by = train["user"];
       return {
         pr,
         headSha: str(mr, "sha", "merge request"),
-        state: ON_TRAIN[status] ?? "unknown",
+        state: ownValue(ON_TRAIN, status) ?? "unknown",
         ...(enqueuedAt === undefined ? {} : { enqueuedAt }),
+        ...(id === undefined ? {} : { id: String(id) }),
+        ...(typeof by === "object" && by !== null
+          ? { enqueuedBy: actorOf(by, "merge train car user") }
+          : {}),
       };
     },
     enqueue: async (pr, expectedHead) => {
@@ -87,17 +95,6 @@ export function gitlabMergeTrains(api: GitLabApi): MergeQueue {
       }
     },
   };
-}
-
-/** The last `maxBytes` bytes of a text, cut on a character boundary, with a note when something was dropped. */
-export function tailBytes(text: string, maxBytes: number): string {
-  const bytes = Buffer.from(text, "utf8");
-  if (bytes.length <= maxBytes) return text;
-  const note = "[earlier output truncated]\n";
-  let start = bytes.length - Math.max(0, maxBytes - Buffer.byteLength(note));
-  // Step past continuation bytes so the cut never splits a character.
-  while (start < bytes.length && ((bytes[start] ?? 0) & 0xc0) === 0x80) start += 1;
-  return `${note}${bytes.subarray(start).toString("utf8")}`;
 }
 
 function pipelinePathOf(api: GitLabApi, repo: RepoRef, runId: string): string {

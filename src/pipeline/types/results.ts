@@ -98,7 +98,10 @@ export type Disposition =
       readonly finding: string;
       readonly kind: "fixed";
       readonly sha: string;
+      /** The file of the test that proves it. */
       readonly test?: string;
+      /** That test's own name, as its runner reports it. Without it nothing can be verified. */
+      readonly testName?: string;
     }
   | {
       readonly finding: string;
@@ -116,8 +119,9 @@ export type Disposition =
 
 /**
  * What the host found when it checked a `fixed` claim by running it. A claim
- * is `verified` only when the commit is on the pushed branch, the named test
- * exists, at least one test actually ran, and it passed at that commit.
+ * is `verified` only when the commit is one of the pull request's own, the
+ * named test exists there, the runner reports that very test as run, and it
+ * passed. This is evidence, not proof: the pull request's code runs in it.
  *
  * `infra-error` is a third outcome, not a failure: the suite did not load or
  * timed out. The thread stays open and the fixer is neither failed nor retried.
@@ -135,10 +139,23 @@ export type FixClaimCheck =
   | {
       readonly kind: "refuted";
       readonly finding: string;
-      readonly why: "sha-not-on-branch" | "test-missing" | "no-tests-ran" | "test-failed";
+      readonly why:
+        "sha-not-on-branch" | "test-missing" | "test-not-found" | "no-tests-ran" | "test-failed";
       readonly detail: string;
     }
+  /** Nothing to check it with: a normal outcome. The finding stays open for a person. */
+  | { readonly kind: "unproven"; readonly finding: string; readonly detail: string }
   | { readonly kind: "infra-error"; readonly finding: string; readonly detail: string };
+
+/**
+ * What the host made of one finding after a fix round: the check of a claimed
+ * fix, the answer to a decline (`accepted`, `rejected`), a deferral, or no
+ * answer at all. Stored as `judged` in the `fix-claims` record, so the names
+ * are a stable contract. A new one must say in the no-progress detector
+ * (`COUNTS_AS`) how it counts; the type check fails until it does.
+ */
+export type ClaimJudgement =
+  FixClaimCheck["kind"] | "accepted" | "rejected" | "deferred" | "unanswered";
 
 /** A reply the fixer wants posted in a review thread. The host posts it; the agent cannot. */
 export interface ThreadReplyRequest {

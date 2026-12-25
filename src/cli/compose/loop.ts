@@ -7,9 +7,8 @@ import type { ChecksConfig } from "../../pipeline/checks/types.js";
 import { CONSENT_DEFAULTS, defaultConsentPolicy } from "../../pipeline/consent/policy.js";
 import type { ExhaustionConfig, ExhaustionStep, PolicyKey } from "../../pipeline/exhaustion.js";
 import type { MergeConfig, MergeWindow } from "../../pipeline/merge/types.js";
-import type { MergeLinePolicy } from "../../pipeline/ordering/turn.js";
-import { matchesPath } from "../../security/pathMatch.js";
 import { parseDuration } from "../../util/duration.js";
+import { fillHead } from "../../util/headPlaceholder.js";
 
 /**
  * The consent policy of a repository. `auto` is settled here against what the
@@ -35,7 +34,9 @@ export function toChecksConfig(repo: RepoConfig): ChecksConfig {
   const { checks } = repo;
   const deadlineMs = parseDuration(checks.wait_timeout);
   return {
-    required: checks.required.map((entry) => (typeof entry === "string" ? { name: entry } : entry)),
+    required: checks.required.map((entry) =>
+      typeof entry === "string" ? { name: entry } : { name: entry.name, sourceId: entry.source },
+    ),
     ignore: checks.ignore,
     scope: "required",
     allowNoChecks: checks.allow_no_checks,
@@ -94,7 +95,23 @@ function template(text: string | undefined, fallback: string, repo: RepoConfig):
       `merge templates of ${repo.slug}: {author} is not available to the merge module`,
     );
   }
-  return text.replaceAll("{head_sha}", "{head}").replaceAll("{repo}", repo.slug);
+  return fillHead(text, "{head}").replaceAll("{repo}", repo.slug);
+}
+
+/**
+ * How long a repository's external reviewers are waited for at one commit:
+ * the longest reviewer's silence times its summons, and a day for a reviewer
+ * that is never silent. The external stage and the merge gate use this one
+ * value.
+ */
+export function externalWaitMs(config: HailConfig, repo: RepoConfig): number {
+  const waits = repo.external_review.reviewers.map((id) => {
+    const reviewer = config.reviewers[id];
+    return reviewer?.silence === undefined
+      ? UNBOUNDED_REVIEWER_WAIT_MS
+      : parseDuration(reviewer.silence) * reviewer.max_summons_per_head;
+  });
+  return waits.length === 0 ? UNBOUNDED_REVIEWER_WAIT_MS : Math.max(...waits);
 }
 
 /**
@@ -113,13 +130,6 @@ function template(text: string | undefined, fallback: string, repo: RepoConfig):
  */
 export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): MergeConfig {
   const { merge, sync, gate, checks } = repo;
-  const chain = repo.external_review.reviewers;
-  const externalWaits = chain.map((reviewerId) => {
-    const reviewer = config.reviewers[reviewerId];
-    return reviewer?.silence === undefined
-      ? UNBOUNDED_REVIEWER_WAIT_MS
-      : parseDuration(reviewer.silence) * reviewer.max_summons_per_head;
-  });
   const offset = utcOffsetMinutes(merge.timezone, now);
   const windows: MergeWindow[] = merge.windows.map((window) => ({
     days: window.days.map((day) => DAY_INDEX[day] ?? 0),
@@ -145,25 +155,9 @@ export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): 
     mergeabilityWaitMs: parseDuration(gate.retry_delay) * gate.max_attempts,
     queueStuckAfterMs: parseDuration(checks.wait_timeout),
     checksWaitMs: parseDuration(checks.wait_timeout),
-    externalWaitMs: chain.length === 0 ? UNBOUNDED_REVIEWER_WAIT_MS : Math.max(...externalWaits),
+    externalWaitMs: externalWaitMs(config, repo),
     externalReviewRequired: reviewStagesOf(repo).external === "required",
     allowUnreviewed: merge.allow_unreviewed,
-  };
-}
-
-/**
- * Maps `queue.conflict_order` onto the merge line. Off where Hail does not
- * decide the order: a merge queue orders by itself, and in `manual` and
- * `dry-run` a person merges. Lockfiles that `sync.lockfiles` regenerates are
- * ignored, because they are never merged as text.
- */
-export function toMergeLinePolicy(repo: RepoConfig): MergeLinePolicy {
-  const { queue, merge, sync } = repo;
-  const ordered = merge.mode === "direct" || merge.mode === "auto-merge";
-  return {
-    order: ordered ? queue.conflict_order : "off",
-    maxWaitMs: parseDuration(queue.conflict_wait),
-    ignores: (path) => sync.lockfiles.some((lockfile) => matchesPath(lockfile.path, path)),
   };
 }
 

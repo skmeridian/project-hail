@@ -1,9 +1,10 @@
 # Documentation
 
-The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most of these pages describe a design whose building blocks exist as tested libraries and are not yet composed into a runnable worker. [status.md](status.md) says what is confirmed to work and on what evidence; [roadmap.md](roadmap.md) says what is planned.
+The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hail worker` runs in shadow mode only, and has run only against a simulated code host, with real sessions of Claude Code and Codex on an invented repository. Many of these pages describe more than that, and say so. [status.md](status.md) says what is confirmed to work and on what evidence; [roadmap.md](roadmap.md) says what is planned.
 
 ## Start here
 
+- [try-shadow-mode.md](try-shadow-mode.md): **your first trial**, from nothing to the first result on one machine. Hail writes nothing to GitHub.
 - [HISTORY.md](HISTORY.md): where the project started, what the earlier system taught us, and why Hail is a redesign.
 - [architecture.md](architecture.md): components, data flow, stores, job lifecycle, invariants, trust model and extension points, as the contracts define them. The modules exist as libraries; the handlers and the composition that connect them are not built.
 - [concepts.md](concepts.md): the vocabulary (thread, head, round, consent, verdict, gate, notice and the rest).
@@ -20,6 +21,7 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 - [recommendations.md](recommendations.md): how to set Hail up well, for people who have never run an agent loop, with starting configurations. Advice from experience.
 - [deployment.md](deployment.md): topologies (a VM, containers, serverless ingest with container workers), the container image and the example manifests under [`../deploy/`](../deploy/README.md).
 - [configuration.md](configuration.md): the configuration file, key by key.
+- [stages.md](stages.md): which stages a repository runs (internal review, external review, fixer, merge), and every combination of them.
 - [coexistence.md](coexistence.md): sharing a forge with another bot, the ownership lease that keeps two Hail instances off one repository, and shadow mode for migration.
 - [consent.md](consent.md): the consent policy and its modes (label, reviewer, command, branch).
 - [checks.md](checks.md): how check results are read, required and reacted to.
@@ -46,7 +48,7 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 
 ## For contributors and maintainers
 
-- [decisions/](decisions/README.md): architecture decision records (ADRs) 0001 to 0009, the durable record of why Hail is built the way it is.
+- [decisions/](decisions/README.md): architecture decision records (ADRs) 0001 to 0010, the durable record of why Hail is built the way it is.
 - [memory/NOTES.md](memory/NOTES.md): the dated working log for maintainers and agents: current state, next steps, open questions.
 - [../AGENTS.md](../AGENTS.md): the working rules for people and AI coding agents, with the module layout and what each module may import.
 - [../src/README.md](../src/README.md): the source layout; each module directory has its own README with its status.

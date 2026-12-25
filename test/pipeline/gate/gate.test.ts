@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { REVIEW_STAGE_CASES } from "../../config/reviewStageCases.js";
 import {
   DEFAULT_GATE_CONFIG,
+  NO_HOST_RULES,
   UNIVERSAL_PREDICATES,
   decideStop,
   evaluateGate,
@@ -212,6 +213,15 @@ describe("universalGate", () => {
       "retry:secrets-clean-stale",
     ],
     [
+      "scans that are switched off",
+      {},
+      {
+        secrets: { head: HEAD, outcome: "not-scanned" },
+        vulnerabilities: { head: HEAD, outcome: "not-scanned" },
+      },
+      "merge",
+    ],
+    [
       "a blocked vulnerability check",
       {},
       { vulnerabilities: { head: HEAD, outcome: "blocked" } },
@@ -223,36 +233,53 @@ describe("universalGate", () => {
       { vulnerabilities: { head: OTHER, outcome: "clean" } },
       "retry:vulns-within-policy-stale",
     ],
-    ["pending checks", {}, { checks: { head: HEAD, verdict: "pending" } }, "park:checks-pending"],
+    [
+      "pending checks",
+      {},
+      { checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } },
+      "park:checks-pending",
+    ],
     [
       "a missing required check",
       {},
-      { checks: { head: HEAD, verdict: "missing" } },
+      { checks: { head: HEAD, verdict: "missing", hostRules: NO_HOST_RULES } },
       "park:checks-missing",
     ],
-    ["red checks", {}, { checks: { head: HEAD, verdict: "red" } }, "route:run.fixer:checks-red"],
+    [
+      "red checks",
+      {},
+      { checks: { head: HEAD, verdict: "red", hostRules: NO_HOST_RULES } },
+      "route:run.fixer:checks-red",
+    ],
     [
       "unreadable checks",
       {},
-      { checks: { head: HEAD, verdict: "unreadable" } },
+      { checks: { head: HEAD, verdict: "unreadable", hostRules: NO_HOST_RULES } },
       "wait:checks-unreadable",
     ],
     [
       "green checks for another commit",
       {},
-      { checks: { head: OTHER, verdict: "green" } },
+      { checks: { head: OTHER, verdict: "green", hostRules: NO_HOST_RULES } },
       "retry:checks-wrong-head",
     ],
     [
       "checks that could not be read just now",
       {},
-      { checks: { head: HEAD, verdict: "unreadable", transient: true } },
+      { checks: { head: HEAD, verdict: "unreadable", transient: true, hostRules: NO_HOST_RULES } },
       "retry:checks-transient",
     ],
     [
       "a required check that names no producer",
       {},
-      { checks: { head: HEAD, verdict: "missing", reason: "required-unbound" } },
+      {
+        checks: {
+          head: HEAD,
+          verdict: "missing",
+          reason: "required-unbound",
+          hostRules: NO_HOST_RULES,
+        },
+      },
       "refuse:required-unbound",
     ],
     [
@@ -274,6 +301,17 @@ describe("universalGate", () => {
     });
   }
 
+  it("says whether a required check is late or none is required at all", () => {
+    const textFor = (reason: string): string => {
+      const checks = { head: HEAD, verdict: "missing", reason, hostRules: NO_HOST_RULES } as const;
+      const result = mergeEligibility(passingSnapshot(), passingInputs({ checks }));
+      const decision = decideStop(result);
+      return decision.kind === "merge" ? "" : decision.blocker.message;
+    };
+    assert.match(textFor("checks-missing"), /has not reported/u);
+    assert.match(textFor("no-checks-configured"), /^No check is required.*checks\.required/u);
+  });
+
   it("passes with an external approval at the head and with resolved threads", () => {
     assert.equal(
       gate({
@@ -294,7 +332,11 @@ describe("universalGate", () => {
 
   it("refuses on red checks when configured not to route to the fixer", () => {
     assert.equal(
-      gate({}, { checks: { head: HEAD, verdict: "red" } }, { fixOnRedChecks: false }),
+      gate(
+        {},
+        { checks: { head: HEAD, verdict: "red", hostRules: NO_HOST_RULES } },
+        { fixOnRedChecks: false },
+      ),
       "refuse:checks-red",
     );
   });
@@ -388,7 +430,7 @@ describe("review threads need an answer, not only a click", () => {
 
 describe("quiet stops are bounded", () => {
   const T = (ms: number): Date => new Date(ms);
-  const pending = { checks: { head: HEAD, verdict: "pending" } } as const;
+  const pending = { checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } } as const;
   const at = (
     takenAt: Date,
     inputs: Partial<GateInputs>,
@@ -439,7 +481,9 @@ describe("quiet stops are bounded", () => {
     const own = { parkExpiryMs: 500, expiryMs: { "checks-pending": 3000 } };
     assert.equal(outcome(at(T(2000), { ...pending, headSince: T(0) }, own)), "park:checks-pending");
     // A failed read is not about the head: an old head does not expire it at once.
-    const unread = { checks: { head: HEAD, verdict: "unreadable" } } as const;
+    const unread = {
+      checks: { head: HEAD, verdict: "unreadable", hostRules: NO_HOST_RULES },
+    } as const;
     assert.equal(
       outcome(at(T(9_000_000), { ...unread, headSince: T(0) }, { waitExpiryMs: 1000 })),
       "wait:checks-unreadable",
@@ -555,7 +599,7 @@ describe("evaluation order", () => {
         }),
         threads: readable([thread(false)]),
       }),
-      passingInputs({ checks: { head: HEAD, verdict: "pending" } }),
+      passingInputs({ checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } }),
     );
     assert.ok(result.kind === "blocked");
     assert.deepEqual(
@@ -587,6 +631,18 @@ describe("evaluation order", () => {
     );
     const ids = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
     assert.equal(new Set(ids).size, ids.length);
+  });
+
+  it("names where a secret was found, when the scan says it", () => {
+    const messageWith = (found?: readonly string[]) => {
+      const secrets = { head: HEAD, outcome: "blocked", ...(found && { found }) } as const;
+      const result = mergeEligibility(passingSnapshot(), passingInputs({ secrets }));
+      assert.ok(result.kind === "blocked");
+      return result.blockers.map((blocker) => blocker.message);
+    };
+    const line = "- src/a.ts:3 [github-token] GitHub token";
+    assert.deepEqual(messageWith([line]), [`The secret scan stops this pull request:\n${line}`]);
+    assert.deepEqual(messageWith(), ["The secret scan found a credential in the pull request."]);
   });
 
   it("writes blocker messages without untrusted text", () => {
@@ -622,6 +678,27 @@ describe("evaluation order", () => {
   });
 });
 
+describe("the notice about open threads", () => {
+  it("names each place without markup, and what a person can do", () => {
+    const at = (path: string | null, line: number | null) => ({ ...thread(false), path, line });
+    const threads = [at("src/auth.ts", 9), at("a`@bob\n.ts", null), at(null, null)];
+    const result = mergeEligibility(
+      passingSnapshot({ threads: readable([...threads, ...threads]) }),
+      passingInputs(),
+    );
+    assert.ok(result.kind === "blocked");
+    const message = result.blockers[0]?.message ?? "";
+    assert.match(
+      message,
+      /^6 review thread\(s\) are unresolved: `src\/auth\.ts:9`, `a\?\?bob\?\.ts`, one not/u,
+    );
+    assert.match(
+      message,
+      /, 1 more\. Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can\./u,
+    );
+  });
+});
+
 describe("decideStop", () => {
   it("posts a notice exactly for refuse", () => {
     const notices = (snapshot: Partial<PrSnapshot>, inputs: Partial<GateInputs> = {}): boolean => {
@@ -632,7 +709,10 @@ describe("decideStop", () => {
     };
     assert.equal(notices({ threads: readable([thread(false)]) }), true);
     assert.equal(notices({ consent: readable({ granted: false, authorTrusted: true }) }), false);
-    assert.equal(notices({}, { checks: { head: HEAD, verdict: "pending" } }), false);
+    assert.equal(
+      notices({}, { checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } }),
+      false,
+    );
     assert.equal(notices({ mergeability: readable({ conflicts: "unknown" }) }), false);
     assert.equal(notices(withVerdict(null)), false);
   });

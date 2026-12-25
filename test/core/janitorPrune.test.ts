@@ -107,6 +107,30 @@ describe("planJanitor: transcripts", () => {
     assert.deepEqual(removals(plan), []);
   });
 
+  it("keeps the log of a run whose worker died until the age limit, not until the owner is gone", () => {
+    const log = (id: string, ageMs: number) =>
+      row({
+        id,
+        kind: "transcript",
+        locator: path.join(TRANSCRIPTS, `${id}.log`),
+        owner: { kind: "run", id: `run-${id}` },
+        createdAt: ago(ageMs),
+        expiresAt: ago(HOUR),
+      });
+    const plan = planJanitor(
+      input({
+        resources: [log("1", 2 * DAY), log("2", 15 * DAY)],
+        measured: new Map([
+          ["1", facts(MB, 2 * DAY)],
+          ["2", facts(MB, 15 * DAY)],
+        ]),
+        roots: [listing("transcripts", [])],
+        policy: limits,
+      }),
+    );
+    assert.deepEqual(releases(plan), ["2:prune-age"]);
+  });
+
   it("applies no limit that is switched off", () => {
     const files = [file(TRANSCRIPTS, "ancient.jsonl", 900 * MB, 900 * DAY)];
     const off = policy({
@@ -321,10 +345,11 @@ describe("planJanitor: disk pressure", () => {
     assert.equal(plan.disk.acceptAgentJobs, true);
   });
 
-  it("warns, and does not block, when free space cannot be read", () => {
+  it("warns, and refuses agent jobs, when free space cannot be read", () => {
     const plan = planJanitor(input({ disk: null, policy: budget(null, 10 * MB) }));
     assert.deepEqual(warningCodes(plan), ["disk-unreadable"]);
-    assert.equal(plan.disk.acceptAgentJobs, true);
+    assert.deepEqual(plan.actions, [], "nothing is evicted on a guess");
+    assert.equal(plan.disk.reason, "disk-unreadable");
   });
 
   it("counts orphans about to be swept toward relief", () => {

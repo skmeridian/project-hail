@@ -74,6 +74,58 @@ describe("fair claims", () => {
     assert.deepEqual(new Set(order.slice(15)), new Set([BUSY]));
   });
 
+  it("serves a quiet repository at once while 8 claimers keep a busy one going without end", async () => {
+    const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
+    for (const entry of jobsOf(BUSY, 40, "run.internal-review")) await store.enqueue(entry);
+    const quiet = jobsOf("octo-org/quiet", 5, "run.scan");
+    let busyNumber = 40;
+    let running = true;
+    const loop = async (workerId: string): Promise<void> => {
+      while (running) {
+        const claimed = await store.claim({ workerId });
+        assert.ok(claimed !== null, "the busy repository always has work");
+        busyNumber += 1;
+        const threadKey = `${BUSY}#${String(busyNumber)}`;
+        const kind = "run.internal-review";
+        await store.enqueue({ kind, threadKey, dedupeKey: `${threadKey}:${kind}`, payload: {} });
+        await store.finish(claimed.lease, { kind: "done", summary: "ok" });
+      }
+    };
+    const claimers = Array.from({ length: CLAIMERS }, (_, n) => loop(`host-a:${String(n)}`));
+    const passed: number[] = [];
+    try {
+      for (const entry of quiet) {
+        const { jobId } = await store.enqueue(entry);
+        // From here on every claim that starts can see the job.
+        const { rows } = await testDb.db.query<{ at: Date }>("SELECT clock_timestamp() AS at");
+        const since = rows[0]?.at;
+        assert.ok(since !== undefined);
+        const look = async () =>
+          (
+            await testDb.db.query<{ claimed: boolean; before: string }>(
+              `SELECT q.claimed_at IS NOT NULL AS claimed,
+                      (SELECT count(*) FROM job b
+                       WHERE b.repo_key = $2 AND b.claimed_at > $3 AND b.claimed_at < q.claimed_at
+                      ) AS before
+               FROM job q WHERE q.id = $1`,
+              [jobId, BUSY, since],
+            )
+          ).rows[0];
+        let seen = await look();
+        while (seen?.claimed !== true) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          seen = await look();
+        }
+        passed.push(Number(seen.before));
+      }
+    } finally {
+      running = false;
+      await Promise.all(claimers);
+    }
+    // Claims run one after another, so only the one that was choosing just then can go before it.
+    assert.ok(Math.max(...passed) <= 1, `busy claims before the quiet one: ${passed.join(", ")}`);
+  });
+
   it("remembers whose turn it is in the database, not in the worker", async () => {
     for (const repo of [BUSY, ...QUIET]) {
       const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
@@ -108,11 +160,13 @@ describe("fair claims", () => {
     const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
     const total = 60;
     for (const repo of ["octo-org/gadgets", "octo-org/tools", "octo-org/widgets"]) {
-      for (const entry of jobsOf(repo, total / 3, "run.internal-review")) {
-        await store.enqueue(entry);
+      // A scan takes a place just as an agent run does.
+      for (const [n, entry] of jobsOf(repo, total / 3, "run.internal-review").entries()) {
+        const kind = n % 2 === 0 ? entry.kind : "run.scan";
+        await store.enqueue({ ...entry, kind, dedupeKey: `${entry.threadKey}:${kind}` });
       }
     }
-    const limits = { agentTotal: 5, defaultRepo: { agent: 2, sync: 1 }, perRepo: {} };
+    const limits = { heavyTotal: 5, defaultRepo: { heavy: 2, sync: 1 }, perRepo: {} };
     let finished = 0;
     let most = 0;
     let mostInRepo = 0;

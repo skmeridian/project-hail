@@ -83,6 +83,7 @@ function fakeSubject(
 }
 
 describeCodeHostConformance({
+  repoId: "id-of-octo-org/widgets",
   name: "FakeCodeHost (every capability)",
   capabilities: FULL_CAPABILITIES,
   create: () => fakeSubject({}),
@@ -97,6 +98,7 @@ const minimal: ForgeCapabilities = {
   mergeHeadGuard: "emulated",
   mergeQueue: false,
   checks: true,
+  requiredChecks: false,
   approvals: "unbound",
   webhookAuth: "none",
   editHistory: false,
@@ -105,6 +107,7 @@ const minimal: ForgeCapabilities = {
 };
 
 describeCodeHostConformance({
+  repoId: "id-of-octo-org/widgets",
   name: "FakeCodeHost (fewest capabilities)",
   capabilities: minimal,
   // Also stands for a forge whose API names no producer of a check result.
@@ -113,6 +116,7 @@ describeCodeHostConformance({
 });
 
 describeCodeHostConformance({
+  repoId: "id-of-octo-org/widgets",
   name: "FakeCodeHost (title-prefix drafts, no approvals)",
   capabilities: { ...FULL_CAPABILITIES, drafts: "title-prefix", approvals: "none" },
   create: () => fakeSubject({ drafts: "title-prefix", approvals: "none" }),
