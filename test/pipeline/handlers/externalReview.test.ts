@@ -1,0 +1,693 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { Job, JobKind, JsonObject } from "../../../src/core/types.js";
+import type { PullRequest, Target } from "../../../src/forge/types.js";
+import {
+  SUMMON_COMMENT_EFFECT,
+  SUMMON_EFFECT,
+  retryExternal,
+} from "../../../src/pipeline/handlers/externalChain.js";
+import { EXTERNAL_PENDING } from "../../../src/pipeline/handlers/externalReview.js";
+import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
+import { sameFinding } from "../../../src/pipeline/types.js";
+import type { FindingFingerprint } from "../../../src/pipeline/types.js";
+import { createAgentReviewer } from "../../../src/reviewers/agent.js";
+import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
+import { createNativeReviewReviewer } from "../../../src/reviewers/nativeReview.js";
+import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
+import { createStatusCheckReviewer } from "../../../src/reviewers/statusCheck.js";
+import type { ExternalReviewer, ReviewerPolicy } from "../../../src/reviewers/types.js";
+import { FakeAgentReviewLauncher } from "../../fakes/agentReviewLauncher.js";
+import { BOT } from "./harness.js";
+import type { RunReport } from "./harness.js";
+import { storeState } from "./parity.js";
+import { createStageHarness } from "./stageHarness.js";
+import type { StageHarness } from "./stageHarness.js";
+
+const HELPER = { login: "review-helper[bot]", id: "9001", isBot: true };
+const CAROL = { login: "carol", id: "7007" };
+const SUMMON_TEXT = "/review-helper review";
+const MINUTE = 60_000;
+const QUIET: ReviewerPolicy = {
+  maxSummonsPerHead: 1,
+  silenceMinutes: 0,
+  summonIdentity: "bot",
+  autoReviewsOnPush: false,
+  allowTimeBoundApproval: false,
+};
+
+function helper(
+  policy: Partial<ReviewerPolicy> = {},
+  id = "helper",
+  marker: "hidden" | "none" = "hidden",
+  actor = HELPER,
+): ExternalReviewer {
+  return createCommentSummonedReviewer({
+    kind: "comment-summoned",
+    id,
+    actors: [{ id: actor.id, login: actor.login, bot: true }],
+    summon: { comment: SUMMON_TEXT, marker },
+    approved: { in: ["comment"], match: "looks good", commit: "commit ([0-9a-f]{7,40})" },
+    changes: { unresolvedThreads: true, changesRequestedReviews: true },
+    declined: [],
+    policy: {
+      maxSummonsPerHead: 2,
+      silenceMinutes: 20,
+      summonIdentity: "bot",
+      autoReviewsOnPush: false,
+      allowTimeBoundApproval: false,
+      ...policy,
+    },
+  });
+}
+
+interface Scene {
+  readonly h: StageHarness;
+  readonly pr: PullRequest;
+  readonly target: Target;
+  readonly key: string;
+  run(): Promise<RunReport>;
+  summons(): string[];
+}
+
+const kinds = (queued: readonly Job[]): JobKind[] => queued.map((job) => job.kind);
+
+function scene(
+  mode: "required" | "advisory" | "off" = "required",
+  reviewers: readonly ExternalReviewer[] = [helper()],
+): Scene {
+  const h = createStageHarness({ stages: { internal: "off", external: mode } });
+  h.setup = {
+    chain: { mode: "all", reviewers: reviewers.map((r) => r.id) },
+    reviewers: createReviewerRegistry(reviewers),
+    waitMs: 120 * MINUTE,
+  };
+  const pr = h.addOptedInPr();
+  const target: Target = { kind: "pr", ...pr.ref };
+  return {
+    h,
+    pr,
+    target,
+    key: h.threadKey(pr.ref),
+    run: () => h.run(h.jobFor("run.external-review", pr.ref, { headSha: pr.headSha })),
+    summons: () =>
+      h.host
+        .peekComments(target)
+        .filter((c) => c.body.startsWith(SUMMON_TEXT))
+        .map((c) => c.body),
+  };
+}
+
+describe("run.external-review handler", () => {
+  it("does nothing but hand over to the gate when the stage is off", async () => {
+    const s = scene("off");
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.kind, "ignored");
+    assert.equal(job.outcome.reason, "stage-off");
+    assert.deepEqual(kinds(queued), ["run.merge"]);
+    assert.deepEqual(s.h.host.writes(), []);
+    assert.deepEqual(s.h.host.callsTo("comments.list"), []);
+    assert.ok(s.h.events().includes("external.skipped"));
+  });
+
+  it("summons once through the effect ledger and parks with an expiry; a redelivery does not summon again", async () => {
+    const s = scene();
+    const first = await s.run();
+    assert.equal(first.job.outcome?.reason, "external-waiting");
+    assert.equal(s.summons().length, 1);
+    assert.match(s.summons()[0] ?? "", new RegExp(`head=${s.pr.headSha} attempt=1`, "u"));
+    const effect = await s.h.effects.get(s.key, SUMMON_EFFECT, `helper:${s.pr.headSha}:1`);
+    assert.equal(effect?.state, "confirmed");
+    assert.equal(effect.head, s.pr.headSha);
+
+    const [wait] = await s.h.waits.list(s.key);
+    assert.equal(wait?.reason, EXTERNAL_PENDING);
+    assert.equal(wait.head, s.pr.headSha);
+    assert.equal(wait.expiresAt?.getTime(), s.h.clock.now().getTime() + 20 * MINUTE);
+    assert.equal(wait.followUp?.kind, "run.external-review");
+    assert.deepEqual(first.queued, []);
+
+    await s.run();
+    assert.equal(s.summons().length, 1, "a repeated job must not post a second summon");
+    assert.equal((await s.h.waits.list(s.key)).length, 1);
+  });
+
+  it("binds an approval to the head, appends it to the verdict log once, and routes to the gate", async () => {
+    const s = scene();
+    await s.run();
+    s.h.clock.advance(MINUTE);
+    s.h.host.addComment(s.target, HELPER, `looks good at commit ${s.pr.headSha}`);
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.reason, "external-approved");
+    assert.deepEqual(kinds(queued), ["run.merge"]);
+    assert.equal(queued[0]?.payload["headSha"], s.pr.headSha);
+    const [row] = await s.h.verdicts.history(s.key);
+    assert.equal(row?.source, "helper");
+    assert.equal(row.verdict, "pass");
+    assert.equal(row.headSha, s.pr.headSha);
+
+    await s.run();
+    assert.equal((await s.h.verdicts.history(s.key)).length, 1, "redelivery appends nothing");
+  });
+
+  it("does not count an approval of an earlier commit for the new head", async () => {
+    const s = scene();
+    await s.run();
+    s.h.clock.advance(MINUTE);
+    s.h.host.addComment(s.target, HELPER, `looks good at commit ${s.pr.headSha}`);
+    const head = s.h.host.pushHead(s.pr.ref);
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.reason, "external-waiting");
+    assert.deepEqual(queued, []);
+    assert.deepEqual(await s.h.verdicts.history(s.key), []);
+    assert.match(s.summons().at(-1) ?? "", new RegExp(`head=${head} attempt=1`, "u"));
+  });
+
+  it("routes findings to the fixer with external fingerprints that never equal an internal one", async () => {
+    const s = scene();
+    await s.run();
+    s.h.host.addThread(s.pr.ref, { author: HELPER, body: "Null check missing", line: 7 });
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.reason, "external-changes");
+    assert.deepEqual(kinds(queued), ["run.fixer"]);
+    assert.equal(queued[0]?.payload["source"], "external");
+    const [row] = await s.h.verdicts.history(s.key);
+    assert.equal(row?.verdict, "changes");
+    const findings = row.detail["findings"] as unknown as { fingerprint: FindingFingerprint }[];
+    const external = findings[0]?.fingerprint;
+    assert.ok(external);
+    assert.equal(external.source, "external");
+    const internal = fingerprintFinding(
+      { title: "Null check missing", file: "src/widget.ts", line: 7 },
+      "internal",
+    );
+    assert.equal(internal.titleHash, external.titleHash);
+    assert.equal(sameFinding(internal, external), false);
+  });
+
+  it("stops with one notice instead of a fix round when the loop governor says stop", async () => {
+    const s = scene();
+    s.h.governor = () => ({
+      action: "stop",
+      reason: "max-fix-rounds",
+      detail: "Three rounds ran.",
+    });
+    s.h.host.addThread(s.pr.ref, { author: HELPER });
+    const { queued } = await s.run();
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.equal(queued[0]?.payload["reason"], "max-fix-rounds");
+    assert.equal(queued[0]?.payload["notice"], "limit-reached", "a limit is never a failed fix");
+    await s.run();
+    const after = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual(kinds(after), ["run.notice"], "one notice job per (reason, head)");
+  });
+
+  it("records the same answer once when the log returns its keys in another order", async () => {
+    const s = scene("advisory");
+    s.h.host.addThread(s.pr.ref, { author: HELPER });
+    const reorder = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(reorder);
+      if (typeof value !== "object" || value === null) return value;
+      return Object.fromEntries(
+        Object.entries(value)
+          .reverse()
+          .map(([key, inner]) => [key, reorder(inner)]),
+      );
+    };
+    const atHead = s.h.verdicts.atHead.bind(s.h.verdicts);
+    // A jsonb column does not keep key order.
+    s.h.verdicts.atHead = async (...at) =>
+      (await atHead(...at)).map((row) => ({ ...row, detail: reorder(row.detail) as JsonObject }));
+    await s.run();
+    await s.run();
+    assert.equal((await s.h.verdicts.history(s.key)).length, 1);
+  });
+
+  it("records findings but does not block when the stage is advisory", async () => {
+    const s = scene("advisory");
+    s.h.host.addThread(s.pr.ref, { author: HELPER });
+    const { queued } = await s.run();
+    assert.deepEqual(kinds(queued), ["run.merge"]);
+    assert.equal((await s.h.verdicts.history(s.key))[0]?.verdict, "changes");
+  });
+
+  it("settles a summon whose outcome was never learned by reading back, not by posting again", async () => {
+    const s = scene();
+    const head = s.pr.headSha;
+    s.h.host.addComment(
+      s.target,
+      BOT,
+      `${SUMMON_TEXT}\n\n<!-- hail: summon reviewer=helper head=${head} attempt=1 -->`,
+    );
+    s.h.effects.seed(s.key, SUMMON_EFFECT, `helper:${head}:1`, "attempted", head);
+    await s.run();
+    assert.equal(s.summons().length, 1, "the summon already on the pull request is not repeated");
+    const first = await s.h.effects.get(s.key, SUMMON_EFFECT, `helper:${head}:1`);
+    assert.equal(first?.state, "confirmed");
+    assert.equal(await s.h.effects.get(s.key, SUMMON_EFFECT, `helper:${head}:2`), null);
+  });
+
+  it("sends the summon when the read-back shows the earlier attempt never arrived", async () => {
+    const s = scene();
+    s.h.effects.seed(s.key, SUMMON_EFFECT, `helper:${s.pr.headSha}:1`, "attempted", s.pr.headSha);
+    await s.run();
+    assert.equal(s.summons().length, 1);
+  });
+
+  it("posts a lost marker-free summon again only after two spaced read-backs found nothing", async () => {
+    const s = scene("required", [helper({}, "helper", "none")]);
+    const key = `helper:${s.pr.headSha}:1`;
+    s.h.effects.seed(s.key, SUMMON_EFFECT, key, "attempted", s.pr.headSha);
+    s.h.effects.seed(s.key, SUMMON_COMMENT_EFFECT, key, "reserved", s.pr.headSha);
+    assert.equal((await s.run()).result, "retry");
+    assert.deepEqual(s.summons(), [], "one empty read-back is not proof of a lost post");
+    s.h.clock.advance(5 * MINUTE);
+    await s.run();
+    assert.deepEqual(s.summons(), [SUMMON_TEXT]);
+    const row = await s.h.effects.get(s.key, SUMMON_COMMENT_EFFECT, key);
+    assert.equal(row?.state, "confirmed");
+    await s.run();
+    assert.equal(s.summons().length, 1);
+  });
+
+  it("settles an unknown review request by reading the reviewer's activity back", async () => {
+    const people = createNativeReviewReviewer({
+      kind: "native-review",
+      id: "people",
+      users: [{ id: CAROL.id, login: CAROL.login, bot: false }],
+      requestReview: [CAROL.login],
+      policy: {
+        maxSummonsPerHead: 1,
+        silenceMinutes: 0,
+        summonIdentity: "bot",
+        autoReviewsOnPush: false,
+        allowTimeBoundApproval: false,
+      },
+    });
+    const requests = (s: Scene): number =>
+      s.h.host.writes().filter((w) => w.op === "reviews.requestReview").length;
+    const arrived = scene("required", [people]);
+    const head = arrived.pr.headSha;
+    arrived.h.host.addReview(arrived.pr.ref, { author: CAROL, state: "changes_requested" });
+    arrived.h.effects.seed(arrived.key, SUMMON_EFFECT, `people:${head}:1`, "attempted", head);
+    await arrived.run();
+    assert.equal(
+      requests(arrived),
+      0,
+      "the reviewer already answered at this head: the request is not sent again",
+    );
+    const row = await arrived.h.effects.get(arrived.key, SUMMON_EFFECT, `people:${head}:1`);
+    assert.equal(row?.state, "confirmed");
+
+    const lost = scene("required", [people]);
+    const other = lost.pr.headSha;
+    lost.h.effects.seed(lost.key, SUMMON_EFFECT, `people:${other}:1`, "attempted", other);
+    await lost.run();
+    assert.equal(requests(lost), 1, "nothing was found, so the request is sent once");
+  });
+
+  it("settles an unknown review request that is standing on the pull request", async () => {
+    const people = createNativeReviewReviewer({
+      kind: "native-review",
+      id: "people",
+      users: [{ id: CAROL.id, login: CAROL.login, bot: false }],
+      requestReview: [CAROL.login],
+      policy: QUIET,
+    });
+    const s = scene("required", [people]);
+    s.h.host.editPr(s.pr.ref, { requestedReviewers: [CAROL] });
+    s.h.effects.seed(s.key, SUMMON_EFFECT, `people:${s.pr.headSha}:1`, "attempted", s.pr.headSha);
+    await s.run();
+    assert.deepEqual(s.h.host.writes(), []);
+
+    // A plain comment review removes the request and is no verdict: it still arrived.
+    const seen = scene("required", [people]);
+    const head = seen.pr.headSha;
+    seen.h.host.addReview(seen.pr.ref, { author: CAROL, state: "commented" });
+    seen.h.effects.seed(seen.key, SUMMON_EFFECT, `people:${head}:1`, "attempted", head);
+    await seen.run();
+    assert.deepEqual(seen.h.host.writes(), []);
+  });
+
+  it("settles an unknown agent review by its recorded result, and an earlier result does not settle a later one", async () => {
+    const reviewOf = (s: Scene, launcher: FakeAgentReviewLauncher): ExternalReviewer => {
+      const agent = createAgentReviewer(
+        {
+          kind: "agent",
+          id: "second",
+          independence: "allow",
+          policy: { ...QUIET, maxSummonsPerHead: 2 },
+        },
+        launcher,
+      );
+      s.h.setup = {
+        chain: { mode: "all", reviewers: [agent.id] },
+        reviewers: createReviewerRegistry([agent]),
+        waitMs: 120 * MINUTE,
+      };
+      return agent;
+    };
+    for (const [attempt, launches] of [
+      [1, 0],
+      [2, 1],
+    ] as const) {
+      const launcher = new FakeAgentReviewLauncher();
+      const s = scene();
+      reviewOf(s, launcher);
+      const head = s.pr.headSha;
+      const answered = s.h.clock.now().toISOString();
+      s.h.reviewsByAgents = [
+        {
+          reviewerId: "second",
+          head,
+          at: answered,
+          id: "run-1",
+          runner: "runner-b",
+          author: { kind: "human" },
+          result: { kind: "declined", reason: "busy", retryable: true },
+        },
+      ];
+      if (attempt === 2) {
+        await s.h.effects.confirm(s.key, SUMMON_EFFECT, `second:${head}:1`, { at: answered });
+      }
+      s.h.clock.advance(MINUTE);
+      s.h.effects.seed(
+        s.key,
+        SUMMON_EFFECT,
+        `second:${head}:${String(attempt)}`,
+        "attempted",
+        head,
+      );
+      await s.run();
+      assert.equal(launcher.launched.length, launches, `attempt ${String(attempt)}`);
+      const row = await s.h.effects.get(s.key, SUMMON_EFFECT, `second:${head}:${String(attempt)}`);
+      assert.equal(row?.state, "confirmed");
+    }
+  });
+
+  it("settles an unknown summon of a status reviewer from the check at the head", async () => {
+    const s = scene("required", [
+      createStatusCheckReviewer({
+        kind: "status-check",
+        id: "scan",
+        check: "deep-scan",
+        source: "app-77",
+        policy: QUIET,
+      }),
+    ]);
+    const head = s.pr.headSha;
+    s.h.host.setCheck(s.pr.ref.repo, head, {
+      name: "deep-scan",
+      sourceId: "app-77",
+      headSha: head,
+      status: "completed",
+      conclusion: "success",
+    });
+    s.h.effects.seed(s.key, SUMMON_EFFECT, `scan:${head}:1`, "attempted", head);
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "external-approved");
+    assert.deepEqual(s.h.host.writes(), []);
+    const row = await s.h.effects.get(s.key, SUMMON_EFFECT, `scan:${head}:1`);
+    assert.equal(row?.state, "confirmed");
+  });
+
+  it("records a second set of findings from the same reviewer at the same head", async () => {
+    const s = scene();
+    s.h.host.addThread(s.pr.ref, { author: HELPER, body: "Null check missing", line: 7 });
+    await s.run();
+    await s.run();
+    assert.equal((await s.h.verdicts.history(s.key)).length, 1, "the same answer is recorded once");
+    s.h.host.addThread(s.pr.ref, { author: HELPER, body: "Off by one", line: 9 });
+    await s.run();
+    const rows = await s.h.verdicts.history(s.key);
+    assert.deepEqual(
+      rows.map((r) => [r.source, r.verdict, (r.detail["findings"] as unknown[]).length]),
+      [
+        ["helper", "changes", 1],
+        ["helper", "changes", 2],
+      ],
+    );
+  });
+
+  it("asks a silent reviewer again within its budget, then stops with exactly one notice", async () => {
+    const s = scene();
+    await s.run();
+    s.h.clock.advance(20 * MINUTE);
+    const expired = await s.h.waits.takeExpired(s.h.clock.now(), 10);
+    assert.equal(expired.length, 1);
+    const followUp = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual(kinds(followUp), ["run.external-review"], "expiry hands over atomically");
+
+    await s.run();
+    assert.equal(s.summons().length, 2);
+    s.h.clock.advance(20 * MINUTE);
+    const { job, queued } = await s.run();
+    assert.equal(s.summons().length, 2, "the summon budget is per head");
+    assert.equal(job.outcome?.reason, "external-stalled");
+    const notices = queued.filter((q) => q.kind === "run.notice");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.payload["notice"], "external-review-stalled");
+    await s.run();
+    const after = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
+    assert.equal(after.length, 1);
+  });
+
+  it("a trusted retry after a stall starts the stage again at the same head", async () => {
+    const s = scene();
+    await s.run();
+    for (let n = 0; n < 2; n += 1) {
+      s.h.clock.advance(20 * MINUTE);
+      await s.run();
+    }
+    assert.equal((await s.run()).job.outcome?.reason, "external-stalled");
+    // What the command handler does for a trusted retry.
+    await retryExternal(s.h.deps, s.key, s.pr.headSha);
+    const asked = s.summons().length;
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "external-waiting", "the reviewer is waited for again");
+    assert.equal(s.summons().length, asked + 1, "and asked again");
+    assert.equal(new Set(s.summons()).size, asked + 1, "with a marker of its own");
+  });
+
+  it("asks the governor before anybody is asked, and only then", async () => {
+    const s = scene();
+    const steps: string[] = [];
+    s.h.governor = (question) => {
+      steps.push(question.step);
+      return steps.length > 1
+        ? { action: "stop", reason: "external-limit", detail: "Too many requests." }
+        : { action: "continue" };
+    };
+    await s.run();
+    assert.deepEqual(steps, ["external"]);
+    await s.run();
+    assert.deepEqual(steps, ["external"], "a look that asks nobody is no round");
+    s.h.clock.advance(20 * MINUTE);
+    const { queued } = await s.run();
+    assert.equal(s.summons().length, 1, "stopped before the second request");
+    const notices = queued.filter((job) => job.kind === "run.notice");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.payload["notice"], "limit-reached");
+  });
+
+  it("spends the commit's allowance once for a request that ended without a verdict", async () => {
+    const s = scene();
+    const spent = (): Promise<number> =>
+      s.h.deps.agentStep.steps.read({
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        step: "external-unanswered",
+      });
+    await s.run();
+    assert.equal(await spent(), 0);
+    s.h.clock.advance(20 * MINUTE);
+    await s.run();
+    await s.run();
+    assert.equal(await spent(), 1, "one silent request, however often it is looked at");
+    s.h.clock.advance(20 * MINUTE);
+    await s.run();
+    await s.run();
+    assert.equal(await spent(), 2);
+  });
+
+  it("records an answer again after a different one, numbered by the reviewer's own rounds", async () => {
+    const s = scene("advisory");
+    const thread = s.h.host.addThread(s.pr.ref, { author: HELPER });
+    await s.run();
+    const [first] = await s.h.verdicts.history(s.key);
+    assert.ok(first);
+    await s.h.verdicts.record({ ...first, verdict: "pass", cycle: 2, detail: {} });
+    await s.run();
+    const rows = await s.h.verdicts.history(s.key);
+    assert.deepEqual(
+      rows.map((row) => [row.verdict, row.cycle]),
+      [
+        ["changes", 1],
+        ["pass", 2],
+        ["changes", 3],
+      ],
+      thread.id,
+    );
+  });
+
+  it("stores the text of an agent reviewer's finding only, because no code host holds it", async () => {
+    const forge = scene("advisory");
+    forge.h.host.addThread(forge.pr.ref, { author: HELPER });
+    await forge.run();
+    const agent = scene("advisory", [
+      createAgentReviewer(
+        { kind: "agent", id: "second", independence: "allow", policy: QUIET },
+        new FakeAgentReviewLauncher(),
+      ),
+    ]);
+    agent.h.reviewsByAgents = [
+      {
+        reviewerId: "second",
+        head: agent.pr.headSha,
+        at: agent.h.clock.now().toISOString(),
+        id: "run-1",
+        runner: "runner-b",
+        author: { kind: "human" },
+        result: {
+          kind: "changes",
+          findings: [{ source: "review", id: "f-1", body: "Off by one\n" + "x".repeat(20_000) }],
+        },
+      },
+    ];
+    await agent.run();
+    const bodyOf = async (s: Scene): Promise<unknown> => {
+      const found = (await s.h.verdicts.history(s.key))[0]?.detail["findings"];
+      return (found as readonly JsonObject[])[0]?.["body"];
+    };
+    assert.equal(await bodyOf(forge), undefined);
+    const body = await bodyOf(agent);
+    assert.ok(typeof body === "string" && body.startsWith("Off by one"));
+    assert.equal(body.length, 10_000);
+  });
+
+  it("spends one round per answered request, however many reviewers answer it", async () => {
+    const other = { login: "second-helper[bot]", id: "9002", isBot: true };
+    const s = scene("advisory", [helper(), helper({}, "second", "hidden", other)]);
+    const rounds = (): Promise<number> =>
+      s.h.deps.agentStep.steps.read({
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        step: "external-run",
+      });
+    await s.run();
+    assert.equal(await rounds(), 0, "a request without an answer is no round");
+    s.h.host.addThread(s.pr.ref, { author: HELPER });
+    s.h.host.addThread(s.pr.ref, { author: other });
+    await s.run();
+    await s.run();
+    assert.equal((await s.h.verdicts.atHead(s.key, s.pr.headSha)).length, 2);
+    assert.equal(await rounds(), 1);
+    s.h.host.addThread(s.pr.ref, { author: HELPER });
+    await s.run();
+    assert.equal(await rounds(), 2, "a new answer of one reviewer is a new round");
+  });
+
+  it("refuses a reviewer named like one of Hail's own verdict sources", async () => {
+    for (const id of ["internal", "decline"]) {
+      const s = scene();
+      if (s.h.setup === null) throw new Error("the scene has a chain");
+      s.h.setup = { ...s.h.setup, chain: { mode: "all", reviewers: [id] } };
+      const { queued } = await s.run();
+      assert.equal(queued[0]?.payload["reason"], "external-not-configured");
+      assert.deepEqual(s.h.host.writes(), []);
+    }
+  });
+
+  it("stops with one notice when a reviewer that never falls silent passes the overall limit", async () => {
+    const s = scene("required", [helper({ silenceMinutes: 0 })]);
+    await s.run();
+    const [wait] = await s.h.waits.list(s.key);
+    assert.equal(wait?.expiresAt?.getTime(), s.h.clock.now().getTime() + 120 * MINUTE);
+    s.h.clock.advance(60 * MINUTE);
+    await s.run();
+    const [again] = await s.h.waits.list(s.key);
+    assert.equal(again?.expiresAt?.getTime(), wait.expiresAt.getTime(), "the limit does not slide");
+    s.h.clock.advance(60 * MINUTE);
+    const { queued } = await s.run();
+    assert.equal(queued.filter((q) => q.kind === "run.notice").length, 1);
+    assert.equal(queued[0]?.payload["reason"], "external-pending-expired");
+  });
+
+  it("asks nobody and says nothing without consent", async () => {
+    const s = scene();
+    s.h.host.editPr(s.pr.ref, { labels: [] });
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.kind, "ignored");
+    assert.equal(job.outcome.reason, "no-consent");
+    assert.deepEqual(s.h.host.writes(), []);
+    assert.deepEqual(queued, []);
+    assert.deepEqual(await s.h.waits.list(s.key), []);
+  });
+
+  it("stops with a notice when the stage is on and no chain is configured", async () => {
+    const s = scene();
+    s.h.setup = null;
+    const { queued } = await s.run();
+    assert.equal(queued[0]?.payload["reason"], "external-not-configured");
+    assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  it("writes nothing once the lease is lost", async () => {
+    const s = scene();
+    s.h.effects.leaseLost = true;
+    await s.run();
+    assert.deepEqual(s.summons(), []);
+  });
+
+  it("in shadow mode sends nothing and records the summon flagged; live asks for real", async () => {
+    const s = scene();
+    s.h.mode = "shadow";
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "external-waiting");
+    assert.deepEqual(s.h.host.writes(), []);
+    assert.ok(s.h.events().includes("effect.would"));
+    const key = `helper:${s.pr.headSha}:1`;
+    const row = await s.h.effects.get(s.key, SUMMON_EFFECT, key);
+    assert.equal(row?.state, "confirmed");
+    assert.equal(row.detail?.["shadow"], true);
+    assert.equal((await s.h.waits.list(s.key)).length, 1);
+
+    // Time spent in shadow counts neither as silence nor against the overall limit.
+    s.h.clock.advance(300 * MINUTE);
+    s.h.mode = "live";
+    const after = await s.run();
+    assert.equal(after.job.outcome?.reason, "external-waiting");
+    assert.equal(s.summons().length, 1, "the summon happens for real once the repository is live");
+    const real = await s.h.effects.get(s.key, SUMMON_EFFECT, `${key}:live`);
+    assert.equal(real?.state, "confirmed");
+    assert.equal(real.detail?.["shadow"], undefined);
+    await s.run();
+    assert.equal(s.summons().length, 1, "and only once");
+  });
+
+  it("moves through the same states in shadow as live, to the stall", async () => {
+    const states: unknown[] = [];
+    for (const mode of ["live", "shadow"] as const) {
+      const s = scene();
+      s.h.mode = mode;
+      await s.run();
+      s.h.clock.advance(20 * MINUTE);
+      await s.run();
+      s.h.clock.advance(20 * MINUTE);
+      const { job } = await s.run();
+      assert.equal(job.outcome?.reason, "external-stalled", mode);
+      states.push(await storeState(s.h));
+      if (mode === "shadow") assert.deepEqual(s.h.host.writes(), []);
+    }
+    assert.deepEqual(states[1], states[0]);
+  });
+
+  it("leaves a repository alone when its writes are off", async () => {
+    const s = scene();
+    s.h.mode = "off";
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "writes-off");
+    assert.deepEqual(s.h.host.calls, []);
+  });
+});
