@@ -243,7 +243,7 @@ describe("composeScans", () => {
     const reads = { failingChecks: () => Promise.resolve([]) };
     const settings = toFixSettings(parseConfig(raw), widgets(raw), "template", reads);
     assert.ok(settings);
-    const { scanPush } = settings;
+    const scanPush = (text: string) => settings.scanPush(text);
     const add = (line: string): string =>
       `commit ${"a".repeat(40)}\n\n--- /dev/null\n+++ b/a.ts\n@@ -0,0 +1 @@\n+${line}\n`;
     assert.deepEqual(scanPush(add("clean")), { push: true });
