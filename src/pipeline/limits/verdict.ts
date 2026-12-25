@@ -18,11 +18,14 @@ export function limitNoticeKind(action: "stop" | "park"): NoticeKind {
  * has no other field for the advice, and only the governor knows whether the
  * limit can still be extended.
  *
+ * An `unmeasured` decision has no verdict: the caller throws, so the job is
+ * retried and ends with one notice when it never succeeds.
+ *
  * Invariant: a park always carries an expiry, clamped to the hard ceiling
  * of `park_timeout`, so no thread waits for ever.
  */
 export function toLoopVerdict(
-  decision: LoopDecision,
+  decision: Exclude<LoopDecision, { kind: "unmeasured" }>,
   now: Date,
   parkTimeoutMs: number,
 ): LoopVerdict {

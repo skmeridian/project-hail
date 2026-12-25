@@ -3,7 +3,13 @@ import type { LimitBoundKey } from "../../util/limitBounds.js";
 import { DEFAULT_NO_PROGRESS } from "./progress.js";
 import type { NoProgressConfig, Progress, ReviewRound } from "./progress.js";
 import { DEFAULT_SIZE_LIMITS } from "./sizeTypes.js";
-import type { SizeFacts, SizeFinding, SizeLimitId, SizeLimitsConfig } from "./sizeTypes.js";
+import type {
+  SizeReading,
+  UnmeasuredSize,
+  SizeFinding,
+  SizeLimitId,
+  SizeLimitsConfig,
+} from "./sizeTypes.js";
 
 /** The rounds the loop runs: an internal review, a fix, an external review. */
 export type LoopStep = "review" | "fix" | "external";
@@ -115,8 +121,8 @@ export interface LoopState {
   readonly roundsForPr: number;
   /** Recorded reviews and fix claims, oldest first. */
   readonly history: readonly ReviewRound[];
-  /** The measured change, or null when it could not be measured. */
-  readonly size: SizeFacts | null;
+  /** The measured change, or why it could not be measured. */
+  readonly size: SizeReading;
   /** When the loop started: opt-in, or the last command that restarted it. */
   readonly loopStartedAt: Date;
   readonly now: Date;
@@ -125,7 +131,7 @@ export interface LoopState {
 
 /** A limit that was passed but only warns. Post once per `(key, head)`. */
 export interface LoopWarning {
-  /** Stable code, for example `limit.file.max_lines` or `size.unmeasured`. */
+  /** Stable code, for example `limit.file.max_lines`. */
   readonly key: string;
   readonly finding?: SizeFinding;
 }
@@ -142,6 +148,16 @@ export interface LoopNotice {
 
 /** The governor's answer. */
 export type LoopDecision =
+  | {
+      /**
+       * No limit is reached, but the change could not be measured, so nobody
+       * knows that it is within the size limits. No round may start: the
+       * caller asks again later. Never a silent `continue`.
+       */
+      readonly kind: "unmeasured";
+      readonly reason: UnmeasuredSize["unmeasured"];
+      readonly warnings: readonly LoopWarning[];
+    }
   | {
       readonly kind: "continue";
       readonly warnings: readonly LoopWarning[];

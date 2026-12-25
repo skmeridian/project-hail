@@ -14,7 +14,7 @@ import {
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { LoopState, LoopStep } from "./loopTypes.js";
-import type { SizeFacts } from "./sizeTypes.js";
+import type { SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
 /** What a grant was spent on. */
@@ -57,17 +57,14 @@ export interface StoreGovernorDeps {
   readonly grants: LimitGrantLog;
   /** Per head, the findings the fixer claimed to have fixed in answer to the review of that head. */
   fixClaims(threadKey: string): Promise<Readonly<Record<string, readonly FindingFingerprint[]>>>;
-  /** The measured change at the head, or null when it cannot be measured. */
-  measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeFacts | null>;
+  /** The measured change at the head, or why there is none: see `measurePullRequest`. */
+  measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeReading>;
   readonly clock: Clock;
   readonly log: Pick<Logger, "event">;
 }
 
 /** How far one grant raises a limit: one round, or for size and time as much again as is configured. */
-function amountFor(
-  decision: Exclude<LoopDecision, { kind: "continue" }>,
-  limits: LoopLimitsConfig,
-) {
+function amountFor(decision: Extract<LoopDecision, { limit: LimitId }>, limits: LoopLimitsConfig) {
   if (decision.finding !== undefined) return decision.finding.max;
   if (decision.limit === "max_elapsed") return Math.ceil(limits.maxElapsedMs.max / 60_000);
   return 1;
@@ -103,7 +100,7 @@ export function decideWithGrants(
   const planned = new Map<string, GrantUseRecord>();
   let decision = decideLoop({ ...state, grants }, limits);
   for (const grant of stored) {
-    if (decision.kind === "continue") break;
+    if (decision.kind === "continue" || decision.kind === "unmeasured") break;
     const expired = !(state.now.getTime() < grant.grantedAt.getTime() + ttl);
     if (grant.use !== null || grant.head !== state.headSha || expired) continue;
     const amount = amountFor(decision, limits);
@@ -132,6 +129,8 @@ export function decideWithGrants(
  * - Fail closed: a read that fails throws, so the job is retried and no
  *   round runs on facts nobody could read. The same holds for a thread with
  *   no recorded opt-in, which has no start time.
+ * - A change that could not be measured throws too: retried, then one
+ *   failure notice. It never passes in silence.
  * - A grant is recorded as spent before the answer is `continue`. If another
  *   job spent it first the question fails and is asked again.
  * - Asking twice about one round is harmless: a spent grant stays in force
@@ -177,6 +176,9 @@ export function storeGovernor(
     }
     for (const { key } of decision.warnings) {
       deps.log.event("limit.warned", { threadKey, head: headSha, limit: key });
+    }
+    if (decision.kind === "unmeasured") {
+      throw new TransientError(`the size of the change is unknown (${decision.reason})`);
     }
     if (decision.kind !== "continue") {
       const { limit, reached } = decision;

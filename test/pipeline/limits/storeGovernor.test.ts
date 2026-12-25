@@ -49,7 +49,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     optIns,
     grants,
     fixClaims: () => Promise.resolve({}),
-    measure: () => Promise.resolve(null),
+    measure: () => Promise.resolve(sized(1)),
     clock,
     log,
     ...over,
@@ -139,13 +139,13 @@ describe("storeGovernor", () => {
     assert.equal(await s.may("review", "h1"), "park limit-max-elapsed");
   });
 
-  it("logs a change nobody measured, and stops one that is too large", async () => {
-    const s = await setup();
-    await s.may("review", "h1");
-    assert.deepEqual(
-      s.log.events.filter((event) => event.name === "limit.warned").map((e) => e.fields["limit"]),
-      ["size.unmeasured"],
-    );
+  it("refuses to answer for a change nobody could measure, and stops one that is too large", async () => {
+    const totals = { changedLines: null, files: null };
+    const unmeasured = { unmeasured: "checkout-unreadable", totals } as const;
+    const s = await setup({ measure: () => Promise.resolve(unmeasured) });
+    s.grants.add(THREAD, "c1", "h1", START);
+    await assert.rejects(s.may("review", "h1"), TransientError);
+    assert.equal(s.grants.rows[0]?.use, null);
     const t = await setup({ measure: () => Promise.resolve(sized(1501)) });
     assert.equal(await t.may("review", "h1"), "stop limit-pr-max-changed-lines");
   });

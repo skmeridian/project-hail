@@ -13,6 +13,8 @@ export interface Halt {
   readonly atCeiling: boolean;
   readonly progress?: Extract<Progress, { kind: "no-progress" }>;
   readonly finding?: SizeFinding;
+  /** The figure is the code host's own total, because the change could not be measured file by file. */
+  readonly unmeasured?: true;
 }
 
 /** Longest part of a file path quoted in a notice, so a path cannot push the advice out of the capped text. */
@@ -32,6 +34,13 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
       what: "The loop is not converging, so no further round was started.",
       why: `${NOT_CONVERGING[halt.progress.reason] ?? "no progress"} (${halt.progress.reason}).`,
       first: ["Read the open findings and resolve or dismiss them by hand."],
+    };
+  }
+  if (halt.unmeasured === true) {
+    return {
+      what: "The change is too large to be measured file by file, so no round was started.",
+      why: `The code host's own total is ${halt.actual} against a hard ceiling of ${halt.max} (limits.${halt.limit}). Nothing is left out of that total, lockfiles and generated files included.`,
+      first: ["Split the change into smaller pull requests."],
     };
   }
   if (halt.finding !== undefined) {
