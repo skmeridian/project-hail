@@ -9,6 +9,19 @@ export const workspace = z
   .strictObject({
     /** The work root. Omitted: a `hail` directory under the operating system's temporary directory. */
     root: text.optional(),
+    /**
+     * The host root: where Hail keeps what agents must never write (the git
+     * object cache, seals, transcripts). It must not be the work root, inside
+     * it, or around it. Required before any role gets a writable workspace.
+     */
+    host_root: text.optional(),
+    /**
+     * True: run roles that write a workspace even though the start-up check
+     * could not show that agents are kept out of the host root. A change
+     * there is then detected after the fact, not prevented. Off by default;
+     * turning it on is an explicit acceptance of that weaker guarantee.
+     */
+    accept_detection_only: z.boolean().default(false),
     /** `ephemeral`: one checkout per job, removed when the job ends. `per-thread`: kept per pull request for `ttl`. */
     mode: z.enum(["ephemeral", "per-thread"]).default("ephemeral"),
     ttl: duration.default("24h"),

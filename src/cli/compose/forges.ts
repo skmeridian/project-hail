@@ -1,0 +1,217 @@
+import { randomUUID } from "node:crypto";
+
+import { configFor, routeRepo } from "../../config/resolve.js";
+import type { ForgeConfig, HailConfig } from "../../config/types.js";
+import type { Clock, Logger } from "../../core/types.js";
+import {
+  GitHubPatTokens,
+  createGitHubAppTokens,
+  githubApiHeaders,
+} from "../../forge/github/auth.js";
+import { DEFAULT_API_URL, createGitHubCodeHost } from "../../forge/github/index.js";
+import { MemoryEtagCache } from "../../forge/etagCache.js";
+import type { EtagCache } from "../../forge/etagCache.js";
+import { FetchTransport } from "../../forge/transport.js";
+import type { FetchFn } from "../../forge/transport.js";
+import type { CodeHost, ForgeRegistry, RepoRef, TokenProvider } from "../../forge/types.js";
+import { guardWrites } from "../../forge/writeGuard.js";
+import type { WriteMode } from "../../forge/writeGuard.js";
+import { ComposeError } from "./runtime.js";
+import type { ComposedSecrets } from "./secrets.js";
+
+/** What {@link composeForges} needs. */
+export interface ForgeDeps {
+  readonly secrets: Pick<ComposedSecrets, "read">;
+  readonly fetch: FetchFn;
+  readonly clock: Clock;
+  readonly log: Logger;
+}
+
+/**
+ * The write mode of a repository, read from configuration at the moment of
+ * the write: `live` and `shadow` as routed, and `off` for a repository that
+ * is not listed, not routed to this instance or switched off.
+ *
+ * Invariant: there is no path to `live` except a listed, owned repository
+ * whose mode is `live`. Slugs match without regard to letter case.
+ */
+export function writeModeFor(config: HailConfig): (repo: RepoRef) => WriteMode {
+  return (repo) => {
+    const listed = configFor(config, repo.slug);
+    if (listed === undefined || listed.forge !== repo.forgeId) return "off";
+    const route = routeRepo(config, repo.slug);
+    return route === "drop" ? "off" : route;
+  };
+}
+
+/** The forge ids that at least one repository this instance serves lives on. */
+export function forgesInUse(config: HailConfig): string[] {
+  const used = new Set<string>();
+  for (const repo of Object.values(config.repos)) {
+    if (routeRepo(config, repo.slug) !== "drop") used.add(repo.forge);
+  }
+  return [...used];
+}
+
+/** One credential source per use, each as narrow as the forge lets it be. */
+interface GitHubTokenSet {
+  readonly read: TokenProvider;
+  readonly write: TokenProvider;
+  /**
+   * For `git fetch`. Present only when the credential cannot write, which is
+   * what lets a shadowed repository be cloned; the write guard withholds any
+   * other. For an App that is how the token is minted; a `read_token` is
+   * read-only because the operator made it so.
+   */
+  readonly fetch?: TokenProvider;
+  readonly push: TokenProvider;
+}
+
+/**
+ * Bounds of the conditional-request cache of one forge: at most 64 million
+ * characters. A page of 100 pull requests is about 2 million. An unchanged
+ * answer usually costs nothing of the hourly limit; a lost entry costs one
+ * request.
+ */
+const READ_CACHE = { maxEntries: 16, maxEntryBytes: 4_000_000 };
+
+async function githubTokens(
+  forgeId: string,
+  forge: ForgeConfig,
+  apiUrl: string,
+  deps: ForgeDeps,
+): Promise<GitHubTokenSet> {
+  const { auth } = forge;
+  const operator =
+    forge.operator_token === undefined ? undefined : await deps.secrets.read(forge.operator_token);
+  const operatorToken = operator === undefined ? {} : { operatorToken: () => operator };
+  if (auth.type === "app") {
+    const tokens = createGitHubAppTokens({
+      fetch: deps.fetch,
+      issuer: await deps.secrets.read(auth.app_id),
+      privateKey: await deps.secrets.read(auth.private_key),
+      clock: deps.clock,
+      apiBaseUrl: apiUrl,
+      log: deps.log,
+      operatorTokenSetting: `forges.${forgeId}.operator_token`,
+      ...operatorToken,
+    });
+    return {
+      read: tokens.forUse("read"),
+      write: tokens.forUse("write"),
+      fetch: tokens.forUse("git-fetch"),
+      push: tokens.forUse("git-push"),
+    };
+  }
+  if (auth.type === "token") {
+    const bot = await deps.secrets.read(auth.token);
+    const tokens = new GitHubPatTokens({
+      botToken: () => bot,
+      botTokenSetting: `forges.${forgeId}.auth.token`,
+      operatorTokenSetting: `forges.${forgeId}.operator_token`,
+      ...operatorToken,
+    });
+    if (auth.read_token === undefined) {
+      return { read: tokens, write: tokens, push: tokens };
+    }
+    // A separate read-only token: reads and clones never carry the credential that can write.
+    const readOnly = await deps.secrets.read(auth.read_token);
+    const reader = new GitHubPatTokens({
+      botToken: () => readOnly,
+      botTokenSetting: `forges.${forgeId}.auth.read_token`,
+      operatorTokenSetting: `forges.${forgeId}.operator_token`,
+      ...operatorToken,
+    });
+    return { read: reader, write: tokens, fetch: reader, push: tokens };
+  }
+  throw new ComposeError(`forges.${forgeId}.auth.type must be app or token for a GitHub forge`);
+}
+
+async function githubHost(
+  forgeId: string,
+  forge: ForgeConfig,
+  defaultForgeId: string,
+  deps: ForgeDeps,
+): Promise<CodeHost> {
+  const { secret } = forge.webhook;
+  if (secret === undefined && forge.webhook.enabled) {
+    throw new ComposeError(`forges.${forgeId}.webhook.secret is required for a GitHub forge`);
+  }
+  const apiUrl = forge.base_url ?? DEFAULT_API_URL;
+  const tokens = await githubTokens(forgeId, forge, apiUrl, deps);
+  const transport = (provider: TokenProvider, etagCache?: EtagCache): FetchTransport =>
+    new FetchTransport({
+      baseUrl: apiUrl,
+      fetch: deps.fetch,
+      clock: deps.clock,
+      tokens: provider,
+      defaultHeaders: githubApiHeaders(),
+      ...(etagCache === undefined ? {} : { etagCache }),
+    });
+  const selfHosted =
+    forge.base_url === undefined
+      ? {}
+      : {
+          apiUrl,
+          graphqlUrl: `${apiUrl.replace(/\/+$/u, "").replace(/\/v3$/u, "")}/graphql`,
+          webUrl: new URL(apiUrl).origin,
+        };
+  return createGitHubCodeHost({
+    forgeId,
+    defaultForgeId,
+    transport: transport(tokens.write),
+    // A cache key names the identity but not the token, so a cache belongs to one transport of one
+    // forge: what one credential read is never served to another.
+    readTransport: transport(tokens.read, new MemoryEtagCache(READ_CACHE)),
+    tokens: tokens.read,
+    ...(tokens.fetch === undefined ? {} : { fetchTokens: tokens.fetch }),
+    pushTokens: tokens.push,
+    // A forge that is only polled takes no deliveries: nobody knows this secret, so none can verify.
+    webhookSecrets: [secret === undefined ? randomUUID() : await deps.secrets.read(secret)],
+    selfLogins: forge.bot_login === undefined ? [] : [forge.bot_login],
+    botAccount: forge.auth.type === "app" ? "app" : "user",
+    clock: deps.clock,
+    ...selfHosted,
+  });
+}
+
+/**
+ * Builds the code host of every forge a served repository lives on and
+ * returns them behind the write guard.
+ *
+ * Invariants:
+ * - Only the guarded host leaves this function. The unguarded one is not
+ *   returned, stored or logged, so no caller can write around shadow mode or
+ *   around a repository that is off.
+ * - The mode is decided per write from configuration ({@link writeModeFor}).
+ * - API reads travel with a read-only credential; only the write transport
+ *   holds one that can change anything.
+ * - A forge whose kind has no composed adapter is an error when a served
+ *   repository needs it, never a silent skip.
+ *
+ * @throws {ComposeError} for a forge kind that is not composed yet or a missing setting.
+ */
+export async function composeForges(config: HailConfig, deps: ForgeDeps): Promise<ForgeRegistry> {
+  const decide = writeModeFor(config);
+  const hosts = new Map<string, CodeHost>();
+  for (const forgeId of forgesInUse(config)) {
+    const forge = config.forges[forgeId];
+    if (forge === undefined) throw new ComposeError(`forge ${forgeId} is not configured`);
+    if (forge.kind !== "github") {
+      throw new ComposeError(
+        `forges.${forgeId}: kind ${forge.kind} is not wired into the command line yet; only github is`,
+      );
+    }
+    const host = await githubHost(forgeId, forge, config.default_forge, deps);
+    hosts.set(forgeId, guardWrites(host, decide, { log: deps.log, clock: deps.clock }));
+  }
+  return {
+    defaultForgeId: config.default_forge,
+    get(forgeId) {
+      const host = hosts.get(forgeId);
+      if (host === undefined) throw new ComposeError(`forge ${forgeId} is not configured`);
+      return host;
+    },
+    ids: () => [...hosts.keys()],
+  };
+}

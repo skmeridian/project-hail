@@ -126,6 +126,11 @@
               "changes_pattern": { "$ref": "#/$defs/__schema22" },
               "decline_pattern": { "$ref": "#/$defs/__schema22" },
               "summon_comment": { "type": "string", "minLength": 1 },
+              "summon_marker": {
+                "default": "hidden",
+                "type": "string",
+                "enum": ["hidden", "none"]
+              },
               "max_summons_per_head": { "$ref": "#/$defs/__schema23" },
               "silence": { "$ref": "#/$defs/__schema24" },
               "summon_identity": { "$ref": "#/$defs/__schema25" },
@@ -158,13 +163,17 @@
             "properties": {
               "type": { "type": "string", "const": "status-check" },
               "check": { "$ref": "#/$defs/__schema2" },
+              "source": {
+                "type": "string",
+                "pattern": "^(?:app:[0-9]+(?::workflow:\\S(?:.*\\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$"
+              },
               "max_summons_per_head": { "$ref": "#/$defs/__schema23" },
               "silence": { "$ref": "#/$defs/__schema24" },
               "summon_identity": { "$ref": "#/$defs/__schema25" },
               "auto_reviews_on_push": { "$ref": "#/$defs/__schema26" },
               "allow_time_bound_approval": { "$ref": "#/$defs/__schema27" }
             },
-            "required": ["type", "check"],
+            "required": ["type", "check", "source"],
             "additionalProperties": false
           }
         ]
@@ -251,6 +260,8 @@
       "type": "object",
       "properties": {
         "root": { "$ref": "#/$defs/__schema2" },
+        "host_root": { "$ref": "#/$defs/__schema2" },
+        "accept_detection_only": { "default": false, "type": "boolean" },
         "mode": { "default": "ephemeral", "type": "string", "enum": ["ephemeral", "per-thread"] },
         "ttl": { "default": "24h", "$ref": "#/$defs/__schema3" },
         "max_disk": { "default": "20GB", "$ref": "#/$defs/__schema33" },
@@ -444,7 +455,11 @@
     "routing": {
       "default": {},
       "type": "object",
-      "properties": { "owned_repos": { "type": "array", "items": { "type": "string" } } },
+      "properties": {
+        "owned_repos": { "type": "array", "items": { "type": "string" } },
+        "instance_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" },
+        "lease_ttl": { "default": "5m", "$ref": "#/$defs/__schema3" }
+      },
       "additionalProperties": false
     },
     "defaults": {
@@ -521,6 +536,7 @@
               "properties": {
                 "type": { "type": "string", "const": "token" },
                 "token": { "$ref": "#/$defs/__schema1" },
+                "read_token": { "$ref": "#/$defs/__schema1" },
                 "username": { "$ref": "#/$defs/__schema2" }
               },
               "required": ["type", "token"],

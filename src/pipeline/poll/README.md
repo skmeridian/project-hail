@@ -2,14 +2,17 @@
 
 **Responsibility:** polling ingest. Compare a repository's pull request listing with what the previous poll saw and turn the difference into the same `NormalisedEvent`s, with the same dedupe keys, that webhooks produce. It is the forge-neutral baseline for an installation without inbound webhooks and a safety net beside them.
 
-**Allowed dependencies:** `src/core` (types), `src/forge` (types), `src/pipeline/types`, `src/util`.
+**Run by:** `hail poll --once`.
 
-| File        | What it holds                                                                        |
-| ----------- | ------------------------------------------------------------------------------------ |
-| `types.ts`  | The cursor (plain JSON), the `PollCursorStore` interface, the observation types      |
-| `events.ts` | `pollEvent`: the one place polling forms thread keys, dedupe keys and delivery ids   |
-| `diff.ts`   | `diffRepo`: the pure comparison of cursor and observation                            |
-| `task.ts`   | IO shells: `observeRepo`, `pollRepo`, and `createPollTask` (tick task `ingest.poll`) |
+**Allowed dependencies:** `src/core` (types and the database boundary), `src/forge` (types), `src/pipeline/types`, `src/util`.
+
+| File               | What it holds                                                                                                    |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `types.ts`         | The cursor (plain JSON), the `PollCursorStore` interface, the observation types                                  |
+| `events.ts`        | `pollEvent`: the one place polling forms thread keys, dedupe keys and delivery ids                               |
+| `diff.ts`          | `diffRepo`: the pure comparison of cursor and observation                                                        |
+| `pgCursorStore.ts` | `PgPollCursorStore`: the cursors in Postgres (`migrations/141_poll_cursor.sql`), compare-and-set on the revision |
+| `task.ts`          | IO shells: `observeRepo`, `pollRepo`, and `createPollTask` (tick task `ingest.poll`)                             |
 
 ## Events and keys
 
@@ -84,7 +87,6 @@ A listing longer than the adapter's page limit fails the poll: 5,000 open pull r
 - Pushes to branches, check results and workflow runs are not synthesised. Waits on checks are swept by their own deadline tick.
 - A pull request opened and closed between two polls is never seen.
 - Something changed and changed back between two polls is not seen.
-- The Postgres implementation of `PollCursorStore` is not written yet; `test/fakes/pollCursorStore.ts` is the in-memory fake.
 
 ## Who caused an event
 
