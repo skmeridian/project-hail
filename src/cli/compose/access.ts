@@ -26,6 +26,19 @@ function forgeOf(config: HailConfig, repo: RepoConfig): ForgeConfig {
 }
 
 /**
+ * The bot's own account ids on a forge: the one identity "written by Hail"
+ * is proved against, by id. Empty for a forge that is not configured, so
+ * nothing is ever taken for the bot's own work there.
+ *
+ * Invariant: the only place the bot's identity is built. Foreign bots are
+ * not the bot; see {@link botAccounts} for the wider "never a source of
+ * commands" list.
+ */
+export function ownAccountIds(forge: ForgeConfig | undefined): string[] {
+  return forge === undefined ? [] : [forge.bot_id];
+}
+
+/**
  * The account ids that are never a source of commands or trust on a forge:
  * the bot's own account and every listed foreign bot. Ids only; a login is
  * never turned into an id here or anywhere else.

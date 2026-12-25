@@ -1,0 +1,404 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { composeForges, forgesInUse, writeModeFor } from "../../../src/cli/compose/forges.js";
+import { composeWorker, exhaustedNotice } from "../../../src/cli/compose/root.js";
+import {
+  assertRootIsolation,
+  assertSchemaCurrent,
+  servedRepos,
+  weakestWriteEnforcement,
+} from "../../../src/cli/compose/startChecks.js";
+import { ComposeError } from "../../../src/cli/compose/runtime.js";
+import { composeSecrets } from "../../../src/cli/compose/secrets.js";
+import { parseConfig } from "../../../src/config/parse.js";
+import type { HailConfig } from "../../../src/config/types.js";
+import type { Db } from "../../../src/core/db.js";
+import { migrationChecksum } from "../../../src/core/migrate.js";
+import type { Job } from "../../../src/core/types.js";
+import { isShadowId } from "../../../src/forge/writeGuard.js";
+import type { RootProbe } from "../../../src/workspace/preflight.js";
+import { minimal } from "../../config/fixtures.js";
+import type { Raw } from "../../config/fixtures.js";
+import { FakeClock } from "../../fakes/clock.js";
+import { FakeConfigFiles } from "../../fakes/configFiles.js";
+import { MemoryLogger } from "../../fakes/logger.js";
+import { memoryFetch, testRuntime } from "../support.js";
+
+const ENV = {
+  HAIL_BOT_CREDENTIAL: "invented-bot-credential-value",
+  HAIL_READ_CREDENTIAL: "invented-read-credential-value",
+  HAIL_WEBHOOK_SECRET: "invented-webhook-secret-value",
+  HAIL_DATABASE_URL: "postgres://db.invalid/hail?application_name=invented-marker-value",
+};
+
+const MAIN_FORGE = {
+  kind: "github",
+  auth: { type: "token", token: "${secret:bot}" },
+  bot_id: "4000",
+  webhook: { secret: "${env:HAIL_WEBHOOK_SECRET}" },
+};
+
+/** A token-authenticated GitHub forge and one repository in the given mode. */
+function config(mode: "live" | "shadow" | "off", patch: Raw = {}): HailConfig {
+  return parseConfig(
+    minimal({
+      secrets: { bot: "env:HAIL_BOT_CREDENTIAL" },
+      forges: { main: MAIN_FORGE },
+      routing: { instance_id: "hail-test" },
+      repos: { "octo-org/widgets": { mode } },
+      ...patch,
+    }),
+  );
+}
+
+const REPO = { forgeId: "main", slug: "octo-org/widgets" };
+const secretsFor = (cfg: HailConfig) =>
+  composeSecrets(cfg, { env: ENV, files: new FakeConfigFiles(), now: () => new Date(0) });
+
+async function refusal(run: () => Promise<unknown>): Promise<string> {
+  try {
+    await run();
+  } catch (error) {
+    assert.ok(error instanceof ComposeError, `expected a ComposeError, got ${String(error)}`);
+    for (const value of Object.values(ENV)) {
+      assert.ok(!error.message.includes(value), "a refusal repeated an environment value");
+    }
+    return error.message;
+  }
+  return assert.fail("expected composition to be refused");
+}
+
+describe("writeModeFor", () => {
+  it("is live or shadow only for a listed, served repository on its own forge", () => {
+    assert.equal(writeModeFor(config("live"))(REPO), "live");
+    assert.equal(writeModeFor(config("shadow"))(REPO), "shadow");
+    assert.equal(writeModeFor(config("shadow"))({ ...REPO, slug: "Octo-Org/Widgets" }), "shadow");
+    assert.equal(writeModeFor(config("off"))(REPO), "off");
+    assert.equal(writeModeFor(config("live"))({ ...REPO, slug: "octo-org/other" }), "off");
+    assert.equal(writeModeFor(config("live"))({ ...REPO, forgeId: "elsewhere" }), "off");
+    const unowned = config("live", { routing: { instance_id: "hail-test", owned_repos: [] } });
+    assert.equal(writeModeFor(unowned)(REPO), "off");
+    assert.deepEqual(forgesInUse(unowned), []);
+    assert.deepEqual(servedRepos(unowned), []);
+  });
+});
+
+describe("composeSecrets", () => {
+  it("resolves references and registers every value for redaction", async () => {
+    const secrets = secretsFor(config("shadow"));
+    assert.equal(await secrets.read("${secret:bot}"), ENV.HAIL_BOT_CREDENTIAL);
+    assert.equal(await secrets.read("${env:HAIL_WEBHOOK_SECRET}"), ENV.HAIL_WEBHOOK_SECRET);
+    assert.equal(await secrets.read(1001), "1001");
+    assert.equal(await secrets.read("plain-text"), "plain-text");
+    const scrubbed = secrets.registry.scrub(
+      `a ${ENV.HAIL_BOT_CREDENTIAL} b ${ENV.HAIL_WEBHOOK_SECRET}`,
+    );
+    assert.ok(!scrubbed.includes("invented-"), scrubbed);
+  });
+});
+
+describe("composeForges", () => {
+  const deps = (cfg: HailConfig, fetch = memoryFetch()) => ({
+    net: fetch,
+    log: new MemoryLogger(),
+    build(this: { net: ReturnType<typeof memoryFetch>; log: MemoryLogger }) {
+      return composeForges(cfg, {
+        secrets: secretsFor(cfg),
+        fetch: this.net.fetch,
+        clock: new FakeClock(),
+        log: this.log,
+      });
+    },
+  });
+
+  it("hands out a host whose writes are held back in shadow mode: logged, never sent", async () => {
+    const setup = deps(config("shadow"));
+    const forges = await setup.build();
+    assert.deepEqual(forges.ids(), ["main"]);
+    assert.equal(forges.defaultForgeId, "main");
+    const comment = await forges
+      .get("main")
+      .comments.post({ kind: "pr", repo: REPO, number: 7 }, "hello");
+    assert.ok(isShadowId(comment.id), "a shadow write must return a stand-in, not a real id");
+    assert.deepEqual(setup.net.seen, [], "shadow mode sent a request");
+    const would = setup.log.events.filter((event) => event.name === "effect.would");
+    assert.equal(would.length, 1);
+    assert.equal(would[0]?.fields["op"], "comments.post");
+  });
+
+  it("refuses a write to a repository that is off or not listed", async () => {
+    const setup = deps(config("shadow"));
+    const host = (await setup.build()).get("main");
+    const other = { forgeId: "main", slug: "octo-org/other" };
+    await assert.rejects(
+      host.comments.post({ kind: "pr", repo: other, number: 1 }, "x"),
+      /WriteRefused|refused/u,
+    );
+    assert.deepEqual(setup.net.seen, []);
+  });
+
+  it("sends reads with the bot credential and never logs it", async () => {
+    const url = "https://api.github.com/repos/octo-org/widgets";
+    const setup = deps(
+      config("shadow"),
+      memoryFetch({ [`GET ${url}`]: { default_branch: "main" } }),
+    );
+    const host = (await setup.build()).get("main");
+    assert.equal(await host.repo.defaultBranch(REPO), "main");
+    assert.deepEqual(
+      setup.net.seen.map((request) => request.method),
+      ["GET"],
+    );
+    assert.ok(!JSON.stringify(setup.log.events).includes(ENV.HAIL_BOT_CREDENTIAL));
+  });
+
+  it("lets a shadowed repository be fetched with a read-only credential, and with no other", async () => {
+    const plain = deps(config("shadow"));
+    const identity = (await plain.build()).get("main").identity;
+    assert.equal(await identity.gitCredentials(REPO), null, "this token could push");
+
+    const auth = { ...MAIN_FORGE.auth, read_token: "${secret:reader}" };
+    const setup = deps(
+      config("shadow", {
+        secrets: { bot: "env:HAIL_BOT_CREDENTIAL", reader: "env:HAIL_READ_CREDENTIAL" },
+        forges: { main: { ...MAIN_FORGE, auth } },
+      }),
+    );
+    const reading = (await setup.build()).get("main").identity;
+    const fetching = await reading.gitCredentials(REPO);
+    assert.equal(fetching?.password, ENV.HAIL_READ_CREDENTIAL);
+    assert.equal(fetching.access, "read");
+    const pushing = await reading.pushCredentials(REPO);
+    assert.ok(!Object.values(ENV).includes(pushing.password), "shadow mode gave out a push token");
+  });
+
+  it("refuses a forge kind that is not composed, but only when a served repository needs it", async () => {
+    const gitlab = {
+      kind: "gitlab",
+      auth: { type: "token", token: "${env:HAIL_BOT_CREDENTIAL}" },
+      bot_id: "4001",
+      webhook: { secret: "${env:HAIL_WEBHOOK_SECRET}" },
+    };
+    const raw = (mode: string): Raw =>
+      minimal({
+        default_forge: "main",
+        forges: { main: MAIN_FORGE, other: gitlab },
+        routing: { instance_id: "hail-test" },
+        secrets: { bot: "env:HAIL_BOT_CREDENTIAL" },
+        repos: {
+          "octo-org/widgets": { mode: "shadow" },
+          "octo-group/gears": { forge: "other", mode },
+        },
+      });
+    const message = await refusal(() => deps(parseConfig(raw("shadow"))).build());
+    assert.match(message, /forges\.other: kind gitlab is not wired/u);
+    assert.deepEqual((await deps(parseConfig(raw("off"))).build()).ids(), ["main"]);
+  });
+});
+
+describe("workspace isolation preflight", () => {
+  const probe = (writable: boolean): RootProbe => ({
+    platform: "linux",
+    stat: () => Promise.resolve({ uid: 1, gid: 1, mode: 0o700 }),
+    canWrite: () => Promise.resolve(writable),
+  });
+  const roots = { root: "/srv/hail/work", host_root: "/srv/hail/host" };
+  const workspace = new Set(["workspace", "agent"] as const);
+  const check = (
+    cfg: HailConfig,
+    capabilities: ReadonlySet<"workspace" | "agent">,
+    writable = true,
+  ) => {
+    const warnings: string[] = [];
+    return {
+      warnings,
+      run: () =>
+        assertRootIsolation(cfg, {
+          capabilities,
+          warn: (text) => warnings.push(text),
+          rootProbe: probe(writable),
+        }),
+    };
+  };
+
+  it("reads the weakest enforcement a write role accepts", () => {
+    assert.equal(weakestWriteEnforcement(config("shadow")), "prompt-only");
+    const strict = config("shadow", {
+      defaults: {
+        trust: { maintainers: [{ id: "1001" }] },
+        roles: {
+          review: { agents: ["helper"] },
+          fix: { agents: ["helper"], min_enforcement: "sandboxed" },
+        },
+      },
+    });
+    assert.equal(weakestWriteEnforcement(strict), "sandboxed");
+    const reviewOnly = config("shadow", {
+      defaults: {
+        trust: { maintainers: [{ id: "1001" }] },
+        roles: { review: { agents: ["helper"] } },
+        fix: { enabled: false },
+      },
+    });
+    assert.equal(weakestWriteEnforcement(reviewOnly), null);
+  });
+
+  it("does not apply to a worker that cannot run workspace jobs", async () => {
+    await check(config("shadow"), new Set()).run();
+  });
+
+  it("refuses write roles when the roots are not configured", async () => {
+    const message = await refusal(check(config("shadow"), workspace).run);
+    assert.match(message, /roots-not-configured/u);
+    assert.match(message, /roles that write a workspace are refused/u);
+  });
+
+  it("refuses when an unsandboxed agent can write the host root, unless detection only is accepted", async () => {
+    const message = await refusal(check(config("shadow", { workspace: roots }), workspace).run);
+    assert.match(message, /host-root-writable-by-agent/u);
+
+    const accepted = check(
+      config("shadow", { workspace: { ...roots, accept_detection_only: true } }),
+      workspace,
+    );
+    await accepted.run();
+    assert.match(accepted.warnings.join(""), /WARNING: agents are not kept out of the host root/u);
+
+    await check(config("shadow", { workspace: roots }), workspace, false).run();
+  });
+
+  it("never accepts overlapping roots, even with detection only accepted", async () => {
+    const overlapping = config("shadow", {
+      workspace: { root: "/srv/hail", host_root: "/srv/hail/host", accept_detection_only: true },
+    });
+    assert.match(await refusal(check(overlapping, workspace).run), /roots-overlap/u);
+  });
+});
+
+describe("composeWorker refusals", () => {
+  const compose = (cfg: HailConfig, env: Record<string, string> = ENV) => {
+    const warnings: string[] = [];
+    const { runtime, lines } = testRuntime({ env });
+    return {
+      warnings,
+      lines,
+      run: () =>
+        composeWorker(cfg, runtime, {
+          mode: "once",
+          capabilities: new Set(),
+          warn: (text) => warnings.push(text),
+        }),
+    };
+  };
+
+  it("needs routing.instance_id", async () => {
+    const cfg = config("shadow", { routing: {} });
+    assert.match(await refusal(compose(cfg).run), /routing\.instance_id is required/u);
+  });
+
+  it("runs shadow mode only: a live served repository is refused before anything is built", async () => {
+    const attempt = compose(config("live"));
+    assert.match(await refusal(attempt.run), /this build runs shadow mode only/u);
+    assert.deepEqual(attempt.lines, [], "nothing may be logged or opened after a refusal");
+    assert.deepEqual(attempt.warnings, []);
+  });
+
+  it("needs the database URL and names only the variable", async () => {
+    const env = Object.fromEntries(
+      Object.entries(ENV).filter(([name]) => name !== "HAIL_DATABASE_URL"),
+    );
+    assert.equal(await refusal(compose(config("shadow"), env).run), "HAIL_DATABASE_URL is not set");
+  });
+
+  it("refuses when no repository is served", async () => {
+    assert.match(await refusal(compose(config("off")).run), /serves no repository/u);
+  });
+});
+
+describe("exhaustedNotice", () => {
+  const job = (kind: string): Job => ({ id: "7", kind, threadKey: "octo-org/widgets#3" }) as Job;
+
+  it("queues one notice job for a stopped job and none for a notice job", () => {
+    const [notice, ...rest] = exhaustedNotice(job("run.merge"), "attempts-exhausted");
+    assert.deepEqual(rest, []);
+    assert.deepEqual(notice, {
+      kind: "run.notice",
+      threadKey: "octo-org/widgets#3",
+      dedupeKey: "octo-org/widgets#3:run.notice:job-failed:run.merge:attempts-exhausted",
+      payload: {
+        notice: "job-failed",
+        failedJobId: "7",
+        failedKind: "run.merge",
+        reason: "attempts-exhausted",
+      },
+    });
+    assert.deepEqual(exhaustedNotice(job("run.notice"), "claims-abandoned"), []);
+  });
+});
+
+describe("the schema check before a worker starts", () => {
+  const shipped = [
+    { name: "001_a.sql", sql: "CREATE TABLE a ();" },
+    { name: "002_b.sql", sql: "CREATE TABLE b ();" },
+  ];
+  /** A database that records the given migrations and counts how often it was closed. */
+  const dbWith = (rows: readonly { name: string; checksum: string | null }[]) => {
+    const state = { closed: 0 };
+    const db: Db = {
+      query: <R extends object>(text: string) => {
+        const result = text.includes("to_regclass")
+          ? [{ present: true, checksum: true }]
+          : [...rows];
+        return Promise.resolve({ rows: result as R[], rowCount: result.length });
+      },
+      transaction: () => assert.fail("a status read opens no transaction"),
+      retry: (_safety, fn) => fn(1),
+      close: () => {
+        state.closed += 1;
+        return Promise.resolve();
+      },
+    };
+    return { db, state };
+  };
+  const recorded = shipped.map((m) => ({ name: m.name, checksum: migrationChecksum(m.sql) }));
+  const runtime = { readMigrations: () => Promise.resolve(shipped) };
+  const refusal = async (rows: readonly { name: string; checksum: string | null }[]) => {
+    const { db, state } = dbWith(rows);
+    const error = await assertSchemaCurrent(db, runtime).then(
+      () => assert.fail("expected a refusal"),
+      (caught: unknown) => caught,
+    );
+    assert.ok(error instanceof ComposeError);
+    assert.equal(state.closed, 1, "the pool is closed on a refusal");
+    return error.message;
+  };
+
+  it("passes when every shipped migration is recorded unchanged, and leaves the pool open", async () => {
+    const { db, state } = dbWith(recorded);
+    await assertSchemaCurrent(db, runtime);
+    assert.equal(state.closed, 0);
+  });
+
+  it("refuses a database that is behind, naming hail migrate", async () => {
+    assert.match(
+      await refusal(recorded.slice(0, 1)),
+      /1 migration\(s\) are not applied; run `hail migrate`/u,
+    );
+  });
+
+  it("refuses a database that is ahead of this build, naming the unknown file", async () => {
+    const message = await refusal([...recorded, { name: "003_c.sql", checksum: "x" }]);
+    assert.match(message, /does not know \(003_c\.sql\)/u);
+    assert.match(message, /hail migrate/u);
+  });
+
+  it("refuses when an applied migration was edited, naming the file", async () => {
+    const message = await refusal([
+      recorded[0] ?? assert.fail(),
+      { name: "002_b.sql", checksum: "x" },
+    ]);
+    assert.match(message, /differ from the shipped files \(002_b\.sql\)/u);
+    assert.match(message, /hail migrate/u);
+  });
+});
