@@ -138,7 +138,8 @@ export function createStageHarness(
     body: () =>
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),
     trustedIds: () => ["u-alice", "u-mona"],
-    verifiedFixes: () => Promise.resolve(harness.world.verifiedFixes),
+    fixVerified: (_scope, _threadKey, sha) =>
+      Promise.resolve(harness.world.verifiedFixes.some((known) => known.startsWith(sha))),
     killSwitch: () => Promise.resolve(harness.world.killSwitch),
   };
   const stage: GateDeps = {

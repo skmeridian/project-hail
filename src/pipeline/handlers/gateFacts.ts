@@ -1,8 +1,17 @@
+import { TransientError } from "../../core/types.js";
 import type { BudgetStatus } from "../../core/types.js";
 import { RateLimited, currentChecks, isHostError } from "../../forge/types.js";
-import type { ChangedFile, CheckRun, PullRequest, RepoRef } from "../../forge/types.js";
+import type {
+  ChangedFile,
+  CheckRun,
+  PullRequest,
+  RepoRef,
+  ReviewThread,
+} from "../../forge/types.js";
 import { toReadableConsent } from "../consent/index.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
+import { namedFix } from "../gate/predicates.js";
 import type { ChecksInput, GateInputs, ScanInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
@@ -10,6 +19,7 @@ import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
 
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
+import { reviewAtHead } from "./reviewAtHead.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
 
@@ -76,8 +86,12 @@ export interface GateFactSources {
   body(pr: PullRequest): Promise<Omit<BodyTrust, "holds">>;
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
-  /** Commits whose fix claim the host verified. Absent: none, so no "Fixed in" reply counts. */
-  verifiedFixes?(threadKey: string): Promise<readonly string[]>;
+  /**
+   * Whether the host verified the fix claim that named commit `sha` (lower
+   * case): the fix handler's effect record. A failed read throws, and the job
+   * is retried. Absent: none is verified, so no "Fixed in" reply counts.
+   */
+  fixVerified?(scope: Scope, threadKey: string, sha: string): Promise<boolean>;
   /** True when a trusted instruction is newer than the review. Queued fix work is checked by the handler. */
   pendingInstruction?(threadKey: string, head: string): Promise<boolean>;
   /** The commits of the pull request at its head, for the optional rules. Absent: unreadable. */
@@ -122,6 +136,39 @@ export async function attempt<T>(read: () => Promise<T>): Promise<Readable<T>> {
 function failed<T>(read: Readable<unknown>): Readable<T> {
   if (read.ok) throw new TypeError("a readable value is not a failed read");
   return read;
+}
+
+/**
+ * Which commits named by the bot's own "Fixed in <sha>" replies the host
+ * verified. Undefined when no source is wired or the threads are unreadable.
+ *
+ * Invariant: a look-up that failed is a retry, never "not verified": that
+ * would refute a true fix reply and stop the pull request.
+ */
+async function readVerifiedFixes(
+  deps: GateDeps,
+  scope: Scope,
+  threadKey: string,
+  threads: Readable<readonly ReviewThread[]>,
+  botId: string | null,
+): Promise<readonly string[] | undefined> {
+  const { facts } = deps;
+  if (facts.fixVerified === undefined || !threads.ok || botId === null) return undefined;
+  const named = new Set<string>();
+  for (const reply of threads.value.flatMap((thread) => thread.replies)) {
+    const sha = reply.author?.id === botId ? namedFix(reply.body) : null;
+    if (sha !== null) named.add(sha);
+  }
+  const verified: string[] = [];
+  for (const sha of named) {
+    try {
+      if (await facts.fixVerified(scope, threadKey, sha)) verified.push(sha);
+    } catch (error) {
+      if (error instanceof RateLimited) throw error;
+      throw new TransientError("a verified fix could not be looked up", { cause: error });
+    }
+  }
+  return verified;
 }
 
 /** Everything one gate decision uses, read in one pass. */
@@ -219,8 +266,7 @@ export async function readGateFacts(
       }),
       attempt(async () => {
         if (stages.internal === "off") return null;
-        const rows = await deps.verdicts.atHead(threadKey, head);
-        return rows.find((row) => row.source === "internal") ?? null;
+        return reviewAtHead(deps.verdicts, threadKey, head, writeModeOf(host, repo) === "shadow");
       }),
       attempt(() => readActivity(deps, host, pull, threadKey)),
     ]);
@@ -262,7 +308,7 @@ export async function readGateFacts(
       if (fixing.length > 0) return true;
       return (await deps.facts.pendingInstruction?.(threadKey, head)) ?? false;
     }),
-    deps.facts.verifiedFixes?.(threadKey).catch(() => []),
+    readVerifiedFixes(deps, scope, threadKey, threads, botId),
   ]);
 
   return {

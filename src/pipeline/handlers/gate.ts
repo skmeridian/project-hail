@@ -12,7 +12,6 @@ import { recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import { postOnce } from "./post.js";
-import { UNHANDLED_REASON } from "./registry.js";
 import { stepJob } from "./stages.js";
 import { openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
@@ -102,7 +101,8 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * The handler of `run.merge`: the merge gate. It reads every fact fresh,
  * evaluates the repository's one predicate list and acts on the stop
  * taxonomy. A job that carries the gate's pass (`executeJob`) is handed to
- * `execute`, the merge executor.
+ * `execute`, the merge executor. Without one the gate still decides, and a
+ * pass ends there: no job is queued that nobody would handle.
  *
  * Invariants:
  * - Every stop kind is handled, and each leaves the thread in exactly one
@@ -122,12 +122,7 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
   return async (ctx): Promise<StageOutcome> => {
     if (isExecuteJob(ctx.job.payload)) {
       if (execute !== undefined) return execute(ctx);
-      ctx.log.event("handler.unhandled", { kind: ctx.job.kind, step: "execute" });
-      return {
-        kind: "failed",
-        reason: UNHANDLED_REASON,
-        summary: "no merge executor is registered",
-      };
+      return ignore(ctx, EVENT, "no-merge-executor", "no merge executor is registered");
     }
     const threadKey = ctx.job.threadKey;
     const target = await openStage(deps, ctx, EVENT);
@@ -155,6 +150,7 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       head,
       retryTag: target.settings.tags.retry,
       stages: deps.stages(target.repo),
+      canMerge: execute !== undefined,
       notice: (notice) => setup.notice?.(notice) ?? notice,
     });
   };
@@ -201,6 +197,8 @@ interface ActOn {
   notice(notice: Notice): Notice;
   readonly threadKey: string;
   readonly head: string;
+  /** False when no merge executor is registered: a pass is then recorded and nothing is queued. */
+  readonly canMerge: boolean;
   readonly retryTag: string;
   readonly stages: { readonly internal: string; readonly external: string };
 }
@@ -219,12 +217,12 @@ async function act(
   const limited = decision.kind !== "merge" && decision.blocker.retryAt !== undefined;
   if (!quiet && decision.kind !== "retry" && !limited) await deps.waits.clear(threadKey);
   if (decision.kind === "merge") {
-    ctx.log.event("gate.passed", { head: decision.head });
+    ctx.log.event("gate.passed", { head: decision.head, merges: on.canMerge });
     return {
       kind: "done",
       reason: "gate-pass",
       summary: "every gate condition holds",
-      followUps: [executeJob(threadKey, decision.head)],
+      followUps: on.canMerge ? [executeJob(threadKey, decision.head)] : [],
     };
   }
   const { blocker } = decision;

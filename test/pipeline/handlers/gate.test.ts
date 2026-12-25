@@ -5,7 +5,9 @@ import type { Job, JobKind } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
-import { executeJob } from "../../../src/pipeline/handlers/gate.js";
+import { executeJob, gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
+import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import { composeGate } from "../../../src/policy/compose.js";
 import {
   ruleAdvisories,
@@ -31,8 +33,21 @@ interface Scene {
   run(): Promise<RunReport>;
 }
 
-function scene(setup: (h: StageHarness) => void = () => undefined): Scene {
-  const h = createStageHarness({ stages: { internal: "off", external: "off" } });
+/** Registers a merge executor that only ends its job, as composition would register the real one. */
+const withExecutor = (stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> => ({
+  "run.merge": () => (ctx) =>
+    gateHandler(stage(), () => Promise.resolve({ kind: "done", reason: "stub", summary: "" }))(ctx),
+});
+
+function scene(
+  setup: (h: StageHarness) => void = () => undefined,
+  factories?: typeof withExecutor,
+): Scene {
+  const h = createStageHarness(
+    { stages: { internal: "off", external: "off" } },
+    undefined,
+    factories,
+  );
   setup(h);
   const pr = h.addOptedInPr();
   return {
@@ -53,8 +68,22 @@ const internalRequired = (h: StageHarness): void => {
 };
 
 describe("run.merge handler: the gate", () => {
-  it("pass: enqueues the merge for the head it read, writes nothing, and a redelivery adds nothing", async () => {
+  it("pass: without a merge executor the gate decides and queues nothing nobody would handle", async () => {
     const s = scene();
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.kind, "done");
+    assert.equal(job.outcome?.reason, "gate-pass");
+    assert.deepEqual(queued, [], "no execute job and no notice");
+    const { job: stray, queued: after } = await s.h.run(
+      s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha, execute: true }, "execute"),
+    );
+    assert.equal(stray.outcome?.kind, "ignored");
+    assert.equal(stray.outcome?.reason, "no-merge-executor");
+    assert.deepEqual(after, []);
+  });
+
+  it("pass: enqueues the merge for the head it read, writes nothing, and a redelivery adds nothing", async () => {
+    const s = scene(undefined, withExecutor);
     const head = s.h.host.pushHead(s.pr.ref);
     const { job, queued } = await s.run();
     assert.equal(job.outcome?.reason, "gate-pass");
@@ -82,6 +111,37 @@ describe("run.merge handler: the gate", () => {
     });
     const second = await s.run();
     assert.deepEqual(kinds(second.queued), ["run.fixer", "run.internal-review"]);
+  });
+
+  it("pass: a head whose findings were all validly declined does not go back to the fixer", async () => {
+    const s = scene(internalRequired);
+    const record = (source: string, verdict: "pass" | "changes", detail = {}): Promise<void> =>
+      s.h.verdicts.record({
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        source,
+        verdict,
+        cycle: 1,
+        detail,
+      });
+    await record("internal", "changes");
+    assert.ok(kinds((await s.run()).queued).includes("run.fixer"));
+    await s.h.store.supersedeQueued(s.key, "test", ["run.fixer"]);
+    await record("decline", "pass", { shadow: true });
+    assert.equal(
+      (await s.run()).job.outcome?.reason,
+      "review-changes",
+      "a decline recorded in shadow mode was never posted, so it does not count live",
+    );
+    await s.h.store.supersedeQueued(s.key, "test", ["run.fixer"]);
+    await record("decline", "pass");
+    assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+    await record("internal", "changes");
+    assert.equal(
+      (await s.run()).job.outcome?.reason,
+      "review-changes",
+      "a review newer than the decline replaces it",
+    );
   });
 
   it("route: a verdict for an earlier head does not count for the new one", async () => {
@@ -232,6 +292,18 @@ describe("run.merge handler: the gate", () => {
     assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
   });
 
+  it("retry: a fix record that cannot be read is read again, never taken for unverified", async () => {
+    const s = scene();
+    s.h.stage.facts.fixVerified = () => Promise.reject(new Error("store down"));
+    s.h.host.addThread(s.pr.ref, {
+      resolved: true,
+      replies: [{ author: BOT, body: `Fixed in ${s.pr.headSha}. Test: widgets`, published: true }],
+    });
+    const { job, queued } = await s.run();
+    assert.equal(job.state, "queued", "the job itself is retried");
+    assert.deepEqual(notices(queued), []);
+  });
+
   it("skip: without consent nothing is queued and nothing is said", async () => {
     const s = scene();
     s.h.host.editPr(s.pr.ref, { labels: [] });
@@ -318,7 +390,7 @@ describe("run.merge handler: the gate", () => {
   });
 
   it("in shadow mode decides as usual and still writes nothing to the code host", async () => {
-    const s = scene((h) => (h.mode = "shadow"));
+    const s = scene((h) => (h.mode = "shadow"), withExecutor);
     const { job, queued } = await s.run();
     assert.equal(job.outcome?.reason, "gate-pass");
     assert.equal(queued[0]?.payload["execute"], true);
@@ -405,11 +477,5 @@ describe("run.merge handler: the gate", () => {
     );
     s.h.host.editPr(s.pr.ref, { title: "feat(widgets): add a widget" });
     assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
-  });
-
-  it("fails an execute job visibly when no merge executor is registered", async () => {
-    const s = scene();
-    const { job } = await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { execute: true }, "execute"));
-    assert.ok(job.outcome?.kind === "failed" || job.outcome?.kind === "done");
   });
 });

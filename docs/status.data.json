@@ -872,7 +872,7 @@
             "test/pipeline/handlers/registry.test.ts",
             "test/pipeline/handlers/gate.test.ts"
           ],
-          "limits": "The default registry still holds the placeholder. The gate half is written and unit-tested against in-memory fakes, the optional rules catalogue included, but no composition registers it. The merge half is not written: a job that carries the gate's pass fails as unhandled.",
+          "limits": "The default registry still holds the placeholder. The gate half is written and unit-tested against in-memory fakes, the optional rules catalogue included, but no composition registers it. The merge half is not written: a pass is recorded and logged, and no merge job is queued.",
           "covers": ["job:run.merge"]
         },
         {

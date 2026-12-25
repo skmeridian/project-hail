@@ -290,6 +290,11 @@ const NAMES_TEST = /\btests?\s*:\s*\S/iu;
 const DECLINED = /^\s*declined\b[\s\S]*\bspec:\s*\S/iu;
 const DEFERRED = /^\s*deferred to\s+#\d+/iu;
 
+/** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
+export function namedFix(body: string): string | null {
+  return FIXED_IN.exec(body)?.[1]?.toLowerCase() ?? null;
+}
+
 /**
  * The claim a reply written by the bot rests on, for `decideThreadResolution`:
  * `Fixed in <sha>` naming a test (`Test: ...`) is `verified` when the commit
@@ -304,9 +309,8 @@ export function replyClaim(
   body: string,
   verifiedFixes: readonly string[],
 ): ThreadResolutionInput["claim"] {
-  const fixed = FIXED_IN.exec(body);
-  if (fixed !== null) {
-    const named = (fixed[1] ?? "").toLowerCase();
+  const named = namedFix(body);
+  if (named !== null) {
     const verified =
       NAMES_TEST.test(body) && verifiedFixes.some((sha) => sha.toLowerCase().startsWith(named));
     return verified ? "verified" : "refuted";
