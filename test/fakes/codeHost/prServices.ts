@@ -273,7 +273,10 @@ export function fakeReviewThreads(world: World): ReviewThreads {
       if (thread === undefined) return Promise.resolve();
       record.threads[index] = {
         ...thread,
-        replies: [...thread.replies, { author: world.config.bot, body, published: true }],
+        replies: [
+          ...thread.replies,
+          { author: world.config.bot, body, published: true, edited: false },
+        ],
       };
       return Promise.resolve();
     },
@@ -350,6 +353,10 @@ export function fakeMergeQueue(world: World): MergeQueue {
       world.enter("mergeQueue.dequeue", ref);
       world.pr(ref).queue = null;
       return Promise.resolve();
+    },
+    lastRemoval: (ref) => {
+      world.enter("mergeQueue.lastRemoval", ref);
+      return Promise.resolve(copy(world.pr(ref).queueRemoval));
     },
   });
 }

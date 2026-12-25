@@ -189,7 +189,8 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  * - Before every push the diff that would leave is scanned for secrets, and
  *   the host's diff policy runs inside `push`. A hit refuses the push.
  * - The holds are read again before the push. A hold, or holds that cannot
- *   be read, mean no push; the work is preserved.
+ *   be read, mean no push; the work is preserved. The ownership is read once
+ *   more after them, as the last thing before anything is written.
  * - A pull request in a merge queue is taken out of it before the push. When
  *   that fails or cannot be confirmed, nothing is pushed.
  * - A push is sent only when the repository's write mode is `live`. In
@@ -264,13 +265,16 @@ export async function finishInCheckout(
     followUps:
       head === null ? [] : [stepJob(nextStageKind("fix", settings.stages), threadKey, head)],
   });
+  /** A push is a write: it is sent only under the ownership epoch the job started with. */
+  const stillOwned = async (): Promise<void> => {
+    const grant = await ownership(deps.kit, scope.repo);
+    if (!grant.allowed || grant.epoch !== scope.epoch) throw ownershipLost();
+  };
   /** The outcome that ends the job here, or null while the push is still wanted. */
   const noLongerWanted = async (): Promise<OutcomeWithFollowUps | null> => {
     const consent = await readConsentOrRetry(deps.kit, pr);
     if (!consent.granted) return withoutConsent(consent);
-    // A push is a write: it is sent only under the ownership epoch the job started with.
-    const grant = await ownership(deps.kit, scope.repo);
-    if (!grant.allowed || grant.epoch !== scope.epoch) throw ownershipLost();
+    await stillOwned();
     const fresh = await host.prs.get(pr);
     if (fresh.state !== "open") return replan(null);
     // Read after the run: a commit of shadow mode is never sent, also not once the repository is live.
@@ -320,6 +324,8 @@ export async function finishInCheckout(
   // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
   const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
   if (held !== null) return held;
+  // Read here too, so a repository that changed hands ends the job by name and not as a refused write.
+  await stillOwned();
 
   // The host's push asks the write guard too; asked here first, so shadow mode is a plain dry run.
   const live = !unpushed && writeModeOf(host, pr.repo) === "live";
