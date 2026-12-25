@@ -5,7 +5,8 @@ import { describe, it } from "node:test";
 import type { NoticeKind } from "../../../src/pipeline/types.js";
 import { noticeJob, NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { MENTION_EFFECT } from "../../../src/pipeline/handlers/postNotice.js";
-import { createHarness } from "./harness.js";
+import type { Actor } from "../../../src/forge/types.js";
+import { BOB, BOT, createHarness, MONA } from "./harness.js";
 
 const MENTIONS = { people: ["carol"], teams: ["octo-org/widget-team"] };
 const LINE = "Needs an answer from: @carol, @octo-org/widget-team";
@@ -18,15 +19,32 @@ function setup(options: Parameters<typeof createHarness>[0] = {}) {
   const pr = harness.addOptedInPr();
   const threadKey = harness.threadKey(pr.ref);
   let runs = 0;
-  const stop = async (detail = "Three rounds.", kind: NoticeKind = "fix-failed") => {
+  /** The loop stops at the pull request's current head. */
+  const stop = async (
+    detail = "Three rounds.",
+    kind: NoticeKind = "fix-failed",
+    reason = "max-rounds",
+  ) => {
     runs += 1;
-    const job = noticeJob(threadKey, { kind, reason: "max-rounds", head: pr.headSha, detail });
+    const head = harness.host.peekPr(pr.ref).headSha;
+    const job = noticeJob(threadKey, { kind, reason, head, detail });
     const report = await harness.run({ ...job, dedupeKey: `${job.dedupeKey}:${String(runs)}` });
     return report.job.outcome?.reason;
   };
+  const command = async (body: string, author: Actor = MONA) => {
+    harness.clock.advance(60_000);
+    const comment = harness.host.addComment({ kind: "pr", ...pr.ref }, author, body);
+    const payload = { commentId: comment.id };
+    const report = await harness.run(harness.jobFor("comment", pr.ref, payload, comment.id));
+    await harness.store.supersedeQueued(threadKey, "test");
+    return report.job.outcome?.reason;
+  };
   const bodies = (): string[] =>
-    harness.host.peekComments({ kind: "pr", ...pr.ref }).map((comment) => comment.body);
-  return { harness, pr, threadKey, stop, bodies };
+    harness.host
+      .peekComments({ kind: "pr", ...pr.ref })
+      .filter((comment) => comment.author.id === BOT.id)
+      .map((comment) => comment.body);
+  return { harness, pr, threadKey, stop, command, bodies };
 }
 
 /** Every `@` that a code host would read as a mention. */
@@ -66,15 +84,69 @@ describe("mentions in a notice", () => {
     assert.deepEqual(s.bodies().flatMap(mentioned), []);
   });
 
-  it("are not repeated by a duplicate job, nor when a retry command ends in the same stop", async () => {
+  it("are not repeated by a duplicate job", async () => {
     const s = setup();
     await s.stop();
     assert.equal(await s.stop(), "already");
-    // What a trusted retry does to the notices at this head.
-    await s.harness.effects.clearHead(s.threadKey, NOTICE_EFFECT, s.pr.headSha);
-    assert.equal(await s.stop(), "posted");
-    assert.equal(s.bodies().length, 2);
-    assert.equal(s.bodies().flatMap(mentioned).length, 2, "only the first notice mentions");
+    assert.equal(s.bodies().length, 1);
+  });
+
+  it("are not repeated when a new commit stops for the same reason, though it gets its notice", async () => {
+    const s = setup();
+    await s.stop();
+    for (let commit = 0; commit < 2; commit += 1) {
+      s.harness.host.pushHead(s.pr.ref);
+      assert.equal(await s.stop(), "posted");
+    }
+    assert.deepEqual(
+      s.bodies().map((body) => mentioned(body).length),
+      [2, 0, 0],
+    );
+  });
+
+  it("come again for a different reason", async () => {
+    const s = setup();
+    await s.stop();
+    s.harness.host.pushHead(s.pr.ref);
+    assert.equal(await s.stop("No result.", "fix-failed", "no-result"), "posted");
+    assert.deepEqual(
+      s.bodies().map((body) => mentioned(body).length),
+      [2, 2],
+    );
+  });
+
+  it("come again for the same reason once a person has resumed the pull request", async () => {
+    const s = setup();
+    await s.stop();
+    await s.command("bot:retry");
+    assert.equal(await s.stop(), "posted", "the retry cleared the notice at this commit");
+    s.harness.host.pushHead(s.pr.ref);
+    await s.stop();
+    assert.deepEqual(
+      s.bodies().map((body) => mentioned(body).length),
+      [2, 2, 0],
+    );
+  });
+
+  it("come again after the pull request was opted out and in again", async () => {
+    const s = setup();
+    await s.stop();
+    s.harness.host.editPr(s.pr.ref, { labels: [] });
+    await s.harness.run(s.harness.jobFor("pr.unlabeled", s.pr.ref));
+    s.harness.host.editPr(s.pr.ref, { labels: ["bot"] }, MONA);
+    s.harness.host.pushHead(s.pr.ref);
+    await s.stop();
+    assert.equal(s.bodies().flatMap(mentioned).length, 4);
+  });
+
+  it("do not come again for a command that only holds, or one from somebody without the role", async () => {
+    const s = setup();
+    await s.stop();
+    await s.command("bot:hold");
+    await s.command("bot:retry", BOB);
+    s.harness.host.pushHead(s.pr.ref);
+    await s.stop();
+    assert.equal(s.bodies().flatMap(mentioned).length, 2);
   });
 
   it("are not repeated when the post went out and the job stopped before it was recorded", async () => {

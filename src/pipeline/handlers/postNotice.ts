@@ -8,15 +8,34 @@ import { NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone } from "./effect.js";
+import type { EffectKey } from "./effect.js";
 import { postOnce } from "./post.js";
 import type { EarlierPost, PostResult } from "./post.js";
 
-/**
- * The effect kind recording that a notice mentioned people (key: the notice's
- * key). Not bound to the head, so a retry command, which clears the notice,
- * leaves it standing.
- */
+/** The effect kind recording that people were mentioned for a stop: once per pull request and reason. */
 export const MENTION_EFFECT = "notice.mention";
+
+/**
+ * Stands where these rows would name a commit, so that they outlast every
+ * commit and {@link mentionAgain} can still clear them together. It is not a
+ * hexadecimal text, so no real commit can equal it.
+ */
+const ANY_HEAD = "any-head";
+
+/** The stop a mention is about: the notice's key without the commit. */
+function mentionEffect(notice: Notice): EffectKey {
+  const { threadKey, kind, reason, step } = notice;
+  const key = noticeKey({
+    ...{ kind, reason, head: ANY_HEAD },
+    ...(step === undefined ? {} : { step }),
+  });
+  return { threadKey, kind: MENTION_EFFECT, key, head: ANY_HEAD };
+}
+
+/** A person took the pull request up again, so its next stop mentions people again, whatever the reason. */
+export async function mentionAgain(deps: HandlerDeps, threadKey: string): Promise<void> {
+  await deps.effects.clearHead(threadKey, MENTION_EFFECT, ANY_HEAD);
+}
 
 /**
  * The notice as versions before the step was part of the key posted it: one
@@ -91,10 +110,11 @@ function comparable(body: string): string {
  * - Consent is re-read immediately before posting, and everything posted
  *   passes the outbound guard (`renderNotice`).
  * - Only a notice that waits for a person mentions anybody, and only the
- *   people and teams the operator configured. It does so once per notice
- *   key: when a retry command makes the same stop happen again at the same
- *   head, the new notice mentions nobody. A row recorded in shadow mode,
- *   where nothing is posted, does not count.
+ *   people and teams the operator configured. It does so once per pull
+ *   request and reason: the notice of the same stop at a later commit
+ *   mentions nobody, until a person takes the pull request up again
+ *   ({@link mentionAgain}). A row recorded in shadow mode, where nothing is
+ *   posted, does not count.
  */
 export async function postNotice(
   deps: HandlerDeps,
@@ -104,7 +124,7 @@ export async function postNotice(
 ): Promise<PostResult> {
   const namespace = scope.settings.markerNamespace;
   const key = noticeKey(notice);
-  const mention = { threadKey: notice.threadKey, kind: MENTION_EFFECT, key };
+  const mention = mentionEffect(notice);
   const wanted = INFORMATIONAL_NOTICES.includes(notice.kind) ? [] : mentionsOf(scope);
   const mentions = wanted.length > 0 && !(await isDone(deps, scope, mention)) ? wanted : [];
   const body = renderNotice(notice, {

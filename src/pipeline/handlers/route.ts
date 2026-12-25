@@ -13,6 +13,7 @@ import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone } from "./effect.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
+import { mentionAgain } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 import { firstStage, loopStepOf, stepJob } from "./stages.js";
 
@@ -59,6 +60,8 @@ export async function standDown(
   await deps.waits.clear(threadKey);
   await deps.jobs.supersedeQueued(threadKey, reason, WORK_KINDS);
   await deps.optIns.close(threadKey);
+  // Whoever opts it in or opens it again takes it up again.
+  await mentionAgain(deps, threadKey);
 }
 
 /** The facts of an opt-in: when it began and, where the forge names one, the account id that gave it. */

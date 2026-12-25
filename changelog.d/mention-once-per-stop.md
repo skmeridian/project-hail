@@ -1,0 +1,1 @@
+Changed: A notice mentions people once per pull request and reason, not again at every new commit that stops for the same reason. After a person resumes the pull request with a command, the next stop mentions again.

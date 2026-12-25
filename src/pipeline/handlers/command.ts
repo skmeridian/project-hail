@@ -30,6 +30,7 @@ import { isDone, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { GATE_WAIT_EFFECT } from "./gate.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
+import { mentionAgain } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
 import { firstStage } from "./stages.js";
@@ -157,8 +158,12 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   return planStep(deps, ctx, threadKey, head, stage, act.allowed);
 }
 
+/** Commands that hold or stop the pull request. Every other command takes it up again. */
+const STOPPING: readonly CommandName[] = ["hold", "off"];
+
 /** Runs one authorised command. Returns the jobs that continue the thread. */
 async function act(name: CommandName, a: Act): Promise<NewJob[]> {
+  if (!STOPPING.includes(name)) await mentionAgain(a.deps, a.threadKey);
   const { deps, ctx, scope, threadKey, pr, actor, comment } = a;
   const head = pr.headSha;
   const by = { id: actor.id, login: actor.login };
