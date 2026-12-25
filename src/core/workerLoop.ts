@@ -138,6 +138,7 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
   /** Start times of the long jobs in flight, one entry per job. */
   const longStarts = new Set<{ readonly at: number }>();
   let claimedCount = 0;
+  let endedCount = 0;
   let stopped = false;
   let draining = false;
   let wake: (() => void) | null = null;
@@ -189,6 +190,7 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
       )
       .finally(() => {
         inFlight.delete(task);
+        endedCount += 1;
         longStarts.delete(start);
         wake?.();
       });
@@ -248,6 +250,7 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
         continue;
       }
 
+      const endedBefore = endedCount;
       let claimed: ClaimedJob | null;
       try {
         const exclude = new Set<JobKind>((await deps.excludeKinds?.()) ?? []);
@@ -264,6 +267,8 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
 
       if (claimed === null) {
         if (mode === "once") return "idle";
+        // A job that ended meanwhile may have queued a follow-up after the claim looked.
+        if (endedCount !== endedBefore) continue;
         if (mode === "drain" && inFlight.size === 0) return "drained";
         await wait();
         continue;
