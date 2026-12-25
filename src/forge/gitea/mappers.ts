@@ -79,8 +79,13 @@ export function toPullRequest(value: unknown, repo: RepoRef): PullRequest {
   const title = str(wire, "title", what);
   const mergedAt = optStr(wire, "merged_at");
   const mergeCommit = merged ? optSha(wire["merge_commit_sha"]) : undefined;
+  // The id of the repository that has the name now: what the lease is checked against.
+  const repoId = optInt(base, "repo_id") ?? optInt(optWire(base, "repo") ?? {}, "id");
   return {
-    ref: { repo, number: int(wire, "number", what) },
+    ref: {
+      repo: repoId === undefined ? repo : { ...repo, id: String(repoId) },
+      number: int(wire, "number", what),
+    },
     hostId: String(int(wire, "id", what)),
     state: merged ? "merged" : rawState,
     draft: optBool(wire, "draft") ?? hasDraftPrefix(title),

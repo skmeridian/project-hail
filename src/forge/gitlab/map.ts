@@ -56,7 +56,11 @@ export function pullRequestOf(value: unknown, repo: RepoRef): PullRequest {
   const mergedAt = optStr(mr, "merged_at");
   const mergeCommit = optStr(mr, "merge_commit_sha");
   return {
-    ref: { repo, number: int(mr, "iid", "merge request") },
+    // The id of the project that has the name now: what the lease is checked against.
+    ref: {
+      repo: { ...repo, id: String(int(mr, "target_project_id", "merge request")) },
+      number: int(mr, "iid", "merge request"),
+    },
     hostId: String(int(mr, "id", "merge request")),
     state: stateOf(str(mr, "state", "merge request")),
     draft: optBool(mr, "draft") ?? optBool(mr, "work_in_progress") ?? false,

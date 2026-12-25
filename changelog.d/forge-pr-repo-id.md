@@ -1,0 +1,1 @@
+Fixed: on every code host, a pull request now names its repository by the immutable id. On GitLab, Gitea, Bitbucket Cloud and Azure DevOps a worker could not see from a pull request that the repository's name had been given to another repository.
