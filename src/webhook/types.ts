@@ -1,4 +1,4 @@
-import type { Clock, JobStore, Logger } from "../core/types.js";
+import type { Clock, JobStore, Logger, ProcessedEventStore } from "../core/types.js";
 import type { WebhookSource } from "../forge/types.js";
 
 /**
@@ -42,6 +42,11 @@ export interface WebhookDeps {
   /** The webhook source for a forge id (the last path segment), or undefined when unknown. */
   sourceFor(forgeId: string): WebhookSource | undefined;
   readonly store: Pick<JobStore, "ingest">;
+  /**
+   * The record of object versions already taken in, shared with polling
+   * ingest, so a comment that also arrives by a poll is enqueued once.
+   */
+  readonly processedEvents: ProcessedEventStore;
   readonly log: Logger;
   readonly clock: Clock;
   /** Bodies larger than this are rejected with 413 before verification. */
