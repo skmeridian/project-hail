@@ -6,6 +6,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import type { Db } from "../../../src/core/db.js";
 import { withDbRetry } from "../../../src/core/db.js";
 import type { StateStoreOptions } from "../../../src/core/stateRows.js";
+import { unfenced } from "../../../src/core/ownershipFence.js";
 import { PgThreadStore } from "../../../src/core/threads.js";
 import type { VerdictRecord } from "../../../src/core/types.js";
 import { PgVerdictLog } from "../../../src/core/verdictsPg.js";
@@ -37,6 +38,8 @@ after(async () => {
 beforeEach(async () => {
   await testDb.db.query(`TRUNCATE thread, ${TABLES.join(", ")}`);
 });
+
+const fence = unfenced("store tests without an owner");
 
 function stores(options: StateStoreOptions, db: Db = testDb.db) {
   return {
@@ -415,7 +418,7 @@ describe("state stores: a renamed repository", () => {
 
   async function seedOld(): Promise<void> {
     const { optIns, limitGrants, commandConsent, verdicts, steps } = live();
-    await new PgThreadStore(testDb.db).ensure(OLD, "octo-org/gadgets", 7, "repo-42");
+    await new PgThreadStore(testDb.db, { fence }).ensure(OLD, "octo-org/gadgets", 7, "repo-42");
     await optIns.open(OLD, T1);
     await limitGrants.grant({ ...grant("1"), threadKey: OLD });
     await limitGrants.use(OLD, "1", USE);
@@ -425,7 +428,8 @@ describe("state stores: a renamed repository", () => {
     await steps.spend({ ...step("aaa"), threadKey: OLD });
   }
 
-  const rename = () => new PgThreadStore(testDb.db).ensure(KEY, "octo-org/widgets", 7, "repo-42");
+  const rename = () =>
+    new PgThreadStore(testDb.db, { fence }).ensure(KEY, "octo-org/widgets", 7, "repo-42");
 
   it("takes its state along", async () => {
     await seedOld();

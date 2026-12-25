@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import type { Db, Queryable } from "./db.js";
+import { fencedWrite } from "./ownershipFence.js";
+import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
 import { rekeyState } from "./stateRows.js";
 import type { PhaseGuard, Thread, ThreadFilter, ThreadPhase, ThreadStore } from "./types.js";
 
@@ -65,9 +67,17 @@ export interface ThreadStoreExt extends ThreadStore {
  * compare-and-set statement, so two workers acting on stale reads cannot
  * both win, and replaying a statement after a lost connection cannot apply
  * it twice (the second run no longer matches and reports "not applied").
+ * Every write runs behind the ownership fence, in the fence's transaction.
  */
 export class PgThreadStore implements ThreadStoreExt {
-  constructor(private readonly db: Db) {}
+  private readonly fence: WriteFence;
+
+  constructor(
+    private readonly db: Db,
+    options: FencedStoreOptions,
+  ) {
+    this.fence = options.fence;
+  }
 
   async get(threadKey: string): Promise<Thread | null> {
     const result = await this.db.retry("replay-safe", () =>
@@ -83,57 +93,64 @@ export class PgThreadStore implements ThreadStoreExt {
    * repository id and pull request number under another key is the same
    * thread after a rename or transfer: it is re-keyed, together with its
    * waits, holds, effects, budgets, consent, verdicts and queued jobs, in one transaction.
+   * The fence is asked for `threadKey`: both keys name one repository, and the
+   * old name may no longer resolve to it.
    */
   async ensure(threadKey: string, repo: string, pr: number, repoId?: string): Promise<Thread> {
     if (repoId === undefined) return this.ensureByKey(threadKey, repo, pr);
     const forge = forgeOf(threadKey);
-    return this.db.retry("replay-safe", () =>
-      this.db.transaction(async (tx) => {
-        // Callers that name the same identity take turns, so two of them
-        // cannot both create the thread or both re-key it.
-        await tx.query(`SELECT pg_advisory_xact_lock($1, hashtext($2))`, [
-          THREAD_LOCK_SPACE,
-          JSON.stringify([forge, repoId, pr]),
-        ]);
-        const byKey = await tx.query<ThreadRow>(
-          `SELECT ${COLUMNS} FROM thread WHERE thread_key = $1 FOR UPDATE`,
-          [threadKey],
-        );
-        const known = byKey.rows[0];
-        if (known !== undefined) {
-          if (known.repo_id !== null) return toThread(known);
-          // A row from before the adapter reported ids learns its identity,
-          // unless another row already holds it.
-          const learned = await tx.query<ThreadRow>(
-            `UPDATE thread SET repo_id = $2
+    return this.write(threadKey, async (tx) => {
+      // Callers that name the same identity take turns, so two of them
+      // cannot both create the thread or both re-key it.
+      await tx.query(`SELECT pg_advisory_xact_lock($1, hashtext($2))`, [
+        THREAD_LOCK_SPACE,
+        JSON.stringify([forge, repoId, pr]),
+      ]);
+      const byKey = await tx.query<ThreadRow>(
+        `SELECT ${COLUMNS} FROM thread WHERE thread_key = $1 FOR UPDATE`,
+        [threadKey],
+      );
+      const known = byKey.rows[0];
+      if (known !== undefined) {
+        if (known.repo_id !== null) return toThread(known);
+        // A row from before the adapter reported ids learns its identity,
+        // unless another row already holds it.
+        const learned = await tx.query<ThreadRow>(
+          `UPDATE thread SET repo_id = $2
              WHERE thread_key = $1 AND pr = $4
                AND NOT EXISTS (SELECT 1 FROM thread WHERE forge = $3 AND repo_id = $2 AND pr = $4)
              RETURNING ${COLUMNS}`,
-            [threadKey, repoId, forge, pr],
-          );
-          return toThread(learned.rows[0] ?? known);
-        }
-        const renamed = await tx.query<{ thread_key: string }>(
-          `SELECT thread_key FROM thread WHERE forge = $1 AND repo_id = $2 AND pr = $3 FOR UPDATE`,
-          [forge, repoId, pr],
+          [threadKey, repoId, forge, pr],
         );
-        const old = renamed.rows[0]?.thread_key;
-        if (old !== undefined) return toThread(await rekey(tx, old, threadKey, repo));
-        const created = await tx.query<ThreadRow>(
-          `INSERT INTO thread (thread_key, repo, pr, forge, repo_id) VALUES ($1, $2, $3, $4, $5)
+        return toThread(learned.rows[0] ?? known);
+      }
+      const renamed = await tx.query<{ thread_key: string }>(
+        `SELECT thread_key FROM thread WHERE forge = $1 AND repo_id = $2 AND pr = $3 FOR UPDATE`,
+        [forge, repoId, pr],
+      );
+      const old = renamed.rows[0]?.thread_key;
+      if (old !== undefined) return toThread(await rekey(tx, old, threadKey, repo));
+      const created = await tx.query<ThreadRow>(
+        `INSERT INTO thread (thread_key, repo, pr, forge, repo_id) VALUES ($1, $2, $3, $4, $5)
            RETURNING ${COLUMNS}`,
-          [threadKey, repo, pr, forge, repoId],
-        );
-        const row = created.rows[0];
-        if (row === undefined) throw new Error("thread: the new row was not returned");
-        return toThread(row);
-      }),
-    );
+        [threadKey, repo, pr, forge, repoId],
+      );
+      const row = created.rows[0];
+      if (row === undefined) throw new Error("thread: the new row was not returned");
+      return toThread(row);
+    });
+  }
+
+  private write<T>(
+    threadKey: string,
+    fn: (tx: Queryable, attempt: number) => Promise<T>,
+  ): Promise<T> {
+    return fencedWrite(this.db, this.fence, threadKey, "replay-safe", fn);
   }
 
   private async ensureByKey(threadKey: string, repo: string, pr: number): Promise<Thread> {
-    const result = await this.db.retry("replay-safe", () =>
-      this.db.query<ThreadRow>(
+    const result = await this.write(threadKey, (tx) =>
+      tx.query<ThreadRow>(
         `WITH created AS (
            INSERT INTO thread (thread_key, repo, pr, forge) VALUES ($1, $2, $3, $4)
            ON CONFLICT (thread_key) DO NOTHING
@@ -162,8 +179,8 @@ export class PgThreadStore implements ThreadStoreExt {
    */
   async beginCycle(threadKey: string, expectedCycle: number): Promise<number | null> {
     const op = randomUUID();
-    return this.db.retry("replay-safe", async (attempt) => {
-      const result = await this.db.query<{ cycle: number }>(
+    return this.write(threadKey, async (tx, attempt) => {
+      const result = await tx.query<{ cycle: number }>(
         `UPDATE thread SET cycle = cycle + 1, cycle_op = $3, updated_at = now()
          WHERE thread_key = $1 AND cycle = $2
          RETURNING cycle`,
@@ -171,36 +188,27 @@ export class PgThreadStore implements ThreadStoreExt {
       );
       const moved = result.rows[0]?.cycle;
       if (moved !== undefined) return moved;
-      return attempt === 1 ? null : this.cycleWrittenBy(threadKey, op);
+      return attempt === 1 ? null : cycleWrittenBy(tx, threadKey, op);
     });
   }
 
   async handBackCycle(threadKey: string, cycle: number): Promise<boolean> {
     if (cycle <= 0) return false;
     const op = randomUUID();
-    return this.db.retry("replay-safe", async (attempt) => {
-      const result = await this.db.query(
+    return this.write(threadKey, async (tx, attempt) => {
+      const result = await tx.query(
         `UPDATE thread SET cycle = cycle - 1, cycle_op = $3, updated_at = now()
          WHERE thread_key = $1 AND cycle = $2`,
         [threadKey, cycle, op],
       );
       if (result.rowCount > 0) return true;
-      return attempt > 1 && (await this.cycleWrittenBy(threadKey, op)) !== null;
+      return attempt > 1 && (await cycleWrittenBy(tx, threadKey, op)) !== null;
     });
   }
 
-  /** The stored cycle, if the call with id `op` was the last to move it. */
-  private async cycleWrittenBy(threadKey: string, op: string): Promise<number | null> {
-    const stored = await this.db.query<{ cycle: number }>(
-      `SELECT cycle FROM thread WHERE thread_key = $1 AND cycle_op = $2`,
-      [threadKey, op],
-    );
-    return stored.rows[0]?.cycle ?? null;
-  }
-
   async setPhase(threadKey: string, phase: ThreadPhase, guard: PhaseGuard = {}): Promise<boolean> {
-    const result = await this.db.retry("replay-safe", () =>
-      this.db.query(
+    const result = await this.write(threadKey, (tx) =>
+      tx.query(
         `UPDATE thread SET phase = $2, updated_at = now()
          WHERE thread_key = $1
            AND ($3::int IS NULL OR cycle = $3::int)
@@ -217,8 +225,8 @@ export class PgThreadStore implements ThreadStoreExt {
     headSha: string,
     expectedPrevious: string | null,
   ): Promise<boolean> {
-    return this.db.retry("replay-safe", async (attempt) => {
-      const result = await this.db.query(
+    return this.write(threadKey, async (tx, attempt) => {
+      const result = await tx.query(
         `UPDATE thread SET head_sha = $2, updated_at = now()
          WHERE thread_key = $1 AND head_sha IS NOT DISTINCT FROM $3`,
         [threadKey, headSha, expectedPrevious],
@@ -226,10 +234,10 @@ export class PgThreadStore implements ThreadStoreExt {
       if (result.rowCount > 0) return true;
       if (attempt === 1 || expectedPrevious === headSha) return false;
       // The answer to an earlier try was lost; it applied if the head is now the one asked for.
-      const now = await this.db.query(
-        `SELECT 1 FROM thread WHERE thread_key = $1 AND head_sha = $2`,
-        [threadKey, headSha],
-      );
+      const now = await tx.query(`SELECT 1 FROM thread WHERE thread_key = $1 AND head_sha = $2`, [
+        threadKey,
+        headSha,
+      ]);
       return now.rowCount > 0;
     });
   }
@@ -248,6 +256,19 @@ export class PgThreadStore implements ThreadStoreExt {
     );
     return result.rows.map(toThread);
   }
+}
+
+/** The stored cycle, if the call with id `op` was the last to move it. */
+async function cycleWrittenBy(
+  tx: Queryable,
+  threadKey: string,
+  op: string,
+): Promise<number | null> {
+  const stored = await tx.query<{ cycle: number }>(
+    `SELECT cycle FROM thread WHERE thread_key = $1 AND cycle_op = $2`,
+    [threadKey, op],
+  );
+  return stored.rows[0]?.cycle ?? null;
 }
 
 /** First key of the advisory lock that serialises `ensure` calls naming one thread identity. */
