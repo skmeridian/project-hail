@@ -1,7 +1,8 @@
 import { EffectNotSentError } from "../../src/core/types.js";
 import type { EffectLedger, EffectRecord, EffectState, JsonObject } from "../../src/core/types.js";
 import type { Lease, NewJob, OnceOptions, OnceResult } from "../../src/core/types.js";
-import type { PhaseGuard, Thread, ThreadPhase, ThreadStore } from "../../src/core/types.js";
+import type { PhaseGuard, Thread, ThreadFilter, ThreadPhase } from "../../src/core/types.js";
+import type { ThreadStore } from "../../src/core/types.js";
 import type { WaitOptions, WaitRecord, WaitStore, WaitTrigger } from "../../src/core/types.js";
 import { expiryNoticeJob, followUpJob, waitRefusal } from "../../src/core/waits.js";
 import type { LimitGrant, LimitGrantStore, OptInStore } from "../../src/pipeline/handlers/deps.js";
@@ -302,8 +303,12 @@ export class MemoryThreadStore implements ThreadStore {
     return Promise.resolve(true);
   }
 
-  list(): Promise<Thread[]> {
-    return Promise.resolve([...this.rows.values()]);
+  list(filter: ThreadFilter = {}): Promise<Thread[]> {
+    const wanted = (row: Thread): boolean =>
+      (filter.repo === undefined || row.repo === filter.repo) &&
+      (filter.headSha === undefined || row.headSha === filter.headSha) &&
+      (filter.phases === undefined || filter.phases.includes(row.phase));
+    return Promise.resolve([...this.rows.values()].filter(wanted).slice(0, filter.limit));
   }
 }
 

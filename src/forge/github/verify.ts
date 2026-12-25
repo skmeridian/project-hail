@@ -294,6 +294,14 @@ export async function verifyGitHubReads(
       },
     ],
     [
+      "checks.requiredFor",
+      "GET .../branches/{branch} + .../rules/branches/{branch}",
+      async () => {
+        const { checks, unread } = await host.checks.requiredFor(repo, defaultBranch);
+        return `${count(checks, "required checks")}, not readable: ${unread?.parts.map((part) => part.rules).join(", ") ?? "nothing"}`;
+      },
+    ],
+    [
       "checks.atPullRequestHead",
       "GraphQL query pullRequest { commits { statusCheckRollup } }",
       async () => {

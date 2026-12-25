@@ -14,6 +14,7 @@ import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
 import { scanHandler } from "./scan.js";
+import { checksHandler } from "./wake.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
 export type HandlerFactory = (deps: HandlerDeps) => Handler;
@@ -59,8 +60,8 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   "pr.labeled": routeHandler,
   "pr.unlabeled": routeHandler,
   push: notImplemented("push"),
-  check_suite: routeHandler,
-  workflow_run: routeHandler,
+  check_suite: checksHandler,
+  workflow_run: checksHandler,
 
   "run.fixer": createFixHandler,
 

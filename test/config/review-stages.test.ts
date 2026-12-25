@@ -213,7 +213,7 @@ describe("review stages", () => {
       });
     });
 
-    it("prints notes after warnings, and a switched-off repository has neither", () => {
+    it("prints notes after warnings, and a switched-off repository has only the one about that", () => {
       const text = formatConfigCheck(checkConfig(withDefaults({ review: { external: "off" } })));
       assert.match(
         text,
@@ -229,7 +229,10 @@ describe("review stages", () => {
         },
       });
       const check = checkConfig(off);
-      assert.deepEqual([check.warnings, check.notes], [[], []]);
+      assert.deepEqual(check.warnings, []);
+      const [note, ...others] = check.notes;
+      assert.deepEqual([note?.path, others], ['repos["octo-org/widgets"].mode', []]);
+      assert.match(note?.message ?? "", /mode: shadow first.* then set off/u);
     });
   });
 
