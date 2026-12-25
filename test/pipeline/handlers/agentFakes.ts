@@ -26,6 +26,7 @@ import type {
   CheckoutRequest,
   NoncedRunRequest,
   RoleSettings,
+  TrustedInstructions,
   StepLedger,
 } from "../../../src/pipeline/handlers/ports.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
@@ -341,6 +342,8 @@ export interface AgentFakes {
   settings: AgentRepoSettings | null;
   /** What `ports.fixSettingsFor` returns. */
   fixSettings: FixSettings | null;
+  /** What `ports.instructionsFor` returns. */
+  instructions: TrustedInstructions;
   readonly agents: ScriptedAgents;
   readonly verdicts: MemoryVerdictLog;
   readonly steps: MemorySteps;
@@ -391,6 +394,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     settings: {
       review: role("review", "read-only", REVIEWER_TEMPLATE),
       advisoryFindings: options.advisoryFindings ?? "post-only",
+      fixSeverities: ["BLOCKER", "MAJOR"],
       maxAutoRetries: 1,
     },
     fixSettings: {
@@ -399,6 +403,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       claimPolicy: { requireTest: false, requireFailFirst: false },
       mayResolveThread: (thread: ReviewThread) => thread.author?.login !== "external-reviewer",
     },
+    instructions: { specLines: [] },
     agents,
     verdicts,
     steps,
@@ -411,7 +416,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     ports: {
       settingsFor: () => fakes.settings,
       fixSettingsFor: () => fakes.fixSettings,
-      instructionsFor: () => Promise.resolve({ specLines: [] }),
+      instructionsFor: () => Promise.resolve(fakes.instructions),
       steps,
       verdicts,
       budget,

@@ -213,7 +213,7 @@ describe("command handler", () => {
       [[s.pr.headSha, "u-mona"]],
     );
     const actions = (await s.harness.audit.list()).map((row) => row.action).sort();
-    assert.deepEqual(actions, ["limit.extend", "retry"]);
+    assert.deepEqual(actions, ["extend", "limit.extend"]);
     assert.equal((await s.say(BOB, "bot:extend")).job.outcome?.reason, "denied");
     assert.equal(s.harness.limitGrants.grants.length, 1);
   });
@@ -273,6 +273,7 @@ describe("command handler", () => {
     const on = await say("bot:on");
     assert.deepEqual(kinds(on), ["run.internal-review"]);
     assert.notEqual(await harness.optIns.get(threadKey), null);
+    assert.equal(harness.optIns.openedBy.get(threadKey), MONA.id, "the opt-in names who gave it");
     const off = await say("bot:off\nbot:fix");
     assert.deepEqual(off.queued, [], "off wins and ends the comment; queued work is stood down");
     assert.equal(await harness.optIns.get(threadKey), null);
