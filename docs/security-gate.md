@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) keeps secrets and known vulnerabilities out of the pull requests it drives. Everything on this page is decided by code on the host. No model is asked whether something is a secret, a vulnerability or a risky change.
 
-**Status: pre-alpha.** The logic described here exists in `src/security` as pure functions with tests. It is not yet wired into a running pipeline: nothing scans a pull request, refuses a push or blocks a merge until the pipeline handlers and the configuration loader call these functions. The repository does scan itself with the secret scanner in CI.
+**Status: pre-alpha.** The logic described here exists in `src/security` as pure functions with tests. `composeScans` runs both scans on a real checkout, with tests, but no command calls it yet: nothing scans a pull request, refuses a push or blocks a merge. The repository does scan itself with the secret scanner in CI.
 
 ## What it does
 
@@ -145,7 +145,36 @@ Checked on 2026-12-24. "Observed" means the tool was run and its output inspecte
 | `npm-audit`   | `npm audit --json`                    | Observed with npm 11.21.3: `auditReportVersion: 2`, `vulnerabilities` keyed by package, each with a `via` list mixing advisory objects (`source`, `name`, `url`, `severity`, `range`) and plain package names; exit code 1 with vulnerabilities. Documented: exit code 0 when none are found.            | The JSON shape is not described in the documentation. The exact non-zero exit code is documented only as depending on the audit level. Report version 1 is not supported. |
 | `osv-scanner` | `osv-scanner scan --format json -r .` | Documented for version 2: `results[].packages[]` with `package` (`name`, `version`, `ecosystem`) and `groups[]` (`ids`, `aliases`, `max_severity`), from the output documentation and the published result types; exit code 0 for none, 1 for vulnerabilities, 127 and 128 for errors.                   | The tool was not run. The exact flag combination, and the reading of `max_severity` as a CVSS base score, are untested. Treat this format as experimental.                |
 
+On 2026-12-25 `composeScans` ran `npm audit` (11.21.3) and `pnpm audit` (10.34.10) by hand, on Linux, over a small invented project: a vulnerable package the base already had passed, and one the change added blocked. With the registry out of reach, `npm audit` printed an error report that does not fit the mapping, and `pnpm audit` did not end within a minute; the first is `unreadable`, and the second is once its time limit ends it. No automated test runs these tools.
+
 When a tool's output does not fit its mapping, the scan fails closed; it does not report a clean result.
+
+## How a head is scanned
+
+`composeScans` (`src/cli/compose/scans.ts`) builds the source of both outcomes for the merge gate:
+
+1. It looks for a remembered result for this head, the base branch's current commit and the current settings.
+2. Without one it checks the head out on its own, in a workspace no agent has run in, and fetches the base branch.
+3. The secret scan reads what each commit adds that the base does not have.
+4. The vulnerability check writes the files of the head, and of the commit the branch began at, into two directories and runs each audit command in both. A fix that landed on the base later is therefore not held against the pull request.
+5. The checkout, the directories and every process are gone before the answer is given. All of them are in the resource ledger.
+
+What an audit command gets:
+
+- **An allowlisted environment without credentials,** with its own home, temporary and cache directories. A private registry that needs a token cannot be asked; such a check is `unreadable`.
+- **Files without links and submodules.** A lockfile or manifest that is a link makes the check `unreadable`, because the tool would not see it.
+- **Settings from the base branch only:** `.npmrc`, `pnpm-workspace.yaml`, `.pnpmfile.cjs`, `.yarnrc.yml`, `osv-scanner.toml`, `.cargo/config.toml`, `.cargo/audit.toml` and similar files, the `packageManager`, `devEngines` and `pnpm` keys of `package.json`, and whatever `config_files` names. Ignore files such as `.gitignore` are left out.
+- **A program from the host, never from the pull request.** The worker looks each program up once, at start, through the absolute entries of `PATH`, and starts it by its full path. A program under `workspace.root` or `workspace.host_root` is refused, and so is every program while `PATH` leads there. One that is not found is logged as `scan.program-missing`, and its check is `unreadable` until the worker is started again with the program installed.
+- **A time limit** (`timeout`), after which the whole process tree is killed.
+
+**What an operator installs:** each program named in `run`, on the `PATH` of every worker that can check code out, and network access from there to the advisory service the program asks. Git 2.35 or later is needed for the secret scan. Hail installs nothing.
+
+**What is not covered:**
+
+- A history longer than 16 Mi characters, and a merge of more than two parents, are `unreadable`.
+- A tool that reads settings from a file Hail does not know takes them from the pull request until `config_files` names it.
+- Secrets in commit messages, branch names and the pull request text are not looked for.
+- A worker without a workspace cannot scan. It answers from remembered results and is otherwise `unreadable`.
 
 ## Risky-change rules
 

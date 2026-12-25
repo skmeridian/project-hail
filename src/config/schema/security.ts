@@ -69,6 +69,8 @@ const vulnSource = z.discriminatedUnion("type", [
       })
       .optional(),
     timeout: duration.default("5m"),
+    /** Files that configure this tool, such as its ignore list. The base branch's version is used. */
+    config_files: globs.default([]),
   }),
 ]);
 

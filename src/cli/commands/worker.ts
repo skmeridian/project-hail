@@ -41,6 +41,7 @@ export function runtimeOf(context: CliContext): HostRuntime {
     readMigrations: context.readMigrations,
     hostname: context.hostname,
     pid: context.pid,
+    platform: context.platform,
     logLine: (line) => {
       context.stdout(`${line}\n`);
     },

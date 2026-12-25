@@ -30,6 +30,7 @@ const state = (over: Partial<LoopState> = {}): LoopState => ({
   roundsForPr: 0,
   checks: { review: 0, external: null },
   unanswered: { atHead: 0, forPr: 0 },
+  conflict: null,
   fixedHeads: [],
   history: [],
   size: { pr: lines(10) },
