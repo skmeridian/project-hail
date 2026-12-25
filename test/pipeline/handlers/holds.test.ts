@@ -23,7 +23,8 @@ function setup(options: HarnessOptions = {}, body = FREE) {
   assert.ok(settings);
   const look = async (): Promise<HoldsInForce> => {
     const host = h.deps.forges.get(ref.repo.forgeId);
-    const scope: Scope = { host, repo: ref.repo, pr: ref, settings, epoch: 1 };
+    const roles = new Map<string, never>();
+    const scope: Scope = { host, repo: ref.repo, pr: ref, settings, epoch: 1, roles };
     return holdsInForce(h.deps, scope, h.threadKey(ref), await h.host.prs.get(ref));
   };
   return {

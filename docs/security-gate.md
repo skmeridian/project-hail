@@ -42,6 +42,7 @@ The scanner reads unified diffs (added lines only) or whole files and applies a 
 | `assigned-password`    | A literal value assigned to a name such as `password`                                  |
 | `env-file`             | A committed `.env` or `.env.<name>` file (templates such as `.env.example` are exempt) |
 | `forbidden-file`       | A file matching `secret_scan.forbidden_files`, such as `*.pem` (templates are exempt)  |
+| `unscanned-line`       | A line that cannot be scanned, so nothing shows that it holds no secret                |
 
 The generic rules skip placeholders (`${NAME}`, `<password>`, `changeme` and similar) and use Shannon entropy to tell a random value from a word. Detection is by shape, so both false positives and misses are possible; the scanner is a guard, not proof that a repository holds no secret.
 
@@ -51,9 +52,11 @@ The generic rules skip placeholders (`${NAME}`, `<password>`, `changeme` and sim
 
 **A scan that did not see everything is never clean.** A text that is cut off, or in which git left content out, gives an `incomplete` result. It refuses the push (reason `scan-incomplete`) and blocks `secrets-clean`. A merge of more than two parents cannot be shown this way and is an error.
 
+**A line is scanned as a whole, however long it is.** Generated files often hold everything on one line; 10 MB take a few seconds. The regular expression engine gives up on one match of several million characters, for example a token prefix with that much data behind it. Such a line is reported as `unscanned-line`, with its file and number, and stops the push or the merge like any other finding. Break the line up, or allow-list the rule for that file if the file is generated.
+
 **When an agent's commit contains a hit,** `decidePush` refuses the push. Nothing leaves the host, and the refusal carries the text of one notice listing file, line and rule id.
 
-**When a hit is already in the pull request,** `secretReviewFindings` produces BLOCKER findings and `secrets-clean` blocks the merge gate.
+**When a hit is already in the pull request,** `secretReviewFindings` produces BLOCKER findings and `secrets-clean` blocks the merge gate. The gate's notice lists file, line and rule id too.
 
 ### Configuration and the allow-list
 
@@ -227,7 +230,7 @@ security:
       action: finding
 ```
 
-`dependency-added` is approximated: it fires on any change to a dependency manifest and does not parse the manifest to see whether a dependency was added. `require-approval` makes `risky-changes-approved` block until a human has approved the current head; `finding` raises a review finding with the configured severity. Like the allow-list, the rules come from the base branch.
+`dependency-added` is approximated: it fires on any change to a dependency manifest and does not parse the manifest to see whether a dependency was added. `require-approval` makes `risky-changes-approved` block until [a person who may approve merges](authorization.md#whose-approval-counts) has approved the current head; `finding` raises a review finding with the configured severity. Like the allow-list, the rules come from the base branch.
 
 ## Redaction
 

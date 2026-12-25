@@ -114,6 +114,14 @@ export interface BodyTrust {
   readonly requiredEvidence: readonly string[];
 }
 
+/** Whether an account that approved the head may approve a merge, as the host read its role. */
+export interface ApproverRole {
+  /** The stable account id. Never a login. */
+  readonly accountId: string;
+  /** `unread`: a source of roles could not be read, and none that was read allows it. Never an approval. */
+  readonly mayApprove: "yes" | "no" | "unread";
+}
+
 /**
  * Every fact a gate decision uses, read fresh immediately before the
  * decision. A snapshot is never cached across jobs and never reconstructed
@@ -129,6 +137,11 @@ export interface PrSnapshot {
   readonly consent: Readable<ConsentState>;
   readonly bodyTrust: Readable<BodyTrust>;
   readonly approval: Readable<ApprovalSummary>;
+  /**
+   * The roles behind the approvals of the head. An approver who is missing here
+   * counts as unread. Unreadable when no rule of the repository asks for one.
+   */
+  readonly approverRoles: Readable<readonly ApproverRole[]>;
   readonly mergeability: Readable<Mergeability>;
   /** Checks at the pull request's head. */
   readonly checks: Readable<readonly CheckRun[]>;

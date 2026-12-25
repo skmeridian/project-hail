@@ -67,6 +67,24 @@ By default only maintainers opt in and command. A pull request author without a 
 
 An override that names an unknown action or role, sets a minimum of `none`, or lowers a guarded action is a configuration error, and Hail refuses to start with it.
 
+### Whose approval counts
+
+On a public repository anybody can approve a pull request, a second account of its author included. So an approving review on the code host meets a rule that asks for a human approval only when all of these hold:
+
+- The account may `approve-merge`, by the table above. Hail reads its role by account id, from the same sources as for a command.
+- It is not the author, not a bot and not Hail itself.
+- The review is for exactly the current commit.
+
+This is one check for `human-approvals`, `dependency-added-needs-approval` and risky changes that need an approval. Roles are read once per account and job, and only when something configured can ask for an approval and somebody approved the current commit. The merge is a job of its own, so it reads them again.
+
+A role that cannot be read is never an approval. If it would decide, the gate says that it could not read it, waits and looks again; when the wait reaches its limit, it stops with one notice.
+
+**Not used by `hail worker` yet.** It does not evaluate these rules. While one of them is `required`, or a setting asks for an approval, it blocks every merge with a notice that names the setting.
+
+A person's request for changes is judged apart from this and needs no role.
+
+An [external reviewer](reviewers.md) is different: there the operator lists the accounts by id, at least one, and only their reviews count. Hail does not ask for their role, so list only people whose approval should count.
+
 ## When a comment counts as a command
 
 Commands are plain-text tags such as `bot:fix`. A comment is a command only if all of these hold:
@@ -76,7 +94,7 @@ Commands are plain-text tags such as `bot:fix`. A comment is a command only if a
 3. The author is not a bot.
 4. The forge positively reports that the comment was never edited. Fix a typo by posting a new comment. If the forge does not say whether or when the comment changed, or reports an edit without naming who made it, Hail assumes an unknown party edited it and ignores it. (An installation may instead accept an edited command when its last editor is named and holds the role too.)
 5. The author holds the required role **now**. Hail reads the role when it is about to act, not when the comment was written, so removing someone's access takes effect at once.
-6. The comment was posted after the pull request's current opt-in. A command left on a pull request before it was opted in does not wake up later. The command that itself opts in is an exception, and so is what only stops: `hold` and `off` count whenever they were written. A hold is recorded before the opt-in too, and is in force once the pull request is opted in. An `unhold` from before the opt-in does not count: give it again.
+6. The comment was posted after the pull request's current opt-in. A command left on a pull request before it was opted in does not wake up later. The command that itself opts in is an exception, and so is what only stops: `hold` and `off` count whenever they were written. (The newest `on` or `off` decides about consent, so an old `off` does not end what a newer `on` started.) A hold is recorded before the opt-in too, and is in force once the pull request is opted in. An `unhold` from before the opt-in does not count: give it again.
 
 Anything that fails a rule is ignored and costs zero tokens. These rules are one function, `authorizeCommand`; no other part of Hail decides whether comment text is a command.
 

@@ -276,4 +276,23 @@ describe("a command that is handled late", () => {
     assert.equal(await h.optIns.get(key), null);
     assert.equal((await h.deps.readConsent(pr.ref)).granted, false);
   });
+
+  it("an off that is read late does not undo a newer on", async () => {
+    const consent = { mode: "command", on: "bot:on", off: "bot:off" } as const;
+    const h = createHarness({ settings: { consent } });
+    const pr = h.host.addPr({ author: MONA });
+    const write = (body: string) => {
+      h.clock.advance(STEP);
+      const comment = h.host.addComment({ kind: "pr", ...pr.ref }, MONA, body);
+      return h.jobFor("comment", pr.ref, { commentId: comment.id }, comment.id);
+    };
+    const off = write("bot:off");
+    await h.run(write("bot:on"));
+    const optIn = await h.optIns.get(h.threadKey(pr.ref));
+    assert.notEqual(optIn, null);
+    const late = await h.run(off);
+    assert.equal(late.job.state, "done");
+    assert.deepEqual(await h.optIns.get(h.threadKey(pr.ref)), optIn);
+    assert.equal((await h.deps.readConsent(pr.ref)).granted, true);
+  });
 });
