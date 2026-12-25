@@ -58,7 +58,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Stateless webhook ingest: verify over raw bytes, deduplicate, enqueue         | In progress | The ingest function and an HTTP server, run by `hail serve`. No real delivery received yet                                                        |
 | Polling ingest for installations that cannot receive webhooks                 | In progress | The comparison, event keys and a tick task. No Postgres cursor store, and nothing schedules the task                                              |
 | Consent policies: label, reviewer, command, branch                            | In progress | The decisions and the fresh reader. No handler calls them                                                                                         |
-| Authorization: roles, permission matrix, command rules, audit                 | In progress | `src/authz` as a library. Nothing calls it                                                                                                        |
+| Authorization: roles, permission matrix, command rules, audit                 | In progress | `src/authz`, used by the worker for every command                                                                                                 |
 
 ### Agents
 

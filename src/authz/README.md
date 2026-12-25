@@ -33,4 +33,4 @@
 
 The operator guide is [docs/authorization.md](../../docs/authorization.md).
 
-Status: the decisions, the role reader and the stores are implemented and tested (the stores against real Postgres). Nothing calls them yet: the pipeline, the CLI and the configuration schema adopt them in later changes.
+Status: the decisions, the role reader and the stores are implemented and tested (the stores against real Postgres). The worker decides every command with them (`src/pipeline/handlers/command.ts`).
