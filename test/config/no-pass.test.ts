@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { staffingOf } from "../../src/cli/compose/staffing.js";
 import { checkConfig } from "../../src/config/check.js";
 import { minimal } from "./fixtures.js";
 
@@ -18,7 +19,7 @@ describe("hail config check, for an external review that can never pass", () => 
         external_review: chain,
         review: { external },
       };
-      const check = checkConfig({ ...base, reviewers, defaults });
+      const check = checkConfig({ ...base, reviewers, defaults }, staffingOf);
       assert.equal(check.ok, true, JSON.stringify(check.problems));
       return check.warnings.some((warning) => warning.message.startsWith("can never pass"));
     };
