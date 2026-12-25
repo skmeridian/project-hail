@@ -595,7 +595,7 @@ test("the registered handler runs through the real job runner and stores the nex
   assert.equal(w.posted().length, 1);
 });
 
-test("shadow mode: the review runs and routes, nothing is posted and nothing is recorded as posted", async () => {
+test("shadow mode: the review runs and routes, nothing is posted and the held-back post is recorded as shadow", async () => {
   const w = world();
   w.harness.mode = "shadow";
   w.agents.script(review("changes", [BUG]));
@@ -605,13 +605,15 @@ test("shadow mode: the review runs and routes, nothing is posted and nothing is 
   assert.deepEqual(w.posted(), []);
   assert.deepEqual(followUpKinds(outcome), ["run.fixer"]);
   assert.ok(w.log.names().includes("effect.would"));
-  assert.equal(await w.effects.has(THREAD, "review-post", w.head()), false);
+  const held = await w.effects.get(THREAD, "review-post", w.head());
+  assert.deepEqual(held?.detail, { shadow: true }, "recorded, flagged, with no forge id");
 
   // Once the repository goes live, the recorded verdict is posted for real, without a second run.
   w.harness.mode = "live";
   await run(w);
   assert.equal(w.agents.calls.length, 1);
   assert.equal(w.posted().length, 1);
+  assert.equal(await w.effects.has(THREAD, "review-post", `${w.head()}:live`), true);
 });
 
 test("writes off: no model call and nothing posted", async () => {

@@ -10,6 +10,7 @@ import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { markDone } from "./effect.js";
 import { postOnce } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 
@@ -157,23 +158,19 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   if (result === "no-consent" || result === "not-owned") {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
   }
+  if (!informational) {
+    // The same transition in shadow and live: a stop was announced at this head, so a human
+    // has the next move. In shadow the row is flagged and nothing was posted.
+    const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
+    await markDone(deps, scope, terminal, { kind: notice.kind, reason: notice.reason });
+  }
   if (result === "shadowed") {
-    // Nothing was sent, so nothing is recorded: the notice is posted for real once the repository is live.
     ctx.log.event("notice.shadowed", { notice: notice.kind, reason: notice.reason, head });
     return {
       kind: "done",
       summary: "shadow mode: the notice was logged, not posted",
       reason: result,
     };
-  }
-  if (!informational) {
-    const taken = await deps.effects.reserve(threadKey, TERMINAL_NOTICE_EFFECT, head, head);
-    if (taken.reserved || taken.existing.state !== "confirmed") {
-      await deps.effects.confirm(threadKey, TERMINAL_NOTICE_EFFECT, head, {
-        kind: notice.kind,
-        reason: notice.reason,
-      });
-    }
   }
   if (result === "posted") deps.metrics.inc("hail_notices_total", { kind: notice.kind });
   ctx.log.event(result === "posted" ? "notice.posted" : "notice.duplicate", {
