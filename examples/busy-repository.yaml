@@ -70,8 +70,11 @@ defaults:
   rules:
     # One small changelog file per pull request, so nobody edits the same one.
     changelog-fragment-required: { mode: required, paths: ["changelog.d/*.md"] }
+  limits:
+    # Small pull requests conflict less. Over this, a person decides.
+    pr:
+      max_changed_lines: { max: 500, action: park }
   fix:
-    max_changed_lines: 300
     test_paths: ["test/**"]
   security:
     risky_changes:

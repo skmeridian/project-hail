@@ -60,8 +60,11 @@ defaults:
   roles:
     review: { agents: [beta], failover: [alpha] }
     fix: { agents: [alpha], failover: [beta] }
+  limits:
+    # Aim for under 500 lines. Over this, a person decides.
+    pr:
+      max_changed_lines: { max: 800, action: park }
   fix:
-    max_changed_lines: 300
     test_paths: ["test/**"]
   merge:
     # A person merges, unless a repository below says otherwise.
