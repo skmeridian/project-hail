@@ -9,7 +9,7 @@ import {
   jobDirsUnder,
   withoutUserinfo,
 } from "../../../src/runners/process/envPolicy.js";
-import { gitSafetyFilesUnder } from "../../../src/runners/process/gitSafety.js";
+import { gitSafetyFilesUnder, isGitSafetyName } from "../../../src/runners/process/gitSafety.js";
 import type { ChildEnvPlan, RunnerAuth } from "../../../src/runners/types.js";
 
 const dirs = jobDirsUnder(path.join("scratch", "run-1"));
@@ -209,13 +209,10 @@ describe("buildChildEnv", () => {
             env[`GIT_CONFIG_VALUE_${String(i)}`] ?? "",
           );
         }
-        assert.deepEqual(Object.fromEntries(settings), {
-          "core.fsmonitor": "false",
-          "protocol.ext.allow": "never",
-          "user.name": "hail-bot",
-          "user.email": identity.email,
-          "core.hooksPath": gitSafety.hooksDir,
-        });
+        assert.equal(settings.get("core.fsmonitor"), "false");
+        assert.equal(settings.get("protocol.ext.allow"), "never");
+        assert.equal(settings.get("user.email"), identity.email);
+        assert.equal(settings.get("core.hooksPath"), gitSafety.hooksDir);
         assert.equal(env["GIT_CONFIG_NOSYSTEM"], "1");
         assert.equal(env["GIT_CONFIG_GLOBAL"], gitSafety.globalConfig);
         // Nothing that could carry core.sshCommand or its like in from the host.
@@ -240,6 +237,9 @@ describe("buildChildEnv", () => {
       GIT_CONFIG_NOSYSTEM: "0",
       GIT_CONFIG: "/tmp/evil-gitconfig",
       GIT_CONFIG_PARAMETERS: "'core.fsmonitor=/tmp/evil'",
+      GIT_EDITOR: "/tmp/evil",
+      GIT_SEQUENCE_EDITOR: "/tmp/evil",
+      GIT_PAGER: "/tmp/evil",
     };
     const names = Object.keys(hostile);
     const lower = Object.fromEntries(
@@ -267,7 +267,7 @@ describe("buildChildEnv", () => {
       });
       const git = Object.fromEntries(
         Object.entries(env)
-          .filter(([name]) => /^GIT_CONFIG/iu.test(name))
+          .filter(([name]) => isGitSafetyName(name))
           .map(([name, value]) => [name.toUpperCase(), value]),
       );
       assert.deepEqual(git, expected, JSON.stringify(source));
@@ -284,15 +284,13 @@ describe("buildChildEnv", () => {
       gitSafety,
       agentGitHooks: "repo",
     });
-    assert.deepEqual(env["GIT_CONFIG_COUNT"], "4");
-    const keys = [0, 1, 2, 3, 4].map((i) => env[`GIT_CONFIG_KEY_${String(i)}`]);
-    assert.deepEqual(keys, [
-      "core.fsmonitor",
-      "protocol.ext.allow",
-      "user.name",
-      "user.email",
-      undefined,
-    ]);
+    const keys: (string | undefined)[] = [];
+    for (let i = 0; i < Number(env["GIT_CONFIG_COUNT"]); i += 1) {
+      keys.push(env[`GIT_CONFIG_KEY_${String(i)}`]);
+    }
+    assert.ok(!keys.includes("core.hooksPath"));
+    assert.ok(keys.includes("core.fsmonitor") && keys.includes("core.editor"));
+    assert.equal(env[`GIT_CONFIG_KEY_${String(keys.length)}`], undefined);
     assert.equal(env["GIT_CONFIG_NOSYSTEM"], "1");
   });
 

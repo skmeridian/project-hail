@@ -3,7 +3,7 @@ import path from "node:path";
 import { looksLikeSecret } from "../../util/redact.js";
 import type { ChildEnvPlan, RunnerAuth } from "../types.js";
 import { isFullDirectory } from "./command.js";
-import { gitSafetyEnv } from "./gitSafety.js";
+import { gitSafetyEnv, isGitSafetyName } from "./gitSafety.js";
 import type { AgentGitHooks, GitSafetyFiles } from "./gitSafety.js";
 
 export { gitSafetyEnv };
@@ -160,6 +160,10 @@ const FORBIDDEN_NAMES = new Set(
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_SYSTEM",
     "GIT_CONFIG_NOSYSTEM",
+    // Each outranks a key of the safety block. Only the block sets these.
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_PAGER",
     // Hooks that load code into every program of a kind before it starts.
     "NODE_OPTIONS",
     "LD_PRELOAD",
@@ -313,7 +317,7 @@ export function buildChildEnv(input: ChildEnvInput): ChildEnv {
   // Last, and from one place: the git safety block. Its names are forbidden to everyone above,
   // so nothing of the kind can be in `out`; the sweep makes that hold even if a rule above changes.
   for (const [key, { name }] of [...out]) {
-    if (/^GIT_CONFIG(?:_|$)/iu.test(name)) out.delete(key);
+    if (isGitSafetyName(name)) out.delete(key);
   }
   for (const [name, value] of Object.entries(gitSafetyEnv(input.gitSafety, input.agentGitHooks))) {
     put(name, value);

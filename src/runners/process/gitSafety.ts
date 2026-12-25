@@ -44,28 +44,63 @@ export function gitSafetyFilesUnder(
 }
 
 /**
+ * A program that does nothing and succeeds, for the settings that name a
+ * program git starts by itself. Git for Windows ships one too. It is found
+ * through `PATH`, which holds only absolute directories of the host's.
+ */
+export const GIT_NO_OP_PROGRAM = "true";
+
+/**
+ * Environment variables, besides the `GIT_CONFIG…` family, that only the
+ * git safety block may set: each outranks the configuration key of the same
+ * purpose, so leaving one to an adapter would undo the block.
+ */
+export const GIT_SAFETY_ENV_NAMES: readonly string[] = [
+  "GIT_EDITOR",
+  "GIT_SEQUENCE_EDITOR",
+  "GIT_PAGER",
+];
+
+/** True for a variable name only {@link gitSafetyEnv} may set. Case-insensitive, as names are on Windows. */
+export function isGitSafetyName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return /^GIT_CONFIG(?:_|$)/u.test(upper) || GIT_SAFETY_ENV_NAMES.includes(upper);
+}
+
+/**
  * The git safety block: the environment that makes every `git` an agent
- * child starts ignore the ways a checkout can make git run a program, and
- * commit as the bot.
+ * child starts ignore the ways a checkout's configuration can make git run a
+ * program, and commit as the bot.
  *
  * Invariants:
- * - This function is the ONLY source of `GIT_CONFIG_COUNT`, the numbered
- *   `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_NOSYSTEM` and
- *   `GIT_CONFIG_GLOBAL` in a child's environment. Those names are forbidden
- *   to inherited, adapter-set and caller host-set values, and `buildChildEnv`
- *   applies this block last, so nothing can override, extend or strip it.
- * - Configuration given this way outranks the repository's `.git/config`,
- *   so a planted `core.fsmonitor` (run by `git status` and `git diff`) or
- *   `core.hooksPath` has no effect, `protocol.ext.allow=never` refuses the
- *   `ext::` transport that runs a command as a "remote", and a `user.name`
- *   or `user.email` written into the checkout cannot make a commit look like
- *   somebody else's.
+ * - This function is the ONLY source of the `GIT_CONFIG…` variables and of
+ *   {@link GIT_SAFETY_ENV_NAMES} in a child's environment. Those names are
+ *   forbidden to inherited, adapter-set and caller host-set values, and
+ *   `buildChildEnv` applies this block last, so nothing can override, extend
+ *   or strip it.
+ * - Configuration given this way outranks the repository's `.git/config`
+ *   and every file that one includes (`include.path`, `includeIf`): an
+ *   include cannot be switched off, but a key the block sets wins wherever
+ *   the planted value was written.
+ * - Each key below names, in a checkout's configuration, a program git
+ *   starts without being asked: `core.fsmonitor` (on `status` and `diff`),
+ *   hooks (`core.hooksPath`), the editors (`commit`, `rebase -i`), the
+ *   signing programs (with `commit.gpgSign`/`tag.gpgSign`, or `-S`), the
+ *   credential helpers and the password prompt, the pager, and the `ext::`
+ *   transport. The block replaces each with a harmless value.
+ * - `user.name`/`user.email` are the bot's, so an identity written into the
+ *   checkout cannot make a commit look like somebody else's.
  * - With hooks `off`, `core.hooksPath` names an empty directory: a real
  *   one, because the null device has no spelling that works on every host.
- * - The system and user configuration files are not read: the first is
- *   switched off and the second is an empty file. `core.sshCommand` and the
- *   like therefore come from nowhere but the repository, and the variables
- *   that would set them (`GIT_SSH_COMMAND`…) are forbidden.
+ * - The system and user configuration files are not read.
+ *
+ * NOT covered, because git offers no key that switches them off:
+ * `diff.external` (an empty value makes `git diff` fail instead), the
+ * `filter.<name>.clean/smudge/process` and `diff.<name>.textconv/command`
+ * and `merge.<name>.driver` programs that a `.gitattributes` entry selects,
+ * `alias.*`, URL-scoped `credential.<url>.helper`, `pager.<command>` and
+ * `core.sshCommand`. A runner that lets the agent write `.git/config` AND
+ * run git is therefore still not confined by this block alone.
  *
  * Needs git {@link MIN_GIT_VERSION} or later; see {@link checkGitVersion}.
  */
@@ -78,11 +113,28 @@ export function gitSafetyEnv(
     ["protocol.ext.allow", "never"],
     ["user.name", files.identity.name],
     ["user.email", files.identity.email],
+    ["core.editor", GIT_NO_OP_PROGRAM],
+    ["sequence.editor", GIT_NO_OP_PROGRAM],
+    ["core.pager", "cat"],
+    // Empty: no prompt program, and an empty helper resets the list of helpers read so far.
+    ["core.askPass", ""],
+    ["credential.helper", ""],
+    ["commit.gpgSign", "false"],
+    ["tag.gpgSign", "false"],
+    ["gpg.format", "openpgp"],
+    ["gpg.program", GIT_NO_OP_PROGRAM],
+    ["gpg.openpgp.program", GIT_NO_OP_PROGRAM],
+    ["gpg.ssh.program", GIT_NO_OP_PROGRAM],
+    ["gpg.x509.program", GIT_NO_OP_PROGRAM],
   ];
   if (hooks !== "repo") settings.push(["core.hooksPath", files.hooksDir]);
   const env: Record<string, string> = {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: files.globalConfig,
+    // Each of these outranks its configuration key, so the block states both.
+    GIT_EDITOR: GIT_NO_OP_PROGRAM,
+    GIT_SEQUENCE_EDITOR: GIT_NO_OP_PROGRAM,
+    GIT_PAGER: "cat",
     GIT_CONFIG_COUNT: String(settings.length),
   };
   settings.forEach(([key, value], index) => {

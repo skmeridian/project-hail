@@ -5,6 +5,7 @@ import {
   checkGitVersion,
   gitSafetyEnv,
   gitSafetyFilesUnder,
+  isGitSafetyName,
   planGitSafety,
 } from "../../../src/runners/process/gitSafety.js";
 import type { GitSafetyInput } from "../../../src/runners/process/gitSafety.js";
@@ -64,21 +65,53 @@ describe("checkGitVersion", () => {
 });
 
 describe("gitSafetyEnv", () => {
-  it("sets the bot identity next to the safety settings", () => {
-    const files = gitSafetyFilesUnder("/host/git-safety-run-1", identity);
-    const env = gitSafetyEnv(files);
+  const files = gitSafetyFilesUnder("/host/git-safety-run-1", identity);
+  const settingsOf = (
+    env: Readonly<Record<string, string>>,
+  ): Record<string, string | undefined> => {
     const settings: Record<string, string | undefined> = {};
     for (let i = 0; i < Number(env["GIT_CONFIG_COUNT"]); i += 1) {
       settings[env[`GIT_CONFIG_KEY_${String(i)}`] ?? ""] = env[`GIT_CONFIG_VALUE_${String(i)}`];
     }
-    assert.deepEqual(settings, {
+    return settings;
+  };
+
+  it("replaces every key that names a program git starts by itself, and sets the bot identity", () => {
+    const env = gitSafetyEnv(files);
+    assert.deepEqual(settingsOf(env), {
       "core.fsmonitor": "false",
       "protocol.ext.allow": "never",
       "user.name": "hail-bot",
       "user.email": identity.email,
+      "core.editor": "true",
+      "sequence.editor": "true",
+      "core.pager": "cat",
+      "core.askPass": "",
+      "credential.helper": "",
+      "commit.gpgSign": "false",
+      "tag.gpgSign": "false",
+      "gpg.format": "openpgp",
+      "gpg.program": "true",
+      "gpg.openpgp.program": "true",
+      "gpg.ssh.program": "true",
+      "gpg.x509.program": "true",
       "core.hooksPath": files.hooksDir,
     });
-    assert.equal(Object.keys(env).length, 3 + 2 * 5, "nothing beyond the block");
+    const others = Object.keys(env).filter((name) => !/^GIT_CONFIG_(?:KEY|VALUE)_\d+$/u.test(name));
+    assert.deepEqual(others.sort(), [
+      "GIT_CONFIG_COUNT",
+      "GIT_CONFIG_GLOBAL",
+      "GIT_CONFIG_NOSYSTEM",
+      "GIT_EDITOR",
+      "GIT_PAGER",
+      "GIT_SEQUENCE_EDITOR",
+    ]);
+    assert.equal(Object.keys(env).length, 6 + 2 * 17, "nothing beyond the block");
+    for (const name of Object.keys(env)) assert.equal(isGitSafetyName(name.toLowerCase()), true);
+  });
+
+  it("does not set diff.external: an empty value would make git diff fail", () => {
+    assert.equal("diff.external" in settingsOf(gitSafetyEnv(files)), false);
   });
 });
 

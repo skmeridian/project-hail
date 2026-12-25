@@ -47,20 +47,21 @@ switch (mode) {
     break;
   }
   case "git": {
-    // A pretend agent that uses git the way a fixer does: looks at the tree, then commits.
-    const run = (args) => {
-      const done = spawnSync("git", args, { encoding: "utf8", windowsHide: true });
-      print(`GIT ${args[0]} exit=${String(done.status)} ${JSON.stringify(done.stderr ?? "")}`);
-      return done.status;
-    };
-    const codes = [
-      run(["status", "--porcelain"]),
-      run(["diff", "--stat"]),
-      run(["add", "-A"]),
-      run(["commit", "-m", "agent commit"]),
-      run(["status", "--porcelain"]),
-    ];
-    writeFileSync(process.env.HAIL_RESULT_FILE, `git exits: ${codes.join(",")}`);
+    // A pretend agent that uses git: runs the commands it was given (a JSON list of
+    // `{ args, input? }`) and answers with each exit code and what each printed.
+    const commands = JSON.parse(rest[0] ?? "[]");
+    const results = commands.map(({ args, input }) => {
+      const done = spawnSync("git", args, {
+        encoding: "utf8",
+        windowsHide: true,
+        ...(input === undefined ? {} : { input }),
+      });
+      print(
+        `GIT ${args.join(" ")} exit=${String(done.status)} ${JSON.stringify(done.stderr ?? "")}`,
+      );
+      return { exit: done.status, out: (done.stdout ?? "").trim() };
+    });
+    writeFileSync(process.env.HAIL_RESULT_FILE, JSON.stringify(results));
     print("SAY result written");
     break;
   }
