@@ -64,6 +64,8 @@ export function busyRetryAt(now: Date, queuedAt: Date = now): Date {
 /** A run that may start: its row exists and its budget is reserved. */
 export interface Ticket {
   readonly runId: string;
+  /** Where the run's log goes; also on the run's row. */
+  readonly transcriptPath: string;
   readonly reservationId: string;
   readonly runner: Runner;
   readonly model?: string;
@@ -97,6 +99,7 @@ type TurnDeps = Pick<
   | "agents"
   | "onExhaustion"
   | "hostName"
+  | "transcriptFor"
 >;
 
 /**
@@ -133,9 +136,10 @@ export async function openTicket(
       };
     }
     const model = decision.model ?? runner.defaults.model;
+    const transcriptPath = deps.transcriptFor({ threadKey, role });
     const run: NewAgentRun = {
       ...{ jobId: input.jobId, threadKey, role, runner: runner.id, model: model ?? null },
-      ...{ host: deps.hostName, resultPath: null, transcriptPath: null },
+      ...{ host: deps.hostName, resultPath: null, transcriptPath },
     };
     const account = deps.accountOf(runner.id);
     const row =
@@ -157,6 +161,7 @@ export async function openTicket(
     }
     return {
       runId: row.id,
+      transcriptPath,
       reservationId: reserved.reservation.id,
       runner,
       ...(model === undefined ? {} : { model }),
@@ -244,6 +249,7 @@ export async function runTicket(
       auth: deps.runnerAuth(ticket.runner.id),
       timeoutMs: settings.timeoutMs,
       scratchDir: run.scratchDir,
+      transcriptPath: ticket.transcriptPath,
       headSha: run.headSha,
       resultNonce: run.nonce,
       onActivity: run.onActivity,

@@ -42,7 +42,9 @@ Code never calls `mkdir` or spawns a process for a durable resource directly. It
 
 By default a checkout lives for one job. Keeping one per pull request is an explicit choice: the row is then owned by the thread, has an expiry, and each job that uses it records itself as the holder.
 
-`CappedFile` (`src/core/cappedFile.ts`) is the writer for transcripts and logs: a transcript is cut at its cap with one marker line and the rest is dropped; a log rotates through a fixed number of generations. Neither can grow without bound.
+`CappedFile` (`src/core/cappedFile.ts`) is a writer for logs that rotate through a fixed number of generations. The log of an agent run is cut at its cap with one marker line; only how the run ended is written after that. Neither can grow without bound.
+
+The [log of an agent run](observability.md#the-log-of-an-agent-run) is the one resource that is kept after its owner has ended, also when the worker was killed: it is what explains the end. Its ledger row stays until `cleanup.transcripts` removes the file.
 
 ## What the janitor removes
 
