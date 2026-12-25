@@ -12,9 +12,11 @@ export type NoticeKind =
   | "budget-warning"
   | "budget-exhausted"
   | "limit-reached"
+  | "limit-parked"
   | "runner-unavailable"
   | "config-invalid"
   | "job-failed"
+  | "wait-expired"
   | "merged";
 
 /**

@@ -1,0 +1,235 @@
+/**
+ * Pieces the review and fix handlers share: how a stop becomes exactly one
+ * notice job, where a thread goes next under the stage policy, and what the
+ * loop governor is asked.
+ */
+import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
+import type { ConsentDecision } from "../consent/types.js";
+import { limitNoticeKind } from "../limits/verdict.js";
+import { buildNotice } from "../notices.js";
+import type { Notice, NoticeKind } from "../types.js";
+import type { TicketRefusal } from "./agentTurn.js";
+import { isOutcome, noticeJob, scopeOf } from "./common.js";
+import type { Scope } from "./common.js";
+import type { LoopState } from "./deps.js";
+import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
+import { readConsentOrRetry } from "./post.js";
+import { firstStage, stageAfter } from "./stages.js";
+import type { StageKind } from "./stages.js";
+
+/** The verdict source name of the internal reviewer in the verdict log. */
+export const INTERNAL_SOURCE = "internal";
+
+/**
+ * The category of a finding about the size of the change. The host computes
+ * such findings from the diff. A fixer cannot make a pull request smaller,
+ * so a size finding is advice to a human and is never handed to the fixer.
+ */
+export const SIZE_CATEGORY = "size";
+
+/** True for a finding the fixer must never be asked to act on. */
+export function isSizeFinding(finding: { readonly category?: string }): boolean {
+  return finding.category?.trim().toLowerCase() === SIZE_CATEGORY;
+}
+
+/**
+ * The stage that follows a step under the stage policy: after a fix the
+ * first enabled stage, after the internal review the first enabled stage
+ * behind it. A stage that is `off` is never routed to, and the gate is
+ * always there.
+ */
+export function nextStageKind(after: "fix" | "internal", stages: ReviewStagePolicy): StageKind {
+  if (after === "fix") return firstStage(stages);
+  return stageAfter("run.internal-review", stages) ?? "run.merge";
+}
+
+/**
+ * The outcome of a stop: the step ended without doing its work and a human
+ * is told once. The outcome is `done`, not `failed`, because the worker adds
+ * its own generic notice to a failed job and drops the follow-ups; a stop
+ * carries its one specific notice job itself.
+ */
+export function stopWith(notice: Notice, summary: string): OutcomeWithFollowUps {
+  return {
+    kind: "done",
+    reason: notice.reason,
+    summary,
+    blockers: [{ id: notice.reason, detail: notice.why }],
+    followUps: [
+      noticeJob(notice.threadKey, {
+        kind: notice.kind,
+        reason: notice.reason,
+        head: notice.head,
+        detail: notice.why,
+      }),
+    ],
+  };
+}
+
+/**
+ * Builds a stop notice. The notice job carries its kind, reason, head and
+ * the `why` sentence; the notice handler renders the rest.
+ */
+export function stopNotice(
+  kind: NoticeKind,
+  at: { readonly threadKey: string; readonly head: string },
+  text: { readonly reason: string; readonly what: string; readonly why: string },
+  extraActions: readonly string[] = [],
+): Notice {
+  return buildNotice({
+    kind,
+    threadKey: at.threadKey,
+    head: at.head,
+    ...text,
+    actions: [...extraActions, "Ask for another attempt at this commit, or push a new commit."],
+  });
+}
+
+/**
+ * The outcome for absent consent. Fail closed: nothing is posted, pushed or
+ * queued. (An unreadable consent never gets here: `readConsentOrRetry`
+ * throws for it, so the job comes back instead of being dropped.)
+ */
+export function withoutConsent(decision: ConsentDecision): OutcomeWithFollowUps {
+  return {
+    kind: "ignored",
+    reason: "no-consent",
+    summary: `consent is absent (${decision.reason}); nothing was done`,
+  };
+}
+
+/** What a step knows once it may start. */
+export interface StepEntry {
+  readonly scope: Scope;
+  readonly threadKey: string;
+  readonly settings: AgentStepSettings;
+  /** The consent decision the step started under; read again before every outward write. */
+  readonly consent: ConsentDecision;
+}
+
+/**
+ * The checks every agent step makes before it reads anything else, or the
+ * outcome that ends the job.
+ *
+ * Invariant: in this order, each before any model call. The repository is
+ * owned and configured (`scopeOf`); consent is granted, read fresh; writes
+ * are not off (a step nobody could see the result of is not worth a model
+ * call); and the repository has agent settings.
+ */
+export async function enterStep(
+  deps: AgentStepDeps,
+  ctx: HandlerContext,
+  event: string,
+): Promise<StepEntry | OutcomeWithFollowUps> {
+  const scope = await scopeOf(deps.kit, ctx, event);
+  if (isOutcome(scope)) return scope;
+  const consent = await readConsentOrRetry(deps.kit, scope.pr);
+  if (!consent.granted) return withoutConsent(consent);
+  const ignored = (reason: string, summary: string): OutcomeWithFollowUps => {
+    ctx.log.event(event, { reason });
+    return { kind: "ignored", reason, summary };
+  };
+  if (writeModeOf(scope.host, scope.repo) === "off") {
+    return ignored("writes-off", "writes are off for this repository");
+  }
+  const own = deps.settingsFor(scope.repo);
+  if (own === null) return ignored("repo-not-configured", "the repository has no agent settings");
+  const settings: AgentStepSettings = {
+    ...own,
+    stages: { ...deps.kit.stages(scope.repo), advisoryFindings: own.advisoryFindings },
+    markerNamespace: scope.settings.markerNamespace,
+    commandTags: Object.values(scope.settings.tags),
+    retryTag: scope.settings.tags.retry,
+  };
+  return { scope, threadKey: ctx.job.threadKey, settings, consent };
+}
+
+/**
+ * Asks the loop governor whether a round may run, and turns a refusal into
+ * the stop it is: one notice, and for a park a wait that expires, so a
+ * parked thread is never silently stuck.
+ *
+ * Invariant: the handlers hold no loop limit of their own. The governor is
+ * asked before every review and every fix round, and a governor that throws
+ * stops the job (the error propagates) rather than letting the round run.
+ *
+ * @returns null when the round may run.
+ */
+export async function governRound(
+  deps: AgentStepDeps,
+  state: Omit<LoopState, "cycle">,
+  log: Pick<Logger, "event">,
+): Promise<OutcomeWithFollowUps | null> {
+  const thread = await deps.kit.threads.get(state.threadKey);
+  const decision = await deps.kit.loopGovernor({ ...state, cycle: thread?.cycle ?? 0 });
+  if (decision.action === "continue") return null;
+  const parked = decision.action === "park";
+  const notice = stopNotice(
+    limitNoticeKind(decision.action),
+    { threadKey: state.threadKey, head: state.head },
+    {
+      reason: decision.reason,
+      what: parked ? "The review and fix loop was parked." : "The review and fix loop was stopped.",
+      why: decision.detail,
+    },
+    ["Decide the open findings yourself, or split the change into smaller pull requests."],
+  );
+  if (decision.action === "park") {
+    await deps.kit.waits.wait(
+      state.threadKey,
+      state.head,
+      decision.reason,
+      ["command", "push"],
+      decision.until,
+      { onExpiry: "notice" },
+    );
+  }
+  log.event(parked ? "loop.parked" : "loop.stopped", {
+    step: state.step,
+    reason: decision.reason,
+    head: state.head,
+  });
+  return stopWith(
+    notice,
+    `the loop governor ${parked ? "parked" : "stopped"} the ${state.step} round`,
+  );
+}
+
+/** The internal reviewer's records at one head, newest last. */
+export function internalAt(
+  history: readonly VerdictRecord[],
+  headSha: string,
+): readonly VerdictRecord[] {
+  return history.filter(
+    (record) => record.source === INTERNAL_SOURCE && record.headSha === headSha,
+  );
+}
+
+/** The stop for a run that may not start: no usable runner, or a budget that would be exceeded. */
+export function refusalStop(
+  refusal: TicketRefusal,
+  at: { readonly threadKey: string; readonly head: string },
+): OutcomeWithFollowUps {
+  if (refusal.kind === "halt") {
+    const notice = stopNotice("runner-unavailable", at, {
+      reason: "no-usable-runner",
+      what: "No agent could be started for this step.",
+      why: refusal.reason,
+    });
+    return stopWith(notice, "no configured runner can take the role");
+  }
+  const limit = refusal.status.limit;
+  const notice = stopNotice(
+    "budget-exhausted",
+    at,
+    {
+      reason: "budget-exhausted",
+      what: "The step was not run: a budget would be exceeded.",
+      why: `The ${limit.scope} budget in ${limit.unit} is used up (${String(refusal.status.used)} of ${String(limit.limit)}).`,
+    },
+    ["Raise the budget, or wait for its window to roll over."],
+  );
+  return stopWith(notice, "a budget would be exceeded; nothing was run");
+}

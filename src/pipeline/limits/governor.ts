@@ -65,6 +65,10 @@ class Grants {
  * `counter`: the value counts completed rounds, the limit is reached when
  * they equal it, and one grant unit buys one round. Otherwise the value may
  * equal the limit and a grant is used whole. Returns null when within.
+ *
+ * `atCeiling` is judged on the measured value, not on the limit in force: a
+ * value the ceiling itself does not allow is one no extension can cover,
+ * however low the configured limit is.
  */
 function check(
   grants: Grants,
@@ -82,8 +86,15 @@ function check(
     if (used === 0) break;
     max = Math.min(ceiling, max + used * unit);
   }
-  return within(max) ? null : { limit, actual, max, atCeiling: max >= ceiling };
+  return within(max) ? null : { limit, actual, max, atCeiling: !within(ceiling) };
 }
+
+/** The highest thresholds configuration can set. A loop stuck by these is stuck whatever was configured or granted. */
+const NO_PROGRESS_CEILING = {
+  maxRepeatedFindings: LIMIT_BOUNDS["no_progress.max_repeated_findings"].ceiling,
+  stalledRounds: LIMIT_BOUNDS["no_progress.stalled_rounds"].ceiling,
+  flipFlopRounds: LIMIT_BOUNDS["no_progress.flip_flop_rounds"].ceiling,
+};
 
 /** At a hard ceiling the answer is `stop`: parking would wait for an extension that can never be granted. */
 function actionOf(halt: Omit<Halt, "action">, configured: BoundAction): BoundAction {
@@ -107,7 +118,7 @@ function actionOf(halt: Omit<Halt, "action">, configured: BoundAction): BoundAct
  *   action `stop`, or else the first with `park`, in a fixed order.
  * - A size finding never routes to a fixer: it stops, parks or warns.
  * - Grant units are used only by a `continue`; a stop or park uses none.
- * - An unreadable clock fails closed: the time limit counts as reached.
+ * - An unreadable clock or count fails closed: it counts as past the ceiling, so the loop stops.
  * - Pure: same state and configuration, same decision.
  */
 export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDecision {
@@ -162,9 +173,14 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   }
 
   const progress = detectNoProgress(state.history, config.noProgress);
-  if (progress.kind === "no-progress" && grants.take("no_progress", 1) === 0) {
-    const action = config.noProgress.action;
-    halts.push({ limit: "no_progress", action, actual: 0, max: 0, atCeiling: false, progress });
+  if (progress.kind === "no-progress") {
+    // Oscillation has no threshold and so no ceiling; the round limits bound it.
+    const worst = detectNoProgress(state.history, { ...config.noProgress, ...NO_PROGRESS_CEILING });
+    const atCeiling = worst.kind === "no-progress" && worst.reason !== "oscillation";
+    if (atCeiling || grants.take("no_progress", 1) === 0) {
+      const halt = { limit: "no_progress", actual: 0, max: 0, atCeiling, progress } as const;
+      halts.push({ ...halt, action: actionOf(halt, config.noProgress.action) });
+    }
   }
 
   const decisive = halts.find((halt) => halt.action === "stop") ?? halts[0];

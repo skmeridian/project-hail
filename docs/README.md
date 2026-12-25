@@ -1,6 +1,6 @@
 # Documentation
 
-The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most of these pages describe a design whose building blocks exist as tested libraries and are not yet composed into a runnable worker. [roadmap.md](roadmap.md) says what is on `main`.
+The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most of these pages describe a design whose building blocks exist as tested libraries and are not yet composed into a runnable worker. [status.md](status.md) says what is confirmed to work and on what evidence; [roadmap.md](roadmap.md) says what is planned.
 
 ## Start here
 
@@ -10,6 +10,7 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most
 - [observability.md](observability.md): the metric catalogue, label rules and exporters. Vendor-neutral; the instrumented modules are still being built.
 - [faq.md](faq.md): short answers to common questions.
 - [design-notes/failure-modes.md](design-notes/failure-modes.md): failure modes a bot of this kind must be designed for, and how Hail answers each.
+- [status.md](status.md): **what is confirmed to work, and what is not**: an evidence level, the backing test or document and the known limits for every part of Hail. Read this before relying on anything.
 - [roadmap.md](roadmap.md): what is planned for v0.1, v0.2 and v0.3, and the honest status of each item.
 
 ## Operating and configuring

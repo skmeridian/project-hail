@@ -1,0 +1,195 @@
+/**
+ * What the review and fix handlers need from outside, as narrow interfaces.
+ *
+ * A handler is a thin IO shell: every decision it makes is a pure function
+ * from another module, and every boundary it crosses is declared here so an
+ * in-memory fake can stand in for it. Composition code builds these from
+ * the real modules (the code host, the stores, the workspace manager, the
+ * agent executor); nothing here names a concrete implementation.
+ */
+import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import type {
+  AgentRunStore,
+  BreakerStore,
+  BudgetLedger,
+  ExhaustionEvent,
+  HandlerContext,
+  UsageAmount,
+  VerdictLog,
+} from "../../core/types.js";
+import type { CodeHost, PullRequest, RepoRef } from "../../forge/types.js";
+import type {
+  CapabilityProfile,
+  RoleAssignment,
+  RunnerAuth,
+  RunnerRegistry,
+  RunRequest,
+  RunResult,
+  Runner,
+} from "../../runners/types.js";
+import type { PromptOverlay } from "../prompts.js";
+import type { StepKey } from "../stepBudget.js";
+import type { HandlerDeps, StagePolicy } from "./deps.js";
+import type { FixCheckoutPort, FixSettings } from "./fixPorts.js";
+
+/** The stage policy of a repository, with what happens to the findings of an advisory internal review. */
+export interface ReviewStagePolicy extends StagePolicy {
+  /** Advisory findings are handed to the fixer, or only posted. */
+  readonly advisoryFindings: "fix" | "post-only";
+}
+
+/** How one agent role is run for a repository. */
+export interface RoleSettings {
+  readonly assignment: RoleAssignment;
+  /** The role's prompt template, read from configuration or the base branch, never from the pull request head. */
+  readonly template: string;
+  readonly timeoutMs: number;
+  readonly idleTimeoutMs?: number;
+  /** Cap on the untrusted context placed in one prompt, in characters. */
+  readonly maxDataChars: number;
+  /** What one run is expected to cost; reserved against the budgets before the run starts. */
+  readonly estimate: UsageAmount;
+}
+
+/**
+ * What composition supplies per repository for the agent steps, from
+ * configuration or the base branch only. Null from `settingsFor` means the
+ * repository has no agent configuration, and nothing is run.
+ */
+export interface AgentRepoSettings {
+  readonly review: RoleSettings;
+  /** `review.advisory_findings`: what happens to the findings of an advisory internal review. */
+  readonly advisoryFindings: "fix" | "post-only";
+  /** Automatic re-runs of a step that produced no usable result, per head. */
+  readonly maxAutoRetries: number;
+}
+
+/** Everything a step decides from, resolved once per job from the kit's settings and {@link AgentRepoSettings}. */
+export interface AgentStepSettings extends AgentRepoSettings {
+  readonly stages: ReviewStagePolicy;
+  /** Hidden-marker namespace, or null where the forge keeps no hidden markers. */
+  readonly markerNamespace: string | null;
+  /** Every command tag in force, so posted model text cannot issue one. */
+  readonly commandTags: readonly string[];
+  /** The tag a trusted human writes to ask for another attempt; named in notices. */
+  readonly retryTag: string;
+}
+
+/**
+ * The code host a handler is given. It is always the one composition wrapped
+ * with `guardWrites`: the write guard recognises that exact object, so a
+ * handler holding any other host is refused every write.
+ */
+export type HandlerHost = CodeHost;
+
+/** A checkout request: one pull request at one exact commit, for one job. */
+export interface CheckoutRequest {
+  readonly pull: PullRequest;
+  readonly headSha: string;
+  readonly threadKey: string;
+  /** The job that owns the checkout in the resource ledger. */
+  readonly jobId: string;
+  readonly profile: CapabilityProfile;
+  readonly signal: AbortSignal;
+}
+
+/**
+ * A prepared checkout and the duty to give it back. The implementation
+ * registers the checkout in the resource ledger before creating anything;
+ * the handler calls `release` in a `finally`, on success and on failure.
+ */
+export interface Checkout {
+  /** The directory an agent runs in. */
+  readonly cwd: string;
+  /** A registered per-job directory the agent may write to. */
+  readonly scratchDir: string;
+  /** Idempotent; never throws. */
+  release(): Promise<void>;
+}
+
+/** The only way a handler gets a checkout. Throws a classified error when the head is not the requested commit. */
+export interface CheckoutPort {
+  acquire(request: CheckoutRequest): Promise<Checkout>;
+}
+
+/** A run request with its mandatory result nonce, as the agent executor reads it. */
+export type NoncedRunRequest = RunRequest & { readonly resultNonce: string };
+
+/** Runs one agent to completion. Never throws for a failed run; the failure is in the result. */
+export interface AgentPort {
+  run(runner: Runner, request: NoncedRunRequest): Promise<RunResult>;
+}
+
+/**
+ * Durable counters per `(thread, head, step)`. They live in the store so a
+ * re-delivered or re-queued job gets no fresh allowance.
+ */
+export interface StepLedger {
+  /** The current count (0 when never spent). */
+  read(key: StepKey): Promise<number>;
+  /** Adds one and returns the new count. */
+  spend(key: StepKey): Promise<number>;
+  /** The counts of one step for every head of a thread. */
+  byHead(threadKey: string, step: string): Promise<Readonly<Record<string, number>>>;
+}
+
+/** The instruction text that may reach a prompt's instruction section, already checked for provenance. */
+export interface TrustedInstructions {
+  /** `Spec:` lines taken from a body whose last editor is trusted; empty otherwise. */
+  readonly specLines: readonly string[];
+  readonly overlay?: PromptOverlay;
+}
+
+/**
+ * The agent-step dependencies of the handler bundle: what the review and fix
+ * handlers need beyond the kit (`HandlerDeps`), which carries them as its
+ * `agentStep` member.
+ */
+export interface AgentStepPorts {
+  /** The agent settings of a repository, or null when it has none (nothing is run). */
+  settingsFor(repo: RepoRef): AgentRepoSettings | null;
+  /** The fix step's settings, or null when the repository has no fixer (nothing is run). */
+  fixSettingsFor(repo: RepoRef): FixSettings | null;
+  /** Reads what may instruct the agent for this pull request. Text of the pull request itself is never among it unless trusted. */
+  instructionsFor(pull: PullRequest): Promise<TrustedInstructions>;
+  readonly steps: StepLedger;
+  readonly verdicts: VerdictLog;
+  readonly budget: Pick<BudgetLedger, "reserve" | "settle" | "release">;
+  readonly breakers: BreakerStore;
+  readonly runners: RunnerRegistry;
+  runnerAuth(runnerId: string): RunnerAuth;
+  /**
+   * Applies the exhaustion policy to a provider-side exhaustion event. It
+   * must open the breaker the policy names before it resolves: assignment
+   * reads only breakers, so the handler's next assignment then moves to a
+   * failover runner or reports a pause.
+   */
+  onExhaustion(
+    event: ExhaustionEvent,
+    subject: { readonly threadKey: string; readonly role: string },
+  ): Promise<void>;
+  readonly runs: Pick<AgentRunStore, "start" | "finish">;
+  readonly agents: AgentPort;
+  readonly checkouts: CheckoutPort;
+  /** Checkouts for write-profile runs, which the host commits in and pushes from. */
+  readonly fixCheckouts: FixCheckoutPort;
+  /** This host's name, for the agent-run row. */
+  readonly hostName: string;
+  /** A fresh, unguessable result nonce: 16 to 64 letters, digits, `_` or `-`. */
+  newNonce(): string;
+}
+
+/** What the review and fix handlers work with: their own ports and the kit they came in. */
+export type AgentStepDeps = AgentStepPorts & { readonly kit: HandlerDeps };
+
+/** The handlers' view of the bundle. Pure: no IO, nothing copied but references. */
+export function agentStepDeps(kit: HandlerDeps): AgentStepDeps {
+  return { ...kit.agentStep, kit };
+}
+
+/**
+ * A handler as this module builds it: a core `Handler` whose outcome also
+ * names the jobs that continue the thread. The worker stores both in one
+ * write.
+ */
+export type StepHandler = (ctx: HandlerContext) => Promise<OutcomeWithFollowUps>;

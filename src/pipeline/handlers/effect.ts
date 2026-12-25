@@ -1,6 +1,6 @@
 import { EffectNotSentError, LeaseLostError, TransientError } from "../../core/types.js";
-import type { EffectProbe, HandlerContext } from "../../core/types.js";
-import { isShadowed, onceWhenLive } from "../../forge/writeGuard.js";
+import type { EffectProbe, EffectRecord, HandlerContext, JsonObject } from "../../core/types.js";
+import { isShadowed, onceWhenLive, writeModeOf } from "../../forge/writeGuard.js";
 import type { CodeHost, RepoRef } from "../../forge/types.js";
 
 import { ownership } from "./common.js";
@@ -21,8 +21,9 @@ export interface EffectKey {
  * - `done`: this call performed the write; `value` is what the forge returned.
  * - `already`: it was performed before (recorded, or proved by the probe).
  * - `shadowed`: the repository is in shadow mode. The write was logged as
- *   `effect.would`, nothing was sent and nothing was recorded. There is no
- *   value: a stand-in result or id must never be stored as something real.
+ *   `effect.would` and nothing was sent. The effect IS recorded, flagged
+ *   `shadow`, so the state moves exactly as it does live. There is no value:
+ *   a stand-in result or id must never be stored as something real.
  * - `not-owned`: this installation no longer owns the repository. Nothing ran.
  */
 export type EffectResult<T> =
@@ -40,8 +41,11 @@ export type EffectResult<T> =
  *   under the same fencing epoch the job started with.
  * - The write runs at most once per key across workers, retries and
  *   duplicate jobs, fenced by the job's lease (`onceWhenLive`).
- * - In shadow mode the step is logged and the job goes on normally, but the
- *   effect is not recorded and no stand-in value reaches the caller.
+ * - Shadow mode makes the SAME state transitions as live; only the outward
+ *   write is withheld. The effect is recorded with `{ shadow: true }` and no
+ *   forge id, a repeat answers `already`, and no stand-in value reaches the
+ *   caller. A row recorded in shadow never stands for a real write: once the
+ *   repository is live the effect runs for real (see {@link liveKeyOf}).
  * - An effect whose earlier outcome is unknown is settled by `probe` (a read
  *   of the forge) and never repeated blind; without a probe it is not repeated.
  *
@@ -63,10 +67,13 @@ export async function effect<T>(
     return grant.allowed && grant.epoch === target.epoch;
   };
   if (!(await fenced())) return { status: "not-owned" };
+  const shadow = writeModeOf(target.host, target.repo) === "shadow";
+  const effectKey = shadow ? key.key : await liveKeyOf(deps, key);
+  const named = { threadKey: key.threadKey, kind: key.kind, key: effectKey };
   let lost = false;
   const result = await onceWhenLive(
     { host: target.host, repo: target.repo, effects: deps.effects },
-    key,
+    named,
     async () => {
       // Asked again after the key was reserved, immediately before the request leaves.
       if (!(await fenced())) {
@@ -86,12 +93,72 @@ export async function effect<T>(
   });
   if (result === null) return { status: "not-owned" };
   if (result.ran) {
-    return isShadowed(result.value)
-      ? { status: "shadowed" }
-      : { status: "done", value: result.value };
+    if (!isShadowed(result.value)) return { status: "done", value: result.value };
+    await markDone(deps, target, key);
+    return { status: "shadowed" };
   }
-  if ("shadowed" in result) return { status: "shadowed" };
+  if ("shadowed" in result) {
+    await markDone(deps, target, key);
+    return { status: "shadowed" };
+  }
   if (result.leaseLost === true) throw new LeaseLostError();
   if (result.state === "confirmed") return { status: "already" };
   throw new TransientError(`effect ${key.kind} is ${result.state ?? "pending"}; settling later`);
+}
+
+/** The flag on an effect row that was recorded in shadow mode: no write was sent for it. */
+export const SHADOW_FLAG = "shadow";
+
+function isShadowRow(row: EffectRecord | null): boolean {
+  return row?.detail?.[SHADOW_FLAG] === true;
+}
+
+/**
+ * The key an effect is recorded under while the repository is live.
+ *
+ * Invariant: a row recorded in shadow mode never stands for a real write.
+ * When the plain key holds a shadow row, the live effect uses a key of its
+ * own, so it runs (once) for real after the repository goes live.
+ */
+export async function liveKeyOf(deps: HandlerDeps, key: EffectKey): Promise<string> {
+  const row = await deps.effects.get(key.threadKey, key.kind, key.key);
+  return isShadowRow(row) ? `${key.key}:live` : key.key;
+}
+
+/**
+ * Records a state transition that is not itself a forge write (a terminal
+ * notice stands, an approval was given), the same way in shadow and live.
+ *
+ * Invariant: in shadow mode the row carries `{ shadow: true }` and none of
+ * `detail` that names a forge object; live rows never carry the flag.
+ * Idempotent.
+ */
+export async function markDone(
+  deps: HandlerDeps,
+  target: { readonly host: CodeHost; readonly repo: RepoRef },
+  key: EffectKey,
+  detail: JsonObject = {},
+): Promise<void> {
+  const shadow = writeModeOf(target.host, target.repo) === "shadow";
+  const effectKey = shadow ? key.key : await liveKeyOf(deps, key);
+  const taken = await deps.effects.reserve(key.threadKey, key.kind, effectKey, key.head);
+  if (!taken.reserved && taken.existing.state === "confirmed") return;
+  const stored = shadow ? { ...detail, [SHADOW_FLAG]: true } : detail;
+  await deps.effects.confirm(key.threadKey, key.kind, effectKey, stored);
+}
+
+/**
+ * True when the effect or state named by `key` stands in the repository's
+ * current mode: a live row always, a shadow row only while in shadow mode.
+ */
+export async function isDone(
+  deps: HandlerDeps,
+  target: { readonly host: CodeHost; readonly repo: RepoRef },
+  key: EffectKey,
+): Promise<boolean> {
+  const row = await deps.effects.get(key.threadKey, key.kind, key.key);
+  if (row === null || row.state !== "confirmed") return false;
+  if (!isShadowRow(row)) return true;
+  if (writeModeOf(target.host, target.repo) === "shadow") return true;
+  return deps.effects.has(key.threadKey, key.kind, `${key.key}:live`);
 }

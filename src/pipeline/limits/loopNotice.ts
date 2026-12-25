@@ -9,11 +9,14 @@ export interface Halt {
   readonly actual: number;
   /** The limit in force, grants already used included. */
   readonly max: number;
-  /** True when the limit in force is the hard ceiling: nothing can raise it. */
+  /** True when the value is one the hard ceiling does not allow: no extension can cover it. */
   readonly atCeiling: boolean;
   readonly progress?: Extract<Progress, { kind: "no-progress" }>;
   readonly finding?: SizeFinding;
 }
+
+/** Longest part of a file path quoted in a notice, so a path cannot push the advice out of the capped text. */
+const MAX_PATH_CHARS = 200;
 
 const NOT_CONVERGING: Readonly<Record<string, string>> = {
   oscillation: "a fix brought back something an earlier fix had removed",
@@ -32,7 +35,10 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     };
   }
   if (halt.finding !== undefined) {
-    const where = halt.finding.path === undefined ? "" : ` in ${JSON.stringify(halt.finding.path)}`;
+    const where =
+      halt.finding.path === undefined
+        ? ""
+        : ` in ${JSON.stringify(halt.finding.path.slice(0, MAX_PATH_CHARS))}`;
     return {
       what: "The change is over a size limit. A fixer cannot make a change smaller, so none was started.",
       why: `${figures}${where}.`,
@@ -66,7 +72,8 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
  * human can do. The text is host-authored; a file path appears only quoted,
  * and the caller still passes every field through the outbound guard.
  *
- * Invariant: `actions` is never empty, and an extension is offered only
+ * Invariants: `reason` is a notice reason code (lowercase words joined by
+ * hyphens), which `buildNotice` requires; `actions` is never empty, and an extension is offered only
  * when the limit is below its hard ceiling.
  */
 export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
@@ -75,6 +82,8 @@ export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
     ? "This limit is at its hard ceiling and cannot be extended."
     : `A maintainer can comment ${extendCommand} to extend this limit once for this pull request.`;
   const reason =
-    halt.progress === undefined ? `limit.${halt.limit}` : `no-progress.${halt.progress.reason}`;
+    halt.progress === undefined
+      ? `limit-${halt.limit.replace(/[._]/gu, "-")}`
+      : `no-progress-${halt.progress.reason}`;
   return { reason, what, why, actions: [...first, extend] };
 }
