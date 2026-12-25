@@ -6,6 +6,8 @@ import type { ConfigIssue } from "./errors.js";
 import { isPlainObject } from "./merge.js";
 import { parseConfig, readYaml } from "./parse.js";
 import { anyReviewRequired, reviewStagesOf } from "./reviewStages.js";
+import { formatStages, personMerges, stagesOf } from "./stages.js";
+import type { StageSummary } from "./stages.js";
 import type { HailConfig } from "./types.js";
 
 /** One effective setting: its path and its value as text. */
@@ -26,6 +28,8 @@ export interface ConfigCheck {
   readonly warnings: readonly ConfigIssue[];
   /** Choices worth seeing that are not problems, such as a review stage set to advisory. Never fail `--strict`. */
   readonly notes: readonly ConfigIssue[];
+  /** Which stages run for each repository and who merges, in file order. Empty unless `ok`. */
+  readonly stages: readonly StageSummary[];
   /** The installation-wide settings with every default applied. Empty unless `ok`. */
   readonly installation: readonly EffectiveSetting[];
   /** Per repository, by slug: its settings with defaults and overrides applied. Empty unless `ok`. */
@@ -150,9 +154,11 @@ const STAGE_NOTE = {
 /**
  * What `hail config check` says about the review stages of each repository.
  *
- * One warning per repository when no stage is `required`: nothing then
+ * One finding per repository when no stage is `required`: nothing then
  * reviews a change in a way that can block its merge, whatever combination
- * of `advisory` and `off` produced that. The default (internal required, no
+ * of `advisory` and `off` produced that. It is a warning when Hail merges
+ * (`merge.allow_unreviewed`), and a note when a person does: a person who
+ * merges is the review, so that is a choice and not a problem. The default (internal required, no
  * external reviewer configured) says nothing. A stage somebody set to
  * `advisory` or `off` while another stage is still required is a note: a
  * choice worth seeing, not a problem.
@@ -167,11 +173,11 @@ function reviewStageFindings(config: HailConfig): {
     if (repo.mode === "off") continue;
     const stages = reviewStagesOf(repo);
     if (!anyReviewRequired(stages)) {
-      const merges =
-        repo.merge.mode === "manual" || repo.merge.mode === "dry-run"
-          ? `a person merges (merge.mode ${repo.merge.mode})`
-          : "Hail merges such a pull request itself (merge.allow_unreviewed is true)";
-      warnings.push({
+      const byPerson = personMerges(repo);
+      const merges = byPerson
+        ? `a person merges (merge.mode ${repo.merge.mode}), and that person is the only reviewer`
+        : "Hail merges such a pull request itself (merge.allow_unreviewed is true)";
+      (byPerson ? notes : warnings).push({
         path: formatPath(["repos", repo.slug, "review"]),
         message: `NO REVIEW IS REQUIRED: internal is ${stages.internal} and external is ${stages.external}, so no review can block a merge; ${merges}`,
       });
@@ -216,6 +222,7 @@ export function checkConfig(source: unknown): ConfigCheck {
       problems: error.issues,
       warnings: [],
       notes: [],
+      stages: [],
       installation: [],
       effective: {},
     };
@@ -236,6 +243,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     problems: [],
     warnings,
     notes: stageFindings.notes,
+    stages: Object.values(repos).map(stagesOf),
     installation: flattenSettings(installation),
     effective: Object.fromEntries(
       Object.entries(repos).map(([slug, repo]) => [slug, flattenSettings(repo)]),
@@ -244,8 +252,8 @@ export function checkConfig(source: unknown): ConfigCheck {
 }
 
 /**
- * The text `hail config check` prints: problems, then warnings, then one
- * block of `path = value` lines for the installation and for each
+ * The text `hail config check` prints: problems, warnings and notes, then
+ * the stages of each repository, then one block of `path = value` lines for the installation and for each
  * repository. Lines end with `\n` only.
  */
 export function formatConfigCheck(check: ConfigCheck): string {
@@ -267,6 +275,7 @@ export function formatConfigCheck(check: ConfigCheck): string {
     lines.push("", `${title}:`);
     for (const setting of settings) lines.push(`  ${setting.path} = ${setting.value}`);
   };
+  if (check.ok) lines.push("", "stages:", ...formatStages(check.stages));
   if (check.ok) block("installation", check.installation);
   for (const [slug, settings] of Object.entries(check.effective)) block(`repo ${slug}`, settings);
   return `${lines.join("\n")}\n`;
