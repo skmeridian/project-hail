@@ -8,12 +8,9 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { runtimeOf } from "../../src/cli/commands/worker.js";
 import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
-import { composeWorker } from "../../src/cli/compose/root.js";
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { runCli } from "../../src/cli/run.js";
-import { loadConfig } from "../../src/config/load.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
 import { connectDb } from "../../src/core/db.js";
 import { PgJobStore } from "../../src/core/queue.js";
@@ -32,6 +29,7 @@ import type { FakeGitHub } from "./support/fakeGitHub.js";
 const AGENT = fileURLToPath(new URL("../cli/compose/fixtures/fakeAgent.mjs", import.meta.url));
 const SLUG = "octo-org/widgets";
 const BRANCH = "feature/widget";
+const SOURCE = "const widget = 1;\nconst size = 2;\n";
 const CREDENTIAL = "invented-bot-credential-value";
 const PAGE = { hasNextPage: false, endCursor: null };
 
@@ -48,7 +46,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     scratch = await openTestDb();
     const origin = await makeOrigin(root);
     const base = await origin.branch(BRANCH, "main");
-    head = await origin.commit(BRANCH, { "src/widget.ts": "const widget = 1;\n" }, "add a widget");
+    head = await origin.commit(BRANCH, { "src/widget.ts": SOURCE }, "add a widget");
     // GitHub keeps every pull request's head under a ref of its own; measuring reads that one.
     await root.git.run(["push", "--quiet", "origin", `${head}:refs/pull/7/head`], {
       cwd: origin.seed,
@@ -60,7 +58,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       base: { ref: "main", sha: base, repo },
       labels: [{ name: "hail" }],
       changed_files: 1,
-      additions: 1,
+      additions: 2,
       deletions: 0,
     });
     const build = {
@@ -74,8 +72,8 @@ describe("hail worker with an agent, in shadow mode", () => {
       app: { id: 4242, slug: "example-ci", name: "Example CI" },
       check_suite: { id: 2 },
     };
-    const file = { filename: "src/widget.ts", status: "added", additions: 1, deletions: 0 };
-    const patch = "@@ -0,0 +1 @@\n+const widget = 1;";
+    const file = { filename: "src/widget.ts", status: "added", additions: 2, deletions: 0 };
+    const patch = "@@ -0,0 +1,2 @@\n+const widget = 1;\n+const size = 2;";
     const diff = `diff --git a/src/widget.ts b/src/widget.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/widget.ts\n${patch}\n`;
     github = await startFakeGitHub({
       gitDir: origin.url,
@@ -84,7 +82,7 @@ describe("hail worker with an agent, in shadow mode", () => {
           [`/repos/${SLUG}`]: { id: 11, full_name: SLUG, default_branch: "main" },
           [`/repos/${SLUG}/pulls`]: [pull],
           [`/repos/${SLUG}/pulls/7`]: accept.includes("diff") ? diff : pull,
-          [`/repos/${SLUG}/pulls/7/files`]: [{ ...file, changes: 1, patch }],
+          [`/repos/${SLUG}/pulls/7/files`]: [{ ...file, changes: 2, patch }],
           [`/repos/${SLUG}/pulls/7/reviews`]: [],
           [`/repos/${SLUG}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: base } },
           [`/repos/${SLUG}/commits/${head}/check-runs`]: { total_count: 1, check_runs: [build] },
@@ -259,7 +257,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     );
     const runs = await agentRuns();
     assert.equal(runs.length, 1);
-    assert.equal(runs[0]?.["file"], "const widget = 1;\n", "the agent saw the real head");
+    assert.equal(runs[0]?.["file"], SOURCE, "the agent saw the real head");
     assert.ok(!JSON.stringify(runs[0]).includes(CREDENTIAL));
     const verdicts = await scratch.db.query("SELECT head_sha, verdict, shadow FROM verdict");
     assert.deepEqual(verdicts.rows, [{ head_sha: head, verdict: "changes", shadow: true }]);
@@ -268,6 +266,37 @@ describe("hail worker with an agent, in shadow mode", () => {
     assert.deepEqual(held.rows, [{ kind: "cache" }]);
     assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
     assertNothingWritten(text);
+  });
+
+  it("ends a labelled pull request above a size limit in exactly one notice, and starts no agent", async () => {
+    const good = await readFile(configFile, "utf8");
+    try {
+      const small = `"limits":{"pr":{"max_changed_lines":{"max":1,"action":"stop"}}},"roles"`;
+      await writeFile(configFile, good.replace('"roles"', small));
+      assert.equal((await hail("poll", "--once")).code, 0);
+      const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      const ended = [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        {
+          kind: "run.internal-review",
+          state: "done",
+          attempts: 1,
+          reason: "limit-pr-max-changed-lines",
+        },
+        { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
+      ];
+      assert.deepEqual(await jobs(), ended, text);
+      const would = eventsOf(text).filter((line) => line["event"] === "effect.would");
+      assert.equal(would.length, 1, "exactly one notice, and only logged");
+      assert.deepEqual(await agentRuns(), []);
+      assertNothingWritten(text);
+      await hail("poll", "--once");
+      const second = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      assert.deepEqual(await jobs(), ended, "a second run does nothing");
+      assertNothingWritten(second.text);
+    } finally {
+      await writeFile(configFile, good);
+    }
   });
 
   it("a review that passes reaches the gate, whose wait for the scans ends in one notice", async () => {

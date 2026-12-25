@@ -12,7 +12,7 @@ export interface AdvisoryLockOptions {
 /** What a holder waits on: it settles when the lock is given back. */
 interface Hold {
   readonly given: Promise<void>;
-  giveBack(): void;
+  readonly giveBack: () => void;
 }
 
 function hold(): Hold {

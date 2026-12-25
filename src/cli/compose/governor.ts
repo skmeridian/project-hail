@@ -30,6 +30,7 @@ import { toReviewStages } from "./review.js";
 /** Measuring reads. Should anything ever try to push through its git host, this policy refuses every file. */
 const PUSH_NOTHING: PushPolicy = {
   protectedPaths: ["**"],
+  harnessPaths: ["**"],
   testPaths: [],
   lockfiles: [],
   maxFiles: 0,
