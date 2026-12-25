@@ -2,7 +2,13 @@ import type { JobKind } from "../../../src/core/types.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKit.js";
 import { stageFactories } from "../../../src/pipeline/handlers/stageRegistry.js";
-import type { GateDeps, GateFactSources } from "../../../src/pipeline/handlers/gateFacts.js";
+import type {
+  GateAdvisory,
+  GateDeps,
+  GateFactSources,
+  GateRuleFacts,
+} from "../../../src/pipeline/handlers/gateFacts.js";
+import type { Notice } from "../../../src/pipeline/types.js";
 import { DEFAULT_GATE_CONFIG } from "../../../src/pipeline/gate/index.js";
 import type { ChecksInput, GateConfig, ScanInput } from "../../../src/pipeline/gate/index.js";
 import { gateForMerge } from "../../../src/pipeline/merge/index.js";
@@ -36,6 +42,12 @@ export interface StageHarness extends Harness {
   mergeConfig: MergeConfig;
   capabilities: MergeCapabilities;
   predicates: readonly AnyPredicate[];
+  /** The rule facts each gate was built from, in order. */
+  ruleFacts: GateRuleFacts[];
+  /** What the advisory rules say for the facts of one decision. */
+  advisories: (rules: GateRuleFacts) => readonly GateAdvisory[];
+  /** The notice templates composition would apply. */
+  template: (notice: Notice) => Notice;
   /** Names of the logged events, in order. */
   events(): string[];
 }
@@ -87,6 +99,9 @@ export function createStageHarness(
     mergeConfig: CONFIG,
     capabilities: CAPS,
     predicates: UNIVERSAL_PREDICATES,
+    ruleFacts: [],
+    advisories: () => [],
+    template: (notice) => notice,
     events: () => base.log.events.map((entry) => entry.name),
     stage: undefined as unknown as GateDeps,
   };
@@ -113,11 +128,16 @@ export function createStageHarness(
     ...base.deps,
     verdicts,
     externalReview: () => harness.setup,
-    gateFor: () => ({
-      gate: gateForMerge(harness.mergeConfig, harness.gateConfig, harness.predicates),
-      merge: harness.mergeConfig,
-      capabilities: harness.capabilities,
-    }),
+    gateFor: (_repo, rules) => {
+      harness.ruleFacts.push(rules);
+      return {
+        gate: gateForMerge(harness.mergeConfig, harness.gateConfig, harness.predicates),
+        merge: harness.mergeConfig,
+        capabilities: harness.capabilities,
+        advisories: () => harness.advisories(rules),
+        notice: (notice) => harness.template(notice),
+      };
+    },
     facts,
     ...extra(harness),
   };

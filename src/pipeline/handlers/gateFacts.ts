@@ -1,12 +1,12 @@
 import type { BudgetStatus } from "../../core/types.js";
 import { RateLimited, currentChecks, isHostError } from "../../forge/types.js";
-import type { CheckRun, PullRequest, RepoRef } from "../../forge/types.js";
+import type { ChangedFile, CheckRun, PullRequest, RepoRef } from "../../forge/types.js";
 import { toReadableConsent } from "../consent/index.js";
 import type { Gate } from "../gate/evaluate.js";
 import type { ChecksInput, GateInputs, ScanInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
-import type { BodyTrust, PrSnapshot, Readable } from "../types.js";
+import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
 
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
@@ -24,6 +24,39 @@ export interface GateSetup {
   readonly gate: Gate;
   readonly merge: MergeConfig;
   readonly capabilities: MergeCapabilities;
+  /**
+   * What the advisory rules have to say about this snapshot. An advisory
+   * never blocks; the gate handler posts each once per (reason, head).
+   */
+  advisories?(snapshot: PrSnapshot): readonly GateAdvisory[];
+  /** Rewrites a stop notice with the repository's notice templates (rule wording, plugin templates). */
+  notice?(notice: Notice): Notice;
+}
+
+/** One advisory finding of an optional rule, in fixed wording: never pull request text. */
+export interface GateAdvisory {
+  /** Stable lowercase reason; the advisory is posted once per (`reason`, `head`). */
+  readonly reason: string;
+  readonly head: string;
+  readonly what: string;
+  readonly why: string;
+  readonly actions: readonly string[];
+}
+
+/**
+ * What the optional rules read besides the snapshot, for one head. The
+ * commit and waiver records are the policy module's own types; the pipeline
+ * only carries them from the injected readers to the composed gate.
+ *
+ * Invariant: every member was read for `head`; a reader that failed or is
+ * not wired is `unreadable`, which a required rule treats as a wait and a
+ * waiver check as "not waived". Nothing here is ever defaulted to empty.
+ */
+export interface GateRuleFacts {
+  readonly head: string;
+  readonly files: Readable<readonly ChangedFile[]>;
+  readonly commits: Readable<readonly unknown[]>;
+  readonly waivers: Readable<readonly unknown[]>;
 }
 
 /**
@@ -47,14 +80,23 @@ export interface GateFactSources {
   verifiedFixes?(threadKey: string): Promise<readonly string[]>;
   /** True when a trusted instruction is newer than the review. Queued fix work is checked by the handler. */
   pendingInstruction?(threadKey: string, head: string): Promise<boolean>;
+  /** The commits of the pull request at its head, for the optional rules. Absent: unreadable. */
+  ruleCommits?(pr: PullRequest): Promise<readonly unknown[]>;
+  /** The rule waivers in force for the thread at `head`. Absent: unreadable, so nothing counts as waived. */
+  ruleWaivers?(threadKey: string, head: string): Promise<readonly unknown[]>;
   /** The operator's global stop for merges. */
   killSwitch(): Promise<boolean>;
 }
 
 /** The stage bundle plus what the gate and the merge decide from. */
 export interface GateDeps extends StageDeps {
-  /** The gate of a repository, or null when none is configured. */
-  gateFor(repo: RepoRef): GateSetup | null;
+  /**
+   * The gate of a repository for ONE decision, or null when none is
+   * configured. Called anew for every evaluation, the merge-point recheck
+   * included, with the rule facts read for that decision, so the optional
+   * rules' predicates are rebuilt on fresh facts each time.
+   */
+  gateFor(repo: RepoRef, rules: GateRuleFacts): GateSetup | null;
   readonly facts: GateFactSources;
 }
 
@@ -85,6 +127,8 @@ export interface GateFacts {
   readonly snapshot: PrSnapshot;
   /** `waitingSince` is null here; the handler fills it from its own record of the wait. */
   readonly inputs: GateInputs;
+  /** The optional rules' facts for the head read here. */
+  readonly rules: GateRuleFacts;
 }
 
 /**
@@ -149,6 +193,7 @@ export async function readGateFacts(
         waitingSince: null,
         replyAuthors,
       },
+      rules: { head: "", files: none, commits: none, waivers: none },
     };
   }
 
@@ -191,6 +236,17 @@ export async function readGateFacts(
     // Nobody was asked yet: that is "no review on record", which routes to the stage, not a wait.
     return reading.verdict.kind === "waiting" && reading.due.length > 0 ? null : reading.verdict;
   });
+
+  const wired = async <T>(read: (() => Promise<T>) | undefined): Promise<Readable<T>> =>
+    read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
+  const sources = deps.facts;
+  const [files, commits, waivers] = await Promise.all([
+    attempt(() => host.prs.files(ref)),
+    wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
+    wired(
+      sources.ruleWaivers && (() => sources.ruleWaivers?.(threadKey, head) ?? Promise.resolve([])),
+    ),
+  ]);
 
   const [checksInput, scans, pendingInstruction, verifiedFixes] = await Promise.all([
     deps.facts.checks(pull, checks),
@@ -235,5 +291,6 @@ export async function readGateFacts(
       replyAuthors: { ...replyAuthors, ...(verifiedFixes === undefined ? {} : { verifiedFixes }) },
       headSince: since,
     },
+    rules: { head, files, commits, waivers },
   };
 }

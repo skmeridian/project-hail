@@ -3,19 +3,23 @@ import type { Handler, HandlerContext, JobKind, NewJob, WaitTrigger } from "../.
 import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
 import { buildNotice, gateBlockedNotice, roundBrakeNotice } from "../notices.js";
-import type { Blocker, Notice } from "../types.js";
+import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
+import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
 import { ignore, isOutcome } from "./common.js";
 import type { LoopState } from "./deps.js";
 import { readGateFacts } from "./gateFacts.js";
-import type { GateDeps } from "./gateFacts.js";
+import type { GateDeps, GateSetup } from "./gateFacts.js";
+import { postOnce } from "./post.js";
 import { UNHANDLED_REASON } from "./registry.js";
 import { stepJob } from "./stages.js";
 import { openStage, stopJob } from "./stageKit.js";
-import type { StageOutcome } from "./stageKit.js";
+import type { StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
 export const GATE_WAIT_EFFECT = "gate-wait";
+/** Effect kind of one advisory comment: key `<reason>:<head>`, bound to the head. */
+export const ADVISORY_EFFECT = "gate-advisory";
 /** Log event of a gate job that ended without a decision. */
 const EVENT = "gate.skipped";
 /** How soon a `wait` is looked at again. */
@@ -93,8 +97,9 @@ async function waitSince(
  * - A quiet stop's expiry is measured from the first time it was seen at
  *   this head and is never extended; evaluated past it, the stop comes back
  *   as a refusal and posts one notice.
- * - The gate writes nothing to the code host. Follow-ups are stored with the
- *   job's ending in one write, so a redelivered job repeats nothing.
+ * - The gate's only write to the code host is an advisory rule's comment,
+ *   once per (reason, head). Follow-ups are stored with the job's ending in
+ *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
  */
@@ -112,10 +117,10 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
     const threadKey = ctx.job.threadKey;
     const target = await openStage(deps, ctx, EVENT);
     if (isOutcome(target)) return target;
-    const setup = deps.gateFor(target.repo);
-    if (setup === null) return ignore(ctx, EVENT, "gate-not-configured", "no gate is configured");
-
     const facts = await readGateFacts(deps, target, threadKey);
+    // Built for this decision from the facts just read: the optional rules judge this head.
+    const setup = deps.gateFor(target.repo, facts.rules);
+    if (setup === null) return ignore(ctx, EVENT, "gate-not-configured", "no gate is configured");
     const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;
     let decision = decideStop(setup.gate.evaluate(facts.snapshot, facts.inputs));
     if (
@@ -128,16 +133,56 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       const inputs = { ...facts.inputs, waitingSince: { reason, since } };
       decision = decideStop(setup.gate.evaluate(facts.snapshot, inputs));
     }
+    if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
     return act(deps, ctx, decision, {
       threadKey,
       head,
       retryTag: target.settings.tags.retry,
       stages: deps.stages(target.repo),
+      notice: (notice) => setup.notice?.(notice) ?? notice,
     });
   };
 }
 
+/**
+ * Posts what the advisory rules have to say, once per (reason, head).
+ *
+ * Invariants: an advisory never changes the decision; it is posted through
+ * `postOnce` (consent re-read, the effect ledger, held back in shadow mode),
+ * its text is the rule's fixed wording through the outbound guard, and it is
+ * not posted at all when the gate ended on absent consent.
+ */
+async function advise(
+  deps: GateDeps,
+  ctx: HandlerContext,
+  target: StageTarget,
+  setup: GateSetup,
+  snapshot: PrSnapshot,
+): Promise<void> {
+  const prefix = target.settings.markerNamespace ?? "hail";
+  for (const advisory of setup.advisories?.(snapshot) ?? []) {
+    const marker = `<!-- ${prefix}: advisory reason=${advisory.reason} head=${advisory.head} -->`;
+    const text = [advisory.what, advisory.why, ...advisory.actions.map((line) => `- ${line}`)];
+    const body = guardOutbound(`${text.join("\n\n")}\n\n${marker}`, {
+      origin: "host",
+      maxChars: DEFAULT_MAX_COMMENT_CHARS,
+      commandTags: Object.values(target.settings.tags),
+    }).text;
+    const result = await postOnce(deps, ctx, target, {
+      threadKey: snapshot.threadKey,
+      effectKind: ADVISORY_EFFECT,
+      effectKey: `${advisory.reason}:${advisory.head}`,
+      head: advisory.head,
+      body,
+      isThisPost: (comment) => comment.body.includes(marker),
+    });
+    ctx.log.event("gate.advisory", { reason: advisory.reason, head: advisory.head, result });
+  }
+}
+
 interface ActOn {
+  /** Applies the repository's notice templates to a stop notice. */
+  notice(notice: Notice): Notice;
   readonly threadKey: string;
   readonly head: string;
   readonly retryTag: string;
@@ -178,7 +223,7 @@ async function act(
     followUps,
   });
   const refuse = (notice: Notice): StageOutcome =>
-    done(`stopped: ${notice.reason}`, [stopJob(notice)]);
+    done(`stopped: ${notice.reason}`, [stopJob(on.notice(notice))]);
   const park = async (reason: string, expiresAt: Date): Promise<void> => {
     // Never extend: the wait already on record for this head and reason keeps its earlier expiry.
     const known = (await deps.waits.list(threadKey)).find(

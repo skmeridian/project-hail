@@ -250,6 +250,64 @@ describe("run.merge handler: the gate", () => {
     assert.equal(notices(queued)[0]?.payload["reason"], "title-not-conventional");
   });
 
+  it("builds the gate for each decision from rule facts read for that head; an unwired reader is unreadable", async () => {
+    const s = scene();
+    s.h.host.setFiles(s.pr.ref, [{ path: "src/widget.ts", status: "modified" }]);
+    await s.run();
+    const head = s.h.host.pushHead(s.pr.ref);
+    await s.run();
+    assert.equal(s.h.ruleFacts.length, 2, "rebuilt for every evaluation");
+    const [first, second] = s.h.ruleFacts;
+    assert.equal(first?.head, s.pr.headSha);
+    assert.equal(second?.head, head);
+    assert.ok(first.files.ok);
+    assert.deepEqual(
+      first.files.value.map((file) => file.path),
+      ["src/widget.ts"],
+    );
+    assert.equal(first.commits.ok, false, "no commit reader is wired: unreadable, not empty");
+    assert.equal(first.waivers.ok, false, "no waiver reader is wired: nothing counts as waived");
+  });
+
+  it("posts an advisory once per (reason, head), never blocks on it, and holds it back in shadow mode", async () => {
+    const s = scene();
+    s.h.advisories = (rules) => [
+      {
+        reason: "rule-tests-with-source",
+        head: rules.head,
+        what: "Source files changed without a test.",
+        why: "This repository asks for a test with every source change.",
+        actions: ["Add a test, or say why none is needed."],
+      },
+    ];
+    const posted = (): number =>
+      s.h.host
+        .peekComments({ kind: "pr", ...s.pr.ref })
+        .filter((c) => c.body.includes("Source files changed without a test.")).length;
+    const first = await s.run();
+    assert.equal(first.job.outcome?.reason, "gate-pass", "an advisory never blocks");
+    assert.equal(posted(), 1);
+    await s.run();
+    assert.equal(posted(), 1, "once per head");
+    s.h.host.pushHead(s.pr.ref);
+    await s.run();
+    assert.equal(posted(), 2, "a new head is told again");
+
+    const shadow = scene((h) => (h.mode = "shadow"));
+    shadow.h.advisories = s.h.advisories;
+    await shadow.run();
+    assert.deepEqual(shadow.h.host.writes(), []);
+    assert.ok(shadow.h.events().includes("effect.would"));
+  });
+
+  it("applies the repository's notice templates to a stop notice", async () => {
+    const s = scene((h) => (h.world.secrets = "blocked"));
+    s.h.template = (notice) => ({ ...notice, why: "Templated wording." });
+    const { queued } = await s.run();
+    const detail = notices(queued)[0]?.payload["detail"];
+    assert.ok(typeof detail === "string" && detail.startsWith("Templated wording."));
+  });
+
   it("in shadow mode decides as usual and still writes nothing to the code host", async () => {
     const s = scene((h) => (h.mode = "shadow"));
     const { job, queued } = await s.run();
