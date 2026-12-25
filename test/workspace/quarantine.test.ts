@@ -4,6 +4,7 @@ import {
   copyFile,
   mkdir,
   readdir,
+  readFile,
   rename,
   rm,
   symlink,
@@ -13,12 +14,15 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { readAgentHead, sealGitDir } from "../../src/workspace/agentRepo.js";
+import type { Exec } from "../../src/workspace/exec.js";
+import { GitRunner } from "../../src/workspace/git.js";
+import { GitHost } from "../../src/workspace/hostGit.js";
 import { importAgentCommit } from "../../src/workspace/quarantine.js";
 import type { Workspace } from "../../src/workspace/types.js";
 import type { Origin, TempRoot } from "./support/harness.js";
 import { commitFiles, makeOrigin, makeTempRoot, TEST_IDENTITY } from "./support/harness.js";
 import type { HostRig } from "./support/rig.js";
-import { makeHostRig } from "./support/rig.js";
+import { makeHostRig, TEST_POLICY } from "./support/rig.js";
 
 const REFUSED = "workspace.commit.refused";
 
@@ -261,13 +265,56 @@ describe("taking over the commits of an agent", () => {
         host: { cwd: ws.hostDir, gitDir: ws.gitDir },
         vouched: [head] as const,
       };
-      const limits = { maxFiles: 100, maxBytes: 100_000 };
+      const limits = { maxFiles: 100, maxBytes: 100_000, listMs: 60_000, listBytes: 100_000 };
       const take = (more: object) =>
         importAgentCommit(root.git, { ...input, sha, limits, ...more });
       assert.equal(await take({ limits: { ...limits, maxFiles: 2 } }), "limit");
       assert.equal(await take({ limits: { ...limits, maxBytes: 100 } }), "limit");
       assert.equal(await take({ sha: await git("rev-parse", "HEAD^{tree}") }), "unreadable");
+      // An object that is not the agent's is looked for in the history, within limits of its own.
+      const moved = await git("rev-parse", `${first}:src/a.txt`);
+      await git("update-index", "--add", "--cacheinfo", `100644,${moved},moved.txt`);
+      const old = await commitTree(git, await git("write-tree"));
+      assert.equal(await take({ sha: old, limits: { ...limits, listBytes: 200 } }), "limit");
+      assert.equal(await take({ sha: old, limits: { ...limits, listMs: 1 } }), "limit");
+      assert.equal(await take({ sha: old }), null);
       assert.equal(await take({}), null);
+    });
+  });
+
+  it("looks a second time when an object could not be read", async () => {
+    await asAgent(async ({ ws, objects, git, commit }) => {
+      const sha = await commit({ "src/new.txt": "new\n" });
+      const id = await git("rev-parse", "HEAD:src/new.txt");
+      const file = path.join(objects, id.slice(0, 2), id.slice(2));
+      const whole = await readFile(file);
+      const put = async (content: Buffer | string): Promise<void> => {
+        await rm(file, { force: true });
+        await writeFile(file, content);
+      };
+      let looks = 0;
+      let repairs = false;
+      const exec: Exec = {
+        run: async (spec) => {
+          const result = await root.exec.run(spec);
+          if (spec.env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] !== undefined) {
+            looks += 1;
+            if (repairs) await put(whole);
+          }
+          return result;
+        },
+      };
+      const host = new GitHost({
+        ...{ git: new GitRunner({ exec, hostEnv: process.env }), log: rig.log },
+        ...{ identity: TEST_IDENTITY, lockfiles: [], pushPolicy: TEST_POLICY },
+      });
+      await put("x");
+      assert.equal(await host.adopt(ws), null);
+      assert.equal(looks, 2);
+      assert.equal(reason(), "unreadable");
+      repairs = true;
+      assert.equal(await host.adopt(ws), sha);
+      assert.equal(looks, 4);
     });
   });
 });
