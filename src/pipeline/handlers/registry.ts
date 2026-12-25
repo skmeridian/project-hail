@@ -1,6 +1,7 @@
 import { createHandlerRegistry } from "../../core/handlers.js";
 import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/types.js";
 
+import { commandHandler } from "./command.js";
 import type { HandlerDeps } from "./deps.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
@@ -40,7 +41,7 @@ export function notImplemented(kind: JobKind): HandlerFactory {
  * kind; replace `notImplemented` with the real factory when it exists.
  */
 export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
-  comment: notImplemented("comment"),
+  comment: commandHandler,
   review: routeHandler,
   "pr.opened": routeHandler,
   "pr.synchronize": routeHandler,

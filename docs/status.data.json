@@ -29,7 +29,7 @@
   ],
   "summary": [
     "**Hail is pre-alpha. Nothing on this page is usable as a product yet.**",
-    "**No full loop has ever run end to end.** There is no worker command and no end-to-end test in the tree. Every job handler except the ones that route events, post notices and run the internal review is a placeholder that ends a job as unhandled, so no pull request has ever been reviewed, fixed or merged by Hail.",
+    "**No full loop has ever run end to end.** There is no worker command and no end-to-end test in the tree. Every job handler except the ones that route events, run commands, post notices and run the internal review is a placeholder that ends a job as unhandled, so no pull request has ever been reviewed, fixed or merged by Hail.",
     "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
     "**The only command that does anything is `hail config check`** (besides `--version` and `--help`). There is no `serve`, `worker`, `tick`, `gc`, `migrate`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
@@ -828,7 +828,7 @@
     {
       "id": "pipeline",
       "title": "Pipeline",
-      "intro": "The loop itself. Every job kind except `run.notice`, `run.internal-review` and the pull request, review and check events the router handles is registered with a placeholder that ends the job as unhandled; a test proves the placeholder fails loudly. The decisions the handlers will make exist as pure functions and are listed after the handlers. To raise a handler row, land the handler with tests that run it through the real job runner, then compose it into a worker command.",
+      "intro": "The loop itself. Every job kind except `run.notice`, `run.internal-review`, comments and the pull request, review and check events the router handles is registered with a placeholder that ends the job as unhandled; a test proves the placeholder fails loudly. The decisions the handlers will make exist as pure functions and are listed after the handlers. To raise a handler row, land the handler with tests that run it through the real job runner, then compose it into a worker command.",
       "rows": [
         {
           "item": "Router (pull request, review and check events)",
@@ -851,7 +851,16 @@
           ]
         },
         {
-          "item": "Comment and push events",
+          "item": "Command handler (comments)",
+          "level": "unit",
+          "wired": "no",
+          "date": "2026-12-24",
+          "evidence": ["test/pipeline/handlers/command.test.ts"],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host. No command runs it, no composition code builds its stores, and the fixer it can start still has a placeholder handler.",
+          "covers": ["job:comment"]
+        },
+        {
+          "item": "Push events",
           "level": "not-built",
           "wired": "no",
           "date": "2026-12-24",
@@ -859,8 +868,8 @@
             "src/pipeline/handlers/registry.ts",
             "test/pipeline/handlers/registry.test.ts"
           ],
-          "limits": "Placeholder. The event is recorded and ends ignored; no command in a comment does anything.",
-          "covers": ["job:comment", "job:push"]
+          "limits": "Placeholder. The event is recorded and ends ignored.",
+          "covers": ["job:push"]
         },
         {
           "item": "Internal review handler",
