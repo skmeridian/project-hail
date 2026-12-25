@@ -33,7 +33,7 @@ import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeForges } from "./forges.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
-import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
+import { toClaimLimits, toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
@@ -310,6 +310,7 @@ export async function composeWorker(
           }, retryAfterMs);
         };
         renew();
+        const runtimeConfig = new PgRuntimeConfigStore(db);
         const worker = await startWorker(
           {
             store: jobs,
@@ -320,7 +321,8 @@ export async function composeWorker(
             failureNotice: defaultFailureNotice,
             retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
-            runtimeConfig: new PgRuntimeConfigStore(db),
+            runtimeConfig,
+            claimLimits: { configured: toClaimLimits(config), store: runtimeConfig },
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,

@@ -138,6 +138,7 @@ retention:
 
 jobs:
   concurrency: 3
+  max_agent_jobs: 6
 
 observability:
   logs:
@@ -307,6 +308,9 @@ defaults:
     require_up_to_date: true
     lockfiles:
       - { path: pnpm-lock.yaml, regenerate: [pnpm, install, --lockfile-only] }
+
+  queue:
+    max_working: 3
 
 repos:
   octo-org/widgets: {}

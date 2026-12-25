@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { claimNext } from "./claimSql.js";
 import type { Db, Queryable } from "./db.js";
 import { isUniqueViolation } from "./dbErrors.js";
 import { JOB_COLUMNS, clipError, fenceParams, isJobId, requeueLimitOutcome } from "./jobRow.js";
@@ -11,9 +12,9 @@ import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
 import { deadHolder, recoverAbandoned, silentWork, staleOrIdle } from "./queueReap.js";
 import type { Abandoned } from "./queueReap.js";
-import { CLAIM_BY_TOKEN_SQL, CLAIM_SQL, CLAIMED_THREAD_INDEX, FENCE } from "./queueSql.js";
+import { CLAIM_BY_TOKEN_SQL, CLAIMED_THREAD_INDEX, FENCE } from "./queueSql.js";
 import { QUEUED_DEDUPE_INDEX, countReleased, findEnqueued } from "./queueSql.js";
-import { isEnqueueReplay, kindArray, releasing, upsertJob, upsertJobs } from "./queueSql.js";
+import { isEnqueueReplay, releasing, upsertJob, upsertJobs } from "./queueSql.js";
 import { DEFAULT_MAX_ABANDONED_CLAIMS, DEFAULT_MAX_ATTEMPTS } from "./storeTypes.js";
 import { DEFAULT_MAX_REQUEUES } from "./storeTypes.js";
 import type { ExhaustedReason, JobStoreExt, JobStoreOptions, OnExhausted } from "./storeTypes.js";
@@ -173,9 +174,10 @@ export class PgJobStore implements JobStoreExt {
   }
 
   /**
-   * One statement picks and claims. A claimer that loses a thread to a
-   * concurrent claimer is told so by the unique index and looks again; the
-   * winner's row is then visible, so the next look skips that thread.
+   * One statement picks and claims, under a lock that makes claims run one
+   * after another (see `claimSql.ts`). A worker of a previous version does
+   * not take that lock; when it wins the same thread, the unique index says
+   * so and this claimer looks again.
    *
    * Each call generates a fresh lease token. It is the fence for every later
    * write, and it makes the claim itself replayable: if the connection drops
@@ -196,25 +198,22 @@ export class PgJobStore implements JobStoreExt {
   }
 
   private async claimRow(options: ClaimOptions): Promise<JobRow | null> {
-    const include = kindArray(options.includeKinds ?? JOB_KINDS);
-    if (include.length === 0) return null;
-    const params = [
-      options.workerId,
-      include,
-      kindArray(options.excludeKinds),
-      [...(options.priorityThreads ?? [])],
-      this.newToken(),
-    ] as const;
+    const excluded = new Set(options.excludeKinds);
+    const kinds = (options.includeKinds ?? JOB_KINDS).filter((kind) => !excluded.has(kind));
+    if (kinds.length === 0) return null;
+    const { workerId, priorityThreads = [], limits } = options;
+    const token = this.newToken();
 
     return this.db.retry("replay-safe", async (attempt) => {
       if (attempt > 1) {
-        const prior = await this.db.query<JobRow>(CLAIM_BY_TOKEN_SQL, [params[4], params[0]]);
+        const prior = await this.db.query<JobRow>(CLAIM_BY_TOKEN_SQL, [token, workerId]);
         if (prior.rows[0] !== undefined) return prior.rows[0];
       }
       for (let race = 0; race < MAX_CLAIM_RACES; race += 1) {
         try {
-          const claimed = await this.db.query<JobRow>(CLAIM_SQL, params);
-          return claimed.rows[0] ?? null;
+          return await this.db.transaction((tx) =>
+            claimNext(tx, { workerId, kinds, priorityThreads, token, limits }),
+          );
         } catch (err) {
           if (!isUniqueViolation(err, CLAIMED_THREAD_INDEX)) throw err;
         }

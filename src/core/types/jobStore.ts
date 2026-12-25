@@ -10,6 +10,32 @@ import type {
 import type { Queryable } from "../db.js";
 import type { NewDelivery, NewJob, Outcome } from "./jobs.js";
 
+/** Most claimed jobs of one repository at a time. */
+export interface RepoClaimLimits {
+  /**
+   * Agent jobs. One pull request has at most one job in flight, so this is
+   * the number of pull requests being reviewed or fixed right now. Open pull
+   * requests that wait for something do not count.
+   */
+  readonly agent: number;
+  /** Background sync jobs ({@link claimLane} `sync`). */
+  readonly sync: number;
+}
+
+/**
+ * Limits on what may be claimed at the same time, counted over every worker
+ * that shares the store. A job left in the queue by a limit keeps its place
+ * and spends nothing. Short jobs are never limited here.
+ */
+export interface ClaimLimits {
+  /** Agent jobs of all repositories together. */
+  readonly agentTotal: number;
+  /** For a repository that `perRepo` does not name. */
+  readonly defaultRepo: RepoClaimLimits;
+  /** By repository key: a thread key without its number (`owner/name`, `owner/name@forge`). */
+  readonly perRepo: Readonly<Record<string, RepoClaimLimits>>;
+}
+
 /** Options for {@link JobStore.claim}. */
 export interface ClaimOptions {
   /** Identity of the claiming worker; unique per process generation. Stored as `claimed_by`. */
@@ -18,8 +44,15 @@ export interface ClaimOptions {
   readonly includeKinds?: readonly JobKind[];
   /** Never claim these kinds (applied after `includeKinds`). */
   readonly excludeKinds?: readonly JobKind[];
-  /** Threads to serve first; among equals the order is first in, first out. */
+  /**
+   * Threads to serve first within their repository; among equals the order is
+   * first in, first out. Never across repositories: a priority thread does
+   * not take another repository's turn. Every other turn of the repository is
+   * plain first in, first out, so its other threads are never starved.
+   */
   readonly priorityThreads?: readonly string[];
+  /** Omitted: no limit beyond one claimed job per thread. */
+  readonly limits?: ClaimLimits;
 }
 
 /** How a failed attempt ends: retried later, or failed for good. */

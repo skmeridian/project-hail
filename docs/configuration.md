@@ -347,6 +347,7 @@ How long finished rows are kept in the database. All are durations.
 | Key                 | Default | Meaning                                                                                                                                                         |
 | ------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `concurrency`       | `2`     | Agent jobs one worker runs at a time.                                                                                                                           |
+| `max_agent_jobs`    | `8`     | Agent jobs all workers together run at a time, over all repositories. Adding a worker does not raise it.                                                        |
 | `short_concurrency` | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                           |
 | `min_free_memory`   | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).     |
 | `lease`             | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long. |
@@ -443,7 +444,7 @@ A slug may be listed once; two entries that differ only by letter case are rejec
 
 ## `defaults`
 
-Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
+Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge`, `sync` and `queue`.
 
 ### `trust`
 
@@ -761,3 +762,14 @@ What to do when the base branch has moved. An update is always a merge of the ba
 | `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice.                                                                           |
 | `backoff`            | `10m`        | The delay between those attempts.                                                                                                      |
 | `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). |
+
+### `queue`
+
+How much of one repository's work may run at the same time, counted over all workers. See [Limits across workers](deployment.md#limits-across-workers).
+
+| Key              | Default   | Meaning                                                                                                                                                                                                                                                                                                                                            |
+| ---------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_working`    | `4`       | Pull requests agents may review, fix or resolve at the same time. Open pull requests that wait for something do not count.                                                                                                                                                                                                                         |
+| `max_sync`       | `1`       | Background jobs (bringing branches up to date, reconciling) at the same time.                                                                                                                                                                                                                                                                      |
+| `conflict_order` | `overlap` | Which pull requests for the same base branch take turns to merge and to be brought up to date, oldest ready first. `overlap`: those that change the same files; `serial`: all; `off`: none. Not used with merge modes `queue`, `manual` and `dry-run`, where Hail does not decide the order. See [Order of merges](deployment.md#order-of-merges). |
+| `conflict_wait`  | `1h`      | Longest time one pull request holds others back. After that they go ahead.                                                                                                                                                                                                                                                                         |

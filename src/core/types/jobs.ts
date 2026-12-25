@@ -90,6 +90,26 @@ export const LONG_KINDS: ReadonlySet<JobKind> = new Set(
   JOB_KINDS.filter((kind) => JOB_NEEDS[kind].includes("agent")),
 );
 
+/**
+ * Which kinds compete with each other for a claim. Repositories take turns
+ * per lane, so one repository's flood of webhook events does not use up the
+ * turn of its own agent work, and the other way round.
+ *
+ * - `agent`: starts an agent ({@link LONG_KINDS}).
+ * - `sync`: background work nobody waits for: bringing a branch up to date
+ *   with its base, re-deriving a repository's state.
+ * - `short`: everything else.
+ */
+export type ClaimLane = "agent" | "sync" | "short";
+
+const SYNC_KINDS: ReadonlySet<JobKind> = new Set(["run.update-branch", "reconcile.repo"]);
+
+/** The {@link ClaimLane} of a kind. */
+export function claimLane(kind: JobKind): ClaimLane {
+  if (LONG_KINDS.has(kind)) return "agent";
+  return SYNC_KINDS.has(kind) ? "sync" : "short";
+}
+
 /** True when a worker offering `capabilities` can run `kind`: every need is offered. */
 export function canRun(kind: JobKind, capabilities: ReadonlySet<JobNeed>): boolean {
   return JOB_NEEDS[kind].every((need) => capabilities.has(need));

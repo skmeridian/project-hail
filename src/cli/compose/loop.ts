@@ -7,6 +7,8 @@ import type { ChecksConfig } from "../../pipeline/checks/types.js";
 import { CONSENT_DEFAULTS, defaultConsentPolicy } from "../../pipeline/consent/policy.js";
 import type { ExhaustionConfig, ExhaustionStep, PolicyKey } from "../../pipeline/exhaustion.js";
 import type { MergeConfig, MergeWindow } from "../../pipeline/merge/types.js";
+import type { MergeLinePolicy } from "../../pipeline/ordering/turn.js";
+import { matchesPath } from "../../security/pathMatch.js";
 import { parseDuration } from "../../util/duration.js";
 
 /**
@@ -146,6 +148,22 @@ export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): 
     externalWaitMs: chain.length === 0 ? UNBOUNDED_REVIEWER_WAIT_MS : Math.max(...externalWaits),
     externalReviewRequired: reviewStagesOf(repo).external === "required",
     allowUnreviewed: merge.allow_unreviewed,
+  };
+}
+
+/**
+ * Maps `queue.conflict_order` onto the merge line. Off where Hail does not
+ * decide the order: a merge queue orders by itself, and in `manual` and
+ * `dry-run` a person merges. Lockfiles that `sync.lockfiles` regenerates are
+ * ignored, because they are never merged as text.
+ */
+export function toMergeLinePolicy(repo: RepoConfig): MergeLinePolicy {
+  const { queue, merge, sync } = repo;
+  const ordered = merge.mode === "direct" || merge.mode === "auto-merge";
+  return {
+    order: ordered ? queue.conflict_order : "off",
+    maxWaitMs: parseDuration(queue.conflict_wait),
+    ignores: (path) => sync.lockfiles.some((lockfile) => matchesPath(lockfile.path, path)),
   };
 }
 

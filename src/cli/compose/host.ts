@@ -8,9 +8,11 @@ import type { MemoryGatePolicy } from "../../core/memoryGate.js";
 import type { RetentionDays } from "../../core/retention.js";
 import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
 import type { RetryPolicy } from "../../core/retry.js";
+import type { ClaimLimits, RepoClaimLimits } from "../../core/types.js";
 import type { WorkerCaps } from "../../core/workerLoop.js";
 import type { SecretDeclaration } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
+import { foldRepoSlug } from "../../util/threadKey.js";
 
 const DAY_MS = 86_400_000;
 
@@ -70,6 +72,27 @@ export function toRetryPolicy(config: HailConfig): RetryPolicy {
     backoffStepSeconds: Math.ceil(parseDuration(jobs.backoff_base) / 1000),
     backoffCapSeconds: Math.ceil(parseDuration(jobs.backoff_max) / 1000),
     maxNotNowRequeues: jobs.max_deferrals,
+  };
+}
+
+/**
+ * Maps `jobs.max_agent_jobs` and each repository's `queue` section onto the
+ * limits of a claim. Repositories are named the way thread keys name them:
+ * in the forge's canonical letter case, with the forge id unless it is the
+ * default forge.
+ */
+export function toClaimLimits(config: HailConfig): ClaimLimits {
+  const perRepo: Record<string, RepoClaimLimits> = {};
+  for (const [slug, { forge, queue }] of Object.entries(config.repos)) {
+    const name = foldRepoSlug(slug, "insensitive");
+    const key = forge === config.default_forge ? name : `${name}@${forge}`;
+    perRepo[key] = { agent: queue.max_working, sync: queue.max_sync };
+  }
+  // A job for a repository that is no longer configured ends at once in its handler.
+  return {
+    agentTotal: config.jobs.max_agent_jobs,
+    defaultRepo: { agent: 1, sync: 1 },
+    perRepo,
   };
 }
 

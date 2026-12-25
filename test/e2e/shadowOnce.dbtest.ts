@@ -217,6 +217,18 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
         OwnershipLostError,
         "outside a job that holds the repository, a write is refused",
       );
+      const limits = await worker.db.query<{ value: unknown }>(
+        "SELECT value FROM runtime_config WHERE key = 'queue.limits'",
+      );
+      assert.deepEqual(
+        limits.rows[0]?.value,
+        {
+          agentTotal: 8,
+          defaultRepo: { agent: 1, sync: 1 },
+          perRepo: { "octo-org/widgets": { agent: 4, sync: 1 } },
+        },
+        "the worker claimed under the configured limits, shared through the database",
+      );
     } finally {
       await worker.close();
     }

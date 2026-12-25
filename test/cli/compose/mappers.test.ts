@@ -11,6 +11,7 @@ import {
   toPolicyPlugins,
   toRetentionDays,
   toRetryPolicy,
+  toClaimLimits,
   toSecretDeclarations,
   toMemoryGate,
   toWorkerCaps,
@@ -21,8 +22,10 @@ import {
   toConsentPolicy,
   toExhaustionConfig,
   toMergeConfig,
+  toMergeLinePolicy,
   utcOffsetMinutes,
 } from "../../../src/cli/compose/loop.js";
+import { formatThreadKey } from "../../../src/util/threadKey.js";
 import { parseConfig, parseConfigText } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { RepoConfig } from "../../../src/config/types.js";
@@ -151,6 +154,21 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.equal(toChecksConfig(gadgets).allowNoChecks, true);
   });
 
+  it("orders merges only where Hail decides the order, and ignores regenerated lockfiles", () => {
+    const direct = { ...widgets, merge: { ...widgets.merge, mode: "direct" as const } };
+    const line = toMergeLinePolicy(direct);
+    assert.equal(line.order, "overlap");
+    assert.equal(line.maxWaitMs, 3_600_000);
+    assert.equal(line.ignores("pnpm-lock.yaml"), true);
+    assert.equal(line.ignores("package.json"), false);
+    for (const mode of ["queue", "manual", "dry-run"] as const) {
+      assert.equal(
+        toMergeLinePolicy({ ...widgets, merge: { ...widgets.merge, mode } }).order,
+        "off",
+      );
+    }
+  });
+
   it("maps merge settings, with windows at the zone's offset on the day of the decision", () => {
     const winter = toMergeConfig(config, widgets, new Date("2027-01-15T12:00:00Z"));
     assert.equal(winter.mode, "direct");
@@ -251,6 +269,20 @@ describe("host mappers", () => {
       ],
       [6, 45, 300, 200],
     );
+  });
+
+  it("maps the claim limits, naming repositories as thread keys do", () => {
+    const limits = toClaimLimits(config);
+    assert.equal(limits.agentTotal, 6);
+    assert.deepEqual(limits.perRepo["octo-org/widgets"], { agent: 3, sync: 1 });
+    for (const [slug, repo] of Object.entries(config.repos)) {
+      const thread = formatThreadKey(
+        slug.toLowerCase(),
+        1,
+        repo.forge === config.default_forge ? undefined : repo.forge,
+      );
+      assert.ok(thread.replace("#1", "") in limits.perRepo, slug);
+    }
   });
 
   it("gives short jobs their own slots beside the agent slots, and maps the memory minimum", () => {
