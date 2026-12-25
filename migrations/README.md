@@ -34,6 +34,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 
   `test/core/migrationOrder.dbtest.ts` runs every shipped file late and compares the schema. It cannot see the last point: say in the pull request when a migration moves data.
 
+- **There is no way back down.** Hail has no down migrations. Undo a migration by restoring a backup from before it, never by dropping what it made: `180` for example holds the installation id, and without it no directory is known as Hail's own any more ([what to do then](../docs/cleanup.md#a-lost-installation-id)).
 - Every statement is idempotent (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`), so a migration can be applied more than once.
 - Migrations must be safe to run against a live system where workers of the previous version may still be running.
 - SQL is written by hand and reviewed as SQL.
