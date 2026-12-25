@@ -1,6 +1,6 @@
 import { assertCoverage } from "../../core/coverage.js";
-import { isSelfCaused, SELF_EVENT_REASON } from "../../core/selfEvents.js";
-import { RateLimitedError, TransientError } from "../../core/types.js";
+import { selfEventPreflight } from "../../core/selfEvents.js";
+import { TransientError } from "../../core/types.js";
 import type { HandlerContext, JobKind, NewJob, WaitTrigger } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
@@ -10,9 +10,9 @@ import { ignore, isOutcome, noticeJob, otherLiveJobs, prOf, readPr, scopeOf } fr
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps, LoopState } from "./deps.js";
+import { readConsentOrRetry } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { firstStage, stepJob } from "./stages.js";
-import type { StageKind } from "./stages.js";
 
 /** The event kinds the router handles: everything ingest enqueues about one pull request except comments. */
 export const ROUTED_KINDS = [
@@ -48,21 +48,21 @@ const TRIGGERS: Readonly<Partial<Record<JobKind, WaitTrigger>>> = {
   "pr.edited": "consent",
 };
 
-const STEP_OF: Readonly<Record<StageKind, LoopState["step"] | null>> = {
+const STEP_OF: Readonly<Partial<Record<JobKind, LoopState["step"]>>> = {
   "run.internal-review": "internal-review",
   "run.external-review": "external-review",
-  "run.merge": null,
+  "run.fixer": "fix",
 };
 
 /** Ends everything that would carry a thread forward: the pull request closed or consent is gone. */
-async function standDown(deps: HandlerDeps, threadKey: string, reason: string): Promise<void> {
+export async function standDown(deps: HandlerDeps, threadKey: string, reason: string): Promise<void> {
   await deps.waits.clear(threadKey);
   await deps.jobs.supersedeQueued(threadKey, reason, WORK_KINDS);
   await deps.optIns.close(threadKey);
 }
 
 /** When the current opt-in began: the forge's label time where it has one, otherwise now. */
-async function optInTime(deps: HandlerDeps, scope: Scope): Promise<string> {
+export async function optInTime(deps: HandlerDeps, scope: Scope): Promise<string> {
   const { consent } = scope.settings;
   if (consent.mode === "label" && scope.host.editHistory !== undefined) {
     try {
@@ -79,21 +79,24 @@ async function optInTime(deps: HandlerDeps, scope: Scope): Promise<string> {
 }
 
 /**
- * Plans the step that moves a thread on at `head`: the first enabled stage,
- * subject to the loop governor. Returns the follow-up jobs; a `park` writes
- * its wait (with an expiry) here.
+ * Plans one step of a thread at `head`, subject to the loop governor.
+ * Returns the follow-up jobs; a `park` writes its wait here.
+ *
+ * Invariant: no review or fix round is enqueued without asking the governor,
+ * so every loop is bounded by configuration. A stop yields exactly one notice
+ * job; a park always carries an expiry. The gate is not a round and is never
+ * held back.
  */
-export async function planNextStep(
+export async function planStep(
   deps: HandlerDeps,
   ctx: HandlerContext,
-  scope: Scope,
   threadKey: string,
   head: string,
   cycle: number,
+  kind: JobKind,
 ): Promise<NewJob[]> {
-  const stage = firstStage(deps.stages(scope.repo));
-  const step = STEP_OF[stage];
-  if (step !== null) {
+  const step = STEP_OF[kind];
+  if (step !== undefined) {
     const verdict = await deps.loopGovernor({ threadKey, head, step, cycle });
     if (verdict.action === "stop") {
       ctx.log.event("route.stopped", { reason: verdict.reason, head });
@@ -108,8 +111,8 @@ export async function planNextStep(
       return [];
     }
   }
-  ctx.log.event("route.enqueued", { next: stage, head });
-  return [stepJob(stage, threadKey, head)];
+  ctx.log.event("route.enqueued", { next: kind, head });
+  return [stepJob(kind, threadKey, head)];
 }
 
 async function routeOpen(
@@ -122,14 +125,7 @@ async function routeOpen(
   const head = pr.headSha;
 
   // Consent is read fresh here, immediately before the only side effects this job has.
-  const consent = await deps.readConsent(scope.pr);
-  if (consent.reason === "rate-limited" && consent.retryAt !== undefined) {
-    throw new RateLimitedError("consent could not be read: rate limited", consent.retryAt);
-  }
-  if (consent.reason === "unreadable" || consent.reason === "rate-limited") {
-    // Fail closed: nothing is enqueued. Retried, so a blip does not strand the thread.
-    throw new TransientError(`consent could not be read (${consent.detail ?? "unreadable"})`);
-  }
+  const consent = await readConsentOrRetry(deps, scope.pr);
   if (!consent.granted) {
     await standDown(deps, threadKey, "no-consent");
     ctx.log.event("route.ignored", { reason: "no-consent", consent: consent.reason });
@@ -190,7 +186,8 @@ async function routeOpen(
   const before = await covered([]);
   // A new head or a new opt-in always starts the loop; otherwise only a thread nothing carries.
   if (moved || fresh || before === "uncovered") {
-    followUps = await planNextStep(deps, ctx, scope, threadKey, head, thread.cycle);
+    const stage = firstStage(deps.stages(scope.repo));
+    followUps = await planStep(deps, ctx, threadKey, head, thread.cycle, stage);
   }
   const state = await covered(followUps);
   if (state === "uncovered") {
@@ -226,13 +223,10 @@ async function routeOpen(
  */
 export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
   const forgeId = prOf(deps, ctx.job)?.repo.forgeId ?? deps.forges.defaultForgeId;
-  if (isSelfCaused(ctx.job, deps.self(forgeId))) {
-    return ignore(
-      ctx,
-      "route.ignored",
-      SELF_EVENT_REASON,
-      "the event was caused by the bot's own write",
-    );
+  const self = selfEventPreflight(() => deps.self(forgeId))(ctx);
+  if (self !== null) {
+    ctx.log.event("route.ignored", { reason: self.reason });
+    return self;
   }
   const scope = await scopeOf(deps, ctx, "route.ignored");
   if (isOutcome(scope)) return scope;

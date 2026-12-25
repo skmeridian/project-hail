@@ -116,6 +116,9 @@ export function noticeJob(threadKey: string, request: NoticeRequest): NewJob {
   };
 }
 
+/** The effect kind of a posted notice; the key is `noticeKey` and the row is bound to the head. */
+export const NOTICE_EFFECT = "notice";
+
 /** The effect kind recording that a terminal notice stands at a head (key: the head). Written by the notice handler. */
 export const TERMINAL_NOTICE_EFFECT = "notice.terminal";
 
