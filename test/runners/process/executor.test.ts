@@ -37,7 +37,7 @@ function request(overrides: Partial<HostRunRequest> = {}): HostRunRequest {
     scratchDir: SCRATCH,
     transcriptPath: TRANSCRIPT,
     headSha: "a".repeat(40),
-    resultNonce: "n0nce-1",
+    resultNonce: "n0nce-1-0123456789",
     ...overrides,
   };
 }
@@ -300,7 +300,7 @@ describe("agent executor (CLI runners)", () => {
   });
 
   it("refuses a request without a well-formed result nonce", async () => {
-    for (const resultNonce of [undefined, "", "has space", "x".repeat(65)]) {
+    for (const resultNonce of [undefined, "", "has space", "x".repeat(65), "x", "x".repeat(15)]) {
       const { executor, host, rows } = setup();
       const bare: HostRunRequest = { ...request(), loop: {} };
       const result = await executor.run(lineRunner(), {
@@ -390,6 +390,46 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(result.failure.class, "failed");
     assert.equal(outside.host.spawned.length, 0);
     assert.equal(outside.fs.files.size, 1, "only the transcript was written");
+  });
+
+  it("refuses a transcript path the agent could write to, before anything starts", async () => {
+    const cases: [Partial<HostRunRequest>, Partial<ExecutorDeps>, RegExp][] = [
+      [{ transcriptPath: path.join(SCRATCH, "transcript.log") }, {}, /scratch directory/u],
+      [{ transcriptPath: path.join(SCRATCH, "home", "deep", "t.log") }, {}, /scratch directory/u],
+      [{ transcriptPath: path.join("work", "job-1", "t.log") }, {}, /working directory/u],
+      [{}, { transcriptRoot: path.resolve("other-root") }, /outside the transcript root/u],
+      [
+        { transcriptPath: path.join(SCRATCH, "..", "..", "x", "t.log") },
+        { transcriptRoot: path.resolve("scratch") },
+        /outside the transcript root/u,
+      ],
+    ];
+    for (const [overrides, deps, why] of cases) {
+      const { executor, host, fs, rows } = setup(deps);
+      const result = await executor.run(lineRunner(), request(overrides));
+      assert.equal(result.ok, false);
+      assert.equal(result.failure.class, "launch");
+      assert.match(result.failure.detail ?? "", why);
+      assert.equal(host.spawned.length, 0, "nothing was started");
+      assert.equal(fs.files.size, 0, "not even a transcript header was written");
+      assert.equal(result.transcriptPath, undefined);
+      assert.ok(rows.calls.some((entry) => entry.call === "finish"));
+    }
+  });
+
+  it("writes the transcript under the configured root and plan files under scratch", async () => {
+    const root = path.resolve("transcripts");
+    const transcriptPath = path.join(root, "octo-org", "run-1.log");
+    const { fs, run } = setup({ transcriptRoot: root });
+    const runner = lineRunner({ plan: { files: [{ path: "cfg/settings.json", content: "{}" }] } });
+    const result = await run((child) => child.end(), request({ transcriptPath }), runner);
+    assert.equal(result.transcriptPath, transcriptPath);
+    assert.equal(fs.roots.get(transcriptPath), root);
+    assert.equal(fs.roots.get(path.join(SCRATCH, "cfg", "settings.json")), SCRATCH);
+    // Without a configured root, the transcript's own directory is the root that is checked.
+    const plain = setup();
+    await plain.run((child) => child.end());
+    assert.equal(plain.fs.roots.get(TRANSCRIPT), path.dirname(TRANSCRIPT));
   });
 
   it("survives a throwing parser and a failing transcript", async () => {

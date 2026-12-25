@@ -16,14 +16,18 @@ export class MemoryScratchFs implements ScratchFs {
     this.dirs.push(dir);
   }
 
-  writeFile(file: string, content: string): void {
+  /** The root each host write named, by file. */
+  readonly roots = new Map<string, string>();
+
+  writeFile(file: string, content: string, root: string): void {
+    this.roots.set(file, root);
     this.files.set(file, content);
   }
 
-  readFile(file: string, maxBytes?: number): string | null {
+  readFile(file: string, maxBytes: number): string | null {
     const text = this.files.get(file);
     if (text === undefined) return null;
-    return maxBytes === undefined ? text : Buffer.from(text).subarray(0, maxBytes).toString();
+    return Buffer.from(text).subarray(0, maxBytes).toString();
   }
 
   /** When set, the next result read is refused with this reason. */
@@ -37,8 +41,9 @@ export class MemoryScratchFs implements ScratchFs {
     return Promise.resolve(text === null ? { status: "absent" } : { status: "read", text });
   }
 
-  appendFile(file: string, text: string): void {
+  appendFile(file: string, text: string, root: string): void {
     if (this.failAppends !== undefined) throw this.failAppends;
+    this.roots.set(file, root);
     this.files.set(file, (this.files.get(file) ?? "") + text);
   }
 
