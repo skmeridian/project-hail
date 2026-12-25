@@ -206,7 +206,8 @@ export const reviewer = z.discriminatedUnion("type", [
     type: z.literal("comment-pattern"),
     /** The reviewer's accounts, by stable id. A verdict is trusted by account identity, never by login. */
     accounts: z.array(account).min(1),
-    approve_pattern: pattern,
+    /** Wording that means "no findings". Omitted: this reviewer can raise findings but never approve. */
+    approve_pattern: pattern.optional(),
     changes_pattern: pattern.optional(),
     decline_pattern: pattern.optional(),
     /** The comment that asks for a review. `{head}` is replaced by the commit id. */

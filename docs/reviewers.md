@@ -41,7 +41,7 @@ Hail ships no ready-made definition for any product: you describe the reviewer i
 | Bugbot, in Grok Build          | Yes ([page][bugbot])                               | Comment `bugbot run` or `cursor review`, or automatically | **Yes.** Its check is `success` only when there are no issues and no open Bugbot comments      |
 | Copilot code review (GitHub)   | Yes ([page][copilot])                              | Request it under Reviewers, or automatically              | **Only if you turn on its approvals.** By default it leaves a comment, not an approval         |
 
-Where the answer is no, use the service as `advisory`. Do not guess a phrase for `approve_pattern`: a wrong guess could read a refusal as a pass.
+Where the answer is no, use the service as `advisory` and leave `approve_pattern` out. Do not guess a phrase: a wrong guess could read a refusal as a pass. `hail config check` warns when a `required` review has too few reviewers that can approve. It judges only your settings, so it cannot tell that a service such as Copilot never approves.
 
 **Grok.** The hosted reviewer in Grok's own documentation is Bugbot. On GitHub its check and its app still carry the name Cursor. The page does not say which model does the review. The Grok command line is a different thing: it reviews only where you run it.
 
@@ -156,22 +156,22 @@ A check from a GitHub Actions workflow also needs the workflow file, because all
 
 These go under `reviewers.<id>`.
 
-| Setting                     | Default        | What it does, and when to change it                                                                                                                                                         |
-| --------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `type`                      | none, required | `native-review` for approvals through the code host, `status-check` for a check, `comment-pattern` for answers read by their wording. Prefer the first two: wording changes without notice. |
-| `accounts`                  | none, required | The accounts that count as this reviewer. Not used by `status-check`.                                                                                                                       |
-| `check`                     | none, required | `status-check` only: the exact name of the check.                                                                                                                                           |
-| `source`                    | none, required | `status-check` only: who must have reported the check, by id (step 1). The same name from anyone else is ignored.                                                                           |
-| `summon_comment`            | none           | `comment-pattern` only: the comment that asks for a review. `{head}` becomes the commit id. Leave it out if the service reviews by itself.                                                  |
-| `summon_marker`             | `hidden`       | `comment-pattern` only: `none` posts the request with nothing added. Set it when the service reads everything after its command as an instruction, as Codex does.                           |
-| `approve_pattern`           | none, required | `comment-pattern` only: wording that means "no findings". Take it from the maker's documentation or a real answer.                                                                          |
-| `changes_pattern`           | none           | `comment-pattern` only: wording that means "findings".                                                                                                                                      |
-| `decline_pattern`           | none           | `comment-pattern` only: wording that means "I did not review this", such as a usage limit.                                                                                                  |
-| `auto_reviews_on_push`      | `false`        | Set it to `true` when the service reviews every push. Hail then never asks.                                                                                                                 |
-| `summon_identity`           | `bot`          | Set it to `operator` when the service ignores requests from bots, as Claude Code Review and Bugbot do. Hail then posts with the forge's `operator_token`, a person's account.               |
-| `max_summons_per_head`      | `3`            | How often Hail asks about one commit. Lower it when each review costs money.                                                                                                                |
-| `silence`                   | never          | How long without an answer counts as silent. Set it for every service, a little above its slowest review. Leave it out for people.                                                          |
-| `allow_time_bound_approval` | `false`        | Accepts an approval that names no commit if it came after the newest push. Weaker: the reviewer may have read an older commit. Keep it off if you can.                                      |
+| Setting                     | Default        | What it does, and when to change it                                                                                                                                                                             |
+| --------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`                      | none, required | `native-review` for approvals through the code host, `status-check` for a check, `comment-pattern` for answers read by their wording. Prefer the first two: wording changes without notice.                     |
+| `accounts`                  | none, required | The accounts that count as this reviewer. Not used by `status-check`.                                                                                                                                           |
+| `check`                     | none, required | `status-check` only: the exact name of the check.                                                                                                                                                               |
+| `source`                    | none, required | `status-check` only: who must have reported the check, by id (step 1). The same name from anyone else is ignored.                                                                                               |
+| `summon_comment`            | none           | `comment-pattern` only: the comment that asks for a review. `{head}` becomes the commit id. Leave it out if the service reviews by itself.                                                                      |
+| `summon_marker`             | `hidden`       | `comment-pattern` only: `none` posts the request with nothing added. Set it when the service reads everything after its command as an instruction, as Codex does.                                               |
+| `approve_pattern`           | none           | `comment-pattern` only: wording that means "no findings". Take it from the maker's documentation or a real answer. If you do not know it, leave it out: the reviewer can then raise findings but never approve. |
+| `changes_pattern`           | none           | `comment-pattern` only: wording that means "findings".                                                                                                                                                          |
+| `decline_pattern`           | none           | `comment-pattern` only: wording that means "I did not review this", such as a usage limit.                                                                                                                      |
+| `auto_reviews_on_push`      | `false`        | Set it to `true` when the service reviews every push. Hail then never asks.                                                                                                                                     |
+| `summon_identity`           | `bot`          | Set it to `operator` when the service ignores requests from bots, as Claude Code Review and Bugbot do. Hail then posts with the forge's `operator_token`, a person's account.                                   |
+| `max_summons_per_head`      | `3`            | How often Hail asks about one commit. Lower it when each review costs money.                                                                                                                                    |
+| `silence`                   | never          | How long without an answer counts as silent. Set it for every service, a little above its slowest review. Leave it out for people.                                                                              |
+| `allow_time_bound_approval` | `false`        | Accepts an approval that names no commit if it came after the newest push. Weaker: the reviewer may have read an older commit. Keep it off if you can.                                                          |
 
 An approval counts for one commit. After a push, the reviewer has to approve again.
 
@@ -332,22 +332,22 @@ A reviewer definition under which no approval could ever bind is refused when it
 
 Most hosted reviewers can be described by data: which accounts they post as, how they are asked, and which phrases mean what. `createCommentSummonedReviewer` builds a reviewer from such a definition.
 
-| Field                             | Meaning                                                                                                         |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `actors`                          | Accounts whose activity is the reviewer's: `{ id, login?, bot? }`. See [Reviewer accounts](#reviewer-accounts). |
-| `summon.comment`                  | Comment posted to ask for a review, as written, followed on its own line by one hidden summon marker.           |
-| `summon.requestReview`            | Accounts to request a review from, where the forge supports it.                                                 |
-| `approved.in`                     | Where an approval may appear: `comment`, `review` or both.                                                      |
-| `approved.match`                  | Pattern that means all-clear.                                                                                   |
-| `approved.commit`                 | Pattern whose first capture group is the commit the reviewer read.                                              |
-| `approved.commitFromReview`       | Accept the commit the forge recorded on a review when the text names none.                                      |
-| `changes.unresolvedThreads`       | Open, current review threads by the reviewer are findings.                                                      |
-| `changes.changesRequestedReviews` | A "changes requested" review by the reviewer is a finding.                                                      |
-| `changes.match`                   | Optional pattern that means findings were raised.                                                               |
-| `declined[]`                      | Patterns that mean no review happened, each with a host-written reason and `retryable`.                         |
-| `pending.match`                   | Pattern that means "still working".                                                                             |
-| `unrecognised`                    | What an answer matching nothing means: `declined` (default, retryable) or `pending`.                            |
-| `policy`                          | Summon budget, silence window, summon identity, and the two opt-ins described on this page.                     |
+| Field                             | Meaning                                                                                                                                                                            |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `actors`                          | Accounts whose activity is the reviewer's: `{ id, login?, bot? }`. See [Reviewer accounts](#reviewer-accounts).                                                                    |
+| `summon.comment`                  | Comment posted to ask for a review, as written, followed on its own line by one hidden summon marker.                                                                              |
+| `summon.requestReview`            | Accounts to request a review from, where the forge supports it.                                                                                                                    |
+| `approved.in`                     | Where an approval may appear: `comment`, `review` or both. With `approved: none` the reviewer never approves, and an answer without findings is a decline that is not asked again. |
+| `approved.match`                  | Pattern that means all-clear.                                                                                                                                                      |
+| `approved.commit`                 | Pattern whose first capture group is the commit the reviewer read.                                                                                                                 |
+| `approved.commitFromReview`       | Accept the commit the forge recorded on a review when the text names none.                                                                                                         |
+| `changes.unresolvedThreads`       | Open, current review threads by the reviewer are findings.                                                                                                                         |
+| `changes.changesRequestedReviews` | A "changes requested" review by the reviewer is a finding.                                                                                                                         |
+| `changes.match`                   | Optional pattern that means findings were raised.                                                                                                                                  |
+| `declined[]`                      | Patterns that mean no review happened, each with a host-written reason and `retryable`.                                                                                            |
+| `pending.match`                   | Pattern that means "still working".                                                                                                                                                |
+| `unrecognised`                    | What an answer matching nothing means: `declined` (default, retryable) or `pending`.                                                                                               |
+| `policy`                          | Summon budget, silence window, summon identity, and the two opt-ins described on this page.                                                                                        |
 
 Patterns are regular expressions matched case-insensitively and line by line (`^` and `$` match at line ends; CRLF text is normalised first). A pattern longer than 500 characters or the first 65,536 characters of a body bound the matching work. Patterns come from the operator's configuration and are trusted; the text they run against is not.
 
