@@ -97,8 +97,9 @@ test("a wider pause is named in the form the command takes", async () => {
     const w = world();
     const manual = { reason: "manual", until: null, nextProbeAt: null, detail: {} };
     // A pause of a repository is opened through a pull request of it.
-    const at = scope === "repo" ? { scope, threadKey: THREAD } : { scope, scopeId };
-    await w.breakers.open({ ...at, ...manual });
+    await w.breakers.open(
+      scope === "repo" ? { scope, threadKey: THREAD, ...manual } : { scope, scopeId, ...manual },
+    );
     await waits(w);
     assert.ok(w.posted()[0]?.includes(`\`hail breaker clear ${name}\``), name);
   }
