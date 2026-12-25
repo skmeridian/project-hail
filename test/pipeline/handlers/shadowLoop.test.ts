@@ -5,6 +5,8 @@ import { test } from "node:test";
 import type { NewJob } from "../../../src/core/types.js";
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { answeredAt } from "../../../src/pipeline/handlers/fixClaims.js";
+import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import type { StepHandler } from "../../../src/pipeline/handlers/ports.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { DECLINE_SOURCE, UNPUSHED_SOURCE } from "../../../src/pipeline/handlers/reviewAtHead.js";
@@ -220,6 +222,29 @@ test("findings that need no commit end the loop without a pass", async () => {
     assert.deepEqual(passes, []);
     assert.ok(!w.verdicts.rows.some((row) => row.source === DECLINE_SOURCE));
   }
+});
+
+test("every round on a stored commit keeps its own judgement, apart from live rounds", async () => {
+  const w = await shadowWorld();
+  const deferred: ScriptedStep = (runner, request) => {
+    w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: commit(1) };
+    return fixes("deferred")(runner, request);
+  };
+  w.agents.script(review("changes"), fixes(), review("changes"), deferred, deferred);
+  assert.equal((await loop(w)).last.reason, "findings-open");
+  const { kind, payload } = unpushedFixJob(THREAD, w.head(), commit(1));
+  await createFixHandler(w.deps)(w.context(kind, payload));
+
+  for (const key of [commit(1), `${commit(1)}:2`]) {
+    const row = await w.effects.get(THREAD, "fix-claims", key);
+    const [claim] = (row?.detail?.["claims"] ?? []) as { judged: unknown }[];
+    assert.deepEqual([claim?.judged, row?.detail?.["shadow"]], ["deferred", true], key);
+  }
+  const scope = { host: w.deps.forges.get(w.pr.repo.forgeId), repo: w.pr.repo };
+  const answered = () => answeredAt(agentStepDeps(w.deps), scope, THREAD, commit(1));
+  assert.equal(await answered(), true);
+  w.harness.mode = "live";
+  assert.equal(await answered(), false);
 });
 
 test("a finding about size alone goes to a person", async () => {

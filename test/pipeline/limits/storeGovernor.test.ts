@@ -356,6 +356,28 @@ describe("storeGovernor", () => {
     assert.equal(notices[0]?.payload["reason"], "no-progress-repeated-finding");
   });
 
+  it("counts what a second round at the same head was judged", async () => {
+    // A record of shadow mode never counts as a live round, whichever round it was.
+    for (const [second, shadow] of [[null], ["deferred"], ["deferred", true]] as const) {
+      const s = await setup();
+      for (const head of ["h1", "h2", "h3"]) {
+        await s.review(head, found("a"));
+        await s.fix(head);
+        await s.answered(head, "infra-error");
+        if (second === null) continue;
+        await s.fix(head);
+        await s.effects.record(THREAD, "fix-claims", `${head}:2`, {
+          claims: [{ fingerprint: { ...print("a") }, claimed: null, judged: second }],
+          ...(shadow === true ? { shadow } : {}),
+        });
+      }
+      await s.review("h4", found("a"));
+      const counted = second !== null && shadow !== true;
+      const reason = counted ? "repeated-finding" : "findings-not-decreasing";
+      assert.equal(await s.may("fix", "h4"), `park no-progress-${reason}`);
+    }
+  });
+
   it("a row nobody can read counts for nothing", async () => {
     const s = await setup();
     for (const head of ["h1", "h2", "h3"]) {
