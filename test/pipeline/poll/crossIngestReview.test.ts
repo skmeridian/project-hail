@@ -71,7 +71,7 @@ describe("a review by webhook and by poll", () => {
     const webhook = keyOf(byWebhook("submitted", "APPROVED"));
     assert.ok(webhook !== null);
     assert.deepEqual(keyOf(byPoll("approved")), webhook);
-    assert.equal(webhook.editVersion, "approved:2026-03-01T10:42:00.000Z");
+    assert.match(webhook.editVersion, /^approved:2026-03-01T10:42:00\.000Z:[0-9a-f]{16}$/u);
   });
 
   it("is a new version once dismissed, on both paths, with the submission time unchanged", () => {
@@ -85,17 +85,17 @@ describe("a review by webhook and by poll", () => {
 });
 
 describe("reviewEditVersion", () => {
-  it("joins the state and one spelling of the time", () => {
-    assert.equal(
-      reviewEditVersion(" Approved ", "2026-03-01T10:42:00+00:00"),
-      "approved:2026-03-01T10:42:00.000Z",
-    );
+  it("joins the state, one spelling of the time and a digest of the text", () => {
+    const version = reviewEditVersion(" Approved ", "2026-03-01T10:42:00+00:00", "One\r\ntwo");
+    assert.match(version ?? "", /^approved:2026-03-01T10:42:00\.000Z:[0-9a-f]{16}$/u);
+    assert.equal(reviewEditVersion("approved", at(42), "One\ntwo"), version);
+    assert.notEqual(reviewEditVersion("approved", at(42), "One\nthree"), version);
     // A forge that versions by a counter: kept as it is.
-    assert.equal(reviewEditVersion("approved", "17"), "approved:17");
+    assert.match(reviewEditVersion("approved", "17", "") ?? "", /^approved:17:/u);
   });
 
   it("has no version without a time", () => {
-    assert.equal(reviewEditVersion("pending", undefined), undefined);
-    assert.equal(reviewEditVersion("pending", "  "), undefined);
+    assert.equal(reviewEditVersion("pending", undefined, ""), undefined);
+    assert.equal(reviewEditVersion("pending", "  ", ""), undefined);
   });
 });

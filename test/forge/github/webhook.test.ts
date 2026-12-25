@@ -227,8 +227,8 @@ describe("GitHub webhook source: comments and reviews", () => {
       "pull_request_review",
       reviewBody("dismissed", "dismissed", { submitted_at }),
     );
-    assert.equal(approved.payload.editVersion, "approved:2026-03-01T10:42:00.000Z");
-    assert.equal(dismissed.payload.editVersion, "dismissed:2026-03-01T10:42:00.000Z");
+    assert.match(approved.payload.editVersion ?? "", /^approved:2026-03-01T10:42:00\.000Z:/u);
+    assert.match(dismissed.payload.editVersion ?? "", /^dismissed:2026-03-01T10:42:00\.000Z:/u);
     assert.equal(dismissed.payload.reviewState, "dismissed");
     // Same review, so the same job key; only the version tells the two apart.
     assert.equal(dismissed.dedupeKey, approved.dedupeKey);
