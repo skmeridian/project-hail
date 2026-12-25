@@ -228,6 +228,10 @@ export function storeGovernor(
       },
     };
     const answers = await answersByHead(deps.effects, threadKey, Object.keys(fixes));
+    const unknown = Object.values(answers).reduce((sum, answer) => sum + answer.unknown, 0);
+    if (unknown > 0) {
+      deps.log.event("limit.unknown-judgement", { threadKey, head: headSha, count: unknown });
+    }
     const fixed = await fixedHeads(deps.effects, question, grants, {
       review: reviews,
       external: externals,

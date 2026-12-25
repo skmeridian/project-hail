@@ -21,6 +21,7 @@ import { MemoryEffectLedger } from "../../fakes/memoryEffectLedger.js";
 import { MemoryLimitGrantLog } from "../../fakes/limitGrantLog.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { MemorySteps, MemoryVerdictLog } from "../handlers/agentFakes.js";
+import { createHarness } from "../handlers/harness.js";
 
 const THREAD = "octo-org/widgets#7";
 const START = new Date("2026-03-01T00:00:00Z");
@@ -262,6 +263,7 @@ describe("storeGovernor", () => {
     ["rejected", "declined"],
     ["deferred", "deferred"],
     ["unanswered", null],
+    ["unproven", "fixed"],
   ] as const) {
     it(`parks when a finding comes back after three rounds that left it ${judged}`, async () => {
       const s = await setup();
@@ -277,18 +279,39 @@ describe("storeGovernor", () => {
     assert.equal(await comesBack(s, "infra-error"), stalled);
     const unknown = await setup();
     assert.equal(await comesBack(unknown, "fixed"), stalled, "a claim is no judgement");
+    const events = () => unknown.log.events.filter((e) => e.name === "limit.unknown-judgement");
+    assert.equal(events().length, 1, "one event for the question, not one per row");
   });
 
   it("without configured checks says so, instead of blaming the loop", async () => {
-    const s = await setup({
-      limitsFor: () => ({
-        limits: DEFAULT_LOOP_LIMITS,
-        blockingSeverities: ["BLOCKER", "MAJOR"],
-        stages: { internal: "required", external: "off" },
-        checksConfigured: false,
-      }),
-    });
-    assert.equal(await comesBack(s, "infra-error"), "park checks-not-configured");
+    for (const judged of ["infra-error", "unproven"]) {
+      const s = await setup({
+        limitsFor: () => ({
+          limits: DEFAULT_LOOP_LIMITS,
+          blockingSeverities: ["BLOCKER", "MAJOR"],
+          stages: { internal: "required", external: "off" },
+          checksConfigured: false,
+        }),
+      });
+      assert.equal(await comesBack(s, judged), "park checks-not-configured");
+    }
+  });
+
+  it("ends three unproven fixes of one finding in one notice", async () => {
+    const s = await setup();
+    assert.equal(await comesBack(s, "unproven"), "park no-progress-repeated-finding");
+    const harness = createHarness();
+    const pr = harness.addOptedInPr();
+    // The router asks about its own pull request; the counts are those of the loop above.
+    harness.governor = (question) => s.ask({ ...question, threadKey: THREAD, headSha: "h4" });
+    await harness.run(harness.jobFor("pr.opened", pr.ref));
+    // What is queued after a second event: no round, and still the one notice.
+    const { queued: notices } = await harness.run(harness.jobFor("pr.labeled", pr.ref));
+    assert.deepEqual(
+      notices.map((job) => job.kind),
+      ["run.notice"],
+    );
+    assert.equal(notices[0]?.payload["reason"], "no-progress-repeated-finding");
   });
 
   it("a row nobody can read counts for nothing", async () => {
