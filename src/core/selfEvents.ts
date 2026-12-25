@@ -19,55 +19,72 @@ export const SELF_WRITE_EVENT_KINDS: readonly JobKind[] = [
 /** Reason code of the outcome a self-caused event ends with. */
 export const SELF_EVENT_REASON = "self-event";
 
-/** The bot's own accounts on the code host. */
-export interface SelfIdentity {
-  /** Logins, with or without a `[bot]` suffix, in any case. */
-  readonly logins: readonly string[];
-  /** Stable account ids (`Actor.id`). When any are known, an event that carries an id is judged by id alone. */
-  readonly accountIds?: readonly string[];
-}
+/** Reason code of the outcome an event ends with when its author is named but not identified by id. */
+export const AUTHOR_UNIDENTIFIED_REASON = "author-unidentified";
+
+/** Reason code of the failure when the bot's own account id is not configured. */
+export const SELF_IDENTITY_MISSING_REASON = "self-identity-missing";
 
 /**
- * A login reduced to what identifies the account: lower case, without the
- * `[bot]` suffix. The same app account is reported as `name[bot]` by one API
- * and as `name` by another, so an exact comparison would miss the bot's own
- * events on one of the two ingest paths.
+ * The bot's own accounts on the code host, by stable account id (`Actor.id`).
+ * Logins are deliberately absent: a login can be renamed, or registered again
+ * by someone else, and one app account is spelt differently by different APIs.
  */
-export function foldLogin(login: string): string {
-  const folded = login.trim().toLowerCase();
-  return folded.endsWith(BOT_SUFFIX) ? folded.slice(0, -BOT_SUFFIX.length) : folded;
+export interface SelfIdentity {
+  /** Stable account ids of every account the bot writes under. At least one is required. */
+  readonly accountIds: readonly string[];
 }
 
-const BOT_SUFFIX = "[bot]";
+/**
+ * What the self-event guard can say about one job.
+ *
+ * - `not-applicable`: the job is not an event the bot's writes produce.
+ * - `self`: the event's account id is one of the bot's.
+ * - `other`: the event carries another account id, or names no account at
+ *   all (a polled label or head change has no actor to report).
+ * - `unidentified`: the event names an account by login but carries no
+ *   account id, so nobody can tell whether the bot caused it.
+ * - `identity-missing`: no account id of the bot is configured.
+ */
+export type EventAuthorship =
+  "not-applicable" | "self" | "other" | "unidentified" | "identity-missing";
+
+function nonEmpty(value: unknown): value is string {
+  return typeof value === "string" && value !== "";
+}
 
 /**
- * True when the job is an event caused by one of the bot's own accounts. Pure.
+ * Classifies who caused an event job, by stable account id only. Pure.
  *
- * - When the event carries an account id and the bot's ids are known, the id
- *   decides, both ways: a login can be renamed or reused, an id cannot.
- * - Otherwise logins are compared after {@link foldLogin}.
- *
- * The event's author and account id are hints taken from the payload, used
- * here only to do LESS: a forged author can make an event be ignored, never
- * make work start. An event with neither is not self-caused.
+ * The event's account id is a hint taken from the payload, used here only to
+ * do LESS: a forged id can make an event be ignored, never make work start.
+ * The login in the payload is never compared with anything.
+ */
+export function eventAuthorship(
+  job: Pick<Job, "kind" | "payload">,
+  self: SelfIdentity,
+  kinds: readonly JobKind[] = SELF_WRITE_EVENT_KINDS,
+): EventAuthorship {
+  if (!kinds.includes(job.kind)) return "not-applicable";
+  const ids = self.accountIds.filter(nonEmpty);
+  if (ids.length === 0) return "identity-missing";
+  const authorId = job.payload["authorId"];
+  if (nonEmpty(authorId)) return ids.includes(authorId) ? "self" : "other";
+  return nonEmpty(job.payload["author"]) ? "unidentified" : "other";
+}
+
+/**
+ * True when the job is an event caused by one of the bot's own accounts:
+ * its account id is one of the bot's. Pure. An event without an account id
+ * is never recognised as the bot's here; {@link selfEventPreflight} decides
+ * what happens to it.
  */
 export function isSelfCaused(
   job: Pick<Job, "kind" | "payload">,
-  self: SelfIdentity | readonly string[],
+  self: SelfIdentity,
   kinds: readonly JobKind[] = SELF_WRITE_EVENT_KINDS,
 ): boolean {
-  if (!kinds.includes(job.kind)) return false;
-  const identity: SelfIdentity = "logins" in self ? self : { logins: self };
-  const ids = (identity.accountIds ?? []).filter((id) => id !== "");
-  const authorId = job.payload["authorId"];
-  if (typeof authorId === "string" && authorId !== "" && ids.length > 0) {
-    return ids.includes(authorId);
-  }
-  const author = job.payload["author"];
-  if (typeof author !== "string") return false;
-  const wanted = foldLogin(author);
-  if (wanted === "") return false;
-  return identity.logins.some((login) => foldLogin(login) === wanted);
+  return eventAuthorship(job, self, kinds) === "self";
 }
 
 /**
@@ -75,17 +92,41 @@ export function isSelfCaused(
  * before any handler runs. This is what keeps the bot's own label, comment
  * and push from starting work by themselves: the step after a bot write is
  * enqueued explicitly with the write, never rediscovered from its echo.
+ *
+ * It fails closed where it cannot tell:
+ * - with no bot account id configured, every event the bot could have caused
+ *   ends `failed` (`self-identity-missing`), so a missing setting is loud and
+ *   starts nothing;
+ * - an event that names an account by login without an account id ends
+ *   `ignored` (`author-unidentified`): it may be the bot's own echo, and an
+ *   account that cannot be identified starts no work.
  */
 export function selfEventPreflight(
-  selfLogins: () => SelfIdentity | readonly string[],
+  self: () => SelfIdentity,
   kinds: readonly JobKind[] = SELF_WRITE_EVENT_KINDS,
 ): (claimed: ClaimedJob) => Outcome | null {
-  return (claimed) =>
-    isSelfCaused(claimed.job, selfLogins(), kinds)
-      ? {
+  return (claimed) => {
+    switch (eventAuthorship(claimed.job, self(), kinds)) {
+      case "self":
+        return {
           kind: "ignored",
           summary: "the event was caused by the bot's own write",
           reason: SELF_EVENT_REASON,
-        }
-      : null;
+        };
+      case "unidentified":
+        return {
+          kind: "ignored",
+          summary: "the event names an account without a stable account id",
+          reason: AUTHOR_UNIDENTIFIED_REASON,
+        };
+      case "identity-missing":
+        return {
+          kind: "failed",
+          summary: "the bot's account id is not configured, so its own events cannot be recognised",
+          reason: SELF_IDENTITY_MISSING_REASON,
+        };
+      default:
+        return null;
+    }
+  };
 }

@@ -173,9 +173,9 @@ describe("diffRepo: comments and reviews", () => {
         ["review", "hail-bot", "4100"],
       ],
     );
-    // So the bot's own polled comment is dropped although its login lacks the suffix a webhook shows.
+    // So the bot's own polled comment is dropped by account id, however its login is spelt.
     const own = result.events.filter((event) =>
-      isSelfCaused(jobOf(event), { logins: ["hail-bot[bot]"], accountIds: ["4100"] }),
+      isSelfCaused(jobOf(event), { accountIds: ["4100"] }),
     );
     assert.deepEqual(
       own.map((event) => event.kind),

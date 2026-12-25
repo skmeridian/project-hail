@@ -60,6 +60,7 @@ test/              unit tests, integration tests, fakes (mirrors src/)
 docs/              guides, decisions (ADRs) and the working log
 examples/          example configurations, reviewer definitions and policy plugins
 deploy/            example deployment manifests, dashboards and alert rules
+changelog.d/       changelog fragments, one per pull request
 ```
 
 How to read a row: a module may import only from the modules after its arrow. `(types)` means only the other module's contracts: its `types.ts` (with the few pure helpers that file exports), its `types/` directory, or an `import type` from any of its files. `(types and pure helpers)` also allows pure functions with no IO. A bare name allows any export. `test/docs/layout.test.ts` checks this table against the tree: every directory under `src/` has a row and a README, and no module imports what its row does not allow.

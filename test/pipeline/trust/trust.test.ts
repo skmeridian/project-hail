@@ -15,26 +15,40 @@ import type { Account, BodyProvenance, TrustPolicy } from "../../../src/pipeline
 
 const policy: TrustPolicy = {
   trustedAuthors: [
-    { login: "alice" },
-    { login: "Carol" },
+    { login: "alice", id: "u-101" },
+    { login: "Carol", id: "u-103" },
     { login: "dana", id: "u-104" },
-    { login: "hail-bot[bot]" },
-    { login: "deps-bot[bot]" },
+    { login: "hail-bot[bot]", id: "u-900" },
+    { login: "deps-bot[bot]", id: "u-950" },
+    // An entry without an account id: it names nobody.
+    { login: "erin" },
   ],
   selfAccounts: [{ login: "hail-bot[bot]", id: "u-900" }, { login: "hail-operator" }],
 };
-const alice = { login: "alice" };
-const bob = { login: "bob" };
+const alice: Account = { login: "alice", id: "u-101" };
+const bob: Account = { login: "bob", id: "u-102" };
+const carol: Account = { login: "carol", id: "u-103" };
 const dana: Account = { login: "dana", id: "u-104" };
-const self = { login: "hail-bot[bot]", isBot: true };
-const depsBot = { login: "deps-bot[bot]", isBot: true };
+const self: Account = { login: "hail-bot[bot]", id: "u-900", isBot: true };
+const depsBot: Account = { login: "deps-bot[bot]", id: "u-950", isBot: true };
 
 describe("trusted authors and instruction sources", () => {
-  it("trusts allowlisted logins without regard to case", () => {
+  it("trusts allowlisted accounts by their stable id", () => {
     assert.equal(isTrustedAuthor(alice, policy), true);
-    assert.equal(isTrustedAuthor({ login: "ALICE" }, policy), true);
-    assert.equal(isTrustedAuthor({ login: "carol" }, policy), true);
+    assert.equal(isTrustedAuthor(carol, policy), true);
     assert.equal(isTrustedAuthor(depsBot, policy), true);
+  });
+
+  it("never trusts on a login: an entry or an account without an id matches nobody", () => {
+    // The allowlisted login, reported without an id.
+    assert.equal(isTrustedAuthor({ login: "alice" }, policy), false);
+    assert.equal(isTrustedAuthor({ login: "ALICE" }, policy), false);
+    // An entry written without an id trusts nobody, with or without an id on the account.
+    assert.equal(isTrustedAuthor({ login: "erin" }, policy), false);
+    assert.equal(isTrustedAuthor({ login: "erin", id: "u-105" }, policy), false);
+    const blankId = { trustedAuthors: [{ login: "erin", id: "" }], selfAccounts: [] };
+    assert.equal(isTrustedAuthor({ login: "erin", id: "" }, blankId), false);
+    assert.equal(isInstructionSource({ login: "erin", id: "u-105" }, policy), false);
   });
 
   it("fails closed for unknown accounts and an empty allowlist", () => {
@@ -63,11 +77,14 @@ describe("trusted authors and instruction sources", () => {
     assert.equal(isInstructionSource(alice, policy), true);
     assert.equal(isSelf(self, policy), true);
     assert.equal(isInstructionSource(self, policy), false);
-    assert.equal(isInstructionSource({ login: "Hail-Bot[bot]" }, policy), false);
+    assert.equal(isInstructionSource({ login: "Hail-Bot[bot]", id: "u-900" }, policy), false);
     assert.equal(isInstructionSource(depsBot, policy), false);
     assert.equal(isInstructionSource(bob, policy), false);
-    const operatorListed = { ...policy, trustedAuthors: [{ login: "hail-operator" }] };
-    assert.equal(isInstructionSource({ login: "hail-operator" }, operatorListed), false);
+    const operatorListed = { ...policy, trustedAuthors: [{ login: "hail-operator", id: "u-901" }] };
+    assert.equal(
+      isInstructionSource({ login: "hail-operator", id: "u-901" }, operatorListed),
+      false,
+    );
   });
 
   it("recognises its own account by id or by login", () => {
@@ -332,7 +349,7 @@ describe("readCommands", () => {
   it("needs a trusted last editor on an edited comment", () => {
     const edited = { updatedAt: T1 };
     assert.equal(reading(comment("bot:fix", { ...edited, lastEditor: alice })), "fix");
-    assert.equal(reading(comment("bot:fix", { ...edited, lastEditor: { login: "carol" } })), "fix");
+    assert.equal(reading(comment("bot:fix", { ...edited, lastEditor: carol })), "fix");
     assert.equal(
       reading(comment("bot:fix", { ...edited, lastEditor: bob })),
       "none:untrusted-editor",

@@ -1,9 +1,10 @@
-import type { ApprovalRecord, ApprovalState, ApprovalSummary, Review } from "../types.js";
+import type { Actor, ApprovalRecord, ApprovalState, ApprovalSummary } from "../types.js";
+import type { Review } from "../types.js";
 import { actorOf } from "./map.js";
 import { asObject, list, optBool, optInt, str } from "./wire.js";
 
 interface ReviewerEntry {
-  readonly login: string;
+  readonly actor: Actor;
   readonly state: string;
   readonly at: string;
 }
@@ -12,7 +13,7 @@ function reviewerEntries(reviewers: readonly unknown[]): ReviewerEntry[] {
   return reviewers.map((item) => {
     const entry = asObject(item, "reviewer");
     return {
-      login: actorOf(entry["user"], "reviewer user").login,
+      actor: actorOf(entry["user"], "reviewer user"),
       state: str(entry, "state", "reviewer"),
       at: str(entry, "created_at", "reviewer"),
     };
@@ -43,7 +44,7 @@ export function approvalSummaryOf(
   const objections: ApprovalRecord[] = reviewerEntries(reviewers)
     .filter((entry) => entry.state === "requested_changes")
     .map((entry) => ({
-      approver: { login: entry.login },
+      approver: entry.actor,
       state: "changes_requested",
       at: entry.at,
     }));
@@ -82,8 +83,8 @@ export function reviewsOf(approvals: unknown, reviewers: readonly unknown[]): Re
   const others: Review[] = reviewerEntries(reviewers)
     .filter((entry) => entry.state === "requested_changes" || entry.state === "reviewed")
     .map((entry) => ({
-      id: `reviewer:${entry.login}`,
-      author: { login: entry.login },
+      id: `reviewer:${entry.actor.login}`,
+      author: entry.actor,
       state: entry.state === "reviewed" ? "commented" : "changes_requested",
       body: "",
       submittedAt: entry.at,

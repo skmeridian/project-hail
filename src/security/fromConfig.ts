@@ -1,6 +1,11 @@
 import { tryParseDuration } from "../util/duration.js";
 import type { RiskRule, RiskSeverity } from "./riskyChanges.js";
-import { DEPENDENCY_LOCKFILES, DEPENDENCY_MANIFESTS } from "./riskyChanges.js";
+import {
+  CI_DEFINITION_PATHS,
+  DEPENDENCY_LOCKFILES,
+  DEPENDENCY_MANIFESTS,
+  LOCKFILE_MANIFESTS,
+} from "./riskyChanges.js";
 import { SECRET_RULE_IDS } from "./rules.js";
 import type { SecretScanPolicy } from "./scan.js";
 import type { AuditCommandSpec } from "./vuln/commandSource.js";
@@ -154,10 +159,14 @@ export function securitySettingsFromConfig(section: SecuritySection): SecuritySe
         kind: "lockfile-only",
         lockfiles: DEPENDENCY_LOCKFILES,
         manifests: DEPENDENCY_MANIFESTS,
+        pairs: LOCKFILE_MANIFESTS,
       };
     }
     // `dependency-added` is approximated: any change to a dependency manifest trips it.
-    return { ...base, kind: "paths", paths: rule.paths ?? DEPENDENCY_MANIFESTS };
+    const paths = rule.paths ?? DEPENDENCY_MANIFESTS;
+    // A rule that watches a CI definition location also watches the scripts those definitions call.
+    const ciScripts = paths.some((path) => CI_DEFINITION_PATHS.includes(path));
+    return { ...base, kind: "paths", paths, ...(ciScripts ? { ciScripts } : {}) };
   });
 
   return {

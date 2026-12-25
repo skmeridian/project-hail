@@ -78,7 +78,7 @@ describe("toAuthzOptions", () => {
     assert.equal(options.command.edited, "ignore");
   });
 
-  it("maps an enabled forge permission source and a forge without a bot id", () => {
+  it("maps an enabled forge permission source and always lists the bot's own account id", () => {
     const raw = minimal();
     const defaults = raw["defaults"] as Record<string, unknown>;
     const loaded = parseConfig({
@@ -96,7 +96,8 @@ describe("toAuthzOptions", () => {
       read: "none",
       none: "none",
     });
-    assert.deepEqual(sources.botIds, []);
+    // Every forge has a bot id, so the bot is always among the accounts that never command.
+    assert.deepEqual(sources.botIds, ["4000"]);
   });
 });
 

@@ -135,6 +135,21 @@ function compact(fields: { [K in keyof NormalisedPayload]: NormalisedPayload[K] 
   ) as NormalisedPayload;
 }
 
+/**
+ * The login and stable account id of the account behind an event: the one at
+ * `preferred` when the payload has it, otherwise the sender. Login and id are
+ * always taken from the same object, so the id never describes another
+ * account than the login. The id is what the self-event guard compares.
+ */
+function accountOf(body: unknown, preferred?: string): { author: string; authorId?: string } {
+  const named =
+    preferred !== undefined && optString(body, `${preferred}.login`, WHAT) !== undefined;
+  const from = named ? preferred : "sender";
+  const author = reqString(body, `${from}.login`, WHAT);
+  const id = optInt(body, `${from}.id`, WHAT);
+  return id === undefined ? { author } : { author, authorId: String(id) };
+}
+
 function issueComment(ctx: Context): NormalisedEvent | null {
   if (ctx.action !== "created" && ctx.action !== "edited") return null;
   const body = ctx.input.body;
@@ -152,7 +167,7 @@ function issueComment(ctx: Context): NormalisedEvent | null {
       commentId,
       // The author of the text, not the account that edited it: `comment.user`
       // is null for a deleted account, then the sender is the best hint.
-      author: optString(body, "comment.user.login", WHAT) ?? reqString(body, "sender.login", WHAT),
+      ...accountOf(body, "comment.user"),
       body: reqString(body, "comment.body", WHAT),
     }),
     commentId,
@@ -171,7 +186,7 @@ function pullRequest(ctx: Context): NormalisedEvent | null {
       headSha: reqSha(body, "pull_request.head.sha", WHAT),
       headBranch: reqString(body, "pull_request.head.ref", WHAT),
       baseBranch: reqString(body, "pull_request.base.ref", WHAT),
-      author: reqString(body, "sender.login", WHAT),
+      ...accountOf(body),
       label:
         ctx.action === "labeled" || ctx.action === "unlabeled"
           ? optString(body, "label.name", WHAT)
@@ -195,7 +210,7 @@ function pullRequestReview(ctx: Context): NormalisedEvent | null {
     compact({
       reviewId,
       reviewState: reqString(body, "review.state", WHAT).toLowerCase(),
-      author: optString(body, "review.user.login", WHAT) ?? reqString(body, "sender.login", WHAT),
+      ...accountOf(body, "review.user"),
       body: optString(body, "review.body", WHAT) ?? "",
       headSha: reqSha(body, "pull_request.head.sha", WHAT),
       // The commit the review was submitted against; it may trail the head.
@@ -216,7 +231,7 @@ function push(ctx: Context): NormalisedEvent {
       ref,
       // All zeroes when the ref was deleted; the handler re-reads the branch.
       sha: reqSha(body, "after", WHAT),
-      author: reqString(body, "sender.login", WHAT),
+      ...accountOf(body),
     }),
   );
 }
