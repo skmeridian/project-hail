@@ -1,8 +1,7 @@
 # Project Hail on Docker Compose: every role as a container, state in Postgres.
 #
-# STATUS: target shape, not runnable yet. The image builds and `hail --version`
-# works; the commands below (`migrate`, `serve`, `worker`, `tick`) are not
-# implemented, and their names, flags and the ingest port are placeholders.
+# STATUS: target shape, never started. `migrate`, `serve` and `tick` run as
+# shown; `worker` has other flags than shown.
 #
 # Usage, from the repository root:
 #   cp deploy/compose/.env.example deploy/compose/.env   # then fill it in (git ignores .env)
@@ -60,7 +59,7 @@ services:
   # Stateless webhook ingest. Scale it freely; it holds nothing in memory.
   ingest:
     <<: *hail
-    command: ["serve"]
+    command: ["serve", "--host", "0.0.0.0"]
     environment:
       HAIL_HEALTHCHECK_URL: http://127.0.0.1:8080/health
     ports:

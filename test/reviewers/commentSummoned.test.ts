@@ -117,6 +117,15 @@ const cases: Case[] = [
     expect: "declined",
   },
   {
+    name: "time binding never overrides a different commit that is named after a code block",
+    spec: { policy: policy({ allowTimeBoundApproval: true }) },
+    activity: {
+      comments: [comment(BOT, `No blocking issues.\n\`\`\`\n\`\`\`\n${ok(OLD)}`, 5)],
+      headPushedAt: at(0),
+    },
+    expect: "declined",
+  },
+  {
     name: "a review's recorded commit binds only when configured",
     activity: {
       reviews: [review(BOT, "approved", 5, { body: "No blocking issues", commit: HEAD })],
@@ -187,6 +196,11 @@ const cases: Case[] = [
       reviews: [review(BOT, "changes_requested", 9, { body: "One more thing." })],
     },
     expect: "changes",
+  },
+  {
+    name: "an approval that says the review still runs is pending",
+    activity: { comments: [comment(BOT, `Review in progress.\n${ok(HEAD)}`, 5)] },
+    expect: "pending",
   },
   {
     name: "a decline phrase is declined with the host's reason, not the reviewer's text",

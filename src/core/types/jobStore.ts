@@ -226,10 +226,11 @@ export interface JobStore {
    *
    * - worker liveness: `heartbeatAt` is older than `staleSeconds`;
    * - work liveness, when `idleSeconds` is given: `lastActivityAt` (the claim
-   *   time while it is still null) is older than `idleSeconds`. A worker whose
-   *   timer still heartbeats while its handler or agent hangs is caught by
-   *   this test and by nothing else, so the tick passes it for every job kind
-   *   that reports activity.
+   *   time while it is still null) is older than `idleSeconds`. It would
+   *   catch a worker whose timer still heartbeats while its handler hangs,
+   *   and a healthy job that is quiet for that long too. No caller passes it:
+   *   what a handler waits for (an agent, a command, git) has a time limit
+   *   of its own.
    *
    * Both ages are measured on the store's clock. Idempotent and safe to run
    * concurrently from several hosts.

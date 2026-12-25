@@ -1,0 +1,15 @@
+{
+  "item": "GitHub: writes, review threads, merge, merge queue, the assembled `CodeHost`",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/forges/github.md",
+    "test/forge/github/writes.test.ts",
+    "test/forge/github/threads.test.ts",
+    "test/forge/github/queue.test.ts",
+    "test/forge/github/conformance.test.ts",
+    "test/e2e/shadowOnce.dbtest.ts"
+  ],
+  "limits": "No write was ever sent to GitHub: request shapes were checked against the documentation only. Reading review threads and the merge queue ran live but met only empty answers."
+}

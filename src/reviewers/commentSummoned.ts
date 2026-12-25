@@ -10,6 +10,7 @@ import {
   isAfter,
   ReviewerSpecError,
   scannable,
+  unquoted,
   timeOf,
   windowElapsed,
 } from "./shared.js";
@@ -334,10 +335,10 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     return answers.sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
   };
 
-  /** The commits the answer names in the reviewer's own wording: the head, others, both, or none. */
+  /** The commits the answer names in the reviewer's own wording, never in a quote: the head, others, both, or none. */
   const statedCommit = (answer: Answer, head: Sha): "head" | "other" | "both" | "none" => {
     if (commit === null) return "none";
-    const named = [...answer.text.matchAll(commit)].flatMap((match) => match[1] ?? []);
+    const named = [...unquoted(answer.text).matchAll(commit)].flatMap((match) => match[1] ?? []);
     if (named.length === 0) return "none";
     const atHead = named.filter((sha) => commitMatchesHead(sha, head)).length;
     return atHead === named.length ? "head" : atHead === 0 ? "other" : "both";
@@ -357,8 +358,11 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
       return recordedElsewhere(answer, head) ? { to: "other" } : { to: "head", how: "commit" };
     }
     const pushed = timeOf(activity.headPushedAt);
+    // A commit named in or after a quote does not bind the answer, but it is a reason not to guess by time.
+    const unclear = commit !== null && answer.text.search(commit) >= 0;
     if (
       policy.allowTimeBoundApproval &&
+      !unclear &&
       pushed !== null &&
       answer.at !== null &&
       answer.at > pushed
@@ -373,12 +377,18 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     (spec.changes.changesRequestedReviews && answer.changesRequested) ||
     (changes !== null && changes.test(answer.text));
 
-  /** An answer that approves and states findings is findings: in doubt it is no approval. */
+  /**
+   * In doubt an answer is no approval. The approving words count only where {@link unquoted}
+   * leaves them, because the author of the pull request can choose what is quoted. Findings, a refusal or a sign of work in
+   * progress take the approval away wherever they stand in the text.
+   */
   const isApproval = (answer: Answer): boolean =>
     approved !== null &&
     approvedIn.has(answer.source) &&
-    approved.test(answer.text) &&
-    !statesFindings(answer);
+    approved.test(unquoted(answer.text)) &&
+    !statesFindings(answer) &&
+    !declined.some(({ pattern }) => pattern.test(answer.text)) &&
+    pending?.test(answer.text) !== true;
 
   /**
    * Whether the answer raises findings that count for `head`. In doubt they

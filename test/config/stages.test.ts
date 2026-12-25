@@ -41,6 +41,7 @@ function config(internal: Stage, external: Stage, fixer: boolean, mode: string):
       review: { internal, external },
       ...(chained ? { external_review: { reviewers: ["second"] } } : {}),
       fix: { enabled: fixer },
+      checks: { commands: [{ name: "test", run: ["pnpm", "test"] }] },
       merge: { mode },
     },
   };

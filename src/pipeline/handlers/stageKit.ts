@@ -23,6 +23,12 @@ export interface ExternalReviewSetup {
    * one notice, so a reviewer that never falls silent cannot hold it for ever.
    */
   readonly waitMs: number;
+  /**
+   * Reviewers whose answer no event reports here, such as a check in a
+   * repository without webhooks. While one of them is awaited the step looks
+   * again by itself. Absent: every answer arrives as an event.
+   */
+  readonly unreported?: readonly string[];
 }
 
 /**
