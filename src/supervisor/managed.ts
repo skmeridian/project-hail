@@ -14,6 +14,8 @@ export interface Managed {
   /** Null for a generation adopted from a previous supervisor process. */
   process: SpawnedProcess | null;
   exit: ProcessExit | null;
+  /** True once the drain deadline was acted on, so the operator is told once. */
+  overdue: boolean;
 }
 
 /** What the helpers here need from the supervisor's dependencies. */
@@ -28,7 +30,15 @@ const ACTIVE: readonly GenerationState[] = ["starting", "probing", "live", "drai
 /** Starts tracking a stored generation. */
 export function manage(row: GenerationRecord, process: SpawnedProcess | null): Managed {
   const pid = process === null ? row.pid : (process.pid ?? null);
-  return { id: row.id, version: row.version, state: row.state, pid, process, exit: null };
+  return {
+    id: row.id,
+    version: row.version,
+    state: row.state,
+    pid,
+    process,
+    exit: null,
+    overdue: false,
+  };
 }
 
 /** The exit code as a patch, when the process reported one. */

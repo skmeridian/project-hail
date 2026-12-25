@@ -15,6 +15,10 @@ const SRC = fileURLToPath(new URL("../../src", import.meta.url));
  */
 const ALLOWED: ReadonlyMap<string, string> = new Map([
   ["core/selfEvents.ts", "ignores events the bot caused; a forged author can only skip work"],
+  [
+    "pipeline/handlers/common.ts",
+    "an event that names no author wakes no parked thread; a missing author can only skip work",
+  ],
 ]);
 
 function sourceFiles(dir: string): string[] {

@@ -6,7 +6,15 @@ import type { PullRequest } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 
-import { ignore, isOutcome, noticeJob, otherLiveJobs, prOf, readPr, scopeOf } from "./common.js";
+import {
+  ignore,
+  isOutcome,
+  mayBeOwnEcho,
+  noticeJob,
+  otherLiveJobs,
+  readPr,
+  scopeOf,
+} from "./common.js";
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps, LoopState } from "./deps.js";
@@ -157,7 +165,8 @@ async function routeOpen(
   // A wait decided on another head is void. The store drops it (without its follow-up) when one
   // of its triggers is resumed at the current head; a wait at this head hands its follow-up over.
   const triggers = new Set<WaitTrigger>();
-  const own = TRIGGERS[ctx.job.kind];
+  // An event that names no author may be the echo of the bot's own write: it wakes nothing.
+  const own = mayBeOwnEcho(ctx.job) ? undefined : TRIGGERS[ctx.job.kind];
   if (own !== undefined) triggers.add(own);
   if (moved) {
     triggers.add("push");
@@ -212,10 +221,13 @@ async function routeOpen(
  * The router: turns an event about a pull request into the next step.
  *
  * Invariants:
- * - An event the bot's own account caused is dropped, judged by account id
- *   where both sides have one. The hint can only make Hail do less.
- * - Nothing is read from the forge for a repository this installation does
- *   not own (`mayAct`, deny when it cannot answer).
+ * - Ownership comes first: nothing is read from the forge and nothing is
+ *   written for a repository this installation does not own (`mayAct`,
+ *   deny when it cannot answer).
+ * - An event the bot's own account caused is dropped, judged by account id.
+ *   An event of a kind the bot produces that names no author may be its own
+ *   echo: it never acts as a trigger, and the thread's state is re-derived
+ *   from the forge instead. The hints can only make Hail do less.
  * - Consent is re-read from the forge on every event and fails closed: an
  *   unreadable answer enqueues nothing and the job is retried.
  * - The head is the one the forge reports now, never the payload's.
@@ -226,14 +238,13 @@ async function routeOpen(
  *   enqueues nothing.
  */
 export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
-  const forgeId = prOf(deps, ctx.job)?.repo.forgeId ?? deps.forges.defaultForgeId;
-  const self = selfEventPreflight(() => deps.self(forgeId))(ctx);
+  const scope = await scopeOf(deps, ctx, "route.ignored");
+  if (isOutcome(scope)) return scope;
+  const self = selfEventPreflight(() => deps.self(scope.repo.forgeId))(ctx);
   if (self !== null) {
     ctx.log.event("route.ignored", { reason: self.reason });
     return self;
   }
-  const scope = await scopeOf(deps, ctx, "route.ignored");
-  if (isOutcome(scope)) return scope;
   const pr = await readPr(scope);
   if (pr === null)
     return ignore(ctx, "route.ignored", "pr-gone", "the pull request no longer exists");

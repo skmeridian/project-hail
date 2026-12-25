@@ -1,9 +1,10 @@
+import { SELF_WRITE_EVENT_KINDS } from "../../core/selfEvents.js";
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
 import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import type { CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
 import type { NoticeKind } from "../types.js";
 
-import type { HandlerDeps, RepoSettings } from "./deps.js";
+import type { HandlerDeps, OwnershipGrant, RepoSettings } from "./deps.js";
 
 /** What a handler knows after the checks every handler makes before reading anything else. */
 export interface Scope {
@@ -11,6 +12,18 @@ export interface Scope {
   readonly repo: RepoRef;
   readonly pr: PrRef;
   readonly settings: RepoSettings;
+  /** The ownership epoch the job started under; `effect()` refuses to write under another. */
+  readonly epoch: number | null;
+}
+
+/** Asks the ownership seam, failing closed: a throw or a malformed answer is "not allowed". */
+export async function ownership(deps: HandlerDeps, repo: RepoRef): Promise<OwnershipGrant> {
+  try {
+    const grant = await deps.mayAct(repo);
+    return grant.allowed === true ? grant : { allowed: false, epoch: null };
+  } catch {
+    return { allowed: false, epoch: null };
+  }
 }
 
 /** An `ignored` outcome with a stable reason code, logged as `<event>` with that reason. */
@@ -39,9 +52,11 @@ export function prOf(deps: HandlerDeps, job: Pick<Job, "threadKey">): PrRef | nu
 /**
  * Resolves what a job is about, or returns the outcome that ends it.
  *
- * Invariant: a repository that is not configured, or that this installation
- * does not own, ends the job before any forge call. The ownership seam fails
- * closed: a throw is "not owned".
+ * Invariant: this is the first thing every handler does. A repository that
+ * this installation does not own (the ownership lease and the routing, asked
+ * through `mayAct`) or that is not configured ends the job before any forge
+ * call and before any write to Hail's own state. The seam fails closed: a
+ * throw is "not owned".
  */
 export async function scopeOf(
   deps: HandlerDeps,
@@ -54,20 +69,15 @@ export async function scopeOf(
   if (!deps.forges.ids().includes(repo.forgeId)) {
     return ignore(ctx, event, "repo-not-configured", "the forge is not configured");
   }
+  const grant = await ownership(deps, repo);
+  if (!grant.allowed) {
+    return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
+  }
   const settings = deps.settingsFor(repo);
   if (settings === null) {
     return ignore(ctx, event, "repo-not-configured", "the repository is not configured");
   }
-  let owned: boolean;
-  try {
-    owned = (await deps.mayAct(repo)) === true;
-  } catch {
-    owned = false;
-  }
-  if (!owned) {
-    return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
-  }
-  return { host: deps.forges.get(repo.forgeId), repo, pr, settings };
+  return { host: deps.forges.get(repo.forgeId), repo, pr, settings, epoch: grant.epoch };
 }
 
 /** True when {@link scopeOf} returned an outcome instead of a scope. */
@@ -126,4 +136,17 @@ export const TERMINAL_NOTICE_EFFECT = "notice.terminal";
 export async function otherLiveJobs(deps: HandlerDeps, self: Job): Promise<Job[]> {
   const jobs = await deps.jobs.list({ threadKey: self.threadKey, states: ["queued", "claimed"] });
   return jobs.filter((job) => job.id !== self.id);
+}
+
+/**
+ * True when an event of a kind the bot's own writes produce names no author
+ * at all (polled events do not). Such an event may be the echo of the bot's
+ * own write, so it must not act as a trigger: the router still re-derives
+ * the thread's state from the forge, which is safe whoever caused the event.
+ * Reads the hints only to do less.
+ */
+export function mayBeOwnEcho(job: Pick<Job, "kind" | "payload">): boolean {
+  if (!SELF_WRITE_EVENT_KINDS.includes(job.kind)) return false;
+  const named = (value: unknown): boolean => typeof value === "string" && value !== "";
+  return !named(job.payload["author"]) && !named(job.payload["authorId"]);
 }

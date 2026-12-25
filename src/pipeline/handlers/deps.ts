@@ -48,6 +48,17 @@ export type LoopVerdict =
     };
 
 /**
+ * The answer of the ownership seam. `epoch` identifies the lease the answer
+ * was read under: a write decided under one epoch must not be sent under
+ * another, because another instance took the repository over in between.
+ * Null: the store has no fencing epoch yet (only "allowed now" is known).
+ */
+export interface OwnershipGrant {
+  readonly allowed: boolean;
+  readonly epoch: number | null;
+}
+
+/**
  * Hail's own record of when a pull request's current opt-in began. A command
  * counts only when its comment was created after this time, so text written
  * before a maintainer opted the pull request in can never start work.
@@ -143,12 +154,16 @@ export interface HandlerMetrics {
  * (stored with the ending in one write), so the bundle carries no `enqueue`.
  */
 export interface HandlerDeps {
-  /** The code host per forge id. Every fact a handler acts on is read from it, fresh. */
+  /**
+   * The code host per forge id, already wrapped by the forge write guard
+   * (`guardWrites`), so shadow mode and "off" hold for every write. Every
+   * fact a handler acts on is read from it, fresh.
+   */
   readonly forges: ForgeRegistry;
   /** Queue reads and the supersede of queued work; never `enqueue` (see above). */
   readonly jobs: Pick<JobStore, "list" | "get" | "supersedeQueued">;
   readonly threads: ThreadStore;
-  /** Idempotency of every side effect; the record that a notice or a command happened. */
+  /** Idempotency of every side effect. Forge writes go through `effect()`, never `effects.once` directly. */
   readonly effects: EffectLedger;
   readonly waits: WaitStore;
   readonly holds: HoldStore;
@@ -162,10 +177,13 @@ export interface HandlerDeps {
   /** Reads consent fresh. Never throws: every failure is "no consent". */
   readonly readConsent: ConsentReader;
   /**
-   * The ownership seam: true only when this installation owns the repository
-   * and may act on it now. A handler treats a rejection or a throw as false.
+   * The ownership seam: `allowed` only when this installation holds the
+   * repository's ownership lease and its routing says live or shadow, read
+   * now. `epoch` is the lease's fencing epoch (it rises on every takeover).
+   * Asked first by every handler and again immediately before every side
+   * effect; a rejection, a throw or a changed epoch is "not allowed".
    */
-  mayAct(repo: RepoRef): Promise<boolean>;
+  mayAct(repo: RepoRef): Promise<OwnershipGrant>;
   /** The resolved settings of a repository, or null when it is not configured (nothing is done). */
   settingsFor(repo: RepoRef): RepoSettings | null;
   /** Which review stages the repository runs. */

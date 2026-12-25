@@ -16,6 +16,14 @@ export interface ChecksInput {
    * which is not success. `unreadable`: could not be determined.
    */
   readonly verdict: "green" | "pending" | "red" | "missing" | "unreadable";
+  /**
+   * The checks module's stable reason code. The gate reads one value:
+   * `required-unbound` on a `missing` verdict means a required check names
+   * no producer, which no amount of waiting can fix.
+   */
+  readonly reason?: string;
+  /** On an `unreadable` verdict: the cause passes by itself (a timeout, a server error), so retry quietly. */
+  readonly transient?: boolean;
 }
 
 /** The outcome of one security scan (secrets, vulnerabilities) for one head. */
@@ -43,12 +51,69 @@ export interface GateInputs {
    * Merging then would skip work a human asked for.
    */
   readonly pendingInstruction: Readable<boolean>;
+  /**
+   * The wait already on record for this thread and head, from the wait
+   * store: which blocker reason it is waiting on and since when. Null or
+   * nothing is waiting yet, and a wait that starts now is measured from the
+   * head's age or the snapshot. Required: a caller that forgot to read the
+   * wait store would otherwise restart every wait on every evaluation.
+   */
+  readonly waitingSince: { readonly reason: string; readonly since: Date } | null;
+  /**
+   * Whose reply answers a review thread: the bot's own account and the
+   * trusted accounts, by the code host's stable account id. Logins are not
+   * accepted. With no ids here, no thread counts as answered.
+   */
+  readonly replyAuthors: {
+    readonly botId: string | null;
+    readonly trustedIds: readonly string[];
+  };
+  /**
+   * When the current head was first seen. A park waits for an event about
+   * this head (its checks, its reviewers, its mergeability), so its limit is
+   * measured from here when no wait is on record: evaluating the same head
+   * again never moves the expiry. Null or absent: measured from the snapshot.
+   */
+  readonly headSince?: Date | null;
 }
 
-/** Gate settings. Every option can only make the gate stricter than its default. */
+/**
+ * Whether a review stage's verdict is needed to merge.
+ * - `required`: a passing verdict for the head is needed; none routes to the stage.
+ * - `advisory`: the stage runs and its verdict is posted, but it never blocks.
+ * - `off`: the stage never runs and its verdict is not looked at.
+ */
+export type ReviewRequirement = "required" | "advisory" | "off";
+
+/** Gate settings. */
 export interface GateConfig {
+  /**
+   * Whether the internal review is needed. Read from configuration and from
+   * nowhere else: a missing verdict never means "not required".
+   */
+  readonly internalReview: ReviewRequirement;
+  /** The same for the external reviewer chain. */
+  readonly externalReview: ReviewRequirement;
+  /**
+   * True: this repository may merge with both review stages `off`. Without
+   * it, a merge that Hail itself would write with no review at all is
+   * refused. Default false.
+   */
+  readonly allowUnreviewed?: boolean;
+  /**
+   * False when the merge mode writes nothing by itself (`manual`, `dry-run`),
+   * so a person still decides. Default true: assume Hail merges.
+   */
+  readonly mergeWrites?: boolean;
   /** True: a head that lacks base commits is updated before merging. Default false. */
   readonly requireUpToDate: boolean;
+  /**
+   * Who brings a head that is behind its base up to date, when that is
+   * required. `merge-base`: the host merges the base in. `require-human`
+   * and `never`: a person must. There is no implied value: the host pushes
+   * to a branch only when configuration says so in as many words.
+   */
+  readonly sync: "merge-base" | "require-human" | "never";
   /** True: a red required check goes back to the fixer instead of stopping with a notice. */
   readonly fixOnRedChecks: boolean;
   /**
@@ -56,10 +121,33 @@ export interface GateConfig {
    * default, by predicate id. A value looser than the default is ignored.
    */
   readonly unreadable?: Readonly<Record<string, "refuse" | "wait">>;
+  /** How long a `park` may last before it becomes a refusal with a notice. Default {@link DEFAULT_PARK_EXPIRY_MS}. */
+  readonly parkExpiryMs?: number;
+  /** How long a `wait` may be repeated before it becomes a refusal with a notice. Default {@link DEFAULT_WAIT_EXPIRY_MS}. */
+  readonly waitExpiryMs?: number;
+  /**
+   * Limits for particular blocker reasons (for example `checks-pending`), in
+   * milliseconds, used instead of the two general limits above.
+   */
+  readonly expiryMs?: Readonly<Record<string, number>>;
 }
 
-/** Default gate settings. */
-export const DEFAULT_GATE_CONFIG: GateConfig = { requireUpToDate: false, fixOnRedChecks: true };
+/** Default limit of a `park`: one day. */
+export const DEFAULT_PARK_EXPIRY_MS = 24 * 60 * 60_000;
+/** Default limit of a repeated `wait`: one hour. */
+export const DEFAULT_WAIT_EXPIRY_MS = 60 * 60_000;
+
+/**
+ * Default gate settings: the internal review is required, no external chain
+ * exists, and the host updates no branch (`sync: "require-human"`).
+ */
+export const DEFAULT_GATE_CONFIG: GateConfig = {
+  internalReview: "required",
+  externalReview: "off",
+  requireUpToDate: false,
+  sync: "require-human",
+  fixOnRedChecks: true,
+};
 
 /** What a gate predicate is evaluated with: settings and the other modules' results. */
 export interface GateContext {

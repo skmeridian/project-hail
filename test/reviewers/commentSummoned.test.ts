@@ -429,6 +429,105 @@ describe("comment-summoned reviewer: definition checks", () => {
     assert.equal(third.calls.length, 1);
   });
 
+  describe("marker-free summon", () => {
+    const TEXT = "/review-helper review";
+    const free = () =>
+      createCommentSummonedReviewer(spec({ summon: { comment: TEXT, marker: "none" } }));
+
+    it("posts exactly the configured text and stores the comment id", async () => {
+      const { context, calls, record } = recordingContext(1);
+      await free().summon(context);
+      assert.deepEqual(calls, [{ kind: "comment", value: TEXT, as: "bot" }]);
+      assert.deepEqual(record.state, { state: "posted", commentId: "posted-1" });
+      // The start of the post is recorded before it is sent, the id after.
+      assert.deepEqual(record.calls, ["read", "begin", "confirm"]);
+    });
+
+    it("does not post again once the comment id is stored", async () => {
+      const { context, calls, record } = recordingContext(1);
+      await free().summon(context);
+      await free().summon(context);
+      await free().summon(context);
+      assert.equal(calls.length, 1);
+      assert.deepEqual(record.state, { state: "posted", commentId: "posted-1" });
+    });
+
+    it("adopts the comment of a post whose outcome was never learned", async () => {
+      // The post reached the forge at minute 0, then storing its id failed.
+      const landed = { ...comment("hail-bot[bot]", `${TEXT}\r\n`, 0), id: "c-77" };
+      const { context, calls, record } = recordingContext(1, [landed]);
+      record.failOn = "confirm";
+      await assert.rejects(free().summon(context), /confirm failed/u);
+      assert.equal(calls.length, 1);
+      assert.equal(record.state?.state, "attempted");
+
+      await free().summon(context);
+      assert.equal(calls.length, 1, "the retry must not post a second summon");
+      assert.deepEqual(record.state, { state: "posted", commentId: "c-77" });
+    });
+
+    it("posts when the interrupted post evidently never arrived", async () => {
+      const others = [
+        // Same text, but from before this summon started: an earlier attempt's comment.
+        { ...comment("hail-bot[bot]", TEXT, -30), id: "old" },
+        // Recent, but not the summon text.
+        { ...comment("hail-bot[bot]", `${TEXT} now`, 0), id: "other-text" },
+      ];
+      const { context, calls, record } = recordingContext(2, others);
+      record.state = { state: "attempted", since: at(0), taken: [] };
+      await free().summon(context);
+      assert.equal(calls.length, 1);
+      assert.deepEqual(record.state, { state: "posted", commentId: "posted-1" });
+    });
+
+    it("never counts a comment recorded for another summon as this one", async () => {
+      const first = { ...comment("hail-bot[bot]", TEXT, 0), id: "c-first" };
+      const { context, calls, record } = recordingContext(2, [first]);
+      record.state = { state: "attempted", since: at(0), taken: ["c-first"] };
+      await free().summon(context);
+      assert.equal(calls.length, 1);
+    });
+
+    it("posts nothing when the record or the read-back cannot be read", async () => {
+      const unreadable = recordingContext(1);
+      unreadable.record.failOn = "read";
+      await assert.rejects(free().summon(unreadable.context), /read failed/u);
+      assert.deepEqual(unreadable.calls, []);
+
+      const unstarted = recordingContext(1);
+      unstarted.record.failOn = "begin";
+      await assert.rejects(free().summon(unstarted.context), /begin failed/u);
+      assert.deepEqual(unstarted.calls, []);
+
+      const blind = recordingContext(1);
+      blind.record.state = { state: "attempted", since: at(0), taken: [] };
+      await assert.rejects(
+        free().summon({
+          ...blind.context,
+          listOwnComments: () => Promise.reject(new Error("list failed")),
+        }),
+        /list failed/u,
+      );
+      assert.deepEqual(blind.calls, []);
+    });
+
+    it("refuses to go on when the host returns no comment id", async () => {
+      const { context, record } = recordingContext(1);
+      await assert.rejects(
+        free().summon({ ...context, postComment: () => Promise.resolve({ id: "" }) }),
+        ReviewerSpecError,
+      );
+      assert.equal(record.state?.state, "attempted");
+    });
+
+    it("the default mode still appends the marker and does not touch the record", async () => {
+      const { context, calls, record } = recordingContext(1);
+      await createCommentSummonedReviewer(spec()).summon(context);
+      assert.match(calls[0]?.value ?? "", /<!-- hail: summon /u);
+      assert.deepEqual(record.calls, []);
+    });
+  });
+
   it("posts nothing when the read-back fails", async () => {
     const reviewer = createCommentSummonedReviewer(spec());
     const { context, calls } = recordingContext(1);

@@ -1,8 +1,11 @@
 import { RateLimitedError, TransientError } from "../../core/types.js";
-import type { PrRef } from "../../forge/types.js";
+import type { HandlerContext } from "../../core/types.js";
+import type { Comment, PrRef } from "../../forge/types.js";
 import type { ConsentDecision } from "../consent/index.js";
 
+import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { effect } from "./effect.js";
 
 /**
  * Reads consent fresh and returns the decision only when it could be read.
@@ -22,4 +25,78 @@ export async function readConsentOrRetry(deps: HandlerDeps, pr: PrRef): Promise<
     throw new TransientError(`consent could not be read (${consent.detail ?? "unreadable"})`);
   }
   return consent;
+}
+
+/** One comment the host posts at most once. */
+export interface OncePost {
+  readonly threadKey: string;
+  readonly effectKind: string;
+  readonly effectKey: string;
+  /** The head the post is about, so a trusted retry can clear it. */
+  readonly head?: string;
+  /** The final text, already through the outbound guard. */
+  readonly body: string;
+  /**
+   * Recognises this post among the pull request's comments when an earlier
+   * attempt's outcome is unknown. Only called for comments whose author is
+   * the bot's own account, by account id.
+   */
+  readonly isThisPost: (comment: Comment) => boolean;
+}
+
+/**
+ * How {@link postOnce} ended. `posted`: this call posted it. `already`: it
+ * was posted before (recorded, or found by reading the comments back).
+ * `no-consent`: the pull request is not opted in now. `shadowed`: shadow
+ * mode logged the post and sent nothing. `not-owned`: the repository is no
+ * longer this installation's. Only `posted` and `already` mean a comment exists.
+ */
+export type PostResult = "posted" | "already" | "no-consent" | "shadowed" | "not-owned";
+
+/**
+ * Posts a comment at most once across every worker, retry and duplicate job.
+ *
+ * Invariants:
+ * - Consent is re-read immediately before the post; nothing is ever posted
+ *   on a pull request that is not opted in.
+ * - The write goes through {@link effect}: keyed in the effect ledger, fenced
+ *   by the job's lease, held back in shadow mode.
+ * - A post whose outcome is unknown (the request may have left, then an
+ *   error or a crash) is never repeated blind: the comments are read back,
+ *   and only a comment written by the bot's own account id counts as proof.
+ *   A marker anyone can type proves nothing by itself.
+ */
+export async function postOnce(
+  deps: HandlerDeps,
+  ctx: Pick<HandlerContext, "lease">,
+  scope: Scope,
+  post: OncePost,
+): Promise<PostResult> {
+  const consent = await readConsentOrRetry(deps, scope.pr);
+  if (!consent.granted) return "no-consent";
+  const target = { kind: "pr" as const, ...scope.pr };
+  const selfIds = deps.self(scope.repo.forgeId).accountIds.filter((id) => id !== "");
+  const key = {
+    threadKey: post.threadKey,
+    kind: post.effectKind,
+    key: post.effectKey,
+    ...(post.head === undefined ? {} : { head: post.head }),
+  };
+  const result = await effect(
+    deps,
+    ctx,
+    scope,
+    key,
+    () => scope.host.comments.post(target, post.body),
+    async () => {
+      const comments = await scope.host.comments.list(target);
+      const found = comments.some((comment) => {
+        const id = comment.author.id;
+        return id !== undefined && selfIds.includes(id) && post.isThisPost(comment);
+      });
+      return { happened: found };
+    },
+  );
+  if (result.status === "done") return "posted";
+  return result.status;
 }

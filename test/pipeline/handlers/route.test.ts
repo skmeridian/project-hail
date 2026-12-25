@@ -23,6 +23,7 @@ async function stateOf(harness: Harness, pr: PrRef): Promise<string> {
   return report.threads[0]?.state ?? "uncovered";
 }
 
+const BY_BOB = { author: BOB.login, authorId: "u-bob" };
 const kinds = (jobs: readonly { kind: string }[]): string[] => jobs.map((job) => job.kind);
 
 describe("router", () => {
@@ -59,7 +60,7 @@ describe("router", () => {
 
   it("does nothing for a repository the ownership seam denies, throws on, or that is not configured", async () => {
     for (const mayAct of [
-      () => Promise.resolve(false),
+      () => Promise.resolve({ allowed: false, epoch: null }),
       () => Promise.reject(new Error("lease table unreadable")),
     ]) {
       const harness = createHarness({ overrides: { mayAct } });
@@ -164,12 +165,29 @@ describe("router", () => {
     await harness.waits.wait(threadKey, pr.headSha, "checks-pending", ["checks"], later, {
       followUp: { kind: "run.merge", payload: { headSha: pr.headSha } },
     });
-    const review = await harness.run(harness.jobFor("review", pr.ref, {}, "r1"));
+    const review = await harness.run(harness.jobFor("review", pr.ref, BY_BOB, "r1"));
     assert.equal(review.job.outcome?.reason, "wait");
     assert.deepEqual(review.queued, []);
     const checks = await harness.run(harness.jobFor("check_suite", pr.ref));
     assert.deepEqual(kinds(checks.queued), ["run.merge"]);
     assert.equal(await stateOf(harness, pr.ref), "job");
+  });
+
+  it("does not let an event that names no author wake a parked thread: it may be the bot's own echo", async () => {
+    const harness = createHarness();
+    const pr = harness.addOptedInPr();
+    const threadKey = harness.threadKey(pr.ref);
+    await harness.run(harness.jobFor("pr.opened", pr.ref));
+    await harness.store.supersedeQueued(threadKey, "test");
+    const later = new Date(harness.clock.now().getTime() + 3_600_000);
+    await harness.waits.wait(threadKey, pr.headSha, "external-pending", ["review"], later, {
+      followUp: { kind: "run.merge", payload: { headSha: pr.headSha } },
+    });
+    const echo = await harness.run(harness.jobFor("review", pr.ref, {}, "r1"));
+    assert.equal(echo.job.outcome?.reason, "wait");
+    assert.deepEqual(echo.queued, []);
+    const human = await harness.run(harness.jobFor("review", pr.ref, BY_BOB, "r2"));
+    assert.deepEqual(kinds(human.queued), ["run.merge"]);
   });
 
   it("re-drives a thread nothing carries, and leaves one with a terminal notice to the human", async () => {
