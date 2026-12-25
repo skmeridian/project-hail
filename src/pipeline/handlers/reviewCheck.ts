@@ -12,6 +12,7 @@ import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
 import { effect } from "./effect.js";
+import type { GateFacts } from "./gateFacts.js";
 import { readConsentOrRetry } from "./post.js";
 
 /** Effect kind of one published state: key `<head>:<state>:<job>`, bound to the head. */
@@ -146,4 +147,26 @@ export function unpublishedBlocker(name: string): Blocker {
     message: `\`checks.publish.enabled\` is on, but the code host does not let Hail publish the check \`${name}\`. On GitHub the App needs the repository permission "Checks: write", and the owner of the installation has to accept the change. Grant it, or switch the setting off.`,
     stop: "refuse",
   };
+}
+
+/**
+ * Publishes what the reviews say about the head that `facts` were read at.
+ * The gate does it before it carries its decision out, because the code host
+ * may ask for the check before it lets anybody merge. `unread`: the reviews
+ * could not be read, so the check stays as it is.
+ */
+export async function showReviews(
+  deps: HandlerDeps,
+  ctx: Pick<HandlerContext, "lease" | "log" | "job">,
+  scope: Scope,
+  { snapshot, inputs }: Pick<GateFacts, "snapshot" | "inputs">,
+): Promise<ReviewCheckResult | "unread"> {
+  const { pr, checks, threadKey } = snapshot;
+  if (scope.settings.reviewCheck === undefined) return "off";
+  if (!pr.ok) return "unread";
+  const state = reviewCheckState(snapshot, inputs, deps.stages(scope.repo));
+  if (state === null) return "unread";
+  const runs = checks.ok ? { runs: checks.value } : {};
+  const head = pr.value.headSha;
+  return publishReviewCheck(deps, ctx, scope, { threadKey, head, state, ...runs });
 }

@@ -13,8 +13,7 @@ import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
-import { publishReviewCheck, reviewCheckState, unpublishedBlocker } from "./reviewCheck.js";
-import type { ReviewCheckResult } from "./reviewCheck.js";
+import { showReviews, unpublishedBlocker } from "./reviewCheck.js";
 import { recordFailedScan } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
@@ -180,7 +179,7 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  *   as a refusal and posts one notice.
  * - The gate writes two things to the code host: an advisory rule's comment,
  *   once per (reason, head), and Hail's own check for the reviews when its
- *   state changed ({@link publishReviewCheck}). Follow-ups are stored with the job's ending in
+ *   state changed (`publishReviewCheck`). Follow-ups are stored with the job's ending in
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
@@ -247,7 +246,7 @@ async function evaluate(
   }
   if (decision.kind !== "skip") {
     const { reviewCheck } = target.settings;
-    const shown = await showReviews(at, target, facts);
+    const shown = await showReviews(deps, ctx, target, facts);
     if (shown === "refused" && decision.kind === "merge" && reviewCheck !== undefined) {
       const blocker = unpublishedBlocker(reviewCheck);
       decision = { kind: "refuse", blocker, blockers: [blocker], notice: true };
@@ -295,27 +294,6 @@ async function evaluate(
     await recordDecision({ ...at, head }, judged);
   }
   return outcome;
-}
-
-/**
- * Publishes what the reviews say about the head just read, before the
- * decision is carried out: the code host may ask for that check before it
- * lets anybody merge.
- */
-async function showReviews(
-  { deps, ctx, threadKey }: DecisionTarget,
-  target: StageTarget,
-  { snapshot, inputs }: GateFacts,
-): Promise<ReviewCheckResult> {
-  const { pr, checks } = snapshot;
-  if (target.settings.reviewCheck === undefined || !pr.ok) return "off";
-  const state = reviewCheckState(snapshot, inputs, deps.stages(target.repo));
-  if (state === null) return "off";
-  const runs = checks.ok ? { runs: checks.value } : {};
-  return publishReviewCheck(deps, ctx, target, {
-    ...{ threadKey, head: pr.value.headSha, state },
-    ...runs,
-  });
 }
 
 /**
