@@ -5,7 +5,6 @@
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
-import { RunnersPausedError } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
@@ -14,6 +13,7 @@ import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
+export { ownershipLost } from "./common.js";
 import type { LoopQuestion } from "./deps.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -99,15 +99,6 @@ export function withoutConsent(decision: ConsentDecision): OutcomeWithFollowUps 
     reason: "no-consent",
     summary: `consent is absent (${decision.reason}); nothing was done`,
   };
-}
-
-/**
- * The error for a repository that changed hands while the job ran: the job is
- * queued again without spending an attempt and without a notice, because
- * nothing failed and whoever owns the repository then continues the thread.
- */
-export function ownershipLost(): RunnersPausedError {
-  return new RunnersPausedError("the repository's ownership changed during the job");
 }
 
 /** What a step knows once it may start. */

@@ -8,7 +8,7 @@ import { tagHint } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
-import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
+import { ignore, isOutcome, ownershipLost, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, recordShadow } from "./effect.js";
@@ -160,6 +160,8 @@ function invalid(ctx: HandlerContext): Outcome {
  * - A post whose outcome is unknown is settled by reading the comments back
  *   for the notice's marker in a comment written by the bot's own account
  *   id; where the forge keeps no hidden markers, for the exact text.
+ * - A repository that is lost before the post goes out puts the job back in
+ *   the queue; its owner then posts the notice, still only once.
  * - Consent is re-read immediately before posting: nothing is posted on a
  *   pull request that is not opted in.
  * - Everything posted passes the outbound guard (`renderNotice`): secrets
@@ -231,7 +233,9 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     isThisPost,
     ...(notice.step === undefined ? {} : { earlier: withoutStep(notice, body, namespace) }),
   });
-  if (result === "no-consent" || result === "not-owned") {
+  // Ended here, the stop would never be announced: whoever owns the repository now posts it.
+  if (result === "not-owned") throw ownershipLost();
+  if (result === "no-consent") {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
   }
   if (!informational) {
