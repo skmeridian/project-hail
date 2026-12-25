@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { JOB_LAUNCHER_SCRIPT, wrapInWindowsJob } from "../../../src/runners/process/windowsJob.js";
+import {
+  JOB_LAUNCHER_SCRIPT,
+  JOB_REFUSED_EXIT_CODE,
+  jobUnavailableLine,
+  wrapInWindowsJob as wrap,
+} from "../../../src/runners/process/windowsJob.js";
+import type { StartPlan } from "../../../src/runners/process/windowsJob.js";
 
 const host = { SystemRoot: "C:\\Windows", TEMP: "C:\\Temp", TMP: "C:\\Temp" };
+const wrapInWindowsJob = (plan: StartPlan, hostEnv: typeof host): StartPlan =>
+  wrap(plan, hostEnv, { nonce: "nonce-1", mode: "required" });
 
 describe("wrapInWindowsJob", () => {
   it("starts the launcher with the script encoded, never with caller text on its command line", () => {
@@ -35,6 +43,8 @@ describe("wrapInWindowsJob", () => {
       "HAIL_JOB_FILE",
       "HAIL_JOB_ARGS",
       "HAIL_JOB_DROP",
+      "HAIL_JOB_NONCE",
+      "HAIL_JOB_MODE",
       "SystemRoot",
       "TEMP",
       "TMP",
@@ -60,7 +70,35 @@ describe("wrapInWindowsJob", () => {
       "HAIL_JOB_FILE",
       "HAIL_JOB_ARGS",
       "HAIL_JOB_DROP",
+      "HAIL_JOB_NONCE",
+      "HAIL_JOB_MODE",
     ]);
+  });
+
+  it("refuses to start the command without a job object unless told otherwise", () => {
+    // The refusal sits between the failed job and the start of the command.
+    const refusal = JOB_LAUNCHER_SCRIPT.indexOf(`exit ${String(JOB_REFUSED_EXIT_CODE)}`);
+    assert.ok(refusal > JOB_LAUNCHER_SCRIPT.indexOf("AssignProcessToJobObject("));
+    assert.ok(refusal < JOB_LAUNCHER_SCRIPT.indexOf("[System.Diagnostics.Process]::Start("));
+    const plan = { file: "w.exe", args: [], verbatim: false, env: {} };
+    assert.equal(
+      wrap(plan, host, { nonce: "n", mode: "required" }).env["HAIL_JOB_MODE"],
+      "required",
+    );
+    assert.equal(
+      wrap(plan, host, { nonce: "n", mode: "best-effort" }).env["HAIL_JOB_MODE"],
+      "best-effort",
+    );
+  });
+
+  it("gives every run its own notice line, and hides the nonce from the command", () => {
+    const plan = { file: "w.exe", args: [], verbatim: false, env: {} };
+    const wrapped = wrap(plan, host, { nonce: "4f1c-nonce", mode: "required" });
+    assert.equal(wrapped.env["HAIL_JOB_NONCE"], "4f1c-nonce");
+    assert.ok(wrapped.env["HAIL_JOB_DROP"]?.split(";").includes("HAIL_JOB_NONCE"));
+    assert.ok(!wrapped.args.join(" ").includes("4f1c-nonce"), "not on the command line either");
+    assert.equal(jobUnavailableLine("4f1c-nonce"), "hail-job: unavailable 4f1c-nonce");
+    assert.notEqual(jobUnavailableLine("a"), jobUnavailableLine("b"));
   });
 
   it("asks for kill-on-close and exits with the command's code", () => {

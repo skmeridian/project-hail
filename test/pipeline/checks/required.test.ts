@@ -11,7 +11,7 @@ interface Cfg {
   readonly scope?: ChecksConfig["scope"];
 }
 const reported = ["build", "lint", "test (node 22)", "test (node 24)", "coverage/report"].map(
-  (name) => ({ name, source: "ci" }),
+  (name) => ({ name, sourceId: "ci" }),
 );
 
 function spec(value: string | RequiredSpec): RequiredSpec {
@@ -22,7 +22,7 @@ function spec(value: string | RequiredSpec): RequiredSpec {
 function names(
   forgeRequired: Readable<readonly RequiredSpec[]> | null,
   config: Cfg,
-  seen: readonly { name: string; source?: string }[] = reported,
+  seen: readonly { name: string; sourceId?: string }[] = reported,
 ): readonly string[] | "unreadable" {
   const result = resolveRequired({
     forgeRequired,
@@ -35,7 +35,7 @@ function names(
   });
   if (!result.ok) return "unreadable";
   return result.value.entries.map((e) =>
-    e.source === undefined ? e.name : `${e.name}@${e.source}`,
+    e.sourceId === undefined ? e.name : `${e.name}@${e.sourceId}`,
   );
 }
 
@@ -46,7 +46,7 @@ describe("resolveRequired", () => {
   });
 
   it("takes the forge's required checks, reported or not, with their source binding", () => {
-    assert.deepEqual(names(ok([{ name: "ci" }, { name: "build", source: "ci-app" }]), {}), [
+    assert.deepEqual(names(ok([{ name: "ci" }, { name: "build", sourceId: "ci-app" }]), {}), [
       "build@ci-app",
       "ci",
     ]);
@@ -87,7 +87,7 @@ describe("resolveRequired", () => {
   });
 
   it("carries a source binding onto the names a glob expands to", () => {
-    assert.deepEqual(names(null, { required: [{ name: "test *", source: "ci" }] }), [
+    assert.deepEqual(names(null, { required: [{ name: "test *", sourceId: "ci" }] }), [
       "test (node 22)@ci",
       "test (node 24)@ci",
     ]);
@@ -95,20 +95,20 @@ describe("resolveRequired", () => {
 
   it("a glob bound to a source does not expand over another source's results", () => {
     const seen = [
-      { name: "test a", source: "other-app" },
-      { name: "test b", source: "ci" },
+      { name: "test a", sourceId: "other-app" },
+      { name: "test b", sourceId: "ci" },
     ];
-    assert.deepEqual(names(null, { required: [{ name: "test *", source: "ci" }] }, seen), [
+    assert.deepEqual(names(null, { required: [{ name: "test *", sourceId: "ci" }] }, seen), [
       "test b@ci",
     ]);
     assert.deepEqual(
-      names(null, { required: [{ name: "test *", source: "ci" }] }, seen.slice(0, 1)),
+      names(null, { required: [{ name: "test *", sourceId: "ci" }] }, seen.slice(0, 1)),
       ["test *@ci"],
     );
   });
 
   it("keeps a bound and an unbound requirement for one name apart", () => {
-    assert.deepEqual(names(ok([{ name: "build", source: "ci" }]), { required: ["build"] }), [
+    assert.deepEqual(names(ok([{ name: "build", sourceId: "ci" }]), { required: ["build"] }), [
       "build",
       "build@ci",
     ]);
@@ -121,9 +121,24 @@ describe("resolveRequired", () => {
     );
   });
 
-  it("removes ignored names and globs, also from the forge's set", () => {
+  it("never lets ignore drop a check the forge requires", () => {
+    const forge = ok([{ name: "build", sourceId: "ci" }, { name: "coverage/report" }]);
+    assert.deepEqual(names(forge, { ignore: ["coverage/*"] }), ["build@ci", "coverage/report"]);
+    // Not by exact name, not by a catch-all, and not when configuration repeats the name.
+    assert.deepEqual(names(forge, { ignore: ["build", "*"] }), ["build@ci", "coverage/report"]);
+    assert.deepEqual(names(forge, { required: ["lint"], ignore: ["*"] }), [
+      "build@ci",
+      "coverage/report",
+    ]);
+    assert.deepEqual(names(forge, { scope: "all", ignore: ["*"] }), [
+      "build@ci",
+      "coverage/report",
+    ]);
+  });
+
+  it("removes ignored names and globs from the configured set", () => {
     assert.deepEqual(
-      names(ok([{ name: "build" }, { name: "coverage/report" }]), { ignore: ["coverage/*"] }),
+      names(null, { required: ["build", "coverage/report"], ignore: ["coverage/*"] }),
       ["build"],
     );
     assert.deepEqual(names(null, { required: ["test *"], ignore: ["test (node 24)"] }), [
@@ -138,7 +153,7 @@ describe("resolveRequired", () => {
   it("scope all adds every reported check that is not ignored", () => {
     assert.deepEqual(
       names(ok([{ name: "ci" }]), { scope: "all", ignore: ["coverage/*", "lint"] }),
-      ["build", "ci", "test (node 22)", "test (node 24)"],
+      ["build@ci", "ci", "test (node 22)@ci", "test (node 24)@ci"],
     );
   });
 

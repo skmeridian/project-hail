@@ -284,7 +284,7 @@ describe("settings that bound loops", () => {
     assert.equal(repo?.roles.review?.allow_downgrade, undefined);
     assert.equal(config.jobs.max_deferrals, 200);
     assert.equal(config.cleanup.transcripts.max_file_size, "20MB");
-    assert.deepEqual(config.forges["main"]?.automation_logins, []);
+    assert.deepEqual(config.forges["main"]?.foreign_bots, []);
     assertIssue(minimal({ jobs: { max_deferrals: 0 } }), "jobs.max_deferrals", /./u);
   });
 });

@@ -1,8 +1,8 @@
 import type { AllowList } from "./allowList.js";
 import { isAllowed, pragmaRules } from "./allowList.js";
 import { parseUnifiedDiff } from "./diff.js";
-import { baseName, normalisePath } from "./pathMatch.js";
-import { ENV_FILE_RULE_ID, SECRET_RULES } from "./rules.js";
+import { baseName, matchesPath, normalisePath } from "./pathMatch.js";
+import { ENV_FILE_RULE_ID, FORBIDDEN_FILE_RULE_ID, SECRET_RULES } from "./rules.js";
 
 /**
  * Where a scanned line comes from. `added`: the change under scan introduces
@@ -25,6 +25,16 @@ export interface SecretFinding {
   readonly origin: LineOrigin;
 }
 
+/**
+ * What a scan is configured with: the allow-list plus file patterns that
+ * must not be committed at all. Like the allow-list, it comes from the base
+ * branch, never from the change under scan.
+ */
+export interface SecretScanPolicy extends AllowList {
+  /** Globs of files reported as `forbidden-file` whatever they contain. Templates such as `.env.example` are exempt. */
+  readonly forbiddenFiles?: readonly string[];
+}
+
 /** The outcome of one scan. */
 export interface SecretScanResult {
   /** Hits that are not allow-listed, in file and line order. */
@@ -44,6 +54,14 @@ const ENV_TEMPLATE = /\.(?:example|sample|template|dist|defaults)$/u;
 export function isEnvFile(path: string): boolean {
   const name = baseName(path);
   return ENV_FILE.test(name) && !ENV_TEMPLATE.test(name);
+}
+
+/** The path-based rule a file trips by its name alone, or null. */
+function fileRule(path: string, policy: SecretScanPolicy): string | null {
+  if (isEnvFile(path)) return ENV_FILE_RULE_ID;
+  if (ENV_TEMPLATE.test(baseName(path))) return null;
+  const forbidden = (policy.forbiddenFiles ?? []).some((pattern) => matchesPath(pattern, path));
+  return forbidden ? FORBIDDEN_FILE_RULE_ID : null;
 }
 
 function windows(text: string): string[] {
@@ -78,11 +96,18 @@ export function matchRules(text: string): string[] {
 class Collector {
   readonly findings: SecretFinding[] = [];
   suppressed = 0;
-  constructor(private readonly allow: AllowList) {}
+  constructor(private readonly allow: SecretScanPolicy) {}
+
+  file(path: string, origin: LineOrigin): void {
+    const ruleId = fileRule(path, this.allow);
+    if (ruleId !== null) this.report(ruleId, path, 1, origin, "");
+  }
 
   report(ruleId: string, path: string, line: number, origin: LineOrigin, text: string): void {
     const pragma =
-      this.allow.inlinePragma && origin === "existing" && pragmaRules(text).includes(ruleId);
+      this.allow.inlinePragma &&
+      origin === "existing" &&
+      pragmaRules(text, this.allow.pragmaTag).includes(ruleId);
     if (pragma || isAllowed(this.allow, ruleId, path)) {
       this.suppressed += 1;
       return;
@@ -105,11 +130,11 @@ class Collector {
  * suppress a hit. An environment file that the diff creates or changes is
  * reported once, whatever it contains.
  */
-export function scanDiff(diff: string, allow: AllowList): SecretScanResult {
+export function scanDiff(diff: string, allow: SecretScanPolicy): SecretScanResult {
   const parsed = parseUnifiedDiff(diff);
   const collector = new Collector(allow);
   for (const path of parsed.files) {
-    if (isEnvFile(path)) collector.report(ENV_FILE_RULE_ID, path, 1, "added", "");
+    collector.file(path, "added");
   }
   for (const added of parsed.added) collector.line(added.path, added.line, "added", added.text);
   return collector.result();
@@ -123,12 +148,12 @@ export function scanDiff(diff: string, allow: AllowList): SecretScanResult {
 export function scanFile(
   path: string,
   content: string,
-  allow: AllowList,
+  allow: SecretScanPolicy,
   origin: LineOrigin,
 ): SecretScanResult {
   const file = normalisePath(path);
   const collector = new Collector(allow);
-  if (isEnvFile(file)) collector.report(ENV_FILE_RULE_ID, file, 1, origin, "");
+  collector.file(file, origin);
   const lines = content.split("\n");
   for (let i = 0; i < lines.length; i += 1) {
     const raw = lines[i] ?? "";
@@ -151,6 +176,10 @@ export function mergeScanResults(results: readonly SecretScanResult[]): SecretSc
  */
 export function describeFinding(finding: SecretFinding): string {
   const rule = SECRET_RULES.find((candidate) => candidate.id === finding.ruleId);
-  const what = rule?.description ?? "environment file committed";
+  const what =
+    rule?.description ??
+    (finding.ruleId === FORBIDDEN_FILE_RULE_ID
+      ? "file of a kind that must not be committed"
+      : "environment file committed");
   return `${finding.path}:${String(finding.line)} [${finding.ruleId}] ${what}`;
 }

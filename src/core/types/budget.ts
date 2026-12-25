@@ -71,7 +71,7 @@ export interface BudgetReservation {
   /** The run the reservation is for. One reservation per run. */
   readonly runId: string;
   readonly estimate: UsageAmount;
-  /** After this time an unsettled reservation is released by the tick, so a crashed run cannot hold budget for ever. */
+  /** After this time an unsettled reservation is marked expired; its estimate then stands as estimated spend. */
   readonly expiresAt: Date;
 }
 
@@ -101,8 +101,15 @@ export interface BudgetLedger {
    * Idempotent per `subject.runId`.
    */
   reserve(subject: BudgetSubject, estimate: UsageAmount): Promise<BudgetReserveResult>;
-  /** Replaces the reservation with the actual usage. Idempotent; the first settle wins. */
-  settle(reservationId: string, actual: UsageAmount): Promise<void>;
+  /**
+   * Replaces the reservation with the actual usage, also after the
+   * reservation expired. Idempotent; the first settle wins.
+   *
+   * @returns true when the run's usage is on record (from this call or an
+   * earlier settle); false when there was no reservation to settle, so the
+   * actual usage was NOT recorded. A caller must treat false as a fault.
+   */
+  settle(reservationId: string, actual: UsageAmount): Promise<boolean>;
   /** Drops a reservation for a run that never started. Idempotent. */
   release(reservationId: string): Promise<void>;
   /** Current spend against every limit covering `subject`. */

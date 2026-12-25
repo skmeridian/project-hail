@@ -58,4 +58,4 @@ An event whose sender is one of the configured `selfAccountIds` or `selfLogins` 
 - Checks are read at a full commit id, never at a branch name. Every result carries that commit and a stable `sourceId` (`app:<id>` for a check run, `user:<id>` for a commit status), never a display name.
 - Mergeability keeps "still computing" as its own `unknown` state.
 
-Status: the webhook source and the read operations are implemented. Writes, review threads, the merge queue and the assembled `CodeHost` are not implemented yet.
+Status: the webhook source, authentication (app JWT, installation tokens, personal access tokens; `auth.ts`) and the read operations are implemented. Writes, review threads, the merge queue and the assembled `CodeHost` are not implemented yet.

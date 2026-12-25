@@ -70,7 +70,8 @@ describe("interpretMergeResult (direct)", () => {
       last,
       UNKNOWN,
       open,
-      "not-merged:not-applied:retry",
+      // Not a retry: a few quiet reads do not prove the call will never apply.
+      "not-merged:merge-outcome-unknown:refuse",
     ],
     [
       "closed without merging",
@@ -244,7 +245,7 @@ describe("interpretMergeResult (other modes)", () => {
     });
     assert.equal(
       kindOf(interpretMergeResult({ ...before, readsDone: 2 }, UNKNOWN, ok(open))),
-      "not-merged:not-applied:retry",
+      "not-merged:merge-outcome-unknown:refuse",
     );
   });
 

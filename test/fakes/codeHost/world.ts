@@ -36,9 +36,10 @@ export type FakeOp =
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
-  | `ci.${"list" | "failedLog" | "rerun"}`
+  | `ci.${"list" | "failedLog"}`
+  | "ciReruns.rerun"
   | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue"}`
-  | `editHistory.${"lastEditors" | "labelAddedAt"}`;
+  | `editHistory.${"lastEditors" | "labelAddedAt" | "labelAppliedBy"}`;
 
 /** Operations that change forge state. Everything else is a read. */
 export const WRITE_OPS: ReadonlySet<FakeOp> = new Set<FakeOp>([
@@ -58,7 +59,7 @@ export const WRITE_OPS: ReadonlySet<FakeOp> = new Set<FakeOp>([
   "issues.create",
   "issues.update",
   "branchSync.updateFromBase",
-  "ci.rerun",
+  "ciReruns.rerun",
   "mergeQueue.enqueue",
   "mergeQueue.dequeue",
 ]);
@@ -98,6 +99,8 @@ export interface PrRecord {
   bodyEdited: boolean;
   titleEditor: Actor | null;
   labelAddedAt: Map<string, string>;
+  /** Who added each label that is on the pull request now. */
+  labelAddedBy: Map<string, Actor>;
   /** The forge demands an approval before merging (drives `review_required`). */
   reviewRequired: boolean;
 }
@@ -352,6 +355,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     bodyEdited: false,
     titleEditor: pr.author,
     labelAddedAt: new Map(pr.labels.map((label) => [label, at])),
+    labelAddedBy: new Map(pr.labels.map((label) => [label, pr.author])),
     reviewRequired: false,
   };
 }
