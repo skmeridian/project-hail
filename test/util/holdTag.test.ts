@@ -90,32 +90,25 @@ test("a longer tag with the same beginning is another tag", () => {
   assert.deepEqual(lines("bot:hold-merge\nbot:hold now", "bot:hold-merge"), [1]);
 });
 
-/** Milliseconds of processor time that `times` readings of `text` take. Other programs do not count. */
-function elapsed(text: string, tag: string, times: number): number {
-  const before = process.cpuUsage();
-  for (let i = 0; i < times; i += 1) holdMarks(text, tag);
-  const { user, system } = process.cpuUsage(before);
-  return (user + system) / 1_000;
-}
-
 /**
- * How many times longer `make(4 * n)` takes than `make(n)`. The short text is read again and
- * again until that takes 100 ms: Windows counts processor time in steps of about 16 ms.
+ * Milliseconds of processor time that one reading of `text` takes. It is read again and again until
+ * 100 ms are used: Windows counts processor time in steps of about 16 ms. Other programs do not count.
  */
-function growth(make: (n: number) => string, n: number, tag: string): number {
-  const short = make(n);
-  let times = 1;
-  let once = elapsed(short, tag, times);
-  while (once < 100) {
-    times = Math.ceil(times * Math.min(10, Math.max(2, 120 / Math.max(once, 0.001))));
-    once = elapsed(short, tag, times);
+function costOfOneRead(text: string, tag: string): number {
+  const before = process.cpuUsage();
+  let reads = 0;
+  let used = 0;
+  while (used < 100) {
+    holdMarks(text, tag);
+    reads += 1;
+    const { user, system } = process.cpuUsage(before);
+    used = (user + system) / 1_000;
   }
-  return elapsed(make(4 * n), tag, times) / once;
+  return used / reads;
 }
 
 test("hostile input is read in time that grows with its length, not with its square", () => {
   const tag = "bot:hold-merge";
-  const n = 5_000;
   const hostile: Readonly<Record<string, (n: number) => string>> = {
     spaces: (n) => " ".repeat(n),
     "list markers": (n) => "- ".repeat(n),
@@ -132,11 +125,18 @@ test("hostile input is read in time that grows with its length, not with its squ
     "a reason of spaces": (n) => `${tag} reason=${" ".repeat(n)}`,
     "a marker of spaces": (n) => `<!-- ${" ".repeat(n)}`,
   };
+  // Linear work takes 64 times as long for 64 times the text, quadratic work 4096 times. The span is
+  // that wide because the engine has steps of its own on the way (compilation, memory): up to 205 was
+  // measured for linear work, and 1100 and more for the quadratic scanner of before.
+  const n = 1_000;
+  const limit = 500;
+  const growth = (make: (n: number) => string): number =>
+    costOfOneRead(make(64 * n), tag) / costOfOneRead(make(n), tag);
+  const slow: string[] = [];
   for (const [what, make] of Object.entries(hostile)) {
-    // Linear work takes 4 times as long, quadratic work 16 times. Three tries, for a stray pause.
-    const tries: number[] = [];
-    while (tries.length < 3 && !tries.some((ratio) => ratio < 9)) tries.push(growth(make, n, tag));
-    const best = Math.min(...tries);
-    assert.ok(best < 9, `${what}: 4 times the text took ${best.toFixed(1)} times as long`);
+    const ratio = growth(make);
+    if (ratio >= limit)
+      slow.push(`${what}: 64 times the text took ${ratio.toFixed(0)} times as long`);
   }
+  assert.deepEqual(slow, []);
 });
