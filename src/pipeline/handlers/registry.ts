@@ -8,6 +8,7 @@ import { externalReviewHandler } from "./externalReview.js";
 import { createFixHandler } from "./fix.js";
 import { gateHandler } from "./gate.js";
 import { gateDepsOf } from "./gateFacts.js";
+import { announceWarnings } from "./limitWarning.js";
 import { mergeHandler } from "./merge.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
@@ -87,7 +88,9 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
  * swaps one handler).
  *
  * Invariant: every kind gets exactly one handler, built from the same
- * dependency bundle, so a claimed job can never meet "no handler".
+ * dependency bundle, so a claimed job can never meet "no handler". Every
+ * one is wrapped by {@link announceWarnings}, so no handler has to remember
+ * to pass on a warning of the loop governor.
  */
 export function registerHandlers(
   deps: HandlerDeps,
@@ -95,7 +98,7 @@ export function registerHandlers(
   registry: HandlerRegistry = createHandlerRegistry(),
 ): HandlerRegistry {
   for (const kind of Object.keys(HANDLER_FACTORIES) as JobKind[]) {
-    registry.register(kind, (factories[kind] ?? HANDLER_FACTORIES[kind])(deps));
+    registry.register(kind, announceWarnings(factories[kind] ?? HANDLER_FACTORIES[kind])(deps));
   }
   return registry;
 }

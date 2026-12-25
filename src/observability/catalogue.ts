@@ -146,6 +146,13 @@ export const METRIC_CATALOGUE = [
     labels: ["mode", "result"],
   },
   {
+    name: "hail_merge_queue_not_left_total",
+    type: "counter",
+    unit: "count",
+    help: "Looks at which Hail's entry was still in the merge queue although it must leave, by reason. Growing means a pull request may merge after a stop or a hold.",
+    labels: ["reason"],
+  },
+  {
     name: "hail_time_to_merge_seconds",
     type: "histogram",
     unit: "seconds",
