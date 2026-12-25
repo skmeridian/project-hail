@@ -158,7 +158,9 @@ export interface InProcessResult {
  * A runner that calls a model API directly instead of starting a CLI. The
  * host wraps it with the same timeout, transcript, usage accounting and
  * failure handling as a CLI adapter. Tools, if any, are executed by the host
- * inside the workspace; the model never gets a credential or a shell of its own.
+ * inside the workspace. The model is given no credential and no shell of its
+ * own, but a command the operator allow-lists for it is an ordinary process
+ * on the host: that is a tool policy, not a sandbox.
  */
 export interface InProcessRunner extends RunnerInfo {
   readonly family: "in-process";
