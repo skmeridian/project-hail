@@ -13,7 +13,7 @@ export interface StatusFacts {
   /** The mode Hail works in for it. Null: it is not opted in. */
   readonly shadow: boolean | null;
   readonly optedInAt: Date | null;
-  /** The claimed job, or else the queued one that is due first. */
+  /** The job that says most about it: by {@link jobRank}, then the claimed one, then the one that is due first. */
   readonly job: {
     readonly kind: string;
     readonly claimed: boolean;
@@ -126,12 +126,20 @@ const STEPS: Readonly<Record<string, string>> = {
   "run.update-branch": "the update of the branch",
   "run.measure": "measuring the change",
   "run.scan": "the security scan",
-  "run.notice": "a notice",
+  "run.notice": "posting a notice",
   "run.cleanup-workspace": "cleaning up",
 };
 
 /** A step in words. Everything else that is queued is an event of the code host. */
 export const stepName = (kind: string): string => STEPS[kind] ?? "reading an event";
+
+/** Jobs that carry nothing forward. */
+export const HOUSEKEEPING: readonly string[] = ["run.notice", "run.cleanup-workspace"];
+
+/** How much a job says about its pull request, 0 the most: a step of the loop, an event that may lead to one, housekeeping. */
+export function jobRank(kind: string): 0 | 1 | 2 {
+  return HOUSEKEEPING.includes(kind) ? 2 : kind.startsWith("run.") ? 0 : 1;
+}
 
 const RETRY = "comment on the pull request: bot:retry";
 
@@ -246,15 +254,23 @@ function answer(facts: StatusFacts, now: number): Answer {
       since: null,
     };
   }
-  if (job?.claimed === true) return claimed(facts, job, now);
+  const planned = (it: NonNullable<StatusFacts["job"]>): Answer =>
+    it.claimed ? claimed(facts, it, now) : queued(it, now);
+  const step = job !== null && jobRank(job.kind) === 0 ? job : null;
+  if (step?.claimed === true) return planned(step);
   if (holds !== null) return because("held", "hold", holds.since, true);
-  if (stop !== null) return because("needs-you", stop.reason, stop.at, true);
-  if (job !== null) return queued(job, now);
+  // Somebody asked for a step after the stop: `bot:fix` and `bot:review` leave its record standing.
+  if (stop !== null && !(step !== null && step.since > stop.at)) {
+    return because("needs-you", stop.reason, stop.at, true);
+  }
+  if (job !== null && jobRank(job.kind) < 2) return planned(job);
   const over = wait?.until != null && now - wait.until.getTime() > OVERDUE_MS;
   if (wait !== null && !over) {
     const next = { step: "looking again", at: wait.until };
     return { ...because("waiting", wait.reason, wait.since, false), next };
   }
+  // The notice that ends the wait is on its way.
+  if (wait !== null && job !== null) return planned(job);
   if (wait !== null) {
     return {
       ...{
@@ -269,6 +285,7 @@ function answer(facts: StatusFacts, now: number): Answer {
   }
   const settled = decided(facts);
   if (settled !== null) return settled;
+  if (job !== null) return planned(job);
   return {
     ...{ state: "stuck", who: "maintainer", since: lastJob?.at ?? facts.optedInAt, command: RETRY },
     code: safeCode(lastJob?.reason ?? ""),
@@ -290,6 +307,8 @@ function answer(facts: StatusFacts, now: number): Answer {
  * - What stands against the merge is given with its commit, and
  *   `forThisHead` is false when that is not the current one.
  * - What only looks so is an `assumption`; what is not known is in `unknown`.
+ * - A stop is over once a step was queued after it. Housekeeping is named only
+ *   when there is nothing else to say.
  * - It holds no text of a pull request, a person or a code host.
  */
 export function statusOf(facts: StatusFacts, now: Date): Status {
