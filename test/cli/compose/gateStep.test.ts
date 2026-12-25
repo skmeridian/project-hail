@@ -16,6 +16,7 @@ import type { CheckRun, ForgeRegistry } from "../../../src/forge/types.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
+import { MemoryLogger } from "../../fakes/logger.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
 
 const SLUG = "octo-org/widgets";
@@ -37,10 +38,14 @@ function step(config: HailConfig) {
     defaultForgeId: "main",
     get: () => ({ capabilities: capabilities() }),
   } as unknown as ForgeRegistry;
+  const outcome = { head: HEAD, outcome: "blocked" } as const;
+  const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
+  const scans = { scans: both, runScans: both };
   const runtimeConfig = { get: () => Promise.reject(new Error("no test here asks for it")) };
   const registry = { spans: () => [] };
   return composeGateStep({
-    ...{ config, forges, db: {} as Db, clock: new FakeClock(), runtimeConfig, registry },
+    ...{ config, forges, db: {} as Db, clock: new FakeClock(), log: new MemoryLogger() },
+    ...{ scans, runtimeConfig, registry },
   });
 }
 
@@ -145,9 +150,16 @@ describe("composeGateStep", () => {
     assert.throws(() => step(config).externalReview(REPO), GatePartUnavailableError);
   });
 
-  it("never reports a scan as clean", async () => {
+  it("answers the scans from the composed source", async () => {
     const { facts } = step(configured());
-    const unread = { head: HEAD, outcome: "unreadable" };
-    assert.deepEqual(await facts.scans(pull()), { secrets: unread, vulnerabilities: unread });
+    const composed = { head: HEAD, outcome: "blocked" };
+    const job = {
+      threadKey: "octo-org/widgets#7",
+      jobId: "1",
+      signal: new AbortController().signal,
+    };
+    for (const answer of [await facts.scans(pull()), await facts.runScans(pull(), job)]) {
+      assert.deepEqual(answer, { secrets: composed, vulnerabilities: composed });
+    }
   });
 });

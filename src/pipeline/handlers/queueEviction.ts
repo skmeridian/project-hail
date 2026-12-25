@@ -94,7 +94,12 @@ async function readFailed(
   const { deps, ctx, scope } = run;
   const { facts } = deps;
   if (facts.queueChecks === undefined) return null;
-  const failing: readonly FailingCheck[] = await facts.queueChecks(scope.repo, batchSha);
+  const { baseBranch } = await scope.host.prs.get(scope.pr);
+  const failing: readonly FailingCheck[] = await facts.queueChecks(
+    scope.repo,
+    batchSha,
+    baseBranch,
+  );
   const settings = facts.checkLog?.(scope.repo);
   const described = failing.slice(0, MAX_CHECKS_NAMED);
   const outputs =

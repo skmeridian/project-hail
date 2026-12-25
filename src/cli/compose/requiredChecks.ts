@@ -1,9 +1,10 @@
 import type { RepoConfig } from "../../config/types.js";
 import { TransientError } from "../../core/types.js";
-import type { CheckRun, CodeHost, PullRequest, RepoRef } from "../../forge/types.js";
+import type { CheckRun, CodeHost, PullRequest } from "../../forge/types.js";
+import type { RepoRef, RequiredChecks } from "../../forge/types.js";
 import { currentChecks } from "../../forge/types.js";
 import { byNameOrder, checksVerdict, resolveRequired } from "../../pipeline/checks/index.js";
-import type { ChecksVerdict } from "../../pipeline/checks/index.js";
+import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js";
 import type { FailingCheck } from "../../pipeline/handlers/fixPorts.js";
 import type { Readable } from "../../pipeline/types.js";
 import { toChecksConfig } from "./loop.js";
@@ -23,13 +24,32 @@ function awaitUnreported(result: ChecksVerdict): ChecksVerdict {
 }
 
 /**
+ * Refuses while some of the host's rules are unread, unless the host said
+ * that Hail's account cannot bypass them. The host stops a merge that breaks
+ * a rule only for an account that is bound by it, and "not known" is not
+ * "bound". A failed check stays the answer, because it has its own way on,
+ * and so does a read that is to be repeated. Pure.
+ */
+function refuseUnread(result: ChecksVerdict, host: RequiredChecks | null): ChecksVerdict {
+  const unread = host?.unread ?? null;
+  if (unread === null || unread.mayBypass === false) return result;
+  if (result.verdict === "red" || result.verdict === "unreadable") return result;
+  return { ...result, verdict: "missing", reason: "required-unread" };
+}
+
+/**
  * The verdict on the required checks of a commit, from results read just now. Pure.
  *
  * Invariant: the only evaluation of required checks. Whoever needs to know
  * what is red asks here, so no two parts of Hail can disagree about it.
  *
- * What is required is the union of what the forge marks as required and what
- * the configuration names. A named check that has not reported at this commit
+ * What is required is the union of what the forge requires for the base
+ * branch (`host`), what it marks as required on a result, and what the
+ * configuration names. `host` is null where the forge cannot tell or the
+ * configuration says not to ask. Rules the forge could not show end in a
+ * refusal, whatever the configuration names, because nobody knows what they
+ * ask for; only an account the forge says is bound by them may go on, since
+ * the forge then refuses the merge itself. A required check that has not reported at this commit
  * is `pending` and listed under `waiting`: it may still start, and
  * `allow_no_checks` is about a repository that names no check. Only a check
  * that waiting cannot bring (it names no producer) stays `missing`.
@@ -38,17 +58,20 @@ export function requiredChecksOf(
   repo: RepoConfig,
   headSha: string,
   runs: Readable<readonly CheckRun[]>,
+  host: Readable<RequiredChecks> | null = null,
 ): ChecksVerdict {
   const settings = toChecksConfig(repo);
   const reported = runs.ok ? runs.value : [];
-  // A forge that marks no result either way does not report what its branch protection requires.
-  const marks =
-    repo.checks.use_branch_protection && reported.some((run) => run.required !== undefined);
-  const forgeRequired = marks
-    ? ({ ok: true, value: reported.filter((run) => run.required === true) } as const)
-    : null;
+  const marked: readonly RequiredSpec[] = repo.checks.use_branch_protection
+    ? reported.filter((run) => run.required === true)
+    : [];
+  const stated = host?.ok === true ? host.value : null;
+  const listed = (stated?.checks ?? []).map((check) => ({ ...check, byHost: true as const }));
+  const forgeRequired =
+    host?.ok === false ? host : ({ ok: true, value: [...marked, ...listed] } as const);
   const required = resolveRequired({ forgeRequired, reported, config: settings });
-  return awaitUnreported(checksVerdict(runs, required, headSha, settings));
+  const verdict = awaitUnreported(checksVerdict(runs, required, headSha, settings));
+  return refuseUnread(verdict, stated);
 }
 
 /**
@@ -56,7 +79,9 @@ export function requiredChecksOf(
  *
  * Invariant: an empty list means the checks were read and none has failed.
  * What cannot be read or judged throws. A check that is still running or
- * never reported has not failed: the gate waits for it.
+ * never reported has not failed: the gate waits for it. What the code host
+ * requires counts as it does for the gate; of rules the host did not show,
+ * nothing is known here, and the gate refuses for them.
  */
 export async function failingChecksAt(
   host: Pick<CodeHost, "checks">,
@@ -65,7 +90,11 @@ export async function failingChecksAt(
 ): Promise<readonly FailingCheck[]> {
   const { headSha } = pull;
   const runs = currentChecks(await host.checks.atCommit(pull.ref.repo, headSha), headSha);
-  const verdict = requiredChecksOf(repo, headSha, { ok: true, value: runs });
+  const stated = repo.checks.use_branch_protection
+    ? await host.checks.requiredFor?.(pull.ref.repo, pull.baseBranch)
+    : undefined;
+  const required = stated === undefined ? null : ({ ok: true, value: stated } as const);
+  const verdict = requiredChecksOf(repo, headSha, { ok: true, value: runs }, required);
   if (verdict.verdict === "unreadable") {
     const text = `the required checks could not be judged (${verdict.reason})`;
     throw verdict.transient === true ? new TransientError(text) : new Error(text);
@@ -85,9 +114,10 @@ function toFailing(check: Pick<CheckRun, "name" | "url" | "pipelineId">): Failin
 /**
  * The checks that failed on a commit a merge queue built, read now.
  *
- * Invariants: the required ones where one of them is known to have failed,
- * otherwise every check that failed or ran out of time: what a queue requires
- * is not always marked on its commit. A cancelled check has not failed; a
+ * Invariants: the required ones where one of them is known to have failed and
+ * the rules of `baseBranch` could be read in full, otherwise every check that
+ * failed or ran out of time. So a required check that failed is never left
+ * out because a rule could not be seen. A cancelled check has not failed; a
  * queue that is rebuilt cancels them too. A commit without any result throws,
  * because a queue may test several entries on the commit of the last one.
  */
@@ -96,13 +126,19 @@ export async function failingQueueChecks(
   repo: RepoConfig,
   ref: RepoRef,
   commit: string,
+  baseBranch: string,
 ): Promise<readonly FailingCheck[]> {
   const runs = currentChecks(await host.checks.atCommit(ref, commit), commit);
   if (runs.length === 0) throw new Error("no check reported at the commit of the merge queue");
-  const required = requiredChecksOf(repo, commit, { ok: true, value: runs }).failing.filter(
+  const stated = repo.checks.use_branch_protection
+    ? await host.checks.requiredFor?.(ref, baseBranch).catch(() => null)
+    : undefined;
+  const known = stated === undefined || (stated !== null && stated.unread === null);
+  const rules = known && stated !== undefined ? ({ ok: true, value: stated } as const) : null;
+  const required = requiredChecksOf(repo, commit, { ok: true, value: runs }, rules).failing.filter(
     ({ state }) => state !== "cancelled",
   );
-  if (required.length > 0) return required.map(toFailing);
+  if (known && required.length > 0) return required.map(toFailing);
   return runs
     .filter(({ conclusion }) => conclusion === "failure" || conclusion === "timed_out")
     .map(toFailing);

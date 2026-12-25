@@ -344,14 +344,15 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 
 How long finished rows are kept in the database. All are durations.
 
-| Key          | Default | Rows                                       |
-| ------------ | ------- | ------------------------------------------ |
-| `deliveries` | `14d`   | Received webhook deliveries.               |
-| `jobs`       | `30d`   | Finished jobs.                             |
-| `agent_runs` | `30d`   | Finished agent runs.                       |
-| `effects`    | `90d`   | Records of side effects already performed. |
-| `audit`      | `365d`  | Audit rows.                                |
-| `usage`      | `400d`  | The usage ledger.                          |
+| Key              | Default | Rows                                                                                                          |
+| ---------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
+| `deliveries`     | `14d`   | Received webhook deliveries.                                                                                  |
+| `jobs`           | `30d`   | Finished jobs.                                                                                                |
+| `agent_runs`     | `30d`   | Finished agent runs.                                                                                          |
+| `effects`        | `90d`   | Records of side effects already performed.                                                                    |
+| `audit`          | `365d`  | Audit rows.                                                                                                   |
+| `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
+| `usage`          | `400d`  | The usage ledger.                                                                                             |
 
 ## `jobs`
 
@@ -738,7 +739,7 @@ rules:
 | ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                      |
 | `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                  |
-| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                                                                    |
+| `use_branch_protection` | `true`        | Also wait for the checks the forge requires for the base branch, reported or not. See [Checks](checks.md).                                   |
 | `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                       |
 | `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                            |
 | `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                         |

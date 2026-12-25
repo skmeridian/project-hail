@@ -8,15 +8,11 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { runCli } from "../../src/cli/run.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
 import { connectDb } from "../../src/core/db.js";
-import { PgJobStore } from "../../src/core/queue.js";
-import { unfenced } from "../../src/core/ownershipFence.js";
 import { readMigrations } from "../../src/core/migrate.js";
-import { executeJob } from "../../src/pipeline/handlers/gate.js";
 import { testContext } from "../cli/support.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
@@ -87,6 +83,8 @@ describe("hail worker with an agent, in shadow mode", () => {
           [`/repos/${SLUG}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: base } },
           [`/repos/${SLUG}/commits/${head}/check-runs`]: { total_count: 1, check_runs: [build] },
           [`/repos/${SLUG}/commits/${head}/statuses`]: [],
+          [`/repos/${SLUG}/branches/main`]: { protected: false },
+          [`/repos/${SLUG}/rules/branches/main`]: [],
           [`/repos/${SLUG}/actions/runs`]: { total_count: 0, workflow_runs: [] },
         })[requested],
       graphql: (query) => ({
@@ -170,7 +168,7 @@ describe("hail worker with an agent, in shadow mode", () => {
   });
   beforeEach(async () => {
     await scratch.db.query(
-      "TRUNCATE job, delivery, processed_event, poll_cursor, verdict, step_budget, effect, thread_wait, thread CASCADE",
+      "TRUNCATE job, delivery, processed_event, poll_cursor, scan_result, verdict, step_budget, effect, thread_wait, thread CASCADE",
     );
     await writeFile(record, "");
     github.seen.splice(0);
@@ -238,6 +236,17 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.match(agent.text, /worker cannot start: .*helper.*could not be read/u);
       const short = await hail("worker", "--mode", "once");
       assert.equal(short.code, 0, "a worker without agent jobs reads no adapter file");
+      assert.match(short.text, /WARNING: this worker takes no agent jobs\..*--capabilities agent/u);
+      assert.doesNotMatch(short.text, /names the check/u);
+      const unbound = good.replace('{"name":"build","source":"app:4242"}', '"build"');
+      assert.notEqual(unbound, good);
+      await writeFile(configFile, unbound);
+      const warned = await hail("worker", "--mode", "once");
+      assert.equal(warned.code, 0, "a warning, not a refusal");
+      assert.match(
+        warned.text,
+        /WARNING: .*octo-org\/widgets.* names the check "build" without the app/u,
+      );
     } finally {
       await writeFile(configFile, good);
     }
@@ -259,6 +268,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     const runs = await agentRuns();
     assert.equal(runs.length, 1);
     assert.equal(runs[0]?.["file"], SOURCE, "the agent saw the real head");
+    assert.doesNotMatch(text, /takes no agent jobs/u);
     assert.ok(!JSON.stringify(runs[0]).includes(CREDENTIAL));
     const verdicts = await scratch.db.query("SELECT head_sha, verdict, shadow FROM verdict");
     assert.deepEqual(verdicts.rows, [{ head_sha: head, verdict: "changes", shadow: true }]);
@@ -352,23 +362,100 @@ describe("hail worker with an agent, in shadow mode", () => {
     }
   });
 
-  it("a review that passes reaches the gate, whose wait for the scans ends in one notice", async () => {
+  /** Lets the agent pass the change, and polls. */
+  const withPassingReview = async (run: () => Promise<void>): Promise<void> => {
     const adapter = path.join(root.dir, "helper.json");
     const reviewing = await readFile(adapter, "utf8");
     try {
       await writeFile(adapter, reviewing.replace('"review"', '"pass"'));
       assert.equal((await hail("poll", "--once")).code, 0);
-      const first = (await hail("worker", "--mode", "drain", "--capabilities", "agent")).text;
-      const asked = [
-        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
-        { kind: "run.internal-review", state: "done", attempts: 1, reason: "review-pass" },
-        { kind: "run.merge", state: "done", attempts: 1, reason: "secrets-clean-unreadable" },
-      ];
-      const again = { kind: "run.merge", state: "queued", attempts: 0, reason: null };
-      assert.deepEqual(await jobs(), [...asked, again], first);
+      await run();
+    } finally {
+      await writeFile(adapter, reviewing);
+    }
+  };
+  /** Runs all that is due on a worker with a workspace. */
+  const drainAgent = async (): Promise<string> =>
+    (await hail("worker", "--mode", "drain", "--capabilities", "agent")).text;
+  const reviewed = [
+    { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+    { kind: "run.internal-review", state: "done", attempts: 1, reason: "review-pass" },
+  ];
+  // The merge executor asks the gate again and, in shadow mode, only says what it would merge.
+  const merged = { kind: "run.merge", state: "done", attempts: 1, reason: "merge-shadowed" };
+  /** Queues the gate's first job again, as if nothing had followed from it. */
+  const gateAgain = async (): Promise<void> => {
+    await scratch.db.query(
+      `DELETE FROM job WHERE kind IN ('run.notice', 'run.scan') OR (kind = 'run.merge'
+         AND id <> (SELECT min(id) FROM job WHERE kind = 'run.merge'))`,
+    );
+    await scratch.db.query("TRUNCATE effect");
+    await scratch.db.query(
+      `UPDATE job SET state = 'queued', attempts = 0, outcome = NULL, available_at = now()
+       WHERE kind = 'run.merge'`,
+    );
+  };
+  const scansIn = (text: string) =>
+    eventsOf(text)
+      .filter((line) => line["event"] === "gate.scan")
+      .map((line) => line["outcome"]);
+
+  const pending = {
+    kind: "run.merge",
+    state: "done",
+    attempts: 1,
+    reason: "secrets-clean-pending",
+  };
+  const overdue = { kind: "run.merge", state: "queued", attempts: 0, reason: null };
+
+  it("a review that passes reaches the gate, which waits for one scan and then passes", async () => {
+    await withPassingReview(async () => {
+      const first = await drainAgent();
+      const scanned = { kind: "run.scan", state: "done", attempts: 1, reason: "scanned" };
+      const passed = { kind: "run.merge", state: "done", attempts: 1, reason: "gate-pass" };
+      assert.deepEqual(
+        await jobs(),
+        [...reviewed, pending, overdue, scanned, passed, merged],
+        first,
+      );
+      const merges = eventsOf(first).filter((line) => line["op"] === "prs.merge");
+      assert.deepEqual(
+        merges.map((line) => line["event"]),
+        ["effect.would"],
+      );
+      // No audit command is configured: that is said, and is not called clean.
+      assert.deepEqual(scansIn(first), ["pending", "not-scanned", "clean", "not-scanned"]);
+      assert.equal(eventsOf(first).filter((line) => line["event"] === "scan.done").length, 1);
+      const stored = await scratch.db.query("SELECT kind, head_sha, outcome FROM scan_result");
+      assert.deepEqual(stored.rows, [{ kind: "secrets", head_sha: head, outcome: "clean" }]);
+      const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
+      assert.deepEqual(held.rows, [{ kind: "cache" }], "the shared object cache, which expires");
+      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
       assertNothingWritten(first);
 
-      // Nobody answers for the scans: move the start of the wait past any limit and look again.
+      // A worker without a workspace judges the same head by the stored result.
+      await gateAgain();
+      const { text } = await hail("worker", "--mode", "drain");
+      assert.deepEqual(scansIn(text), ["clean", "not-scanned"]);
+      assert.equal(
+        (await jobs()).filter((job) => JSON.stringify(job).includes("run.scan")).length,
+        0,
+      );
+    });
+  });
+
+  it("a worker without a workspace leaves the scan to one that has it, or ends in one notice", async () => {
+    await withPassingReview(async () => {
+      await drainAgent();
+      await scratch.db.query("TRUNCATE scan_result");
+      await gateAgain();
+      const first = await hail("worker", "--mode", "drain");
+      const waiting = { kind: "run.scan", state: "queued", attempts: 0, reason: null };
+      assert.deepEqual(await jobs(), [...reviewed, pending, overdue, waiting], first.text);
+      assert.deepEqual(scansIn(first.text), ["pending", "not-scanned"]);
+      assertNothingWritten(first.text);
+
+      // Move the start of the wait past any limit and look again.
       await scratch.db.query(
         `UPDATE effect SET detail = '{"since":"2026-01-01T00:00:00.000Z"}' WHERE kind = 'gate-wait'`,
       );
@@ -377,35 +464,20 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(
         await jobs(),
         [
-          ...asked,
-          { ...again, state: "done", attempts: 1, reason: "secrets-clean-unreadable-expired" },
+          ...[...reviewed, pending],
+          { ...pending, reason: "secrets-clean-pending-expired" },
+          waiting,
           { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
         ],
         text,
       );
       const would = eventsOf(text).filter((line) => line["event"] === "effect.would");
       assert.equal(would.length, 1, "exactly one notice, and only logged");
-      assert.match(JSON.stringify(would), /\(1 more: vulns-within-policy-unreadable\)/u);
       assertNothingWritten(text);
 
-      // The job a passing gate queues is the merge executor's. It asks the gate again and is stopped by it.
-      const queue = new PgJobStore(scratch.db, {
-        fence: unfenced("no worker runs now"),
-        onExhausted: exhaustedNotice,
-      });
-      const { jobId } = await queue.enqueue(executeJob(`${SLUG}#7`, head));
-      const merge = await hail("worker", "--mode", "once");
-      const { rows } = await scratch.db.query("SELECT state FROM job WHERE id = $1", [jobId]);
-      assert.deepEqual(rows, [{ state: "done" }], merge.text);
-      const blocked = eventsOf(merge.text).filter((line) => line["event"] === "gate.blocked");
-      assert.deepEqual(
-        blocked.map((line) => [line["at"], line["reason"], line["head"]]),
-        [["merge", "secrets-clean-unreadable", head]],
-        "only the executor says `at: merge`",
-      );
-      assertNothingWritten(merge.text);
-    } finally {
-      await writeFile(adapter, reviewing);
-    }
+      // A worker with a workspace that starts late still scans, and the gate goes on.
+      const late = await drainAgent();
+      assert.deepEqual(scansIn(late), ["clean", "not-scanned"]);
+    });
   });
 });
