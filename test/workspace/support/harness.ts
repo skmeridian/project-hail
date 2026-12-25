@@ -15,6 +15,7 @@ import { NodeExec } from "../../../src/workspace/exec.js";
 import type { CommitIdentity } from "../../../src/workspace/git.js";
 import { GitRunner } from "../../../src/workspace/git.js";
 import type { AdvisoryLock } from "../../../src/workspace/lock.js";
+import type { ObjectFormat } from "../../../src/workspace/objectFormat.js";
 import { removeTree } from "../../../src/workspace/remove.js";
 
 /** An invented identity for commits made by tests. */
@@ -127,6 +128,13 @@ export async function makeTempRoot(): Promise<TempRoot> {
   };
 }
 
+/**
+ * The object format of the test remotes. `HAIL_TEST_OBJECT_FORMAT=sha256` runs
+ * every test here that makes its remote with `makeOrigin` in the other format.
+ */
+export const TEST_FORMAT: ObjectFormat =
+  process.env["HAIL_TEST_OBJECT_FORMAT"] === "sha256" ? "sha256" : "sha1";
+
 /** A bare "remote" repository and a seed clone used to add commits to it. */
 export interface Origin {
   /** The path used as the remote URL. */
@@ -139,14 +147,18 @@ export interface Origin {
 }
 
 /** Creates a remote with one commit on `main`. */
-export async function makeOrigin(root: TempRoot, name = "origin"): Promise<Origin> {
+export async function makeOrigin(
+  root: TempRoot,
+  name = "origin",
+  format: ObjectFormat = TEST_FORMAT,
+): Promise<Origin> {
   const url = path.join(root.dir, `${name}.git`);
   const seed = path.join(root.dir, `${name}-seed`);
   const { git } = root;
-  await git.run(["init", "--bare", "--quiet", "--initial-branch=main", "--", url], {
-    cwd: root.dir,
-  });
-  await git.run(["init", "--quiet", "--initial-branch=main", "--", seed], { cwd: root.dir });
+  const init = ["init", "--quiet", "--initial-branch=main"];
+  if (format === "sha256") init.push("--object-format=sha256");
+  await git.run([...init, "--bare", "--", url], { cwd: root.dir });
+  await git.run([...init, "--", seed], { cwd: root.dir });
   await git.run(["remote", "add", "origin", url], { cwd: seed });
   const origin: Origin = {
     url,

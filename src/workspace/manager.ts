@@ -8,6 +8,7 @@ import { readStamp } from "./cache.js";
 import { resetGitDirConfig, sealGitDir, writeAgentRepo } from "./agentRepo.js";
 import type { GitAuth, GitRunner } from "./git.js";
 import type { KeyedLock, ReleaseLock } from "./lock.js";
+import { initBare, objectFormatOf, readObjectFormat } from "./objectFormat.js";
 import type { WorkRootLayout } from "./paths.js";
 import { safeDirName } from "./paths.js";
 import { assertFullSha, assertSafeBranchName, isSafeSourceRef } from "./refs.js";
@@ -188,7 +189,11 @@ export class GitWorkspaceManager implements WorkspaceManager {
           await tracker.extend(resourceId, expiresAt);
           await tracker.extend(hostResourceId, expiresAt);
           // Nothing written there since the last job is trusted: start from the host's own configuration.
-          await resetGitDirConfig(gitDir);
+          const format = objectFormatOf(request.headSha);
+          if ((await readObjectFormat(gitDir)) !== format) {
+            throw new Error("the kept checkout has another object format than the head");
+          }
+          await resetGitDirConfig(gitDir, format);
           // The checkout's lock is held: old lock files and worktree records
           // left by a killed process are dropped.
           await clearStaleGitLocks(gitDir, clock.now());
@@ -252,12 +257,13 @@ export class GitWorkspaceManager implements WorkspaceManager {
     const { hostDir } = dirs;
     const gitDir = path.join(hostDir, "git");
     const signal = request.signal === undefined ? {} : { signal: request.signal };
-    const fromCache = await cache.cloneInto(request.repo, authOf(request), gitDir, request.signal);
-    if (!fromCache) {
-      await git.run(["init", "--bare", "--quiet", "--", gitDir], { cwd: hostDir, ...signal });
-    }
+    // The commit that was asked for says which format the remote has.
+    const format = objectFormatOf(request.headSha);
+    const { repo } = request;
+    const fromCache = await cache.cloneInto(repo, authOf(request), gitDir, format, request.signal);
+    if (!fromCache) await initBare(git, gitDir, format, { cwd: hostDir, ...signal });
     // The host writes the whole configuration itself; nothing is inherited from a clone.
-    await resetGitDirConfig(gitDir);
+    await resetGitDirConfig(gitDir, format);
     await mkdir(path.join(dirs.agentDir, "repo"), { recursive: true });
     await this.refresh(request, dirs);
     return fromCache;

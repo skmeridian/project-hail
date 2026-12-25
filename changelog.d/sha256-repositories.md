@@ -1,0 +1,1 @@
+Added: Hail works on repositories that use SHA-256 commit ids. Before, the first fetch failed and no review or fix ran. The commit a job is about decides the format; there is no setting. It needs git 2.29 or later, and an older one is named in the error. Tried with local repositories, not on a code host.

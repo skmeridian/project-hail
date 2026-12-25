@@ -3,6 +3,8 @@ import { copyFile, lstat, mkdir, readdir, readFile, rm, writeFile } from "node:f
 import path from "node:path";
 
 import type { ClassifiedError } from "../core/types.js";
+import { formatConfig, objectFormatOf } from "./objectFormat.js";
+import type { ObjectFormat } from "./objectFormat.js";
 import { isFullSha } from "./refs.js";
 
 /**
@@ -116,14 +118,16 @@ async function entryKind(target: string): Promise<"absent" | "directory" | "othe
  * shorthands, linked worktrees and submodule repositories are removed.
  * Used when a directory is created and again whenever a kept one is reused,
  * so nothing written there between jobs survives into the next seal.
+ *
+ * @param format the object format the directory was made with; git cannot read it under another
  */
-export async function resetGitDirConfig(gitDir: string): Promise<void> {
+export async function resetGitDirConfig(gitDir: string, format: ObjectFormat): Promise<void> {
   for (const name of SEALED_FILES.slice(1)) await rm(path.join(gitDir, name), { force: true });
   for (const name of ["hooks", ...SEALED_DIRS]) {
     await rm(path.join(gitDir, name), { recursive: true, force: true });
   }
   await rm(path.join(gitDir, "config"), { force: true });
-  await writeFile(path.join(gitDir, "config"), agentConfig(process.platform), "utf8");
+  await writeFile(path.join(gitDir, "config"), agentConfig(process.platform, format), "utf8");
 }
 
 /** Throws {@link WorkspaceTamperedError} unless the git directory still matches its seal. */
@@ -151,7 +155,8 @@ export async function writeAgentRepo(
   await mkdir(path.dirname(ref), { recursive: true });
   await writeFile(path.join(agentGit, "HEAD"), `ref: refs/heads/${branch}\n`, "utf8");
   await writeFile(ref, `${headSha}\n`, "utf8");
-  await writeFile(path.join(agentGit, "config"), agentConfig(process.platform), "utf8");
+  const config = agentConfig(process.platform, objectFormatOf(headSha));
+  await writeFile(path.join(agentGit, "config"), config, "utf8");
   // Git reads this path with forward slashes on every platform.
   const objects = path.join(hostGit, "objects").split(path.sep).join("/");
   await writeFile(path.join(agentGit, "objects", "info", "alternates"), `${objects}\n`, "utf8");
@@ -162,18 +167,21 @@ export async function writeAgentRepo(
  * The configuration the host writes for a repository with a working tree
  * (its own git directory and the agent's throwaway one). It carries the file-system facts
  * `git init` would have probed, so a clean working tree shows as clean on
- * case-insensitive file systems and where there is no executable bit.
+ * case-insensitive file systems and where there is no executable bit. It also
+ * names the object format, without which git reads a repository as SHA-1.
  */
-export function agentConfig(platform: NodeJS.Platform): string {
+export function agentConfig(platform: NodeJS.Platform, format: ObjectFormat): string {
+  const { version, lines: extensions } = formatConfig(format);
   const lines = [
     "[core]",
-    "\trepositoryformatversion = 0",
+    `\trepositoryformatversion = ${String(version)}`,
     "\tbare = false",
     "\tlogallrefupdates = true",
   ];
   if (platform === "win32") lines.push("\tfilemode = false", "\tsymlinks = false");
   if (platform === "win32" || platform === "darwin") lines.push("\tignorecase = true");
   if (platform === "darwin") lines.push("\tprecomposeunicode = true");
+  lines.push(...extensions);
   return `${lines.join("\n")}\n`;
 }
 

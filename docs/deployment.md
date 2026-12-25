@@ -105,10 +105,13 @@ Where each can run:
 | Scheduled or on-demand container job (Kubernetes Job or CronJob, cloud container jobs) |          no           |    yes (`--drain` or `--once`)    | yes (`--once` or `--drain`), if the job's time limit is longer than `agents.*.timeout` |              yes              |
 | Function platform (AWS Lambda, Azure Functions)                                        | yes: wrappers shipped | by design; **no wrapper shipped** |       no: needs a workspace, agent CLIs and more time than function limits allow       | by design; no wrapper shipped |
 
-Two notes on the agent worker:
+Three notes on the agent worker:
 
 - A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
 - The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. A worker cleans it by itself ([cleanup.md](cleanup.md#running-it)).
+- Install **git 2.38 or later**. Merging the base branch and checking a change before a push use `git merge-tree --write-tree`, which older versions do not have. A worker with an older git says so when it starts (`worker.git-too-old` in the log).
+
+**Repositories with SHA-256 commit ids** (64 digits instead of 40) need no setting. The commit a job is about says which format the repository has, and Hail makes its mirror and its checkouts in that format. When a repository is replaced by one of the other format under the same name, the mirror is removed and made again. Git before 2.29 cannot do it: the job then ends with an error that names the installed version. This was tried with real git against local repositories only, in both formats. It was not tried on any code host: not on GitHub, GitLab, Gitea, Forgejo, Bitbucket or Azure DevOps.
 
 ### Memory
 
