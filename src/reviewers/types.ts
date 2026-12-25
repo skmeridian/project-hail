@@ -24,6 +24,29 @@ export interface PrActivity {
   /** Checks at `head`. */
   readonly checks: readonly CheckRun[];
   readonly requestedReviewers: readonly Actor[];
+  /**
+   * Results the host recorded for `agent` reviewers (reviews run by a second
+   * local agent, which posts nothing itself). Absent: none recorded.
+   */
+  readonly agentReviews?: readonly AgentReviewRecord[];
+}
+
+/**
+ * The stored result of one review run by a local agent on behalf of an
+ * `agent` reviewer. The host writes it from the run's validated result block;
+ * a run that produced no valid block is recorded as `declined`, never as a pass.
+ */
+export interface AgentReviewRecord {
+  readonly reviewerId: string;
+  /** The commit the agent was given. */
+  readonly head: Sha;
+  /** ISO-8601 time the result was recorded. */
+  readonly at: string;
+  readonly id: string;
+  readonly result:
+    | { readonly kind: "approved" }
+    | { readonly kind: "changes"; readonly findings: readonly FindingRef[] }
+    | { readonly kind: "declined"; readonly reason: string; readonly retryable: boolean };
 }
 
 /** A pointer to something a reviewer raised, for the fixer to answer. */
@@ -125,6 +148,11 @@ export interface ExternalReviewer {
  * How several reviewers combine. `all`: every one must approve. `any`: one
  * approval is enough. `quorum`: at least `quorum` must approve. In every mode
  * a `changes` verdict at head from any member blocks approval.
+ *
+ * `quorum` is a whole number from 1 to the number of reviewers, inclusive.
+ * The type cannot say so; `checkReviewerChain` enforces it when configuration
+ * is loaded and again at evaluation, where an invalid chain is `stalled` and
+ * never approves.
  */
 export type ReviewerChain =
   | { readonly mode: "all" | "any"; readonly reviewers: readonly string[] }

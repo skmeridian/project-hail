@@ -1,3 +1,4 @@
+import type { ReviewCoverage } from "../core/types.js";
 import type { Finding, ParsedResult, ReviewResult, Severity, Verdict } from "./types.js";
 
 /** Why a verdict came out the way it did. Stable lowercase codes, usable in logs and notices. */
@@ -7,29 +8,23 @@ export type VerdictReason =
   | "no-result"
   | "wrong-head"
   | "changes-without-findings"
-  | "truncated-context"
-  | "no-reads";
+  | "uncovered-files"
+  | "unknown-scope";
 
 /**
- * What the reviewer was given and what it demonstrably read. The host fills
- * this in from the prompt it built and from the run's tool events; nothing
- * in it comes from the reviewer's own account.
+ * What a review had to cover, what the prompt held, and what the run
+ * demonstrably read. The host fills this in from the diff, from the prompt
+ * it built and from the run's recorded tool events; nothing in it comes from
+ * the reviewer's own account.
  */
-export interface ReviewCoverage {
-  /**
-   * `full`: the prompt held all material in scope. `truncated`: part of it was
-   * cut to fit and marked as cut. `none`: the reviewer was expected to read
-   * the material itself.
-   */
-  readonly supplied: "full" | "truncated" | "none";
-  /** Repository-relative files in scope that the prompt did not hold in full. */
-  readonly omitted: readonly string[];
+export interface ReviewContext {
+  /** Every file the reviewed diff changes. `null`: the host could not list them, and no pass is possible. */
+  readonly changedFiles: readonly string[] | null;
+  /** Files whose changes the prompt held whole, not cut and not left out. */
+  readonly suppliedInFull: readonly string[];
   /** Files the run read, from its recorded tool events. `null`: the runner cannot report reads. */
   readonly filesRead: readonly string[] | null;
 }
-
-/** Coverage for a review whose prompt held everything in scope. */
-export const FULL_COVERAGE: ReviewCoverage = { supplied: "full", omitted: [], filesRead: null };
 
 /** The host's reading of one review. */
 export interface VerdictDecision {
@@ -56,21 +51,44 @@ function foldPath(path: string): string {
   return path.replaceAll("\\", "/").replace(/^(?:\.\/)+/u, "");
 }
 
+/**
+ * Splits the changed files into those the review covered (held whole in the
+ * prompt, or read by the run) and those it did not. Paths are compared with
+ * `/` separators and without a leading `./`.
+ */
+export function coverageOf(context: ReviewContext): {
+  readonly covered: readonly string[];
+  readonly uncovered: readonly string[];
+} {
+  const seen = new Set([...context.suppliedInFull, ...(context.filesRead ?? [])].map(foldPath));
+  const changed = context.changedFiles ?? [];
+  return {
+    covered: changed.filter((path) => seen.has(foldPath(path))),
+    uncovered: changed.filter((path) => !seen.has(foldPath(path))),
+  };
+}
+
+/** The stored summary of a review's coverage, for the verdict record. */
+export function coverageSummary(context: ReviewContext): ReviewCoverage {
+  const { covered, uncovered } = coverageOf(context);
+  return {
+    filesInDiff: context.changedFiles?.length ?? 0,
+    filesRead: covered.length,
+    truncated: context.changedFiles === null || uncovered.length > 0,
+  };
+}
+
 /** Why a clean result may not count as a pass given what the reviewer saw, or null when it may. */
-function coverageGap(coverage: ReviewCoverage): VerdictDecision | null {
-  if (coverage.supplied === "full") return null;
-  const read = new Set((coverage.filesRead ?? []).map(foldPath));
-  if (coverage.supplied === "none") {
-    return read.size > 0
-      ? null
-      : unparseable("no-reads", "The review passed without reading anything.");
+function coverageGap(context: ReviewContext): VerdictDecision | null {
+  if (context.changedFiles === null) {
+    return unparseable("unknown-scope", "The files under review could not be listed.");
   }
-  const unread = coverage.omitted.filter((path) => !read.has(foldPath(path)));
-  return coverage.omitted.length > 0 && unread.length === 0
+  const { uncovered } = coverageOf(context);
+  return uncovered.length === 0
     ? null
     : unparseable(
-        "truncated-context",
-        "The review passed on truncated context without reading the rest.",
+        "uncovered-files",
+        `The review passed without seeing ${String(uncovered.length)} changed file(s).`,
       );
 }
 
@@ -88,15 +106,17 @@ function coverageGap(coverage: ReviewCoverage): VerdictDecision | null {
  * - `pass` needs the reviewer to say `pass` and to list no blocking finding.
  *   A `changes` with nothing blocking gives the fixer nothing to act on and
  *   is `unparseable`, not a pass.
- * - A pass must rest on the material. A reviewer whose context was truncated
- *   passes only if it read every omitted file; one given no context passes
- *   only if it read something. Findings stand regardless: partial context
- *   can show a problem, it cannot show the absence of one.
+ * - A pass must rest on the whole change. Every changed file must have been
+ *   held whole in the prompt or read by the run; reading some other file, or
+ *   only some of the changed files, does not make up for the rest. When the
+ *   changed files are not known, nothing can pass. Findings stand
+ *   regardless: partial context can show a problem, it cannot show the
+ *   absence of one.
  */
 export function decideVerdict(
   parsed: ParsedResult<ReviewResult>,
   expectedHead: string,
-  coverage: ReviewCoverage,
+  context: ReviewContext,
 ): VerdictDecision {
   if (!parsed.ok) {
     return unparseable("no-result", `The review produced no usable result (${parsed.why}).`);
@@ -122,7 +142,7 @@ export function decideVerdict(
       "The review asks for changes but lists no blocking finding.",
     );
   }
-  const gap = coverageGap(coverage);
+  const gap = coverageGap(context);
   if (gap !== null) return gap;
   return {
     verdict: "pass",

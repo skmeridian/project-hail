@@ -1,4 +1,4 @@
-import type { JsonObject } from "./json.js";
+import type { JsonObject, JsonValue } from "./json.js";
 
 /**
  * Every job kind the queue accepts. The names are a stable contract (they are
@@ -214,7 +214,9 @@ export type NewDelivery = Omit<Delivery, "receivedAt">;
  * Combines the payload of a queued job with a newer payload for the same
  * dedupe key. Pure. It must never drop a field the incoming payload lacks:
  * the queued row may carry facts (a requested mode, a recorded head) that the
- * newer event does not repeat.
+ * newer event does not repeat. Dropping a field is always a stated decision:
+ * an explicit `null` in the incoming payload, or a head-bound field when the
+ * head changed (see {@link mergePayloadDroppingHeadBound}).
  */
 export type PayloadMerge = (queued: JsonObject, incoming: JsonObject) => JsonObject;
 
@@ -222,11 +224,45 @@ export type PayloadMerge = (queued: JsonObject, incoming: JsonObject) => JsonObj
 export type PayloadMergers = Readonly<Partial<Record<JobKind, PayloadMerge>>>;
 
 /**
- * The default {@link PayloadMerge}: fields of `incoming` win, and every field
- * only `queued` has is kept.
+ * The default {@link PayloadMerge}: fields of `incoming` win, every field
+ * only `queued` has is kept, and a field `incoming` sets to `null` is
+ * removed. The explicit `null` is the only way to clear a queued field, so a
+ * newer event can withdraw a fact (a requested mode, a recorded verdict id)
+ * without a payload that merely omits the field ever doing so by accident.
  */
 export function mergePayloadKeepingMissing(queued: JsonObject, incoming: JsonObject): JsonObject {
-  return { ...queued, ...incoming };
+  const merged: Record<string, JsonValue> = { ...queued };
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value === null) delete merged[key];
+    else merged[key] = value;
+  }
+  return merged;
+}
+
+/**
+ * Builds a {@link PayloadMerge} for a kind whose payload carries facts that
+ * are true only for one head commit (a verdict id, a carry proof, a list of
+ * findings). When both payloads name a head under `headKey` and the heads
+ * differ, the `headBound` fields of the queued payload are dropped before
+ * the default merge, so a fact about the old commit can never ride along
+ * with the new one. With the same head, or a payload that names none, it is
+ * exactly {@link mergePayloadKeepingMissing}.
+ */
+export function mergePayloadDroppingHeadBound(
+  headBound: readonly string[],
+  headKey = "headSha",
+): PayloadMerge {
+  return (queued, incoming) => {
+    const before = queued[headKey];
+    const after = incoming[headKey];
+    const moved = typeof before === "string" && typeof after === "string" && before !== after;
+    if (!moved) return mergePayloadKeepingMissing(queued, incoming);
+    const kept: Record<string, JsonValue> = {};
+    for (const [key, value] of Object.entries(queued)) {
+      if (!headBound.includes(key)) kept[key] = value;
+    }
+    return mergePayloadKeepingMissing(kept, incoming);
+  };
 }
 
 /** Result of inserting one job. `created: false` means it merged into an existing queued row. */

@@ -4,7 +4,7 @@
  * only by a source that was positively read; an unreadable source grants
  * nothing, and an action no rule allows is refused.
  */
-import type { Actor, RepoRef } from "../forge/types.js";
+import type { IsoTime, RepoRef } from "../forge/types.js";
 
 /**
  * A value read at the point of use, or the reason it could not be read.
@@ -15,6 +15,25 @@ import type { Actor, RepoRef } from "../forge/types.js";
 export type Readable<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly why: "unreadable" | "rate-limited"; readonly detail?: string };
+
+/**
+ * An account on the forge, identified by the forge's stable account id.
+ *
+ * Every authorization rule keys on `id` and none on `login`: a login can be
+ * renamed, and a deleted login can be registered again by someone else, so a
+ * login proves nothing about who the account is. `login` is kept for people
+ * to read in notices, logs and audit rows only. An account whose id the
+ * adapter cannot supply has the empty id, which matches nothing and holds no
+ * role.
+ */
+export interface Account {
+  /** The forge's immutable account id, as an opaque string. Compared exactly. */
+  readonly id: string;
+  /** The current login. Display only; never compared. */
+  readonly login: string;
+  /** True when the forge marks the account as a bot, app or service account. */
+  readonly isBot?: boolean;
+}
 
 /**
  * What an account may do, lowest to highest: `none` (nothing), `contributor`
@@ -36,15 +55,18 @@ export type ForgePermission = "admin" | "maintain" | "write" | "triage" | "read"
 /**
  * Optional forge capability (`permissionLookup`): live reads of what the
  * forge itself says about an account. Adapters adopt it later; without it the
- * forge-permission and team sources grant nothing. Implementations identify
- * accounts by login or stable id only, never by display name, e-mail address
- * or an "author association" string from an event payload.
+ * forge-permission and team sources grant nothing.
+ *
+ * Implementations answer for the account with the given `id`. Where the
+ * forge's API is addressed by login, the adapter must confirm that the login
+ * still belongs to that id and throw when it does not; it never answers from
+ * a display name, an e-mail address or an "author association" string.
  */
 export interface PermissionLookup {
   /** The account's permission on the repository, read live. Throws when it cannot be read. */
-  permissionOf(repo: RepoRef, login: string): Promise<ForgePermission>;
+  permissionOf(repo: RepoRef, account: Account): Promise<ForgePermission>;
   /** Whether the account is a member of the team or group, read live. Throws when it cannot be read. */
-  isTeamMember?(repo: RepoRef, team: string, login: string): Promise<boolean>;
+  isTeamMember?(repo: RepoRef, team: string, account: Account): Promise<boolean>;
 }
 
 /** Everything a human can make Hail do. Each has a minimum role in the {@link PermissionMatrix}. */
@@ -93,22 +115,20 @@ export interface TeamGrant {
  * module). The defaults grant nothing to anyone.
  */
 export interface RoleSources {
-  /** Explicit logins per role. */
+  /** Explicit account ids per role. Ids, not logins: see {@link Account}. */
   readonly users: Readonly<Record<Exclude<Role, "none">, readonly string[]>>;
-  /** Logins that never hold a role, whatever another source says. */
+  /** Account ids that never hold a role, whatever another source says. */
   readonly blocked: readonly string[];
   /**
-   * Identities whose text is never a command: Hail's own account, the human
+   * Account ids whose text is never a command: Hail's own account, the human
    * account it posts as where it has one, and other bots. An account the
    * forge marks as a bot is treated the same without being listed.
    */
-  readonly botLogins: readonly string[];
+  readonly botIds: readonly string[];
   /** Role per forge permission level, or null when the forge permission is not a source. */
   readonly forgePermission: Readonly<Record<ForgePermission, Role>> | null;
   /** Teams or groups that grant a role. Empty: team membership is not a source. */
   readonly teams: readonly TeamGrant[];
-  /** Compare logins exactly. Default false: logins differing only in case are the same account. */
-  readonly caseSensitiveLogins: boolean;
 }
 
 /** One live read of a team membership. */
@@ -171,6 +191,53 @@ export type OutsidePrPolicy = "ignore" | "review-only-after-maintainer-opt-in";
 
 /** The account an authorization question is about, with the repository it is asked for. */
 export interface Subject {
-  readonly actor: Actor;
+  readonly actor: Account;
   readonly repo: RepoRef;
+}
+
+/**
+ * What is known about edits to a comment. Three states on purpose, so "the
+ * forge did not say" can never be read as "nobody edited it".
+ *
+ * - `never-edited`: the forge positively reports no edit.
+ * - `edited`: the forge names the account that last edited it.
+ * - `unknown`: anything else. The comment may have been edited by an unknown
+ *   party, and is treated that way.
+ */
+export type EditState =
+  | { readonly kind: "never-edited" }
+  | { readonly kind: "edited"; readonly editor: Account }
+  | { readonly kind: "unknown" };
+
+/**
+ * Derives the {@link EditState} from the fields a forge comment carries.
+ *
+ * Invariant (fail closed): `never-edited` is returned only when the update
+ * time is present and equal to the creation time and no editor is named. A
+ * missing or unparseable time, an edit with no named editor, and an editor
+ * without an account id are all `unknown`.
+ */
+export function editStateOf(comment: {
+  readonly createdAt: IsoTime;
+  readonly updatedAt?: IsoTime | undefined;
+  readonly lastEditor?:
+    { readonly login: string; readonly id?: string; readonly isBot?: boolean } | null | undefined;
+}): EditState {
+  const editor = comment.lastEditor;
+  if (editor !== undefined && editor !== null) {
+    if (editor.id === undefined || editor.id === "") return { kind: "unknown" };
+    return {
+      kind: "edited",
+      editor: {
+        id: editor.id,
+        login: editor.login,
+        ...(editor.isBot === undefined ? {} : { isBot: editor.isBot }),
+      },
+    };
+  }
+  if (comment.updatedAt === undefined) return { kind: "unknown" };
+  const created = Date.parse(comment.createdAt);
+  const updated = Date.parse(comment.updatedAt);
+  if (Number.isNaN(created) || Number.isNaN(updated)) return { kind: "unknown" };
+  return created === updated ? { kind: "never-edited" } : { kind: "unknown" };
 }

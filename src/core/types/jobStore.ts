@@ -180,17 +180,33 @@ export interface JobStore {
   supersedeQueued(threadKey: string, reason: string, kinds?: readonly JobKind[]): Promise<number>;
 
   /**
-   * Recovers claimed jobs whose heartbeat is older than `staleSeconds`.
-   * Idempotent and safe to run concurrently from several hosts.
+   * Recovers claimed jobs that stopped making progress. Two independent tests,
+   * either of which reaps:
+   *
+   * - worker liveness: `heartbeatAt` is older than `staleSeconds`;
+   * - work liveness, when `idleSeconds` is given: `lastActivityAt` (the claim
+   *   time while it is still null) is older than `idleSeconds`. A worker whose
+   *   timer still heartbeats while its handler or agent hangs is caught by
+   *   this test and by nothing else, so the tick passes it for every job kind
+   *   that reports activity.
+   *
+   * Both ages are measured on the store's clock. Idempotent and safe to run
+   * concurrently from several hosts.
    */
-  reap(staleSeconds: number): Promise<ReapResult>;
+  reap(staleSeconds: number, idleSeconds?: number): Promise<ReapResult>;
 
   /**
    * Recovers claimed jobs held by workers that no longer exist. Considers only
-   * jobs whose `claimed_by` starts with `workerIdPrefix` (one host's workers)
-   * and is not in `liveWorkerIds`, so one host never reaps another host's work.
+   * jobs whose `claimed_by` EQUALS one of `hostWorkerIds` (the ids this host
+   * has issued, as recorded for its worker generations) and is not in
+   * `liveWorkerIds`. The match is exact, never a prefix: with prefixes, host
+   * `web-1` would also reap the jobs of `web-10`, and one host must never
+   * reap another host's work.
    */
-  reapDeadHolders(workerIdPrefix: string, liveWorkerIds: readonly string[]): Promise<ReapResult>;
+  reapDeadHolders(
+    hostWorkerIds: readonly string[],
+    liveWorkerIds: readonly string[],
+  ): Promise<ReapResult>;
 
   /** Queue counters. */
   stats(): Promise<QueueStats>;

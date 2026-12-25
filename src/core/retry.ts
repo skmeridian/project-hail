@@ -96,6 +96,9 @@ export function errorText(err: unknown): string {
  * - `requeue`: re-queue at `availableAt` and refund the attempt ("not now").
  * - `fail`: end the job as failed; a human is told once.
  * - `superseded`: end the job quietly; nothing is wrong and no notice is posted.
+ * - `replan`: end the job quietly and enqueue `followUp`-style re-planning for
+ *   the thread in the same finish (the worker supplies the job); the decision
+ *   was made on a stale head, so it is made again from a fresh read.
  * - `lease-lost`: another worker owns the job; write nothing at all.
  */
 export type ErrorDisposition =
@@ -108,7 +111,11 @@ export type ErrorDisposition =
     }
   | { readonly action: "fail"; readonly outcome: Outcome; readonly error: string }
   | { readonly action: "superseded"; readonly outcome: Outcome }
+  | { readonly action: "replan"; readonly outcome: Outcome; readonly error: string }
   | { readonly action: "lease-lost" };
+
+/** Reason code of the outcome a job ends with when its plan went stale and it is planned again. */
+export const REPLAN_REASON = "head-moved";
 
 /** The facts {@link decideAfterError} needs about the job; all come from the claimed row. */
 export interface ErrorDecisionInput {
@@ -160,6 +167,8 @@ function spendAttempt(
  *   step by `maxAgentAttempts`: one automatic retry per head), refunded
  *   re-queues by the job's age (`notNowBudgetSeconds`) and, when counted, by
  *   their number (`maxNotNowRequeues`).
+ * - A stale plan (`replan`) is never a failure and never a notice. It cannot
+ *   spin by itself: each one needs the head to have moved again.
  * - A refunded re-queue is clamped to `[min, max]` delay, so neither a reset
  *   time in the past nor one far in the future can spin or strand the job.
  */
@@ -179,6 +188,13 @@ export function decideAfterError(
       return {
         action: "superseded",
         outcome: { kind: "superseded", summary: error, reason: "superseded" },
+      };
+
+    case "replan":
+      return {
+        action: "replan",
+        error,
+        outcome: { kind: "superseded", summary: error, reason: REPLAN_REASON },
       };
 
     case "transient":

@@ -12,10 +12,16 @@ import { request } from "node:http";
 /** Name of the setting that holds the URL to probe (for example the ingest `/health` endpoint). */
 export const HEALTHCHECK_URL_ENV = "HAIL_HEALTHCHECK_URL";
 
-/** Default time allowed for the probe, in milliseconds. */
+/** Default total time allowed for the probe, from request to end of answer, in milliseconds. */
 export const HEALTHCHECK_TIMEOUT_MS = 3000;
 
-/** IO boundary: performs one HTTP GET and resolves with the status code. */
+/**
+ * IO boundary: performs one HTTP GET and resolves with the status code.
+ *
+ * Invariant: `timeoutMs` is a total deadline for the whole exchange. An
+ * implementation must settle within it even when the peer keeps the
+ * connection busy.
+ */
 export interface HealthProbe {
   get(url: URL, timeoutMs: number): Promise<number>;
 }
@@ -72,26 +78,34 @@ export async function runHealthcheck(
 }
 
 /**
- * The real probe: one GET over `node:http`, bounded by a timeout.
+ * The real probe: one GET over `node:http`, bounded by a total deadline.
  *
- * Invariant: it always settles. A connection that never answers is destroyed
- * at the timeout, so a health check cannot hang its container runtime.
+ * Invariant: it always settles within `timeoutMs` of the call. The deadline
+ * is a wall-clock timer over the whole exchange, not a socket inactivity
+ * timeout, so a peer that never answers and a peer that trickles bytes for
+ * ever are both cut off, and a health check cannot hang its container
+ * runtime.
  */
 export const httpProbe: HealthProbe = {
   get(url, timeoutMs) {
     return new Promise<number>((resolve, reject) => {
-      const req = request(url, { method: "GET", timeout: timeoutMs, agent: false }, (res) => {
+      const req = request(url, { method: "GET", agent: false }, (res) => {
         const status = res.statusCode ?? 0;
         res.resume();
         res.once("end", () => {
+          clearTimeout(deadline);
           resolve(status);
         });
-        res.once("error", reject);
+        res.once("error", fail);
       });
-      req.once("timeout", () => {
+      const deadline = setTimeout(() => {
         req.destroy(new Error("health probe timed out"));
-      });
-      req.once("error", reject);
+      }, timeoutMs);
+      function fail(error: Error): void {
+        clearTimeout(deadline);
+        reject(error);
+      }
+      req.once("error", fail);
       req.end();
     });
   },

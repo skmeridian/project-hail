@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
+
 import type { Disposition } from "../types.js";
 
-/** One instruction line taken from a trusted pull request body, with the short id prompts use for it. */
+/** One instruction line taken from a trusted pull request body, with the id prompts and declines use for it. */
 export interface SpecLine {
-  /** `S1`, `S2`, ... in body order. Stable for one body revision. */
+  /** `S-<8 hex>`, derived from the line's text by {@link specLineId}. */
   readonly id: string;
   /** The line's text without its `Spec:` prefix. */
   readonly text: string;
@@ -123,20 +125,44 @@ function foldSpec(text: string): string {
 }
 
 /**
+ * The id of an instruction line: `S-` and the first 8 hex digits of the
+ * SHA-256 of its text (case, spacing and a `Spec:` prefix aside).
+ *
+ * Invariant: the id is bound to what the line says, not to where it stands.
+ * Editing, reordering or removing lines can never make an old id point at a
+ * different instruction; a changed line simply has a new id.
+ */
+export function specLineId(text: string): string {
+  return `S-${createHash("sha256").update(foldSpec(text), "utf8").digest("hex").slice(0, 8)}`;
+}
+
+/** Gives trusted `Spec:` lines their ids. Lines that say the same thing are listed once. */
+export function identifySpecLines(specLines: readonly string[]): SpecLine[] {
+  const byId = new Map<string, SpecLine>();
+  for (const text of specLines) {
+    const id = specLineId(text);
+    if (foldSpec(text) !== "" && !byId.has(id)) byId.set(id, { id, text });
+  }
+  return [...byId.values()];
+}
+
+/**
  * Judges a `declined` disposition against the instruction lines currently in
  * force.
  *
  * Invariant: a fixer may decline a finding only by pointing at a line the
- * host itself took from a trusted body. `specRef` must be the id of such a
- * line (`S2`) or its exact text (case and spacing aside). The fixer's
- * `reason` is prose and carries no authority; with no trusted lines, every
- * decline is rejected.
+ * host itself took from a trusted body, and the pointer is bound to that
+ * line's text: `specRef` must be the line's text-derived id (see
+ * {@link specLineId}) or its exact text, case and spacing aside. The id is
+ * recomputed here from each line's text, so a stale or positional id cites
+ * nothing. The fixer's `reason` is prose and carries no authority; with no
+ * trusted lines, every decline is rejected.
  *
  * @returns the matched line when the decline is accepted, otherwise a rejection.
  */
 export function judgeDecline(
   claim: Extract<Disposition, { kind: "declined" }>,
-  trustedSpecLines: readonly SpecLine[],
+  trustedSpecLines: readonly Pick<SpecLine, "text">[],
 ):
   | { readonly kind: "accepted"; readonly spec: SpecLine }
   | Extract<ClaimJudgement, { kind: "rejected" }> {
@@ -144,7 +170,7 @@ export function judgeDecline(
   const spec =
     ref === ""
       ? undefined
-      : trustedSpecLines.find(
+      : identifySpecLines(trustedSpecLines.map((line) => line.text)).find(
           (line) => line.id.toLowerCase() === ref || foldSpec(line.text) === ref,
         );
   if (spec === undefined) {

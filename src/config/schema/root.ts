@@ -12,10 +12,12 @@ import {
   externalReview,
   fix,
   gate,
+  markers,
   review,
   reviewer,
   trust,
 } from "./policy.js";
+import { observability, policy, REPO_MODES, routing, secrets, supervisor } from "./platform.js";
 import { forgeId, id } from "./primitives.js";
 import { security } from "./security.js";
 
@@ -27,6 +29,7 @@ const repoSettingsShape = {
   trust,
   consent,
   commands,
+  markers,
   roles,
   review,
   fix,
@@ -53,6 +56,12 @@ export const repoEntry = z.strictObject({
   forge: forgeId.optional(),
   /** False: Hail ignores the repository without the entry having to be deleted. */
   enabled: z.boolean().default(true),
+  /**
+   * `live`: act. `shadow`: ingest, decide and log every effect it would
+   * take, write nothing. `off`: ignore. Omitted: `live`, or `off` when
+   * `enabled` is false.
+   */
+  mode: z.enum(REPO_MODES).optional(),
   ...repoSettingsShape,
 });
 
@@ -76,6 +85,7 @@ const nonEmpty = (value: Readonly<Record<string, unknown>>): boolean =>
 export const root = z.strictObject({
   /** The file format version. */
   version: z.literal(1),
+  secrets,
   /** The forge whose thread keys carry no suffix. Required when more than one forge is configured. */
   default_forge: forgeId.optional(),
   forges: z.record(forgeId, forge).refine(nonEmpty, "must configure at least one forge"),
@@ -89,6 +99,10 @@ export const root = z.strictObject({
   jobs,
   reconcile,
   notices,
+  observability,
+  policy,
+  supervisor,
+  routing,
   defaults: repoSettings.prefault({}),
   repos: z.record(slug, repoEntry).refine(nonEmpty, "must list at least one repository"),
 });

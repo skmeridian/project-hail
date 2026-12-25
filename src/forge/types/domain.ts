@@ -13,7 +13,40 @@ export type ForgeKind = "github" | "gitlab" | "azure-devops" | "bitbucket" | "gi
 export interface RepoRef {
   /** The key of the forge instance in configuration (`forges.<forgeId>`). */
   readonly forgeId: string;
+  /**
+   * In the forge's canonical spelling: adapters fold case with
+   * `foldRepoSlug` under their forge's {@link slugCaseOf} rule before a slug
+   * enters a key, so `Octo-Org/Widgets` and `octo-org/widgets` are one thread.
+   */
   readonly slug: string;
+  /**
+   * The forge's immutable repository id, where it has one. A slug changes on
+   * rename or transfer; this does not. Adapters set it whenever the forge
+   * reports it (in API reads and in webhook events), and the thread store
+   * uses it so a rename re-keys a thread instead of forking it. Opaque.
+   */
+  readonly id?: string;
+}
+
+/**
+ * How each forge compares repository paths. On an `insensitive` forge two
+ * spellings that differ only in case name the same repository, so slugs are
+ * folded to lower case before they become part of a thread key. Every forge
+ * Hail knows today is case-insensitive (the experimental adapters state this
+ * from vendor documentation, not from a live instance); a forge kind added later must be
+ * listed here before it compiles.
+ */
+export const SLUG_CASE: Readonly<Record<ForgeKind, "insensitive" | "sensitive">> = {
+  github: "insensitive",
+  gitlab: "insensitive",
+  "azure-devops": "insensitive",
+  bitbucket: "insensitive",
+  gitea: "insensitive",
+};
+
+/** The case rule for repository slugs on a forge of this kind. */
+export function slugCaseOf(kind: ForgeKind): "insensitive" | "sensitive" {
+  return SLUG_CASE[kind];
 }
 
 /** A pull request (merge request). `number` is the user-visible number. */
@@ -271,14 +304,18 @@ export interface CheckRun {
 
 /**
  * Reduces check results to the ones that count: for each `(sourceId, name)`
- * only the newest attempt, and only results for `head`. Results that do not
- * state their commit are kept (the caller asked the forge for `head`). Pure.
+ * only the newest attempt, and only results that state they are for `head`.
+ * A result that does not name its commit is NOT current: asking the forge
+ * "for `head`" proves nothing about what an adapter, a cache or a reused
+ * status actually returned, and a verdict binds to one commit. The key is
+ * the stable producer identity `sourceId`, never the display `source`, which
+ * anyone posting a status can choose. Pure.
  */
 export function currentChecks(checks: readonly CheckRun[], head: Sha): CheckRun[] {
   const newest = new Map<string, CheckRun>();
   for (const check of checks) {
-    if (check.headSha !== undefined && check.headSha !== head) continue;
-    const key = `${check.sourceId ?? ""}\u0000${check.name}`;
+    if (check.headSha === undefined || check.headSha !== head) continue;
+    const key = JSON.stringify([check.sourceId ?? null, check.name]);
     const seen = newest.get(key);
     if (seen === undefined || isNewerCheck(check, seen)) newest.set(key, check);
   }
