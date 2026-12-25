@@ -34,6 +34,7 @@ import { parseDuration } from "../../util/duration.js";
 import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
+import { watchLostNotices } from "./lostNotice.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
@@ -44,14 +45,13 @@ import { composeScans } from "./scans.js";
 import { assertRootIsolation } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
-import { unavailableGovernor } from "./unavailableGovernor.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
   readonly mode: WorkerMode;
   /** What this host offers; a worker claims only kinds whose needs it covers. Empty: short jobs only. */
   readonly capabilities: ReadonlySet<JobNeed>;
-  /** Replaces the loop governor. Default: `unavailableGovernor`, which starts no round. */
+  /** Replaces the loop governor, for tests that bound nothing. Default: the one over the Postgres stores. */
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
   /** The directory of the configuration file, which relative adapter files resolve against. Default: the working directory. */
   readonly configDir?: string;
@@ -162,7 +162,7 @@ export async function composeWorker(
   }
   await assertRootIsolation(config, options);
 
-  const { log, forges, db, protect } = await composeBase(config, runtime, options);
+  const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -178,11 +178,12 @@ export async function composeWorker(
     await exporter.flush().catch(() => undefined);
   };
 
+  const lostNotices = watchLostNotices({ log, metrics });
   const decisions = new DecisionFence();
   const fence = decisions.check;
   const jobs = new PgJobStore(db, {
     fence,
-    onExhausted: exhaustedNotice,
+    onExhausted: lostNotices.onExhausted(exhaustedNotice),
     maxAttempts: config.jobs.max_attempts,
   });
   const ownership = createRepoOwnershipStore(db);
@@ -192,12 +193,13 @@ export async function composeWorker(
     log,
   );
   const state = createStateStores(db, forges, fence);
+  const effects = new PgEffectLedger(db, { fence });
   const closeAndThrow = async (error: unknown): Promise<never> => {
     await db.close().catch(() => undefined);
     throw error;
   };
-  const agentStep = await composeSteps({
-    ...{ config, runtime, forges, db, log, protect, state, fence },
+  const { agentStep, loopGovernor } = await composeSteps({
+    ...{ config, runtime, forges, db, log, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
   }).catch(closeAndThrow);
   const { root: workRoot, host_root: hostRoot } = config.workspace;
@@ -208,8 +210,8 @@ export async function composeWorker(
       query: (text, values) => db.query(text, values as readonly SqlParam[]),
     }),
     leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
-    // Only a worker that takes agent jobs has a workspace; the others answer from remembered results.
-    ...(options.capabilities.has("agent") && workRoot !== undefined && hostRoot !== undefined
+    // Only a worker that claims `run.scan` has a workspace; the others read what it stored.
+    ...(options.capabilities.has("workspace") && workRoot !== undefined && hostRoot !== undefined
       ? { roots: { workRoot, hostRoot } }
       : {}),
   }).catch(closeAndThrow);
@@ -226,7 +228,7 @@ export async function composeWorker(
         transaction: (fn) => db.transaction((tx) => fn(loose(tx))),
       }),
       threads: threadStore,
-      effects: new PgEffectLedger(db, { fence }),
+      effects,
       waits: new PgWaitStore(db, { fence }),
       holds: new PgHoldStore(db, { fence }),
       optIns: state.optIns,
@@ -238,7 +240,7 @@ export async function composeWorker(
     instanceId,
     clock,
     log,
-    loopGovernor: options.loopGovernor ?? unavailableGovernor,
+    loopGovernor: options.loopGovernor ?? loopGovernor,
     agentStep,
     mergeStep: composeGateStep({ config, forges, db, clock, scans, runtimeConfig }),
     metrics: {
@@ -319,9 +321,9 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
-            onJobError: () => {
+            onJobError: (...failure) => {
               failed += 1;
-              return Promise.resolve();
+              return lostNotices.onJobError(...failure);
             },
           },
           {

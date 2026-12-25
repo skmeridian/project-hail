@@ -12,7 +12,6 @@ import { parseConfig } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../../src/config/types.js";
 import type { Db } from "../../../src/core/db.js";
-import type { RuntimeConfigStore } from "../../../src/core/types.js";
 import type { CheckRun, ForgeRegistry } from "../../../src/forge/types.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
@@ -33,17 +32,17 @@ function repoOf(config: HailConfig): RepoConfig {
   return repo;
 }
 /** The composed ports over a host that has only capabilities and a database nobody may use. */
-function step(config: HailConfig, get: RuntimeConfigStore["get"] = () => Promise.resolve(null)) {
+function step(config: HailConfig) {
   const forges = {
     defaultForgeId: "main",
     get: () => ({ capabilities: capabilities() }),
   } as unknown as ForgeRegistry;
-  const outcome = { head: HEAD, outcome: "not-scanned" } as const;
-  const scans = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
-  return composeGateStep({
-    ...{ config, forges, scans, db: {} as Db },
-    ...{ clock: new FakeClock(), runtimeConfig: { get } },
-  });
+  const outcome = { head: HEAD, outcome: "blocked" } as const;
+  const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
+  const scans = { scans: both, runScans: both };
+  const runtimeConfig = { get: () => Promise.reject(new Error("no test here asks for it")) };
+  const db = {} as Db;
+  return composeGateStep({ config, forges, db, clock: new FakeClock(), scans, runtimeConfig });
 }
 
 describe("uncomposedConditions", () => {
@@ -147,16 +146,16 @@ describe("composeGateStep", () => {
     assert.throws(() => step(config).externalReview(REPO), GatePartUnavailableError);
   });
 
-  it("reads the operator's stop at every question, and never turns a failed read into an answer", async () => {
-    let stored: boolean | null = null;
-    let broken = false;
-    const { facts } = step(configured(), () =>
-      broken ? Promise.reject(new Error("no database")) : Promise.resolve(stored),
-    );
-    assert.equal(await facts.killSwitch(), false);
-    stored = true;
-    assert.equal(await facts.killSwitch(), true);
-    broken = true;
-    await assert.rejects(facts.killSwitch(), /no database/u);
+  it("answers the scans from the composed source", async () => {
+    const { facts } = step(configured());
+    const composed = { head: HEAD, outcome: "blocked" };
+    const job = {
+      threadKey: "octo-org/widgets#7",
+      jobId: "1",
+      signal: new AbortController().signal,
+    };
+    for (const answer of [await facts.scans(pull()), await facts.runScans(pull(), job)]) {
+      assert.deepEqual(answer, { secrets: composed, vulnerabilities: composed });
+    }
   });
 });

@@ -6,6 +6,7 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
 import { RunnersPausedError } from "../../core/types.js";
+import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
@@ -14,12 +15,13 @@ import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
-import type { LoopQuestion } from "./deps.js";
+import type { HandlerDeps, LoopQuestion } from "./deps.js";
+import { describeHolds, holdsInForce } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { firstStage, stageAfter } from "./stages.js";
-import type { StageKind } from "./stages.js";
+import type { FirstStep } from "./stages.js";
 
 export { INTERNAL_SOURCE };
 
@@ -41,7 +43,7 @@ export function isSizeFinding(finding: { readonly category?: string }): boolean 
  * behind it. A stage that is `off` is never routed to, and the gate is
  * always there.
  */
-export function nextStageKind(after: "fix" | "internal", stages: ReviewStagePolicy): StageKind {
+export function nextStageKind(after: "fix" | "internal", stages: ReviewStagePolicy): FirstStep {
   if (after === "fix") return firstStage(stages);
   return stageAfter("run.internal-review", stages) ?? "run.merge";
 }
@@ -102,6 +104,45 @@ export function withoutConsent(decision: ConsentDecision): OutcomeWithFollowUps 
 }
 
 /**
+ * The stop for a pull request on hold, or null when no hold is in force. Reads
+ * the hold store now and the description from `pull`, which must be fresh; ask at the start of a round and again before its push.
+ *
+ * Invariants: a hold store that cannot be read throws, so the job comes back
+ * and nothing runs or is pushed on a guess. The notice has the kind and reason
+ * of the gate's own, so one hold is told once per head, whichever step met it.
+ */
+export async function heldStop(
+  kit: Pick<HandlerDeps, "holds">,
+  scope: Scope,
+  at: { readonly threadKey: string; readonly head: string },
+  log: Pick<Logger, "event">,
+  when: "start" | "push",
+  pull: Pick<PullRequest, "body">,
+): Promise<OutcomeWithFollowUps | null> {
+  const holds = await holdsInForce(kit, scope, at.threadKey, pull);
+  if (holds.byCommand.length + holds.inBody.length === 0) return null;
+  log.event("fix.held", { when, head: at.head });
+  const what =
+    when === "start"
+      ? "A hold is in force, so the fixer did not run."
+      : "A hold was placed while the fixer ran, so its work was kept aside and not pushed.";
+  const ways = describeHolds(holds, scope.settings);
+  const notice = buildNotice({
+    kind: "gate-blocked",
+    ...at,
+    reason: "hold",
+    what: "This pull request is on hold.",
+    // The notice job carries this sentence and no actions, so the way out is said here.
+    why: [what, ...ways].join(" "),
+    actions: ways,
+  });
+  return stopWith(
+    notice,
+    `the pull request is on hold; nothing was ${when === "start" ? "run" : "pushed"}`,
+  );
+}
+
+/**
  * The error for a repository that changed hands while the job ran: the job is
  * queued again without spending an attempt and without a notice, because
  * nothing failed and whoever owns the repository then continues the thread.
@@ -156,6 +197,15 @@ export async function enterStep(
   return { scope, threadKey: ctx.job.threadKey, settings, consent };
 }
 
+/** The governor's answer to a handler: the stop to return, or what the round may use. */
+export type GovernedRound =
+  | { readonly stopped: OutcomeWithFollowUps }
+  | {
+      readonly stopped: null;
+      /** Before a fix: the lines it may change, added plus removed. Null when the governor named none. */
+      readonly lineAllowance: number | null;
+    };
+
 /**
  * Asks the loop governor whether a round may run, and turns a refusal into
  * the stop it is: one notice, and for a park a wait that expires, so a
@@ -165,17 +215,17 @@ export async function enterStep(
  * asked before every review and every fix round, and a governor that throws
  * stops the job (the error propagates) rather than letting the round run. It
  * is asked with a {@link LoopQuestion}: no counter is passed from here.
- *
- * @returns null when the round may run.
  */
 export async function governRound(
   deps: AgentStepDeps,
   question: LoopQuestion,
   log: Pick<Logger, "event">,
-): Promise<OutcomeWithFollowUps | null> {
+): Promise<GovernedRound> {
   const { threadKey, headSha, step } = question;
   const decision = await deps.kit.loopGovernor(question);
-  if (decision.action === "continue") return null;
+  if (decision.action === "continue") {
+    return { stopped: null, lineAllowance: decision.lineAllowance ?? null };
+  }
   const parked = decision.action === "park";
   const notice = stopNotice(
     limitNoticeKind(decision.action),
@@ -202,7 +252,8 @@ export async function governRound(
     reason: decision.reason,
     head: headSha,
   });
-  return stopWith(notice, `the loop governor ${parked ? "parked" : "stopped"} the ${step} round`);
+  const summary = `the loop governor ${parked ? "parked" : "stopped"} the ${step} round`;
+  return { stopped: stopWith(notice, summary) };
 }
 
 /** The internal reviewer's records at one head, newest last. */
