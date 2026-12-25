@@ -79,7 +79,11 @@ const specSchema = z.discriminatedUnion("kind", [
     id: text,
     actors: z.array(account).min(1),
     summon: z
-      .strictObject({ comment: text.optional(), request_review: z.array(text).optional() })
+      .strictObject({
+        comment: text.optional(),
+        request_review: z.array(text).optional(),
+        marker: z.enum(["hidden", "none"]).optional(),
+      })
       .optional(),
     approved: z.strictObject({
       in: z.array(z.enum(["comment", "review"])).min(1),
@@ -184,6 +188,7 @@ export function parseReviewerSpec(input: unknown): ReviewerSpec {
         summon: compact({
           comment: raw.summon?.comment,
           requestReview: raw.summon?.request_review,
+          marker: raw.summon?.marker,
         }),
         approved: compact({
           in: raw.approved.in,

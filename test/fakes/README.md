@@ -14,6 +14,7 @@ A fake implements the same interface as the real adapter and stays deliberately 
 | `secrets.ts`             | `SecretProvider`, `SecretFileReader`, `SecretExecRunner`                    | Scripted answers; also `inventedValue` for run-time test values.                                    |
 | `secretFetch.ts`         | `SecretFetch`, `TokenSource`                                                | A scripted HTTP boundary for the secret providers; an unexpected request fails the test.            |
 | `memoryJobStore.ts`      | `JobStore`                                                                  | Single-process; passes the shared job store conformance suite (`test/core/jobStoreConformance.ts`). |
+| `repoOwnershipStore.ts`  | `RepoOwnershipStore`                                                        | Manual clock; passes the shared contract suite (`test/core/repoOwnership.contract.ts`).             |
 | `memoryRetryBudget.ts`   | `RetryBudgetStore`                                                          | One counter per `(thread, head, step)`.                                                             |
 | `handlerStores.ts`       | `EffectLedger`, `WaitStore`, `ThreadStore`, `OptInStore`, `LimitGrantStore` | What pipeline handlers write to; effects keep `attempted` on a throw and settle by probe.           |
 

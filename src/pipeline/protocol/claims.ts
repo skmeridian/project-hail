@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { Disposition } from "../types.js";
+import type { Disposition, FixClaimCheck } from "../types.js";
 
 /** One instruction line taken from a trusted pull request body, with the id prompts and declines use for it. */
 export interface SpecLine {
@@ -37,82 +37,81 @@ export interface FixClaimPolicy {
   readonly requireFailFirst: boolean;
 }
 
-/**
- * The host's judgement of a claim.
- * - `verified`: the claim holds; the finding may be closed.
- * - `rejected`: the claim is false or unsupported; the finding stays open and goes back to the fixer.
- * - `inconclusive`: the host could not tell. The finding stays open, and the
- *   fixer is neither failed nor re-run on this account.
- */
-export type ClaimJudgement =
-  | { readonly kind: "verified" }
-  | { readonly kind: "rejected"; readonly reason: string; readonly message: string }
-  | { readonly kind: "inconclusive"; readonly reason: string; readonly message: string };
-
-const rejected = (reason: string, message: string): ClaimJudgement => ({
-  kind: "rejected",
-  reason,
-  message,
-});
-const inconclusive = (reason: string, message: string): ClaimJudgement => ({
-  kind: "inconclusive",
-  reason,
-  message,
-});
+type Refuted = Extract<FixClaimCheck, { kind: "refuted" }>;
 
 /**
- * Judges a `fixed` claim from what the host observed.
+ * Checks a `fixed` claim against what the host observed and reports the
+ * contract's {@link FixClaimCheck}. There is no second judgement type.
  *
  * Invariant: a claim is verified by running it, never by its shape. All of
  * these must hold: the commit is on the pushed branch; a named test exists;
  * at least one test actually ran (a filter that matches nothing exits
- * cleanly and proves nothing); and the run passed at that commit. An
- * infrastructure error is a third outcome, neither pass nor fail. Anything
- * the host could not determine is inconclusive, never verified.
+ * cleanly and proves nothing); and the run passed at that commit.
+ *
+ * How the outcomes map onto the contract:
+ * - `verified`: everything above held (and fail-first, where policy asks).
+ * - `refuted`: the claim is false or unsupported; the finding stays open and
+ *   goes back to the fixer. A claim that names no test where policy requires
+ *   one, or whose test also passes without the fix, is `test-missing`: no
+ *   test that proves the fix exists. `detail` says which.
+ * - `infra-error`: the host could not tell (a run that says nothing about
+ *   the code, a claim not run yet, a fact it could not determine). Never
+ *   verified; the finding stays open and the fixer is neither failed nor
+ *   re-run on this account.
  */
 export function judgeFixClaim(
   claim: Extract<Disposition, { kind: "fixed" }>,
   observed: FixClaimObservation,
   policy: FixClaimPolicy,
-): ClaimJudgement {
+): FixClaimCheck {
+  const { finding } = claim;
+  const refuted = (why: Refuted["why"], detail: string): FixClaimCheck => ({
+    kind: "refuted",
+    finding,
+    why,
+    detail,
+  });
+  const unknown = (detail: string): FixClaimCheck => ({ kind: "infra-error", finding, detail });
+
   if (observed.shaOnBranch === false) {
-    return rejected("sha-not-on-branch", "The claimed commit is not on the pushed branch.");
+    return refuted("sha-not-on-branch", "The claimed commit is not on the pushed branch.");
   }
   if (observed.shaOnBranch === null) {
-    return inconclusive(
-      "sha-unverified",
-      "Could not determine whether the claimed commit is on the branch.",
-    );
+    return unknown("Could not determine whether the claimed commit is on the branch.");
   }
   if (claim.test === undefined) {
-    if (policy.requireTest) return rejected("no-test-named", "The claim names no test.");
+    if (policy.requireTest) return refuted("test-missing", "The claim names no test.");
   } else if (observed.testExists === false) {
-    return rejected("test-missing", "The named test does not exist at the claimed commit.");
+    return refuted("test-missing", "The named test does not exist at the claimed commit.");
   } else if (observed.testExists === null) {
-    return inconclusive("test-unverified", "Could not determine whether the named test exists.");
+    return unknown("Could not determine whether the named test exists.");
   }
   const run = observed.run;
-  if (run.kind === "not-run") return inconclusive("not-run", "The claim has not been run yet.");
+  if (run.kind === "not-run") return unknown("The claim has not been run yet.");
   if (run.kind === "infra-error") {
-    return inconclusive("infra-error", "The run failed for a reason unrelated to the change.");
+    return unknown("The run failed for a reason unrelated to the change.");
   }
   if (!Number.isSafeInteger(run.testsRun) || run.testsRun < 1) {
-    return rejected("no-tests-ran", "The run executed no test, so it proves nothing.");
+    return refuted("no-tests-ran", "The run executed no test, so it proves nothing.");
   }
-  if (run.kind === "failed")
-    return rejected("test-failed", "The test fails at the claimed commit.");
+  if (run.kind === "failed") {
+    return refuted("test-failed", "The test fails at the claimed commit.");
+  }
   if (policy.requireFailFirst && claim.test !== undefined) {
     if (observed.failedBefore === false) {
-      return rejected("not-fail-first", "The named test also passes without the fix.");
+      return refuted("test-missing", "The named test also passes without the fix.");
     }
     if (observed.failedBefore !== true) {
-      return inconclusive(
-        "fail-first-unverified",
-        "Could not show that the test fails without the fix.",
-      );
+      return unknown("Could not show that the test fails without the fix.");
     }
   }
-  return { kind: "verified" };
+  return {
+    kind: "verified",
+    finding,
+    sha: claim.sha,
+    testsRun: run.testsRun,
+    ...(observed.failedBefore === true ? { failedFirst: true } : {}),
+  };
 }
 
 function foldSpec(text: string): string {
@@ -165,7 +164,7 @@ export function judgeDecline(
   trustedSpecLines: readonly Pick<SpecLine, "text">[],
 ):
   | { readonly kind: "accepted"; readonly spec: SpecLine }
-  | Extract<ClaimJudgement, { kind: "rejected" }> {
+  | { readonly kind: "rejected"; readonly reason: string; readonly message: string } {
   const ref = foldSpec(claim.specRef);
   const spec =
     ref === ""
@@ -187,8 +186,11 @@ export function judgeDecline(
 export interface ThreadResolutionInput {
   /** The fixer asked for the thread to be resolved. */
   readonly requested: boolean;
-  /** The host's judgement of the claim the reply rests on; `null` when the reply rests on no claim. */
-  readonly claim: ClaimJudgement["kind"] | "accepted" | null;
+  /**
+   * The host's check of the claim the reply rests on ({@link FixClaimCheck}),
+   * `accepted` for an accepted decline, `null` when the reply rests on no claim.
+   */
+  readonly claim: FixClaimCheck["kind"] | "accepted" | null;
   /** The reply was read back from the code host as published. `null`: the read failed. */
   readonly replyPublished: boolean | null;
 }

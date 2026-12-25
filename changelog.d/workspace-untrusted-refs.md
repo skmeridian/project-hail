@@ -1,0 +1,3 @@
+Security: Workspace host git (`src/workspace`) no longer believes the refs, `HEAD`, `packed-refs` or index it finds in its own git directory. `HEAD` must name the workspace branch and the branch must be on the commit the host last placed it on; a remote branch's commit is always re-read from the remote and compared with a fresh fetch; the index is rebuilt before a merge. A mismatch stops the operation and a push is refused. Nothing calls the workspace module from a running pipeline yet.
+
+Added: `checkRootIsolation` (`src/workspace/preflight.ts`) reports at startup when agents can write the host root: agents that run as the host's own account under a runner that is not sandboxed. In that setup tampering is detected, not prevented. Composition does not call it yet.
