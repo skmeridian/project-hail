@@ -8,8 +8,10 @@
  */
 import { z } from "zod";
 
+import { classifyError } from "../../core/types.js";
 import type { HandlerContext, JsonObject } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
+import { buildNotice } from "../notices.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
 import type { Scope } from "./common.js";
 import { isDone, markDone } from "./effect.js";
@@ -27,10 +29,22 @@ import { fixTrust, readableThreads } from "./fixThreads.js";
 import { agentStepDeps } from "./ports.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
+import { postNotice } from "./postNotice.js";
 import { stepSettingsOf } from "./shared.js";
 
 /** The record of a round's answer, keyed by the head the round pushes. */
 export const FIX_ANSWER_EFFECT = "fix-answer";
+/**
+ * The record that Hail stopped trying to post a kept answer, keyed by the same
+ * head, with the reason. One per head is one per round: the head is the commit
+ * the round itself made, and a round that pushes nothing, or runs in shadow
+ * mode, keeps no answer.
+ */
+export const FIX_ANSWER_ENDED_EFFECT = "fix-answer-ended";
+/** The step under which failed tries to post a kept answer are counted per head. */
+const RECOVERY_STEP = "fix-answer-post";
+/** The failed try that is the last one. An agent job is tried twice, and its last try must get past this. */
+const LAST_TRY = 2;
 
 const MAX_KEPT_DISPOSITIONS = 100;
 const text = z.string();
@@ -99,7 +113,10 @@ export function keepAnswer(
   return markDone(deps.kit, scope, { threadKey, kind: FIX_ANSWER_EFFECT, key: head, head }, detail);
 }
 
-/** True when a round of Hail's pushed `head` and its summary, which is written last, is missing. */
+/**
+ * True when a round of Hail's pushed `head`, its summary, which is written
+ * last, is missing, and Hail still tries to post it.
+ */
 async function isLost(
   kit: HandlerDeps,
   scope: Scope,
@@ -108,7 +125,8 @@ async function isLost(
 ): Promise<boolean> {
   const key = { threadKey, key: head, head };
   if (!(await isDone(kit, scope, { ...key, kind: FIX_ANSWER_EFFECT }))) return false;
-  return !(await isDone(kit, scope, { ...key, kind: FIX_POST_EFFECT }));
+  if (await isDone(kit, scope, { ...key, kind: FIX_POST_EFFECT })) return false;
+  return !(await isDone(kit, scope, { ...key, kind: FIX_ANSWER_ENDED_EFFECT }));
 }
 
 /**
@@ -151,28 +169,86 @@ export async function finishLostRoundAtStage(
  * - No claim counts as verified: the checkout the round measured is gone. The
  *   replies say so and no thread is resolved on a `fixed` claim.
  * - Only a thread the fixer could read then, and may read now, is answered.
- * - A record that cannot be read is logged and skipped: it holds back
- *   replies, not the review of the head.
+ * - It holds back replies, never the stage. A failure that may pass is tried
+ *   again once, by a retry of the job. After that, and at once when the
+ *   record cannot be read or the code host refuses for good, the recovery of
+ *   this head ends: see {@link giveUp}.
+ * - Losing the lease or the repository, a rate limit and a stopping worker
+ *   are no failures of the recovery: they end the job as anywhere else.
  */
-export async function finishLostRound(
+export async function finishLostRound(deps: AgentStepDeps, at: LostRound): Promise<void> {
+  const { ctx, threadKey, head } = at;
+  if (!(await isLost(deps.kit, at.scope, threadKey, head))) return;
+  try {
+    await recover(deps, at);
+  } catch (error) {
+    const { retryClass } = classifyError(error);
+    if (ctx.signal.aborted || (retryClass !== "transient" && retryClass !== "fatal")) throw error;
+    if (retryClass === "transient") {
+      const tries = await deps.steps.spend({ threadKey, headSha: head, step: RECOVERY_STEP });
+      if (tries < LAST_TRY) throw error;
+    }
+    await giveUp(deps, at, retryClass === "fatal" ? "refused" : "failed-again", error);
+  }
+}
+
+/** A pushed head whose answer is not posted, and the job that found it. */
+interface LostRound {
+  readonly ctx: HandlerContext;
+  readonly scope: Scope;
+  readonly threadKey: string;
+  readonly head: string;
+  readonly settings: AgentStepSettings;
+  specLines(): Promise<readonly string[]>;
+}
+
+/**
+ * Ends the recovery at a head for good: one notice, one record, one log event.
+ *
+ * Invariants:
+ * - Nothing counts as answered: no reply and no resolve is recorded here, and
+ *   the gate reads the threads from the code host.
+ * - The notice comes first and is posted once, so a crash in between repeats
+ *   nothing and loses nothing. One that cannot be posted either is logged and
+ *   does not stop the pull request.
+ */
+async function giveUp(
   deps: AgentStepDeps,
-  at: {
-    readonly ctx: HandlerContext;
-    readonly scope: Scope;
-    readonly threadKey: string;
-    readonly head: string;
-    readonly settings: AgentStepSettings;
-    specLines(): Promise<readonly string[]>;
-  },
+  { ctx, scope, threadKey, head }: LostRound,
+  reason: "refused" | "failed-again" | "unreadable",
+  error?: unknown,
 ): Promise<void> {
+  const notice = buildNotice({
+    kind: "job-failed",
+    threadKey,
+    head,
+    reason: "fix-answer-not-posted",
+    what: "The fix at this commit was pushed, but what the fixer answered could not be posted in full. The pull request goes on without it.",
+    why: "The worker stopped after the push, and posting the answer afterwards failed.",
+    actions: ["Read the commit, and answer the review threads that are still open."],
+  });
+  let told: string;
+  try {
+    told = await postNotice(deps.kit, ctx, scope, notice);
+  } catch (failure) {
+    const { retryClass } = classifyError(failure);
+    if (ctx.signal.aborted || (retryClass !== "transient" && retryClass !== "fatal")) throw failure;
+    told = "failed";
+  }
+  const key = { threadKey, kind: FIX_ANSWER_ENDED_EFFECT, key: head, head };
+  await markDone(deps.kit, scope, key, { reason });
+  const name = error instanceof Error ? { error: error.name } : {};
+  ctx.log.event("fix.answer.given-up", { head, reason, notice: told, ...name });
+}
+
+async function recover(deps: AgentStepDeps, at: LostRound): Promise<void> {
   const { ctx, scope, threadKey, head, settings } = at;
-  if (!(await isLost(deps.kit, scope, threadKey, head))) return;
   const fix = deps.fixSettingsFor(scope.repo);
   if (fix === null) return;
   const row = await deps.kit.effects.get(threadKey, FIX_ANSWER_EFFECT, head);
   const read = keptAnswer.safeParse(row?.detail);
   if (!read.success) {
-    ctx.log.event("fix.answer.unreadable", { head });
+    await giveUp(deps, at, "unreadable");
     return;
   }
   const { summary, threadReplies, dispositions, internalIds, threadIds, unanswered } = read.data;
