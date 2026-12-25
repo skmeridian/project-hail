@@ -12,8 +12,6 @@ export interface LogTrimOptions {
   readonly maxLineChars: number;
   /** Lines of context kept before the first failure line. */
   readonly contextBefore: number;
-  /** Lines of context kept after the last failure line. */
-  readonly contextAfter: number;
   /** Case-insensitive substrings that mark a failure line. */
   readonly markers: readonly string[];
 }
@@ -23,7 +21,6 @@ export const DEFAULT_LOG_TRIM: LogTrimOptions = {
   maxLines: 120,
   maxLineChars: 400,
   contextBefore: 10,
-  contextAfter: 15,
   markers: [
     "error",
     "failed",
@@ -61,10 +58,13 @@ function note(count: number): string {
 /**
  * Cuts a job log down to its failing section.
  *
- * The section runs from `contextBefore` lines ahead of the first failure line
- * to `contextAfter` lines past the last one. When that is still longer than
- * `maxLines`, the start and the end of the section are kept and the middle is
- * dropped. With no failure line at all, the last `maxLines` lines are kept.
+ * What comes `contextBefore` lines ahead of the first failure line or earlier
+ * is dropped. When the rest is still longer than `maxLines`, half of the
+ * lines are kept around the first failure and half at the end of the log, and
+ * the middle is dropped. With no failure line at all, the last `maxLines`
+ * lines are kept.
+ *
+ * It does not redact: a log for a prompt goes through `failureLogText`.
  *
  * Invariants: accepts `\n` and `\r\n`; the result never exceeds `maxLines`
  * log lines (plus one note per cut) nor `maxLineChars` per line; every cut
@@ -81,33 +81,28 @@ export function trimFailureLog(
   const total = lines.length;
 
   const markers = options.markers.map((m) => m.toLowerCase()).filter((m) => m !== "");
-  const hits: number[] = [];
-  lines.forEach((line, index) => {
+  const first = lines.findIndex((line) => {
     const lower = line.toLowerCase();
-    if (markers.some((m) => lower.includes(m))) hits.push(index);
+    return markers.some((m) => lower.includes(m));
   });
-  const first = hits[0];
-  const last = hits[hits.length - 1];
-  const foundFailure = first !== undefined && last !== undefined;
+  const foundFailure = first !== -1;
 
   let from: number;
-  let to = total;
   if (foundFailure) {
     from = Math.max(0, first - Math.max(0, options.contextBefore));
-    to = Math.min(total, last + 1 + Math.max(0, options.contextAfter));
   } else {
     from = Math.max(0, total - maxLines);
   }
 
   // Ranges of original lines to keep, in order.
   const ranges: (readonly [number, number])[] = [];
-  if (to - from <= maxLines) {
-    ranges.push([from, to]);
+  if (total - from <= maxLines) {
+    ranges.push([from, total]);
   } else {
     const head = Math.ceil(maxLines / 2);
     const tail = maxLines - head;
     ranges.push([from, from + head]);
-    if (tail > 0) ranges.push([to - tail, to]);
+    if (tail > 0) ranges.push([total - tail, total]);
   }
 
   const out: string[] = [];
