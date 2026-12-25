@@ -150,7 +150,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     { workspace }: WorkspaceLease,
     hostGit: HostGit,
     mode: "send" | "dry-run",
-    options: Pick<PushRequest, "mergedBase" | "regenerated" | "signal">,
+    options: Pick<PushRequest, "mergedBase" | "regenerated" | "baseTip" | "signal">,
   ): Promise<PushOutcome | null> => {
     const host = forges.get(workspace.repo.forgeId);
     const { remoteUrl, repo } = workspace;
@@ -222,16 +222,25 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     const { workspace } = lease;
     const { signal } = request;
     const { repo } = request.pull.ref;
+    const host = forges.get(repo.forgeId);
     const hostGit = options.hostGitFor(repo);
     /** The head the host pushed or would have pushed; claims are measured against nothing else. */
     let landed: string | null = null;
+    let base: Promise<string> | undefined;
+    const readBaseTip = async (): Promise<string> => {
+      const credentials = await host.identity.gitCredentials(repo);
+      const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
+      return hostGit.baseTip(workspace, request.pull.baseBranch, auth, signal);
+    };
+    /** The tip of the base branch, read once per checkout and only when something needs it. */
+    const baseTip = (): Promise<string> => (base ??= readBaseTip());
     return {
       ...directories(lease),
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       head: () => hostGit.head(workspace, signal),
       push: async (mode) => {
-        const outcome = await pushFrom(lease, hostGit, mode, { signal });
+        const outcome = await pushFrom(lease, hostGit, mode, { baseTip, signal });
         if (outcome === null) return { kind: "unknown" };
         if (outcome.kind === "pushed" || outcome.kind === "shadowed") landed = outcome.head;
         return toFixOutcome(outcome);

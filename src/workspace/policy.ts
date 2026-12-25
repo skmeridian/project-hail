@@ -1,7 +1,7 @@
 import type { SecretKind } from "../util/redact.js";
 import { pathMatcher } from "./glob.js";
 
-/** How a file differs between the remote head and the commit about to be pushed. */
+/** How a file differs from the remote head because of the run, in the commit about to be pushed. */
 export interface PushedFile {
   /** Repository path with `/` separators. */
   readonly path: string;
@@ -15,6 +15,8 @@ export interface PushedFile {
   /** Lines added and removed; null for binary content. */
   readonly addedLines: number | null;
   readonly deletedLines: number | null;
+  /** True for an existing test file that only gained complete new tests. */
+  readonly onlyNewTests?: boolean;
 }
 
 /** A secret-shaped literal on an added line. The value itself is never carried. */
@@ -50,13 +52,15 @@ export interface PushFacts {
   /** The branch checked out now, or null for a detached head. */
   readonly branch: string | null;
   readonly expectedBranch: string;
-  /** Files that differ between `remoteHead` and `newHead`; for a pushed base merge, between git's own merge and `newHead`. */
+  /** Files the run changed between `remoteHead` and `newHead`; not what a merge of the base branch brought in. */
   readonly files: readonly PushedFile[];
   readonly secrets: readonly SecretHit[];
   /** Lockfiles the host itself rebuilt for this commit. */
   readonly regenerated?: readonly string[];
   /** Added lines that look like a way to switch a test off (skip, only, an early return). */
   readonly disableMarkers: readonly LineRef[];
+  /** Changed files the tests rely on: called by a test script, or imported by a changed test and by nothing else. */
+  readonly testSupport: readonly string[];
 }
 
 /** A lockfile and the manifests that justify changing it. Names are file names, matched in any directory. */
@@ -69,8 +73,12 @@ export interface LockfileRule {
 export interface PushPolicy {
   /** CI and gate configuration, the bot's own configuration and prompts, repository guard scripts. */
   readonly protectedPaths: readonly string[];
-  /** Where tests live. Deleting one, or removing lines from an existing one, needs a human. */
+  /** Where tests and their data live. Any change to an existing file needs a human, except adding complete new tests. */
   readonly testPaths: readonly string[];
+  /** What decides which tests run and how. Changing any of it needs a human. Empty: no such rule. */
+  readonly harnessPaths: readonly string[];
+  /** True: existing tests may be changed. Deleting or disabling a test still needs a human. */
+  readonly mayChangeTests?: boolean;
   readonly lockfiles: readonly LockfileRule[];
   readonly maxFiles: number;
   readonly maxFileBytes: number;
@@ -89,6 +97,7 @@ export type PushRule =
   | "git-internal-path"
   | "secret-literal"
   | "protected-path"
+  | "harness-changed"
   | "test-deleted"
   | "test-expectation-changed"
   | "lockfile-without-manifest"
@@ -125,8 +134,8 @@ const nameOf = (file: string): string => file.slice(file.lastIndexOf("/") + 1);
  *   started on and from the remote head, on the expected branch;
  * - nothing an agent could use to run code on the host or weaken a gate:
  *   git directory changes, protected paths;
- * - nothing that hides a failing test: deleted tests, removed lines in
- *   existing tests;
+ * - nothing that hides a failing test: deleted tests, a change to an
+ *   existing test, to its data or to what runs the tests;
  * - no lockfile change without a manifest change, no secret-shaped
  *   literal, no oversized change.
  */
@@ -158,6 +167,8 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
 
   const isProtected = pathMatcher(policy.protectedPaths);
   const isTest = pathMatcher(policy.testPaths);
+  const isHarness = pathMatcher(policy.harnessPaths);
+  const testSupport = new Set(policy.harnessPaths.length > 0 ? facts.testSupport : []);
   const changedNames = facts.files.map((file) => file.path);
   for (const marker of facts.disableMarkers) {
     if (!isTest(marker.path)) continue;
@@ -189,6 +200,14 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
         detail: "a protected path was changed",
       });
     }
+    if (isHarness(file.path) || testSupport.has(file.path)) {
+      found.push({
+        rule: "harness-changed",
+        action: "needs-human",
+        ...at,
+        detail: "a file that decides which tests run, or that tests rely on, was changed",
+      });
+    }
     if (isTest(file.path)) {
       if (file.status === "deleted") {
         found.push({
@@ -197,12 +216,17 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
           ...at,
           detail: "a test file was deleted",
         });
-      } else if (file.status !== "added" && (file.deletedLines ?? 1) > 0) {
+      } else if (
+        policy.mayChangeTests !== true &&
+        file.status !== "added" &&
+        file.onlyNewTests !== true &&
+        (file.addedLines !== 0 || file.deletedLines !== 0)
+      ) {
         found.push({
           rule: "test-expectation-changed",
           action: "needs-human",
           ...at,
-          detail: "lines were removed from an existing test",
+          detail: "an existing test or its data was changed, beyond adding new tests",
         });
       }
     }

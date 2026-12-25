@@ -251,21 +251,27 @@ export type MergeOutcome =
 /** A file git could not merge by itself. The path and the text are untrusted. */
 export interface ConflictedFile {
   readonly path: string;
-  /** Both sides between git's conflict markers. Null when it is not text: binary, a link or a submodule. */
+  /**
+   * Both sides between git's conflict markers. Null when a side or the merged
+   * file is not text (binary, a link or a submodule): nobody can combine it.
+   */
   readonly text: string | null;
 }
 
 /** A conflicted merge laid out in the working tree for somebody to finish. */
 export interface OpenConflict {
   readonly files: readonly ConflictedFile[];
-  /** Conflicted lockfiles. The host regenerates them; nobody merges them by hand. */
+  /**
+   * Lockfiles that conflict, or that both sides changed: also when their lines
+   * merged, the result may fit neither manifest. The host regenerates them.
+   */
   readonly lockfiles: readonly string[];
   /** Git's own account of each conflict, such as a file one side deleted. Untrusted: it names paths. */
   readonly messages: string;
 }
 
 /** Why a conflicted merge could not be concluded. */
-export type UnresolvedReason = "markers-left" | "outside-conflict" | "lockfile";
+export type UnresolvedReason = "markers-left" | "outside-conflict" | "not-text" | "lockfile";
 
 /**
  * What concluding a conflicted merge did. `merged`: one merge commit with
@@ -325,6 +331,11 @@ export interface PushRequest {
   readonly mergedBase?: Sha;
   /** Lockfiles the host rebuilt in that merge: they need no manifest change to go with them. */
   readonly regenerated?: readonly string[];
+  /**
+   * Reads the tip of the base branch from the remote. With it, what the run
+   * merged in from the base branch is not judged as the run's own change.
+   */
+  readonly baseTip?: () => Promise<Sha>;
   readonly signal?: AbortSignal;
 }
 
@@ -404,7 +415,7 @@ export interface HostGit {
   openConflict(workspace: Workspace, theirs: Sha, signal?: AbortSignal): Promise<OpenConflict>;
   /**
    * Concludes that merge from what the working tree holds now, as the host:
-   * regenerates conflicted lockfiles, checks that no marker is left and that
+   * regenerates the lockfiles of `openConflict`, checks that no marker is left and that
    * nothing but the conflicted files differs from git's own merge, and makes
    * the one merge commit. Commits an agent made itself are not used.
    */
@@ -426,8 +437,23 @@ export interface HostGit {
    * branch or unreadable: the push refuses that state.
    */
   commitLeftovers(workspace: Workspace, message: string, signal?: AbortSignal): Promise<boolean>;
-  /** The unified diff from the commit the workspace was checked out at to the local head; binary files as text. */
+  /**
+   * What each new commit adds, from the commit the workspace was checked out
+   * at to the local head, as `readHistory` prints it: every commit leaves the
+   * host with a push, also one whose content a later commit removes.
+   */
   pendingDiff(workspace: Workspace, signal?: AbortSignal): Promise<string>;
+  /**
+   * The commit a base branch points at, read from the remote now. Its
+   * history is fetched, so it can be compared with; no branch or ref is kept.
+   */
+  baseTip(
+    workspace: Workspace,
+    baseBranch: string,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<string>;
+
   /**
    * Whether `sha`, which may be abbreviated and is untrusted, names a commit
    * reachable from `head`. An id that names nothing, or more than one thing, is not.

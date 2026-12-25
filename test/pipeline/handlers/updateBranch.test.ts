@@ -46,7 +46,14 @@ test("merges the base, pushes, and sends the new head to the first stage, withou
   );
   // The governor is asked about the tip that was merged, and the update is no round by itself.
   assert.deepEqual(w.governor.questions, [
-    { threadKey: THREAD, headSha: from, step: "update", baseSha: BASE, conflict: false },
+    {
+      threadKey: THREAD,
+      headSha: from,
+      step: "update",
+      baseSha: BASE,
+      conflict: false,
+      planning: false,
+    },
   ]);
   assert.deepEqual(await cleanUpdates(w), { [MERGED]: 1 });
   assert.deepEqual(await w.steps.byHead(THREAD, ROUND_STEPS.update), {});
@@ -129,8 +136,10 @@ test("a conflict goes to the resolver and nothing is pushed or counted", async (
   );
   assert.deepEqual(pushes(w), []);
   assert.deepEqual(
-    w.governor.questions.map(({ step, baseSha, conflict }) => [step, baseSha, conflict]),
-    [["update", BASE, true]],
+    w.governor.questions.map(({ step, baseSha, conflict, planning }) => ({
+      ...{ step, baseSha, conflict, planning },
+    })),
+    [{ step: "update", baseSha: BASE, conflict: true, planning: true }],
   );
   assert.equal(w.sync.released, 1);
 });
@@ -160,6 +169,49 @@ test("never pushes to a fork", async () => {
   assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
   assert.equal(outcome.reason, "fork-head");
   assert.deepEqual(w.sync.calls, []);
+});
+
+test("never updates a stacked pull request, and pushes nothing when that cannot be read", async (t) => {
+  const { headBranch } = behind().pull();
+  const refused = async (w: World): Promise<void> => {
+    const outcome = await run(w);
+    assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+    assert.equal(outcome.reason, "stacked");
+    assert.deepEqual(pushes(w), []);
+  };
+  await t.test("another open one is based on this branch", async () => {
+    const w = behind();
+    w.host.addPr({ baseBranch: headBranch });
+    await refused(w);
+    assert.deepEqual(w.sync.calls, []);
+  });
+  await t.test("it is stacked on during the merge", async () => {
+    const w = behind();
+    w.sync.onMerged = () => void w.host.addPr({ baseBranch: headBranch });
+    await refused(w);
+  });
+  await t.test("its base is the branch of another open one", async () => {
+    const w = behind();
+    w.host.addPr({ headBranch: "feature/below" });
+    w.host.editPr(w.pr, { baseBranch: "feature/below" });
+    await refused(w);
+  });
+  await t.test("the listing fails", async () => {
+    const w = behind();
+    w.host.fail("prs.list", "transient");
+    await assert.rejects(run(w));
+    assert.deepEqual(w.sync.calls, []);
+  });
+  await t.test(
+    "not stacked: a closed one, a fork's branch, a release of the default branch",
+    async () => {
+      const w = behind();
+      w.host.addPr({ baseBranch: headBranch, state: "closed" });
+      w.host.addPr({ headBranch: "main", headIsFork: true });
+      w.host.addPr({ headBranch: "main", baseBranch: "release" });
+      assert.equal((await run(w)).reason, "branch-updated");
+    },
+  );
 });
 
 test("reads consent, ownership and the head again before the push", async (t) => {
@@ -304,7 +356,7 @@ test("shadow mode records the update, pushes nothing, and ends the thread at thi
   assert.equal(w.head(), from);
   assert.deepEqual(await cleanUpdates(w), {});
   const record = w.effects.all().find((row) => row.kind === UPDATE_PUSH_EFFECT);
-  assert.deepEqual(record?.detail, { from, base: BASE, shadow: true });
+  assert.deepEqual(record?.detail, { from, base: BASE, resolved: false, shadow: true });
   assert.ok(w.log.events.some((event) => event.name === "effect.would"));
 
   assert.equal((await run(w)).reason, "already-shadowed");

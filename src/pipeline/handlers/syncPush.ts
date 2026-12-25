@@ -22,7 +22,7 @@ import type { SyncCheckout, SyncSettings } from "./syncPorts.js";
 
 /**
  * The record of a branch update, keyed by the head it makes:
- * `{ from, base, resolved? }`. Written before the push, when the commit id is known, so
+ * `{ from, base, resolved }`, the last true when a model took part. Written before the push, when the commit id is known, so
  * a job that died right after its push finds out what it had done.
  */
 export const UPDATE_PUSH_EFFECT = "update-push";
@@ -56,6 +56,13 @@ export async function alreadyShadowed(update: Update): Promise<boolean> {
   );
 }
 
+/** What the record of an update says about its merge commit. */
+interface Merge {
+  readonly from: string;
+  readonly base: string;
+  readonly resolved: boolean;
+}
+
 const shadowKey = ({ threadKey, headSha }: Update) => ({
   ...{ threadKey, kind: UPDATE_SHADOWED_EFFECT },
   ...{ key: headSha, head: headSha },
@@ -80,6 +87,32 @@ export function stop(
 }
 
 /**
+ * Whether the base of this pull request is the branch of another open one, or
+ * another open one is based on this branch. An update would then change what
+ * a second pull request shows, and its author did not ask for that. A listing
+ * that fails throws: the job is retried and nothing is pushed.
+ */
+export async function isStacked({ target }: Update): Promise<boolean> {
+  const { host, pull, repo } = target;
+  // A pull request that releases the default branch into another one stacks nothing on it.
+  if (pull.baseBranch !== (await host.repo.defaultBranch(repo))) {
+    const below = await host.prs.list(repo, { state: "open", headBranch: pull.baseBranch });
+    // A branch of the same name in a fork is another branch.
+    if (below.some((other) => !other.headIsFork)) return true;
+  }
+  const above = await host.prs.list(repo, { state: "open", baseBranch: pull.headBranch });
+  return above.length > 0;
+}
+
+export function stacked(update: Update): OutcomeWithFollowUps {
+  return stop(
+    update,
+    "stacked",
+    "This pull request is stacked: its base is the branch of another open pull request, or another open one is based on its branch. The host updates neither.",
+  );
+}
+
+/**
  * The head is no longer the one the update was asked for. When this handler
  * made the new head from it, an earlier attempt got as far as the push: what
  * was left is done now. Otherwise somebody pushed, and the new head starts at
@@ -94,8 +127,9 @@ export async function headChanged(
   if (head !== null) {
     const key = { threadKey, kind: UPDATE_PUSH_EFFECT, key: head, head };
     const row = await standingRow(kit, target, key);
-    if (row?.state === "confirmed" && row.detail?.["from"] === from) {
-      return updated(update, head, row.detail["resolved"] !== true);
+    const { base, resolved } = row?.detail ?? {};
+    if (row?.state === "confirmed" && row.detail?.["from"] === from && typeof base === "string") {
+      return updated(update, head, { from, base, resolved: resolved === true });
     }
   }
   const stage = firstStage(kit.stages(target.repo));
@@ -109,17 +143,21 @@ export async function headChanged(
 
 /**
  * The update arrived at `head`, and the thread goes to its first stage there.
- * An update the host made alone is counted here, once; one that needed a
- * model was counted when the model ran.
+ * An update the host made alone is counted here, once. One that needed a
+ * model was counted before the model ran, and that it arrived is reported here.
  */
 async function updated(
   { kit, target, threadKey }: Update,
   head: string,
-  clean: boolean,
+  { from, base, resolved }: Merge,
 ): Promise<OutcomeWithFollowUps> {
-  const { steps } = kit.agentStep;
-  const spent = { threadKey, headSha: head, step: CLEAN_UPDATE_STEP };
-  if (clean && (await steps.read(spent)) === 0) await steps.spend(spent);
+  const { steps, sync } = kit.agentStep;
+  if (resolved) {
+    await sync.tries.settled({ threadKey, headSha: from, baseSha: base, madeHead: head });
+  } else {
+    const spent = { threadKey, headSha: head, step: CLEAN_UPDATE_STEP };
+    if ((await steps.read(spent)) === 0) await steps.spend(spent);
+  }
   return {
     kind: "done",
     reason: "branch-updated",
@@ -156,7 +194,7 @@ export async function idle(
 
 /**
  * Everything between a merge commit and its arrival on the code host.
- * `resolvedBy` names the agents that wrote part of it; absent for a merge the
+ * `resolvedBy` names the agents that wrote part of it; none for a merge the
  * host made alone.
  */
 export async function pushMerge(
@@ -168,6 +206,8 @@ export async function pushMerge(
 ): Promise<OutcomeWithFollowUps> {
   const { kit, ctx, target, threadKey, headSha } = update;
   const { host, pr } = target;
+  // Read again: another pull request may have been stacked on this one since.
+  if (await isStacked(update)) return stacked(update);
   const withdrawn = await consentStop(kit, ctx, UPDATE_SKIPPED_EVENT, pr);
   if (withdrawn !== null) return withdrawn;
   const grant = await ownership(kit, target.repo);
@@ -184,8 +224,7 @@ export async function pushMerge(
   }
 
   const live = target.mode === "live";
-  const resolved = resolvedBy.length > 0;
-  const detail = { from: headSha, base: merged.baseSha, ...(resolved ? { resolved } : {}) };
+  const detail = { from: headSha, base: merged.baseSha, resolved: resolvedBy.length > 0 };
   const key = { threadKey, kind: UPDATE_PUSH_EFFECT, key: merged.head, head: merged.head };
   // Whoever wrote the head before it wrote this one too, and may not review it.
   const agent = agentStepDeps(kit);
@@ -197,7 +236,7 @@ export async function pushMerge(
   switch (push.kind) {
     case "pushed":
       if (!live) throw new Error("a dry-run push reported that it sent commits");
-      return updated(update, push.head, !resolved);
+      return updated(update, push.head, detail);
     case "would-push":
       if (live) throw new TransientError("the write mode changed before the push");
       ctx.log.event("effect.would", {

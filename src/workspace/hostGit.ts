@@ -22,6 +22,8 @@ import {
 import { countMarkerLines, holdsMarkers } from "./conflict.js";
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
+import { pathMatcher } from "./glob.js";
+import { readHistory } from "./history.js";
 import { readPushFacts } from "./inspect.js";
 import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
@@ -46,6 +48,15 @@ import { PushOutcomeUnknownError } from "./types.js";
 
 /** Fetched commits land under this prefix in a ref that lives for one call. */
 const TEMP_REFS = "refs/hail/tmp";
+
+/** A merge of two commits that git could not finish. */
+interface ConflictedMerge {
+  /** Git's own merge, with markers in the conflicted files. */
+  readonly tree: string;
+  readonly ours: string;
+  readonly theirs: string;
+  readonly conflictedPaths: readonly string[];
+}
 
 /** The message of a merge commit the host makes after a conflict was resolved. Fixed: no agent text in it. */
 const RESOLVED_MESSAGE = "Merge the base branch and resolve its conflicts";
@@ -458,10 +469,11 @@ export class GitHost implements HostGit {
       { ...local, okExitCodes: [0, 1] },
     );
     const files: ConflictedFile[] = [];
-    const lockfiles: string[] = [];
+    const merge = { tree, ours, theirs, conflictedPaths };
+    const lockfiles = await this.lockfilesToRebuild(workspace, merge, signal);
     for (const file of conflictedPaths) {
-      if (this.lockfileRule(file) !== undefined) lockfiles.push(file);
-      else files.push({ path: file, text: await this.textAt(workspace, tree, file, signal) });
+      if (lockfiles.includes(file)) continue;
+      files.push({ path: file, text: await this.conflictText(workspace, merge, file, signal) });
     }
     // The tree and the paths come first, then an empty line, then what git has to say.
     const messages = told.stdout.replace(/^[\s\S]*?\r?\n\r?\n/u, "").trim();
@@ -485,7 +497,9 @@ export class GitHost implements HostGit {
     const reasons = new Set<UnresolvedReason>();
 
     const regenerated: string[] = [];
-    for (const file of conflictedPaths) {
+    const merge = { tree, ours, theirs, conflictedPaths };
+    const lockfiles = await this.lockfilesToRebuild(workspace, merge, signal);
+    for (const file of lockfiles) {
       const rule = this.lockfileRule(file);
       if (rule === undefined) continue;
       // Rebuilt from the base's version: the merged one holds markers.
@@ -507,16 +521,24 @@ export class GitHost implements HostGit {
     const resolved = await git.text(["write-tree"], local);
     const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
     const changed = await git.run(["diff", ...flags, "--name-only", "-z", tree, resolved], local);
-    if (splitOutput(changed.stdout, "nul").some((file) => !conflictedPaths.includes(file))) {
+    const allowed = new Set([...conflictedPaths, ...lockfiles]);
+    if (splitOutput(changed.stdout, "nul").some((file) => !allowed.has(file))) {
       reasons.add("outside-conflict");
     }
     const pair = { ours, theirs };
     for (const file of conflictedPaths) {
+      if (lockfiles.includes(file)) continue;
+      const merged = await this.conflictText(workspace, merge, file, signal);
       const text = await this.textAt(workspace, resolved, file, signal);
-      if (text === null) continue;
+      if (merged === null || text === null) {
+        // Markers cannot be looked for, so nothing proves that somebody chose a side.
+        reasons.add("not-text");
+        continue;
+      }
+      // The conflict was settled by deleting the file.
+      if (text === undefined) continue;
       const read = async (from: string): Promise<string> =>
         (await this.textAt(workspace, from, file, signal)) ?? "";
-      const merged = await read(tree);
       const sides = [await read(ours), await read(theirs)];
       if (holdsMarkers(text, { merged, sides }, pair)) reasons.add("markers-left");
     }
@@ -538,16 +560,50 @@ export class GitHost implements HostGit {
     return this.options.lockfiles.find((rule) => name === lower(rule.lockfile));
   }
 
-  /** A regular text file of a commit or a tree; null when it is missing, binary, a link or a submodule. */
+  /** The lockfiles of a conflicted merge that a command must rebuild; see {@link OpenConflict}. */
+  private async lockfilesToRebuild(
+    workspace: Workspace,
+    { ours, theirs, conflictedPaths }: ConflictedMerge,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    if (this.options.lockfiles.length === 0) return [];
+    const local = at(workspace, signal);
+    /** What `side` changed since the two parted. */
+    const changedBy = async (side: string, other: string): Promise<string[]> => {
+      const range = ["--no-renames", "--name-only", "-z", `${other}...${side}`];
+      return splitOutput((await this.options.git.run(["diff", ...range], local)).stdout, "nul");
+    };
+    const inBase = new Set(await changedBy(theirs, ours));
+    const both = (await changedBy(ours, theirs)).filter((file) => inBase.has(file));
+    return [...new Set([...conflictedPaths, ...both])].filter(
+      (file) => this.lockfileRule(file) !== undefined,
+    );
+  }
+
+  /** A conflicted file as git merged it; null unless it is there and it and both sides are text. */
+  private async conflictText(
+    workspace: Workspace,
+    { tree, ours, theirs }: ConflictedMerge,
+    file: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    for (const side of [ours, theirs]) {
+      if ((await this.textAt(workspace, side, file, signal)) === null) return null;
+    }
+    return (await this.textAt(workspace, tree, file, signal)) ?? null;
+  }
+
+  /** A regular text file of a commit or a tree; null when it is binary, a link or a submodule, undefined when absent. */
   private async textAt(
     workspace: Workspace,
     source: string,
     file: string,
     signal?: AbortSignal,
-  ): Promise<string | null> {
+  ): Promise<string | null | undefined> {
     const { git } = this.options;
     const local = at(workspace, signal);
     const listed = await git.run(["ls-tree", "-z", "--full-tree", source, "--", file], local);
+    if (listed.stdout === "") return undefined;
     const [mode = "", kind = "", blob = ""] = listed.stdout.split(/\s/u);
     if (kind !== "blob" || mode === "120000") return null;
     const { stdoutBytes } = await git.run(["cat-file", "blob", blob], local);
@@ -575,12 +631,18 @@ export class GitHost implements HostGit {
 
   async pendingDiff(workspace: Workspace, signal?: AbortSignal): Promise<string> {
     const head = await this.head(workspace, signal);
-    const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text"];
-    const diff = await this.options.git.run(
-      ["diff", ...flags, "--src-prefix=a/", "--dst-prefix=b/", workspace.headSha, head],
-      at(workspace, signal),
-    );
-    return diff.stdout;
+    return readHistory(this.options.git, at(workspace, signal), workspace.headSha, head);
+  }
+
+  async baseTip(
+    workspace: Workspace,
+    baseBranch: string,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    assertSafeBranchName(baseBranch, "the base branch");
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    return this.fetchVerified(workspace, `refs/heads/${baseBranch}`, auth, signal);
   }
 
   async contains(
@@ -632,6 +694,7 @@ export class GitHost implements HostGit {
     const { signal } = check;
     const ready = await this.inspectPush(workspace, {
       ...{ host: check.host, remoteUrl: check.remoteUrl },
+      ...(check.baseTip === undefined ? {} : { baseTip: check.baseTip }),
       expected: check.expectedRemoteHead ?? workspace.headSha,
       ...(check.mergedBase === undefined ? {} : { mergedBase: check.mergedBase }),
       ...(check.regenerated === undefined ? {} : { regenerated: check.regenerated }),
@@ -650,6 +713,7 @@ export class GitHost implements HostGit {
       readonly expected: string;
       readonly mergedBase?: string;
       readonly regenerated?: readonly string[];
+      readonly baseTip?: () => Promise<string>;
       readonly signal?: AbortSignal;
     },
   ): Promise<PushFacts | PushOutcome> {
@@ -701,8 +765,8 @@ export class GitHost implements HostGit {
         },
       ]);
     }
-    let comparedWith: string | undefined;
     const markerLines = new Map<string, number>();
+    let { baseTip } = request;
     if (request.mergedBase !== undefined && agent.sha !== expected) {
       const parents = await git.text(["rev-list", "--parents", "-n", "1", agent.sha], local);
       if (parents !== [agent.sha, expected, request.mergedBase].join(" ")) {
@@ -714,9 +778,10 @@ export class GitHost implements HostGit {
           },
         ]);
       }
-      const merged = await this.autoMerge(workspace, expected, request.mergedBase, request.signal);
-      comparedWith = merged.tree;
-      const pair = { ours: expected, theirs: request.mergedBase };
+      const { mergedBase } = request;
+      baseTip = () => Promise.resolve(mergedBase);
+      const merged = await this.autoMerge(workspace, expected, mergedBase, request.signal);
+      const pair = { ours: expected, theirs: mergedBase };
       for (const file of merged.conflictedPaths ?? []) {
         const text = await this.textAt(workspace, merged.tree, file, request.signal);
         markerLines.set(file, countMarkerLines(text ?? "", pair));
@@ -729,7 +794,9 @@ export class GitHost implements HostGit {
       startHead: workspace.headSha,
       remoteHead: expected,
       newHead: agent.sha,
-      ...(comparedWith === undefined ? {} : { comparedWith, markerLines }),
+      isTest: pathMatcher(pushPolicy.testPaths),
+      ...(baseTip === undefined ? {} : { baseTip }),
+      markerLines,
       ...(request.regenerated === undefined ? {} : { regenerated: request.regenerated }),
     });
     if (facts.newHead === expected) return { kind: "nothing-to-push", head: expected };
@@ -762,6 +829,7 @@ export class GitHost implements HostGit {
       ...{ host, expected, remoteUrl: request.auth.url },
       ...(request.mergedBase === undefined ? {} : { mergedBase: request.mergedBase }),
       ...(request.regenerated === undefined ? {} : { regenerated: request.regenerated }),
+      ...(request.baseTip === undefined ? {} : { baseTip: request.baseTip }),
       ...(signal === undefined ? {} : { signal }),
     });
     if ("kind" in facts) return facts;

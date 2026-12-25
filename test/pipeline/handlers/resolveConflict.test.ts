@@ -12,7 +12,7 @@ import {
 } from "../../../src/pipeline/handlers/resolveConflict.js";
 import { conflictExcerpt } from "../../../src/pipeline/handlers/resolvePrompt.js";
 import { UPDATE_PUSH_EFFECT } from "../../../src/pipeline/handlers/syncPush.js";
-import { CLEAN_UPDATE_STEP, ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
+import { CLEAN_UPDATE_STEP } from "../../../src/pipeline/limits/roundSteps.js";
 import { answer, fails, fakeRunner } from "./agentFakes.js";
 import { followUpKinds, notices, THREAD, world } from "./support.js";
 import type { World, WorldOptions } from "./support.js";
@@ -20,6 +20,8 @@ import type { World, WorldOptions } from "./support.js";
 const BASE = "b".repeat(40);
 const CLEAN = "e".repeat(40);
 const RESOLVED = "f".repeat(40);
+const FILE = { path: "src/widgets/a.ts" };
+const TRY = { ordinal: 1, extra: false };
 const settled = answer(() => ({ resolved: true, summary: "kept both", files: [] }));
 
 /** A world whose pull request conflicts with its base. */
@@ -27,6 +29,7 @@ function conflicting(options: WorldOptions = {}): World {
   const w = world(options);
   w.host.setMergeability(w.pr, { conflicts: "conflicting", behindBase: true });
   w.sync.merged = { kind: "conflict", baseSha: BASE };
+  w.governor.next = { action: "continue", conflictTry: TRY };
   return w;
 }
 
@@ -35,7 +38,7 @@ function run(w: World, headSha = w.head()): Promise<OutcomeWithFollowUps> {
 }
 
 const pushes = (w: World): string[] => w.sync.calls.filter((call) => call.startsWith("push"));
-const rounds = (w: World) => w.steps.byHead(THREAD, ROUND_STEPS.update);
+const counted = (w: World): string[] => w.sync.counted.map(({ was }) => was);
 const cleanUpdates = (w: World) => w.steps.byHead(THREAD, CLEAN_UPDATE_STEP);
 const noticeText = (outcome: OutcomeWithFollowUps): string => JSON.stringify(notices(outcome));
 
@@ -54,10 +57,22 @@ test("an agent settles the conflict, the host commits and pushes, and the new he
     [["run.internal-review", { headSha: RESOLVED }]],
   );
   assert.deepEqual(w.governor.questions, [
-    { threadKey: THREAD, headSha: from, step: "update", baseSha: BASE, conflict: true },
+    {
+      ...{ threadKey: THREAD, headSha: from, step: "update", baseSha: BASE },
+      ...{ conflict: true, conflictFiles: [FILE] },
+    },
   ]);
-  // One round for the model, and not a second time as an update the host made alone.
-  assert.deepEqual(await rounds(w), { [from]: 1 });
+  assert.deepEqual(w.sync.counted, [
+    {
+      ...{ was: "started", threadKey: THREAD, headSha: from, baseSha: BASE },
+      ...{ files: [FILE], conflictTry: TRY },
+    },
+    {
+      ...{ was: "settled", threadKey: THREAD, headSha: from, baseSha: BASE },
+      madeHead: RESOLVED,
+    },
+  ]);
+  // Not counted a second time, as an update the host made alone.
   assert.deepEqual(await cleanUpdates(w), {});
   assert.deepEqual(await authorsOf(agentStepDeps(w.deps), THREAD, RESOLVED), ["alpha"]);
   assert.equal(w.sync.released, 1);
@@ -110,7 +125,7 @@ test("a merge that is clean after all is pushed without a model", async () => {
     w.governor.questions.map(({ conflict }) => conflict),
     [false],
   );
-  assert.deepEqual(await rounds(w), {});
+  assert.deepEqual(counted(w), []);
   assert.deepEqual(await cleanUpdates(w), { [CLEAN]: 1 });
 });
 
@@ -181,10 +196,18 @@ test("what no agent can settle is one notice before anything is spent", async (t
       assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
       assert.match(noticeText(outcome), new RegExp(reason, "u"));
       assert.equal(w.agents.calls.length, 0);
-      assert.deepEqual(await rounds(w), {});
+      assert.deepEqual(counted(w), []);
       assert.deepEqual(pushes(w), []);
     });
   }
+});
+
+test("a permission without a numbered try starts nothing", async () => {
+  const w = conflicting();
+  w.governor.next = { action: "continue" };
+  await assert.rejects(run(w), /numbered try/u);
+  assert.equal(w.agents.calls.length, 0);
+  assert.deepEqual(counted(w), []);
 });
 
 test("never works on the branch of a fork", async () => {
@@ -213,7 +236,7 @@ test("an agent that fails is one notice, counted, and not run again for the same
       assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
       assert.match(noticeText(outcome), new RegExp(reason, "u"));
       assert.doesNotMatch(noticeText(outcome), /UNTRUSTED-WORDS/u);
-      assert.deepEqual(await rounds(w), { [from]: 1 });
+      assert.deepEqual(counted(w), ["started"]);
       assert.deepEqual(pushes(w), []);
       assert.equal(w.sync.released, 1);
 
@@ -235,7 +258,7 @@ test("an agent that fails is one notice, counted, and not run again for the same
 });
 
 test("a result with markers left or other files changed is not pushed", async (t) => {
-  for (const reason of ["markers-left", "outside-conflict", "lockfile"] as const) {
+  for (const reason of ["markers-left", "outside-conflict", "not-text", "lockfile"] as const) {
     await t.test(reason, async () => {
       const w = conflicting();
       w.agents.script(settled);
@@ -253,15 +276,42 @@ test("one repair turn is allowed for an answer that cannot be read", async () =>
   w.agents.script(() => ({ finalMessage: "done" }), settled);
   assert.equal((await run(w)).reason, "branch-updated");
   assert.equal(w.agents.calls.length, 2);
-  assert.deepEqual(Object.values(await rounds(w)), [1]);
+  assert.deepEqual(counted(w), ["started", "settled"]);
 });
 
-test("a provider that is overloaded is a retry, not a round", async () => {
+test("a try is counted before the model starts, and nothing gives it back", async (t) => {
+  await t.test("seen from inside the run", async () => {
+    const w = conflicting();
+    w.agents.script((runner, request) => {
+      assert.equal(w.sync.counted.length, 1);
+      return settled(runner, request);
+    });
+    await run(w);
+    assert.equal(w.agents.calls.length, 1);
+  });
+  await t.test("the provider is overloaded", async () => {
+    const w = conflicting();
+    w.agents.script(fails("capacity"));
+    await assert.rejects(run(w), TransientError);
+    assert.deepEqual(counted(w), ["started"]);
+    assert.equal(w.sync.released, 1);
+  });
+  await t.test("no try can be counted: no model starts", async () => {
+    const w = conflicting();
+    w.sync.tries.started = () => Promise.reject(new Error("the count is not there"));
+    await assert.rejects(run(w), /not there/u);
+    assert.equal(w.agents.calls.length, 0);
+    assert.deepEqual(pushes(w), []);
+  });
+});
+
+test("a stacked pull request is left to a person before anything is spent", async () => {
   const w = conflicting();
-  w.agents.script(fails("capacity"));
-  await assert.rejects(run(w), TransientError);
-  assert.deepEqual(await rounds(w), {});
-  assert.equal(w.sync.released, 1);
+  w.host.addPr({ baseBranch: w.pull().headBranch });
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "stacked");
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.deepEqual(w.sync.calls, []);
 });
 
 test("an exhausted budget is one notice and no run", async () => {
@@ -333,9 +383,10 @@ test("a job that died right after its push is finished without a second run or c
     assert.deepEqual(outcome.followUps?.[0]?.payload, { headSha: RESOLVED });
   }
   assert.equal(w.agents.calls.length, 1);
-  assert.deepEqual(await rounds(w), { [from]: 1 });
   assert.deepEqual(await cleanUpdates(w), {});
   assert.deepEqual(pushes(w), ["push:send"]);
+  // The same success is reported by each: the store makes that harmless.
+  assert.deepEqual(counted(w), ["started", "settled", "settled"]);
 });
 
 test("the push policy can refuse the resolution", async () => {
@@ -370,6 +421,7 @@ test("shadow mode runs every check, records the update and pushes nothing", asyn
   assert.deepEqual(followUpKinds(outcome), []);
   assert.deepEqual(pushes(w), ["push:dry-run"]);
   assert.equal(w.head(), from);
+  assert.deepEqual(counted(w), ["started"]);
   assert.equal((await run(w)).reason, "already-shadowed");
   assert.equal(w.agents.calls.length, 1);
 });

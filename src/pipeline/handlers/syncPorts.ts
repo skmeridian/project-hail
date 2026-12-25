@@ -5,6 +5,7 @@
 import type { RepoRef } from "../../forge/types.js";
 import type { SyncPolicy } from "../merge/types.js";
 import type { FixPushOutcome } from "./fixPorts.js";
+import type { ConflictFile, ConflictTry } from "./deps.js";
 import type { CheckoutRequest, RoleSettings } from "./ports.js";
 
 /** The sync settings of a repository (`sync` in the configuration). */
@@ -40,7 +41,7 @@ export interface LaidOutConflict {
 }
 
 /** Why the files a resolver left could not become a merge commit. */
-export type UnresolvedReason = "markers-left" | "outside-conflict" | "lockfile";
+export type UnresolvedReason = "markers-left" | "outside-conflict" | "not-text" | "lockfile";
 
 /** What concluding a conflicted merge did. After `unresolved` there is no commit. */
 export type ConcludedMerge =
@@ -79,9 +80,42 @@ export interface HeadElsewhere {
   readonly movedTo: string | null;
 }
 
+/** One try of a model at the conflict of two commits. */
+export interface ConflictAttempt {
+  readonly threadKey: string;
+  /** The head the base branch is merged into. */
+  readonly headSha: string;
+  readonly baseSha: string;
+}
+
+/**
+ * The tries a model had at the conflicts of a pull request, per file. The
+ * loop governor reads them and is the only one that judges them.
+ */
+export interface ConflictTries {
+  /**
+   * Counts one try, for the pull request and for every file. Called before
+   * the model starts, so a crash cannot lose it.
+   *
+   * @throws when another try was counted since the governor answered.
+   */
+  started(
+    attempt: ConflictAttempt & {
+      readonly files: readonly ConflictFile[];
+      readonly conflictTry: ConflictTry;
+    },
+  ): Promise<void>;
+  /**
+   * The code host has `madeHead`, the merge of the two commits, as the head:
+   * the tries of its files are given back. Harmless when called again.
+   */
+  settled(attempt: ConflictAttempt & { readonly madeHead: string }): Promise<void>;
+}
+
 /** The sync members of the agent-step ports. */
 export interface SyncStepPorts {
   /** Null when the repository is not configured (nothing is done). */
   settingsFor(repo: RepoRef): SyncSettings | null;
+  readonly tries: ConflictTries;
   acquire(request: Omit<CheckoutRequest, "profile">): Promise<SyncCheckout | HeadElsewhere>;
 }

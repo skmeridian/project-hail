@@ -1,7 +1,9 @@
 import { findSecrets } from "../util/redact.js";
 import type { GitRunner } from "./git.js";
 import { splitOutput } from "./git.js";
+import { comparisonTree, readTestFacts } from "./ownChange.js";
 import type { LineRef, PushedFile, PushFacts, SecretHit } from "./policy.js";
+import type { Insertion } from "./testChanges.js";
 
 const STATUS: Readonly<Record<string, PushedFile["status"]>> = {
   A: "added",
@@ -21,20 +23,23 @@ export interface PushFactsInput {
   readonly branch: string | null;
   readonly startHead: string;
   readonly remoteHead: string;
-  /** What the new head is compared with when that is not the remote head: the tree of an automatic merge. */
-  readonly comparedWith?: string;
-  /** Conflict marker lines per file in `comparedWith`. Their removal is no removed line of the file. */
+  /** Conflict marker lines per file in what is compared with. Their removal is no removed line of the file. */
   readonly markerLines?: ReadonlyMap<string, number>;
   readonly regenerated?: readonly string[];
   /** The commit to push; its objects are already verified and in the host's git directory. */
   readonly newHead: string;
+  /** Which files are tests, by the policy. */
+  isTest(file: string): boolean;
+  /** Reads the tip of the base branch from the remote. Called only when the run made a merge. */
+  readonly baseTip?: () => Promise<string>;
   readonly signal?: AbortSignal;
 }
 
 /**
  * Reads from the host's git directory everything the push policy judges.
- * The comparison is between the remote head (or `comparedWith`) and the new head, without
- * rename detection, so a renamed test counts as a deletion plus an addition
+ * The comparison is between the remote head and the new head, less what a
+ * merge of the base branch brought in (see `comparisonTree`), without rename
+ * detection, so a renamed test counts as a deletion plus an addition
  * and cannot slip past the test rules. Binary files are scanned as text.
  * Any git failure throws: facts are never guessed.
  */
@@ -46,7 +51,8 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   };
   const newHead = input.newHead;
-  const range = [input.comparedWith ?? input.remoteHead, newHead];
+  const before = await comparisonTree(git, local, input.remoteHead, newHead, input.baseTip);
+  const range = [before, newHead];
   const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
 
   const raw = splitOutput(
@@ -106,6 +112,11 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     local,
   );
   const scanned = scanAddedLines(patch.stdout);
+  const tests = await readTestFacts(git, local, {
+    ...{ before, newHead, insertions: scanned.insertions },
+    files: pending.map(({ file }) => file),
+    isTest: (file) => input.isTest(file),
+  });
   return {
     startHead: input.startHead,
     remoteHead: input.remoteHead,
@@ -123,10 +134,12 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     files: pending.map(({ file, blob }) => ({
       ...file,
       bytes: blob === null ? 0 : (sizes.get(blob) ?? 0),
+      ...(tests.onlyNewTests.has(file.path) ? { onlyNewTests: true } : {}),
     })),
     secrets: scanned.secrets,
     disableMarkers: scanned.disableMarkers,
     ...(input.regenerated === undefined ? {} : { regenerated: input.regenerated }),
+    testSupport: tests.testSupport,
   };
 }
 
@@ -140,6 +153,8 @@ export interface AddedLineScan {
   readonly secrets: SecretHit[];
   /** Added lines that look like a way to disable a test, in any file; the policy keeps those in test paths. */
   readonly disableMarkers: LineRef[];
+  /** Per file, the hunks that insert lines and remove none. */
+  readonly insertions: ReadonlyMap<string, readonly Insertion[]>;
 }
 
 /**
@@ -151,6 +166,7 @@ export interface AddedLineScan {
 export function scanAddedLines(patch: string): AddedLineScan {
   const hits: SecretHit[] = [];
   const disableMarkers: LineRef[] = [];
+  const insertions = new Map<string, Insertion[]>();
   let file = "";
   let oldLeft = 0;
   let newLeft = 0;
@@ -184,9 +200,12 @@ export function scanAddedLines(patch: string): AddedLineScan {
       oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
       lineNo = Number(hunk[2]);
       newLeft = hunk[3] === undefined ? 1 : Number(hunk[3]);
+      if (oldLeft === 0) {
+        insertions.set(file, [...(insertions.get(file) ?? []), { from: lineNo, count: newLeft }]);
+      }
     }
   }
-  return { secrets: hits, disableMarkers };
+  return { secrets: hits, disableMarkers, insertions };
 }
 
 /** Turns the `b/path` of a diff header into a repository path; a C-quoted name is unquoted on a best effort. */

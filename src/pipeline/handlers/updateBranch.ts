@@ -11,7 +11,9 @@ import {
   alreadyShadowed,
   headChanged,
   idle,
+  isStacked,
   pushMerge,
+  stacked,
   stop,
   UPDATE_SKIPPED_EVENT,
 } from "./syncPush.js";
@@ -31,6 +33,8 @@ import type { Update } from "./syncPush.js";
  *   number of times per head, then to a person.
  * - The host never rebases and never forces a push, and never pushes to a
  *   fork or to a branch that waits in a merge queue.
+ * - A stacked pull request is never updated: neither one based on the branch
+ *   of another open pull request, nor one another is based on.
  * - The governor is asked with the tip that was merged, before the push.
  *   Consent, ownership and the head are read again before the push.
  * - A verdict is bound to its commit, so the new head goes to the first
@@ -88,6 +92,7 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
         "The head of this pull request is in a fork, and the host never pushes to a fork.",
       );
     }
+    if (await isStacked(update)) return stacked(update);
 
     const checkout = await deps.sync.acquire({
       ...{ pull, headSha, threadKey },
@@ -100,7 +105,11 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
       if (merged.kind === "up-to-date") return await idle(update, settings, "contains-base");
       const conflict = merged.kind === "conflict";
       const question = { threadKey, headSha, step: "update", baseSha: merged.baseSha } as const;
-      const governed = await governRound(deps, { ...question, conflict }, ctx.log);
+      const governed = await governRound(
+        deps,
+        { ...question, conflict, planning: conflict },
+        ctx.log,
+      );
       if (governed.stopped !== null) return governed.stopped;
       if (conflict) {
         ctx.log.event("update.conflict", { head: headSha, base: merged.baseSha });

@@ -1,12 +1,11 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { decideBaseDrift } from "../merge/drift.js";
-import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { parseResult } from "../protocol/parse.js";
 import type { ParsedResult, ResolveResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { isOutcome } from "./common.js";
-import type { HandlerDeps } from "./deps.js";
+import type { ConflictFile, ConflictTry, HandlerDeps } from "./deps.js";
 import { markDone, standingRow } from "./effect.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
@@ -21,7 +20,9 @@ import {
   alreadyShadowed,
   headChanged,
   idle,
+  isStacked,
   pushMerge,
+  stacked,
   stop,
   UPDATE_SKIPPED_EVENT,
 } from "./syncPush.js";
@@ -37,7 +38,9 @@ export const RESOLVE_ENDED_EFFECT = "resolve-ended";
 const WHY: Readonly<Record<UnresolvedReason, string>> = {
   "markers-left": "The agent left conflict markers in a file.",
   "outside-conflict": "The agent changed files that did not conflict.",
-  lockfile: "A conflicted lockfile could not be regenerated.",
+  "not-text":
+    "A conflicted file is not text (binary, a link or a submodule), so there are no two sides to combine.",
+  lockfile: "A lockfile that both sides changed could not be regenerated.",
 };
 
 /**
@@ -52,10 +55,13 @@ const WHY: Readonly<Record<UnresolvedReason, string>> = {
  *   when no marker is left and nothing but the conflicted files changed. The
  *   push policy judges the result.
  * - The governor is asked before a model starts, with the commit of the base
- *   branch that is merged, and its answer is the only limit. A run that
- *   started is counted whatever became of it.
+ *   branch that is merged and the files a model would resolve, and its answer
+ *   is the only limit. A try is counted before the model starts, for the pull
+ *   request and for every file, and nothing but a resolved commit that the
+ *   host saw arrive gives the tries of a file back.
  * - A conflict no agent settled ends in one notice, and is not handed to a
  *   model again until the head or the base moves or a person asks.
+ * - A stacked pull request and one from a fork are left to a person.
  * - Consent, ownership and the head are read again before the push. The push,
  *   its record, shadow mode and a repeated job are those of `syncPush.ts`.
  * - The agents that ran are authors of the new head and may not review it.
@@ -105,6 +111,7 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
         "The head of this pull request is in a fork, and the host never pushes to a fork.",
       );
     }
+    if (await isStacked(update)) return stacked(update);
 
     const checkout = await deps.sync.acquire({
       ...{ pull, headSha, threadKey },
@@ -149,11 +156,17 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
       const conflict = await checkout.openConflict();
       const impossible = beyondAnAgent(conflict, checkout.regenerates);
       if (impossible !== null) return stop(update, impossible.reason, impossible.why);
-      const governed = await governRound(deps, { ...question, conflict: true }, ctx.log);
+      const conflictFiles = conflict.files.map((file) => ({ path: file.path }));
+      const asking = { ...question, conflict: true, conflictFiles };
+      const governed = await governRound(deps, asking, ctx.log);
       if (governed.stopped !== null) return governed.stopped;
+      if (governed.conflictTry === null) {
+        throw new Error("the governor allowed a conflict resolution without a numbered try");
+      }
 
       const answer = await resolve(deps, update, {
-        ...{ checkout, conflict, baseSha, resolver },
+        ...{ checkout, conflict, baseSha, resolver, conflictFiles },
+        conflictTry: governed.conflictTry,
         repoConfigTrusted: consent.authorTrusted,
       });
       if ("outcome" in answer) return answer.outcome;
@@ -195,10 +208,7 @@ function beyondAnAgent(conflict: LaidOutConflict, regenerates: boolean): Failure
     return { reason: "lockfile", why: WHY.lockfile };
   }
   if (conflict.files.some(({ text }) => text === null)) {
-    return {
-      reason: "not-text",
-      why: "A conflicted file is not text (binary, a link or a submodule), so there are no two sides to combine.",
-    };
+    return { reason: "not-text", why: WHY["not-text"] };
   }
   return null;
 }
@@ -210,6 +220,8 @@ interface Attempt {
   readonly baseSha: string;
   readonly resolver: RoleSettings;
   readonly repoConfigTrusted: boolean;
+  readonly conflictFiles: readonly ConflictFile[];
+  readonly conflictTry: ConflictTry;
 }
 
 /**
@@ -220,12 +232,13 @@ interface Attempt {
 async function resolve(
   deps: AgentStepDeps,
   { ctx, target, threadKey, headSha }: Update,
-  { checkout, conflict, baseSha, resolver, repoConfigTrusted }: Attempt,
+  attempt: Attempt,
 ): Promise<
   | { readonly outcome: OutcomeWithFollowUps }
   | { readonly failed: Failure | null; readonly started: readonly string[] }
 > {
   const { log } = ctx;
+  const { checkout, conflict, baseSha, resolver, repoConfigTrusted } = attempt;
   const at = { threadKey, head: headSha };
   const nonce = deps.newNonce();
   const instructions = await deps.instructionsFor(target.pull);
@@ -234,11 +247,10 @@ async function resolve(
     ...{ pull: target.pull, headSha, baseSha, conflict, instructions, nonce },
     settings: resolver,
   });
-  const earlier = await deps.steps.byHead(threadKey, ROUND_STEPS.update);
   const turn: TurnInput = {
     ...{ jobId: ctx.job.id, threadKey, repo: target.pr.repo.slug },
     ...{ role: resolver.assignment.role, profile: "workspace-write", settings: resolver },
-    round: Object.values(earlier).reduce((sum, runs) => sum + runs, 1),
+    round: attempt.conflictTry.ordinal,
     ...{ repoConfigTrusted, now: ctx.clock.now(), log },
   };
   const ticket = await openTicket(deps, turn);
@@ -248,10 +260,13 @@ async function resolve(
     ...{ cwd: checkout.cwd, scratchDir: checkout.scratchDir },
     onActivity: () => ctx.activity(),
   };
+  // Before the model starts: neither a crash nor a failed provider gives a try back.
+  await deps.sync.tries.started({
+    ...{ threadKey, headSha, baseSha },
+    ...{ files: attempt.conflictFiles, conflictTry: attempt.conflictTry },
+  });
   const first = await runTurn(deps, turn, run, ticket);
   if (first.kind !== "ran") return { outcome: refusalStop(first, at) };
-  // Before anything is judged: a run costs its tokens whatever became of it.
-  await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.update });
   const started = [...first.started];
   const read = (result: { readonly ok: boolean; readonly finalMessage: string }) =>
     result.ok ? parseResult("resolve", result.finalMessage, { nonce }) : null;

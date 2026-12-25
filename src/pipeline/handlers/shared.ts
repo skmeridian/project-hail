@@ -14,7 +14,7 @@ import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
-import type { LoopQuestion } from "./deps.js";
+import type { ConflictTry, LoopQuestion } from "./deps.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
@@ -163,6 +163,8 @@ export type GovernedRound =
       readonly stopped: null;
       /** Before a fix: the lines it may change, added plus removed. Null when the governor named none. */
       readonly lineAllowance: number | null;
+      /** Before a conflict resolution: the permission for this try. Null when the governor gave none. */
+      readonly conflictTry: ConflictTry | null;
     };
 
 /**
@@ -183,7 +185,8 @@ export async function governRound(
   const { threadKey, headSha, step } = question;
   const decision = await deps.kit.loopGovernor(question);
   if (decision.action === "continue") {
-    return { stopped: null, lineAllowance: decision.lineAllowance ?? null };
+    const { lineAllowance = null, conflictTry = null } = decision;
+    return { stopped: null, lineAllowance, conflictTry };
   }
   const parked = decision.action === "park";
   const notice = stopNotice(

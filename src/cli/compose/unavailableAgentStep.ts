@@ -40,7 +40,11 @@ export function unavailableAgentStep(
     agents: { run: refuse("agents") },
     checkouts: { acquire: refuse("checkouts") },
     fixCheckouts: { acquire: refuse("checkouts") },
-    sync: { settingsFor: refuseNow("sync settings"), acquire: refuse("checkouts") },
+    sync: {
+      settingsFor: refuseNow("sync settings"),
+      acquire: refuse("checkouts"),
+      tries: { started: refuse("conflict tries"), settled: refuse("conflict tries") },
+    },
     hostName,
     newNonce: refuseNow("nonce"),
   };

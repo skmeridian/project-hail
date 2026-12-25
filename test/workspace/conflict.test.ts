@@ -200,6 +200,45 @@ describe("GitHost and a conflicted merge", () => {
     assert.deepEqual(await resolve("expect 1\nexpect 2\nexpect 3\n", secret), ["secret-literal"]);
   });
 
+  it("refuses a conflict in a file that is not text, whatever the working tree holds", async () => {
+    const seed = { "logo.bin": "seed\u0000\n", "src/a.txt": "one\n" };
+    const ours = { "logo.bin": "ours\u0000\n", "src/a.txt": "ours\n" };
+    const theirs = { "logo.bin": "theirs\u0000\n", "src/a.txt": "theirs\n" };
+    await scene({ seed, ours, theirs }, async (s) => {
+      const open = await rig.host.openConflict(s.ws, s.theirs);
+      assert.equal(open.files.find((file) => file.path === "logo.bin")?.text, null);
+      await s.write("src/a.txt", "both\n");
+      const refused = { kind: "unresolved", reasons: ["not-text"] };
+      assert.deepEqual(await rig.host.concludeMerge(s.ws, s.theirs), refused);
+      await s.write("logo.bin", "now it is text\n");
+      assert.deepEqual(await rig.host.concludeMerge(s.ws, s.theirs), refused);
+    });
+  });
+
+  it("rebuilds a lockfile both sides changed, also when its lines merged", async () => {
+    const lines = (first: string, last: string): string =>
+      [first, ...Array.from({ length: 12 }, (_, at) => `same ${String(at)}`), last, ""].join("\n");
+    const seed = { "deps.lock": lines("a1", "z1"), "src/a.txt": "one\n" };
+    const ours = { "deps.lock": lines("a2", "z1"), "src/a.txt": "ours\n" };
+    const theirs = { "deps.lock": lines("a1", "z2"), "src/a.txt": "theirs\n" };
+    await scene({ seed, ours, theirs }, async (s) => {
+      const open = await rig.host.openConflict(s.ws, s.theirs);
+      assert.deepEqual(open.lockfiles, ["deps.lock"]);
+      await s.write("src/a.txt", "both\n");
+      const unresolved = { kind: "unresolved", reasons: ["lockfile"] };
+      assert.deepEqual(await rig.host.concludeMerge(s.ws, s.theirs), unresolved);
+      const done = await rig.host.concludeMerge(s.ws, s.theirs, {
+        regenerate: async () => {
+          await s.write("deps.lock", "rebuilt\n");
+          return true;
+        },
+      });
+      assert.ok(done.kind === "merged");
+      assert.deepEqual(done.regenerated, ["deps.lock"]);
+      assert.equal((await push(s.ws, s.theirs, done.regenerated)).kind, "pushed");
+    });
+  });
+
   it("regenerates a conflicted lockfile, or says that it could not", async () => {
     const lock = (text: string) => ({ "deps.lock": `${text}\n`, "src/a.txt": `${text}\n` });
     const sides = { seed: lock("seed"), ours: lock("ours"), theirs: lock("theirs") };

@@ -16,6 +16,7 @@ import type { ReviewThread } from "../../../src/forge/types.js";
 import type {
   FixCheckout,
   FixPushOutcome,
+  FailingCheck,
   FixSettings,
   PreserveOutcome,
 } from "../../../src/pipeline/handlers/fixPorts.js";
@@ -32,6 +33,7 @@ import type {
 import type {
   BaseMergeOutcome,
   ConcludedMerge,
+  ConflictTries,
   HeadElsewhere,
   LaidOutConflict,
   SyncCheckout,
@@ -362,6 +364,21 @@ export class FakeSync implements SyncStepPorts {
     messages: "CONFLICT (content): Merge conflict in src/widgets/a.ts",
   };
   regenerates = false;
+  /** Every count of the conflict tries, in order. */
+  readonly counted: (
+    | ({ readonly was: "started" } & Parameters<ConflictTries["started"]>[0])
+    | ({ readonly was: "settled" } & Parameters<ConflictTries["settled"]>[0])
+  )[] = [];
+  readonly tries: { -readonly [K in keyof ConflictTries]: ConflictTries[K] } = {
+    started: (attempt) => {
+      this.counted.push({ was: "started", ...attempt });
+      return Promise.resolve();
+    },
+    settled: (attempt) => {
+      this.counted.push({ was: "settled", ...attempt });
+      return Promise.resolve();
+    },
+  };
   concluded: ConcludedMerge = { kind: "merged", head: "f".repeat(40) };
   /** What a sent push answers; by default it arrives as the merged head. A function runs at push time. */
   pushOutcome: FixPushOutcome | (() => FixPushOutcome) | null = null;
@@ -433,6 +450,8 @@ export interface AgentFakes {
   settings: AgentRepoSettings | null;
   /** What `ports.fixSettingsFor` returns. */
   fixSettings: FixSettings | null;
+  /** The required checks that fail, as `fixSettings.failingChecks` answers. */
+  failingChecks: readonly FailingCheck[];
   /** What `ports.instructionsFor` returns. */
   instructions: TrustedInstructions;
   readonly agents: ScriptedAgents;
@@ -498,9 +517,11 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     fixSettings: {
       fix: role("fix", "workspace-write", FIXER_TEMPLATE),
       scanPush: (diff) => decidePush(scanDiff(diff, EMPTY_ALLOW_LIST)),
+      failingChecks: () => Promise.resolve(fakes.failingChecks),
       claimPolicy: { requireTest: false, requireFailFirst: false },
       mayResolveThread: (thread: ReviewThread) => thread.author?.login !== "external-reviewer",
     },
+    failingChecks: [],
     instructions: { specLines: [] },
     agents,
     verdicts,

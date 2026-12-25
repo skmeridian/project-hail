@@ -1,6 +1,6 @@
 # Merging
 
-Project Hail (HAIL: Human AI Loop) treats the merge as its most guarded side effect. This page describes how a merge is decided, planned, carried out and verified. Hail is pre-alpha: what is described here is the pure decision logic in [`src/pipeline/merge`](../src/pipeline/merge). The handler that performs the writes is not built yet; it will supply the `MergeExecutorDeps` interface that module exports.
+Project Hail (HAIL: Human AI Loop) treats the merge as its most guarded side effect. This page describes how a merge is decided, planned, carried out and verified. Hail is pre-alpha: the decisions described here are pure functions in [`src/pipeline/merge`](../src/pipeline/merge), and the handler that performs the writes is [`src/pipeline/handlers/merge.ts`](../src/pipeline/handlers/merge.ts). It is tested against in-memory fakes only; no worker registers it yet, and no merge was ever requested from a real code host.
 
 Agents never merge. The host does, from facts it has just read, and only for the commit that was reviewed.
 
@@ -108,14 +108,16 @@ For `squash` and `merge`, the title and body come from operator-written template
 - The message is built from trusted fields only. The pull request title is used only when its last editor is trusted; otherwise `{title}` becomes `Merge pull request #<n>`.
 - Every substituted value is forced onto a single line, so no field can add a trailer or a paragraph.
 - An unknown placeholder or a malformed trailer is a refusal, not text passed through.
+- No code-host adapter sends this message yet: until one does, the code host writes its own default message.
 
 ### Deleting the branch
 
-With `merge.delete_branch`, the head branch is deleted after a confirmed merge, unless:
+With `merge.delete_branch`, the head branch is deleted after a confirmed merge. Directly before the deletion the pull request and the opt-in are read again: only a pull request that is merged at the expected commit loses its branch, and what cannot be read is kept. The branch is also kept when:
 
 - another open pull request targets it, **or whether one does could not be read**;
 - it belongs to a fork;
-- it is the base branch or matches `merge.protected_branches`.
+- it is the base branch or matches `merge.protected_branches`;
+- it no longer points at the merged commit, because somebody pushed after the merge.
 
 Keeping a branch never blocks the merge.
 
@@ -137,27 +139,29 @@ Two rules keep this safe:
 The merge is idempotent and verified.
 
 1. **One effect per thread and head.** The effect key is `(thread, head, merge)`. The record moves from reserved to attempted (immediately before the call) to confirmed.
+   This holds in shadow mode too: the mode can change at any moment, so the attempt is on record before the call, whatever the mode. When the mode is no longer the planned one, nothing is sent and the job plans again.
 2. **The call names the expected head.** Where the code host has no such guard, the adapter re-reads the head immediately before merging.
-3. **The pull request is read again after the call,** and that read decides what happened (`interpretMergeResult`):
+3. **The last look.** After the merge is planned and before the call, the head, checks, review threads, people's reviews and the external verdict are read again and judged by the same predicate list. Then come the repository's owner, consent, and the holds in force, in that order. Whatever cannot be read there means no merge: the job is retried, or the gate decides again.
+4. **The pull request is read again after the call,** and that read decides what happened (`interpretMergeResult`):
 
-| The call said               | The re-read shows              | Result                                                                |
-| --------------------------- | ------------------------------ | --------------------------------------------------------------------- |
-| anything                    | merged at the expected head    | Merged. Confirm the effect.                                           |
-| anything                    | merged at another head         | Not a success. A person is told.                                      |
-| success                     | still open                     | Unconfirmed: read again later; after the last read, a person is told. |
-| no usable answer            | still open                     | Unconfirmed: read again later, **do not call again**.                 |
-| no usable answer            | still open after the last read | Not applied. Release the effect and decide again from fresh facts.    |
-| success or no usable answer | unreadable                     | Unconfirmed.                                                          |
-| rejected: head mismatch     | open                           | The head moved; stop silently.                                        |
-| rejected: conflict          | open                           | Route to conflict resolution.                                         |
-| rejected: other             | open                           | A person is told.                                                     |
-| rate limited                | any                            | Retry later without spending an attempt.                              |
+| The call said               | The re-read shows              | Result                                                                                                                                                                    |
+| --------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| anything                    | merged at the expected head    | Merged. Confirm the effect.                                                                                                                                               |
+| anything                    | merged at another head         | Not a success. A person is told.                                                                                                                                          |
+| success                     | still open                     | Unconfirmed: read again later; after the last read, a person is told.                                                                                                     |
+| no usable answer            | still open                     | Unconfirmed: read again later, **do not call again**.                                                                                                                     |
+| no usable answer            | still open after the last read | Still unknown: keep the attempt on record, **never call again** for this head, and tell a person once. A retry command is answered with exactly that and changes nothing. |
+| success or no usable answer | unreadable                     | Unconfirmed.                                                                                                                                                              |
+| rejected: head mismatch     | open                           | The head moved; stop silently.                                                                                                                                            |
+| rejected: conflict          | open                           | Route to conflict resolution.                                                                                                                                             |
+| rejected: other             | open                           | A person is told.                                                                                                                                                         |
+| rate limited                | any                            | Retry later without spending an attempt.                                                                                                                                  |
 
 A call that errored after the request was sent has an **unknown** outcome, not a failed one. It is settled by reading. A job that finds the effect in the attempted state (after a crash, a retry or a duplicate) confirms by reading and never sends a second call for the same head.
 
 For `auto-merge` and `queue`, the re-read looks for the armed flag or the queue entry instead of a merged state.
 
-After a confirmed merge: branch deletion if planned, the cleanup job, and the configured follow-ups. Hail does not revert automatically.
+After a confirmed merge the waits of the pull request are dropped and the branch is deleted where that is safe. Hail does not revert automatically.
 
 ## The merge queue
 

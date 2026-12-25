@@ -7,6 +7,7 @@ import type { SelfIdentity } from "../../core/selfEvents.js";
 import type { Clock, EffectLedger, HoldActor, HoldStore, JobStore } from "../../core/types.js";
 import type { Logger, ThreadStore, WaitStore } from "../../core/types.js";
 import type { ConsentPolicy, ForgeRegistry, IsoTime, RepoRef } from "../../forge/types.js";
+import type { MergeStepPorts } from "./gateFacts.js";
 import type { AgentStepPorts } from "./ports.js";
 import type { CommandConsentStore, ConsentContext, ConsentReader } from "../consent/index.js";
 
@@ -25,6 +26,21 @@ export interface StagePolicy {
 
 /** A step the loop governor bounds, under the governor's own names (`src/pipeline/limits`). */
 export type LoopStep = "review" | "fix" | "external" | "update";
+
+/** One file in which the two sides of a merge conflict. The path is untrusted. */
+export interface ConflictFile {
+  readonly path: string;
+  readonly renamedFrom?: string;
+  /** The pull request that brought the other side, when it is known. */
+  readonly otherPr?: number;
+}
+
+/** The governor's permission for one try of a model at a conflict. Handed on unchanged to where the try is counted. */
+export interface ConflictTry {
+  readonly ordinal: number;
+  /** The try uses a grant of a person. */
+  readonly extra: boolean;
+}
 
 /**
  * What the loop governor is asked: may this thread start one more round of
@@ -50,6 +66,13 @@ export interface LoopQuestion {
   readonly baseSha?: string;
   /** For `update`: whether a model would resolve a conflict. Omitted counts as yes. */
   readonly conflict?: boolean;
+  /**
+   * For `conflict`: only whether to queue the step is asked, by somebody who
+   * has not merged and cannot name the files. No model starts on this answer.
+   */
+  readonly planning?: boolean;
+  /** For `conflict`: the files a model would resolve, lockfiles left out. */
+  readonly conflictFiles?: readonly ConflictFile[];
 }
 
 /**
@@ -65,6 +88,8 @@ export type LoopVerdict =
        * stop it. The fixer is told, and the host checks it before the push.
        */
       readonly lineAllowance?: number;
+      /** For a question that names conflicted files. */
+      readonly conflictTry?: ConflictTry;
     }
   | { readonly action: "stop"; readonly reason: string; readonly detail: string }
   | {
@@ -227,4 +252,6 @@ export interface HandlerDeps {
   // ---- agent-step dependencies (review and fix handlers) are added below this line ----
   /** What the review and fix handlers need to run an agent: runners, budgets, checkouts, the verdict log. */
   readonly agentStep: AgentStepPorts;
+  /** What the external review, the gate and the merge decide from: reviewer chains, the composed gate, its fact sources. */
+  readonly mergeStep: MergeStepPorts;
 }
