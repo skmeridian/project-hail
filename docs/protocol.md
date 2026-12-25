@@ -104,15 +104,22 @@ The host gives each finding a fingerprint (`FindingFingerprint`): its source (`i
 
 A disposition is one of:
 
-| `kind`     | Other fields                      | Meaning                                                                                                                    |
-| ---------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `fixed`    | `finding`, `sha`, optional `test` | Changed in commit `sha`; `test` names the test that proves it.                                                             |
-| `declined` | `finding`, `reason`, `specRef`    | Deliberately not changed. `specRef` cites a trusted instruction line by its id (such as `S-3fa9c1d2`) or its text.         |
-| `deferred` | `finding`, `note`, `tracking`     | Left for later. `tracking` is an issue reference or URL, or `follow-up` to ask the host to record it for the pull request. |
+| `kind`     | Other fields                                     | Meaning                                                                                                                    |
+| ---------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `fixed`    | `finding`, `sha`, optional `test` and `testName` | Changed in commit `sha`; `test` is the file of the test that proves it and `testName` its name as the runner reports it.   |
+| `declined` | `finding`, `reason`, `specRef`                   | Deliberately not changed. `specRef` cites a trusted instruction line by its id (such as `S-3fa9c1d2`) or its text.         |
+| `deferred` | `finding`, `note`, `tracking`                    | Left for later. `tracking` is an issue reference or URL, or `follow-up` to ask the host to record it for the pull request. |
 
 Everything in a fix result is a claim. The fixer cannot post, resolve a thread, label, push or merge; it can only ask through this block, and the host checks before it acts:
 
-- **`fixed` is verified by running it.** The commit must be on the pushed branch, a named test must exist, at least one test must actually have run (a filter that matches nothing exits cleanly and proves nothing), and the run must pass at that commit. A repository can also require that a test is named and that it fails without the fix. An infrastructure error (the suite failed to load, a timeout) is a third outcome: the finding stays open and the fixer is neither failed nor re-run because of it. Anything the host could not determine is reported the same way, never as verified. The outcome is the contract's `FixClaimCheck`: `verified`, `refuted` (with one of `sha-not-on-branch`, `test-missing`, `no-tests-ran`, `test-failed`) or `infra-error`. A claim that names no test where one is required, or whose test also passes without the fix, is `test-missing`: no test that proves the fix exists.
+- **`fixed` is verified by running the test it names.** The commit must be on the pushed branch and not already on the base, the named test must exist there, the runner must report that very test as run, and it must pass. The outcome is the contract's `FixClaimCheck`:
+  - `verified`: all of that held.
+  - `refuted`, with one of `sha-not-on-branch`, `test-missing`, `test-not-found` (the runner reports no such test as run), `no-tests-ran` or `test-failed`. The finding goes back to the fixer. A repository can also require that every claim names a test and that the test fails without the fix; a claim that breaks either rule is `test-missing`.
+  - `unproven`: the claim names no test, or nothing is configured to run one. This is a normal outcome, not a failure: the finding stays open for a person.
+  - `infra-error`: the host could not tell, for example after a timeout or when the test fails on the base too. The finding stays open and the fixer is neither failed nor re-run because of it.
+
+  **What this does not prove.** The test runs the pull request's own code, and the fixer may have written the test. `verified` says that a test of that name ran and passed. It does not say that the test is a good one, and code under test could interfere with its own report.
+
 - **`declined` needs authority.** The host accepts a decline only when `specRef` matches an instruction line it took itself from a trusted pull request body. A line's id is derived from its text (`S-` and eight hex digits of a hash), never from its position, so an id cannot come to mean a different instruction when the body is edited: a changed line has a new id and the old one cites nothing. The fixer's `reason` is prose and carries no authority.
 - **`deferred` needs a place to live.** A deferral without a tracking reference is invalid.
 - **Silence is not an answer.** A `BLOCKER` or `MAJOR` finding with no disposition is unanswered, not fixed, and a disposition for a finding the host never handed over is reported, not trusted.
