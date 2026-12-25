@@ -41,7 +41,8 @@ function scene(): Scene {
       const wait = job.availableAt.getTime() - h.clock.now().getTime();
       if (wait > 0) h.clock.advance(wait);
       // Queued again under its own key, so that the harness can claim it.
-      return h.run({ ...job, dedupeKey: job.dedupeKey ?? "" });
+      const { kind, threadKey, payload, dedupeKey } = job;
+      return h.run({ kind, threadKey, payload, dedupeKey: dedupeKey ?? "" });
     },
   };
 }
@@ -55,7 +56,7 @@ describe("run.scan: the scans as a job of their own", () => {
     const s = scene();
     const first = await s.gate();
     assert.equal(first.job.outcome?.reason, "secrets-clean-pending");
-    assert.deepEqual(s.h.scanJobs, []);
+    assert.equal(s.h.scanJobs.length, 0);
     assert.deepEqual(kinds(first.queued), ["run.merge", "run.scan"]);
     const waits = await s.h.waits.list(s.h.threadKey(s.pr.ref));
     assert.equal(waits[0]?.reason, "secrets-clean-pending");
@@ -144,22 +145,27 @@ describe("run.scan: the scans as a job of their own", () => {
     assert.equal(job.outcome?.reason, "head-moved", "the old one scans nothing");
   });
 
-  it("scans nothing without consent, and does not judge a head that was pushed meanwhile", async () => {
+  it("scans nothing without consent", async () => {
     const s = scene();
     await s.gate();
-    s.h.duringScan = () => {
-      s.h.host.pushHead(s.pr.ref);
-      return Promise.resolve();
-    };
-    const wasAsked = s.h.scanJobs.length;
     s.h.host.editPr(s.pr.ref, { labels: [] });
     const { job, queued } = await s.scan();
     assert.equal(job.outcome?.kind, "ignored");
-    assert.equal(s.h.scanJobs.length, wasAsked);
+    assert.equal(s.h.scanJobs.length, 0);
     assert.deepEqual(reasons(queued), []);
-    const without = await s.gate();
-    assert.equal(without.job.outcome?.kind, "ignored");
+    assert.equal((await s.gate()).job.outcome?.kind, "ignored");
     assert.deepEqual(await s.queued("run.scan"), [], "and none is asked for");
+  });
+
+  it("ends in silence when the checkout found another head", async () => {
+    const s = scene();
+    await s.gate();
+    await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test", ["run.merge"]);
+    s.h.scannedHead = "e".repeat(40);
+    s.h.scanFinds = { secrets: "unreadable", vulnerabilities: "unreadable" };
+    const { job, queued } = await s.scan();
+    assert.equal(job.outcome?.reason, "head-moved");
+    assert.deepEqual(queued, [], "no other try and no notice");
   });
 
   it("a scan that is not needed to succeed ends as not scanned, and a hit is told at once", async () => {

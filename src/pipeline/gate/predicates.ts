@@ -1,5 +1,5 @@
 import type { JobKind } from "../../core/types.js";
-import type { InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
+import type { Blocker, InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";

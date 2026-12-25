@@ -1,5 +1,4 @@
 import type { JobKind } from "../../../src/core/types.js";
-import type { PullRequest } from "../../../src/forge/types.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKit.js";
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
@@ -73,8 +72,8 @@ export interface StageHarness extends Harness {
   scanRequest: string | undefined;
   /** The job each scan ran for, in order. */
   scanJobs: Parameters<GateFactSources["runScans"]>[1][];
-  /** What happens while a scan runs. */
-  duringScan: (pr: PullRequest) => Promise<void>;
+  /** The commit a scan found when it checked the head out. Null: the pull request's head. */
+  scannedHead: string | null;
   /** Names of the logged events, in order. */
   events(): string[];
 }
@@ -128,7 +127,7 @@ export function createStageHarness(
     scanFinds: { secrets: "clean", vulnerabilities: "clean" },
     scanRequest: "base-1",
     scanJobs: [],
-    duringScan: () => Promise.resolve(),
+    scannedHead: null,
     events: () => base.log.events.map((entry) => entry.name),
     stage: undefined as unknown as GateDeps,
   };
@@ -152,9 +151,8 @@ export function createStageHarness(
       const { secrets, vulnerabilities } = harness.world;
       return Promise.resolve(scansOf(pr.headSha, secrets, vulnerabilities));
     },
-    runScans: async (pr, job) => {
+    runScans: (pr, job) => {
       harness.scanJobs.push(job);
-      await harness.duringScan(pr);
       const { world, scanFinds } = harness;
       for (const scan of ["secrets", "vulnerabilities"] as const) {
         const found = scanFinds[scan];
@@ -162,7 +160,8 @@ export function createStageHarness(
           world[scan] = found;
         }
       }
-      return scansOf(pr.headSha, scanFinds.secrets, scanFinds.vulnerabilities);
+      const head = harness.scannedHead ?? pr.headSha;
+      return Promise.resolve(scansOf(head, scanFinds.secrets, scanFinds.vulnerabilities));
     },
     budget: () => Promise.resolve({ stopped: harness.world.budgetStopped, statuses: [] }),
     body: () =>
