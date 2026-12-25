@@ -1,0 +1,108 @@
+# ILLUSTRATION ONLY. An adapter for the Grok command line (`grok`).
+# Verify it on your own host before use.
+#
+# WRITTEN FROM DOCUMENTATION. The flags were compared with the output of
+# `grok --help` (version 1.0.116) and the vendor's documentation on
+# 2026-12-25 (https://docs.grok.com/build/cli/headless-scripting, and the user
+# guide installed with the command line). No session was ever started with it.
+#
+# Use it by path, relative to hail.config.yaml:
+#
+#   agents:
+#     gamma:
+#       type: cli
+#       adapter: adapters/grok.yaml
+#       auth: { mode: subscription }
+#
+# See docs/runners.md for every key.
+command: grok
+version_args: ["--version"]
+prompt: { via: file }
+args:
+  - ["--prompt-file", "{prompt_file}", "--verbatim"]
+  # One JSON message per line, ending with a `result` line.
+  - ["--output-format", "streaming-messages-json"]
+  - ["--cwd", "{cwd}"]
+  # `--no-auto-update` is in the documentation, not in `--help`; the command accepts it.
+  - ["--no-auto-update", "--no-memory", "--no-subagents", "--disable-web-search"]
+  - ["--model", "{model}"]
+  - ["--reasoning-effort", "{effort}"]
+  - ["{auth}"]
+  - ["{profile}"]
+profiles:
+  # Both are declared `prompt-only`, although the flags are meant to do more:
+  # nobody has watched them hold an agent back. Raise the level yourself once
+  # you have checked it on your host.
+  read-only:
+    enforcement: prompt-only
+    args:
+      - "--tools"
+      - "read_file,grep,list_dir"
+      # Tools of configured MCP servers stay available unless they are denied.
+      - "--deny"
+      - "MCPTool"
+      - "--permission-mode"
+      - "dontAsk"
+      - "--sandbox"
+      - "read-only"
+  workspace-write:
+    enforcement: prompt-only
+    args:
+      - "--deny"
+      - "MCPTool"
+      - "--permission-mode"
+      - "acceptEdits"
+      - "--allow"
+      - "Bash(git add *)"
+      - "--allow"
+      - "Bash(git commit *)"
+      - "--sandbox"
+      - "workspace"
+auth:
+  api_key_env: [XAI_API_KEY]
+  config_home_env: GROK_HOME
+  # The command line reads `.grok/config.toml` from the checkout, which a pull
+  # request controls. The documentation says most of it waits until the folder
+  # is trusted; that was not checked, so Hail uses this agent only for pull
+  # requests whose content is trusted.
+  subscription: { requires_trusted_repo_config: true }
+  api-key: { isolate_config_home: true, requires_trusted_repo_config: true }
+output:
+  format: jsonl
+  events:
+    - { when: { type: system, subtype: init }, emit: init, fields: { model: model } }
+    - when: { type: assistant }
+      each: message.content
+      item: { type: text }
+      emit: text
+      fields: { text: text }
+    - when: { type: assistant }
+      each: message.content
+      item: { type: thinking }
+      emit: thinking
+      fields: { text: thinking }
+    - when: { type: assistant }
+      each: message.content
+      item: { type: tool_use }
+      emit: tool
+      fields: { id: id, name: name, input: input }
+    - when: { type: user }
+      each: message.content
+      item: { type: tool_result }
+      emit: tool-result
+      fields: { id: tool_use_id, ok: "!is_error", output: content }
+    # The documentation says that counts and cost read 0 when they are unknown.
+    - when: { type: result }
+      emit: usage
+      fields:
+        inputTokens: usage.input_tokens
+        outputTokens: usage.output_tokens
+        cachedInputTokens: usage.cache_read_input_tokens
+        turns: num_turns
+    - { when: { type: result }, emit: final, fields: { text: result, isError: is_error } }
+  final: { from: [event] }
+failures:
+  # The only failure wording the documentation gives. The text of a used-up
+  # allowance is not documented, so there is no `usage-exhausted` rule: such a
+  # run counts as an ordinary failure and does not pause the agent.
+  - { class: auth, self_exited_only: true, pattern: "^(?:error: )?not signed in\\b" }
