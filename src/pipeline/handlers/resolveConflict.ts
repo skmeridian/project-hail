@@ -116,6 +116,9 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
     const checkout = await deps.sync.acquire({
       ...{ pull, headSha, threadKey },
       ...{ jobId: ctx.job.id, signal: ctx.signal },
+      onActivity: () => {
+        ctx.activity();
+      },
     });
     if ("movedTo" in checkout) return headChanged(update, headSha, checkout.movedTo);
     try {
@@ -154,7 +157,7 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
         );
       }
       const conflict = await checkout.openConflict();
-      const impossible = beyondAnAgent(conflict, checkout.regenerates);
+      const impossible = beyondAnAgent(conflict);
       if (impossible !== null) return stop(update, impossible.reason, impossible.why);
       const conflictFiles = conflict.files.map((file) => ({ path: file.path }));
       const asking = { ...question, conflict: true, conflictFiles };
@@ -203,8 +206,8 @@ interface Failure {
 }
 
 /** Why no model can settle this conflict; null when one may try. Asked before anything is spent. */
-function beyondAnAgent(conflict: LaidOutConflict, regenerates: boolean): Failure | null {
-  if (conflict.lockfiles.length > 0 && (!regenerates || conflict.files.length === 0)) {
+function beyondAnAgent(conflict: LaidOutConflict): Failure | null {
+  if (conflict.lockfiles.length > 0 && (!conflict.regenerates || conflict.files.length === 0)) {
     return { reason: "lockfile", why: WHY.lockfile };
   }
   if (conflict.files.some(({ text }) => text === null)) {

@@ -778,11 +778,45 @@ Templates may use the placeholders `{number}`, `{repo}`, `{title}`, `{author}` a
 
 What to do when the base branch has moved. An update is always a merge of the base into the pull request's branch: never a rebase, never a force-push.
 
-| Key                  | Default      | Meaning                                                                                                                                |
-| -------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human`: one notice asks a human. `never`: leave it.                                    |
-| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                            |
-| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role.                                                                                    |
-| `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice.                                                                           |
-| `backoff`            | `10m`        | The delay between those attempts.                                                                                                      |
-| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). |
+| Key                  | Default      | Meaning                                                                                                                                                                                   |
+| -------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human`: one notice asks a human. `never`: leave it.                                                                                       |
+| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                                                               |
+| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role.                                                                                                                                       |
+| `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice.                                                                                                                              |
+| `backoff`            | `10m`        | The delay between those attempts.                                                                                                                                                         |
+| `lockfiles`          | `[]`         | Lockfiles rebuilt by a command, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). See [below](#lockfiles-rebuilt-by-a-command). |
+
+#### Lockfiles rebuilt by a command
+
+When a merge of the base branch conflicts in a lockfile, or both sides changed one, the host rebuilds it with the command you configure. The first entry whose `path` matches is used; a `path` without a `/` matches the name in any directory. Without an entry, a conflict in a file that Hail knows as a lockfile is left to a person, and no model is asked about it.
+
+```yaml
+sync:
+  lockfiles:
+    # npm
+    - path: package-lock.json
+      regenerate: [npm, install, --package-lock-only, --ignore-scripts, --no-audit, --no-fund]
+    # pnpm
+    - path: pnpm-lock.yaml
+      regenerate:
+        [pnpm, install, --lockfile-only, --ignore-scripts, --ignore-pnpmfile, --no-frozen-lockfile]
+    # Yarn 2 and later
+    - path: yarn.lock
+      regenerate: [yarn, install, --mode=update-lockfile, --no-immutable]
+```
+
+Yarn 1 has no option that only writes the lockfile. `[yarn, install, --ignore-scripts, --non-interactive]` installs into the throwaway tree and works when `node_modules` is in `.gitignore`.
+
+How it runs:
+
+- **The command is yours.** It is an argument list, started without a shell, and nothing from the pull request becomes part of it. The program must be installed for the worker.
+- **In a clean copy of the merged files,** in the directory of the lockfile. There is no `.git`, and nothing that git ignores. The lockfile starts as the base branch's version, or as git merged it when its lines did not conflict.
+- **With the agents' environment allowlist and an empty home directory.** It gets no code-host credential, no agent key and no registry login, so a lockfile that needs a private registry cannot be rebuilt this way.
+- **Under `timeout`.** The whole process tree is ended with it, and the copy is removed.
+- **Only that lockfile is taken back.** When the command changes, adds or deletes any other file that git would track, nothing is used.
+- **Not when the pull request changes the package manager's settings** (`.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.yarn/`, `.cargo/config.toml`, `.bundle/config`), because they can name the program, the plugins and the registry.
+
+Whenever it does not work out, a person is asked, with one notice.
+
+Choose a command that runs no code from the repository. The options above switch off package scripts. They do not cover everything: a `yarnPath` outside `.yarn/` is a program in the repository, and tools whose manifest is a program, such as Bundler, run it. The command has the rights of the worker's account. With `--ignore-pnpmfile` the lockfile is built without your pnpm hooks; if the repository relies on them, leave the option out and trust the hooks of the base branch.

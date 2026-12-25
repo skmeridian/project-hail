@@ -36,6 +36,8 @@ export interface LaidOutConflict {
   readonly files: readonly { readonly path: string; readonly text: string | null }[];
   /** Conflicted files the host regenerates with a command: nobody merges them by hand. */
   readonly lockfiles: readonly string[];
+  /** False: the host has no command for one of `lockfiles`. */
+  readonly regenerates: boolean;
   /** Git's own account of each conflict. */
   readonly messages: string;
 }
@@ -55,8 +57,6 @@ export interface SyncCheckout {
   /** The working directory and the scratch directory for an agent. */
   readonly cwd: string;
   readonly scratchDir: string;
-  /** False: the host has no way to rebuild a conflicted lockfile. */
-  readonly regenerates: boolean;
   /** After `conflict`: lays the merge out in the working tree. */
   openConflict(): Promise<LaidOutConflict>;
   /**

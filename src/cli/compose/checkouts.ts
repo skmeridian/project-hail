@@ -31,11 +31,14 @@ import type {
   PushOutcome,
   PushPolicy,
   PushRequest,
+  RegenerateLockfile,
   Workspace,
   WorkspaceLease,
   WorkspaceManager,
   WorkspacePolicy,
 } from "../../workspace/types.js";
+import { createLockfileRebuild } from "./lockfiles.js";
+import type { LockfileRebuildOptions, RebuildJob } from "./lockfiles.js";
 
 /** The message of the commit the host makes from what an agent left in its tree. Fixed: no agent text in it. */
 const LEFTOVERS_MESSAGE = "fix: address review findings";
@@ -65,7 +68,7 @@ export interface CheckoutPortOptions {
   /** Absent: claims are observed as `not-run`, so none is ever verified and no thread is resolved. */
   readonly runClaimedTest?: RunClaimedTest;
   /** Rebuilds a conflicted lockfile. Absent: such a conflict needs a person. */
-  readonly regenerate?: MergeOptions["regenerate"];
+  readonly regenerate?: (job: RebuildJob) => Promise<boolean>;
 }
 
 /** The checkout members of the handlers' agent-step ports. */
@@ -178,7 +181,14 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     const { repo } = pull.ref;
     const hostGit = options.hostGitFor(repo);
     const { regenerate } = options;
-    const how = { signal, ...(regenerate === undefined ? {} : { regenerate }) };
+    const how: MergeOptions = { signal };
+    if (regenerate !== undefined) {
+      const { jobId, onActivity } = request;
+      const forJob = { jobId, signal, ...(onActivity === undefined ? {} : { onActivity }) };
+      Object.assign(how, {
+        regenerate: (job: Parameters<RegenerateLockfile>[0]) => regenerate({ ...job, ...forJob }),
+      });
+    }
     /** The fetched tip of the base branch, and the merge of it that is on the branch. */
     let theirs: string | null = null;
     let merge: Pick<PushRequest, "mergedBase" | "regenerated"> | null = null;
@@ -188,7 +198,6 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     };
     return {
       ...directories(lease),
-      regenerates: regenerate !== undefined,
       mergeBase: async () => {
         const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
         const auth = {
@@ -202,7 +211,12 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         merge = { mergedBase: baseSha, regenerated: merged.regenerated };
         return { kind, baseSha, head: merged.head };
       },
-      openConflict: () => hostGit.openConflict(workspace, fetched(), signal),
+      openConflict: async () => {
+        const open = await hostGit.openConflict(workspace, fetched(), signal);
+        return regenerate === undefined && open.lockfiles.length > 0
+          ? { ...open, regenerates: false }
+          : open;
+      },
       conclude: async () => {
         const mergedBase = fetched();
         const done = await hostGit.concludeMerge(workspace, mergedBase, how);
@@ -341,7 +355,13 @@ export interface ComposeCheckoutsInput {
   /** What may leave the host for a repository, from configuration only. */
   pushPolicyFor(repo: RepoRef): PushPolicy;
   readonly maxPatchBytes: number;
-  readonly lockfiles?: readonly LockfileRegeneration[];
+  /** The lockfiles of a repository, from configuration only. Absent: none is known. */
+  readonly lockfilesFor?: (repo: RepoRef) => readonly LockfileRegeneration[];
+  /** Runs the commands of `lockfilesFor`. Absent: a conflicted lockfile needs a person. */
+  readonly rebuild?: Pick<
+    LockfileRebuildOptions,
+    "processHost" | "tracker" | "inspect" | "platform"
+  >;
   /**
    * A lock other workers honour, with what needs one: the shared object
    * cache and kept checkouts. Absent: every checkout is ephemeral and fetched
@@ -353,7 +373,6 @@ export interface ComposeCheckoutsInput {
     readonly policy: WorkspacePolicy;
   };
   readonly runClaimedTest?: RunClaimedTest;
-  readonly regenerate?: MergeOptions["regenerate"];
   /** Replaces the process boundary git runs through. Tests only. */
   readonly exec?: Exec;
 }
@@ -385,11 +404,18 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     hostGitFor: (repo) =>
       new GitHost({
         ...{ git, log, identity: input.identity },
-        lockfiles: input.lockfiles ?? [],
+        lockfiles: input.lockfilesFor?.(repo) ?? [],
         pushPolicy: input.pushPolicyFor(repo),
       }),
     ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(input.runClaimedTest === undefined ? {} : { runClaimedTest: input.runClaimedTest }),
-    ...(input.regenerate === undefined ? {} : { regenerate: input.regenerate }),
+    ...(input.rebuild === undefined
+      ? {}
+      : {
+          regenerate: createLockfileRebuild({
+            ...{ git, layout, log, hostname: input.hostname },
+            ...{ hostEnv: input.hostEnv, identity: input.identity, ...input.rebuild },
+          }),
+        }),
   });
 }

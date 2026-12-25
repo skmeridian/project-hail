@@ -161,15 +161,18 @@ test("what no agent can settle is one notice before anything is spent", async (t
     [
       "a lockfile the host cannot rebuild",
       (w: World) => {
-        w.sync.conflict = { files: [file], lockfiles: ["deps.lock"], messages: "" };
+        w.sync.conflict = {
+          ...{ files: [file], lockfiles: ["deps.lock"], regenerates: false, messages: "" },
+        };
       },
       "lockfile",
     ],
     [
       "only a lockfile, whose rebuild failed",
       (w: World) => {
-        w.sync.regenerates = true;
-        w.sync.conflict = { files: [], lockfiles: ["deps.lock"], messages: "" };
+        w.sync.conflict = {
+          ...{ files: [], lockfiles: ["deps.lock"], regenerates: true, messages: "" },
+        };
       },
       "lockfile",
     ],
@@ -177,7 +180,7 @@ test("what no agent can settle is one notice before anything is spent", async (t
       "a binary file",
       (w: World) => {
         const files = [file, { path: "logo.bin", text: null }];
-        w.sync.conflict = { files, lockfiles: [], messages: "" };
+        w.sync.conflict = { files, lockfiles: [], regenerates: true, messages: "" };
       },
       "not-text",
     ],

@@ -97,6 +97,9 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
     const checkout = await deps.sync.acquire({
       ...{ pull, headSha, threadKey },
       ...{ jobId: ctx.job.id, signal: ctx.signal },
+      onActivity: () => {
+        ctx.activity();
+      },
     });
     if ("movedTo" in checkout) return headChanged(update, headSha, checkout.movedTo);
     try {

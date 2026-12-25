@@ -37,6 +37,7 @@ import { toTrustPolicy } from "./access.js";
 import { toAgentRepoSettings, toResolverSettings } from "./agentSettings.js";
 import { composeCheckouts } from "./checkouts.js";
 import { createOnExhaustion } from "./exhaustion.js";
+import { toLockfileRules } from "./lockfiles.js";
 import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
 
@@ -265,17 +266,23 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     );
   };
 
+  const inspect = (pid: number) => createProcessControl({ killer }).inspect(pid);
   const executor = createAgentExecutor({
     ...{ host, ledger: tracker, runs: stores.runs, hostName: hostname, clock, log },
     ...{ hostEnv: env, fs: nodeScratchFs, gitVersion, agentGitIdentity: identity },
     hostScratchRoot: path.join(layout.hostRoot, "runs"),
-    inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
+    inspectProcess: inspect,
   });
   const { checkouts, syncCheckouts } = await composeCheckouts({
     ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
     artifacts: createArtifactStore(db, { fence: input.fence }),
     maxPatchBytes: DEFAULT_MAX_PATCH_BYTES,
+    lockfilesFor: (repo) => {
+      const found = repoOf(repo);
+      return found === null ? [] : toLockfileRules(found);
+    },
+    rebuild: { processHost: host, tracker, inspect, platform: process.platform },
     pushPolicyFor: () => {
       throw new AgentPortUnavailableError("the push policy");
     },

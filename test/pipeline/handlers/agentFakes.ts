@@ -361,9 +361,9 @@ export class FakeSync implements SyncStepPorts {
   conflict: LaidOutConflict = {
     files: [{ path: "src/widgets/a.ts", text: "ours or theirs\n" }],
     lockfiles: [],
+    regenerates: true,
     messages: "CONFLICT (content): Merge conflict in src/widgets/a.ts",
   };
-  regenerates = false;
   /** Every count of the conflict tries, in order. */
   readonly counted: (
     | ({ readonly was: "started" } & Parameters<ConflictTries["started"]>[0])
@@ -396,7 +396,6 @@ export class FakeSync implements SyncStepPorts {
     return Promise.resolve({
       cwd: "/work/sync",
       scratchDir: "/work/sync-tmp",
-      regenerates: this.regenerates,
       release: () => {
         this.released += 1;
         return Promise.resolve();

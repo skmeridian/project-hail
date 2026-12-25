@@ -306,7 +306,16 @@ defaults:
     policy: merge-base
     require_up_to_date: true
     lockfiles:
-      - { path: pnpm-lock.yaml, regenerate: [pnpm, install, --lockfile-only] }
+      - path: pnpm-lock.yaml
+        regenerate:
+          [
+            pnpm,
+            install,
+            --lockfile-only,
+            --ignore-scripts,
+            --ignore-pnpmfile,
+            --no-frozen-lockfile,
+          ]
 
 repos:
   octo-org/widgets: {}

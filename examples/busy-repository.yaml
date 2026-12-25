@@ -87,7 +87,16 @@ defaults:
     # The queue already does this; requiring it too would update every branch after every merge.
     require_up_to_date: false
     lockfiles:
-      - { path: pnpm-lock.yaml, regenerate: [pnpm, install, --lockfile-only] }
+      - path: pnpm-lock.yaml
+        regenerate:
+          [
+            pnpm,
+            install,
+            --lockfile-only,
+            --ignore-scripts,
+            --ignore-pnpmfile,
+            --no-frozen-lockfile,
+          ]
 
 repos:
   octo-org/widgets: {}
