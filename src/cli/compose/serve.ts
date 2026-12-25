@@ -1,3 +1,4 @@
+import type { ConfigOrigin } from "../../config/load.js";
 import type { HailConfig } from "../../config/types.js";
 import { ConfigError } from "../../config/errors.js";
 import type { Db, Queryable } from "../../core/db.js";
@@ -11,6 +12,8 @@ import { createWebhookServer } from "../../webhook/server.js";
 import type { ListenOptions } from "../../webhook/server.js";
 import type { WebhookDeps } from "../../webhook/types.js";
 import { composeLogging, requireServed } from "./base.js";
+import { followConfig } from "./configNow.js";
+import type { ConfigNow } from "./configNow.js";
 import { forgesInUse, listedRepo } from "./forges.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
@@ -96,11 +99,18 @@ export async function composeWebhookSources(
 
 /**
  * Which repositories events are taken in for: those of the configuration,
- * and one whose id has a thread already. That one was renamed, and the worker,
- * whose configuration may be newer than this one, decides about its events.
+ * and one whose id has a thread already. That one was renamed, and the worker
+ * decides about its events.
+ *
+ * A repository that is not listed is looked up in the file as it is now,
+ * because the code host does not send a delivery again that was answered with
+ * success. When the file cannot be used, this throws and the delivery is
+ * refused: "not known" is not "not configured".
  */
-export function servesRepo(config: HailConfig, db: Queryable): WebhookDeps["serves"] {
+export function servesRepo(current: ConfigNow, db: Queryable): WebhookDeps["serves"] {
   return async (repo) => {
+    if (listedRepo(current.known(), repo) !== undefined) return true;
+    const config = await current.reread();
     if (listedRepo(config, repo) !== undefined) return true;
     if (repo.id === undefined) return false;
     return isRepoIdKnown(db, repo.forgeId === config.default_forge ? "" : repo.forgeId, repo.id);
@@ -113,11 +123,12 @@ async function serveUntilStopped(
     sources,
     db,
     log,
+    current,
   }: Pick<ReturnType<typeof composeLogging>, "log"> & {
     readonly sources: ReadonlyMap<string, WebhookSource>;
     readonly db: Db;
+    readonly current: ConfigNow;
   },
-  config: HailConfig,
   { clock, onStop }: Pick<HostRuntime, "clock" | "onStop">,
   listen: ListenOptions,
 ): Promise<void> {
@@ -126,8 +137,8 @@ async function serveUntilStopped(
     handle: createWebhookHandler({
       ...{ clock, log, maxBodyBytes: MAX_BODY_BYTES },
       sourceFor: (forgeId) => sources.get(forgeId),
-      serves: servesRepo(config, db),
-      store: ingestQueueOf(config, db),
+      serves: servesRepo(current, db),
+      store: ingestQueueOf(current.known(), db),
       processedEvents: processedEventsOn(db),
     }),
     health: createHealthMonitor({
@@ -166,7 +177,7 @@ async function serveUntilStopped(
 export async function runServe(
   config: HailConfig,
   runtime: HostRuntime,
-  options: ListenOptions & { readonly schema?: string },
+  options: ListenOptions & { readonly schema?: string; readonly origin: ConfigOrigin },
 ): Promise<void> {
   requireServed(config);
   const logging = composeLogging(config, runtime, options);
@@ -174,7 +185,8 @@ export async function runServe(
   const sources = await composeWebhookSources(config, secrets);
   const db = await logging.openDb();
   try {
-    await serveUntilStopped({ sources, db, log }, config, runtime, options);
+    const current = followConfig(config, { origin: options.origin, files: runtime.files }, log);
+    await serveUntilStopped({ sources, db, log, current }, runtime, options);
   } finally {
     await db.close().catch(() => undefined);
   }
