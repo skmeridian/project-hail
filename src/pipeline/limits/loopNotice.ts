@@ -1,0 +1,89 @@
+import type { BoundAction, LimitId, LoopNotice } from "./loopTypes.js";
+import type { Progress } from "./progress.js";
+import type { SizeFinding } from "./sizeTypes.js";
+
+/** A limit that was reached and that no grant covers. */
+export interface Halt {
+  readonly limit: LimitId;
+  readonly action: BoundAction;
+  readonly actual: number;
+  /** The limit in force, grants already used included. */
+  readonly max: number;
+  /** True when the value is one the hard ceiling does not allow: no extension can cover it. */
+  readonly atCeiling: boolean;
+  readonly progress?: Extract<Progress, { kind: "no-progress" }>;
+  readonly finding?: SizeFinding;
+}
+
+/** Longest part of a file path quoted in a notice, so a path cannot push the advice out of the capped text. */
+const MAX_PATH_CHARS = 200;
+
+const NOT_CONVERGING: Readonly<Record<string, string>> = {
+  oscillation: "a fix brought back something an earlier fix had removed",
+  "repeated-finding": "the same finding came back after the fixer claimed to have fixed it",
+  "reviewer-flip-flop": "the reviewer keeps raising a different finding on the same lines",
+  "findings-not-decreasing": "the number of findings has stopped going down",
+};
+
+function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly first: string[] } {
+  const figures = `${halt.actual} against a limit of ${halt.max} (limits.${halt.limit})`;
+  if (halt.progress !== undefined) {
+    return {
+      what: "The loop is not converging, so no further round was started.",
+      why: `${NOT_CONVERGING[halt.progress.reason] ?? "no progress"} (${halt.progress.reason}).`,
+      first: ["Read the open findings and resolve or dismiss them by hand."],
+    };
+  }
+  if (halt.finding !== undefined) {
+    const where =
+      halt.finding.path === undefined
+        ? ""
+        : ` in ${JSON.stringify(halt.finding.path.slice(0, MAX_PATH_CHARS))}`;
+    return {
+      what: "The change is over a size limit. A fixer cannot make a change smaller, so none was started.",
+      why: `${figures}${where}.`,
+      first: [
+        "Split the change into smaller pull requests.",
+        "If the lines are generated, add their path to limits.excluded_paths.",
+      ],
+    };
+  }
+  if (halt.limit === "max_elapsed") {
+    return {
+      what: "The loop has run longer than its time limit.",
+      why: `${Math.floor(halt.actual / 60_000)} minutes against a limit of ${Math.floor(halt.max / 60_000)} (limits.max_elapsed).`,
+      first: ["Check what it is waiting for: checks, a reviewer, or repeated rounds."],
+    };
+  }
+  const perHead = halt.limit.endsWith("per_head");
+  return {
+    what: `The loop reached its round limit ${perHead ? "at this commit" : "for this pull request"}.`,
+    why: `${figures}.`,
+    first: [
+      perHead
+        ? "Push a commit: a new head has its own count for this limit."
+        : "Finish the change by hand, or close this pull request and open a smaller one.",
+    ],
+  };
+}
+
+/**
+ * Builds the one notice for a reached limit: what stopped, why, and what a
+ * human can do. The text is host-authored; a file path appears only quoted,
+ * and the caller still passes every field through the outbound guard.
+ *
+ * Invariants: `reason` is a notice reason code (lowercase words joined by
+ * hyphens), which `buildNotice` requires; `actions` is never empty, and an extension is offered only
+ * when the limit is below its hard ceiling.
+ */
+export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
+  const { what, why, first } = describe(halt);
+  const extend = halt.atCeiling
+    ? "This limit is at its hard ceiling and cannot be extended."
+    : `A maintainer can comment ${extendCommand} to extend this limit once for this pull request.`;
+  const reason =
+    halt.progress === undefined
+      ? `limit-${halt.limit.replace(/[._]/gu, "-")}`
+      : `no-progress-${halt.progress.reason}`;
+  return { reason, what, why, actions: [...first, extend] };
+}

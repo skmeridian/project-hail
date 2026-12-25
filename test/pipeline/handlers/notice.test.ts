@@ -50,6 +50,18 @@ describe("notice handler", () => {
     assert.deepEqual(harness.metrics, ["hail_notices_total{kind=fix-failed}"]);
   });
 
+  it("a limit notice sends nobody to a retry that would only reach the limit again", async () => {
+    const { harness, pr, threadKey } = setup();
+    const detail = "The loop reached its round limit. Push a commit.";
+    const reason = "limit-fix-max-rounds-per-head";
+    const request = { kind: "limit-reached", reason, head: pr.headSha, detail } as const;
+    await harness.run(noticeJob(threadKey, request));
+    const [body] = posts(harness, pr.ref);
+    assert.match(body ?? "", /Stopped at a limit/u);
+    assert.match(body ?? "", /Push a commit\./u);
+    assert.doesNotMatch(body ?? "", /bot:retry/u);
+  });
+
   it("posts exactly one notice per stop however many jobs ask for it", async () => {
     const { harness, pr, job } = setup();
     await harness.run(job());
