@@ -120,9 +120,10 @@ export const merge = z
      */
     allow_emulated_head_guard: z.boolean().default(false),
     /**
-     * Merge with both review stages off. Required to be true when
-     * `review.internal` and `review.external` are both `off` and `mode` is
-     * not `manual` or `dry-run`; otherwise the configuration does not load.
+     * Merge while no review stage is `required`. Required to be true when
+     * neither `review.internal` nor `review.external` is `required` (an
+     * `advisory` review blocks nothing) and `mode` is not `manual` or
+     * `dry-run`; otherwise the configuration does not load.
      */
     allow_unreviewed: z.boolean().default(false),
     /** Commit title and body. Omitted: the forge's default. */

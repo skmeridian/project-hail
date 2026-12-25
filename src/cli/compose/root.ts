@@ -32,10 +32,12 @@ import { composeHandlerDeps, leaseKeyOf, ownershipOf } from "./handlerDeps.js";
 import type { HandlerStores } from "./handlerDeps.js";
 import { toRetryPolicy } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
+import { interimGovernor } from "./interimGovernor.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeSecrets } from "./secrets.js";
 import { assertRootIsolation, assertSchemaCurrent, servedRepos } from "./startChecks.js";
+import { unavailableAgentStep } from "./unavailableAgentStep.js";
 import { unavailableStores } from "./unavailableStores.js";
 
 /** Environment variable holding the Postgres connection string. Its value is a credential and is never printed. */
@@ -53,6 +55,8 @@ export interface ComposeWorkerOptions {
    * sets this.
    */
   readonly stores?: Partial<Pick<HandlerStores, "optIns" | "limitGrants" | "commandConsent">>;
+  /** Replaces the loop governor. Default: `interimGovernor`, the configured round limit over the thread store. */
+  readonly loopGovernor?: HandlerDeps["loopGovernor"];
   /** Postgres schema. Omitted: the role's default. */
   readonly schema?: string;
   /** Receives the loud, human-readable warnings (standard error). */
@@ -235,6 +239,7 @@ export async function composeWorker(
     maxAttempts: config.jobs.max_attempts,
   });
   const ownership = createRepoOwnershipStore(db);
+  const threadStore = new PgThreadStore(db);
   const deps = composeHandlerDeps({
     config,
     forges,
@@ -245,7 +250,7 @@ export async function composeWorker(
         ...loose(db),
         transaction: (fn) => db.transaction((tx) => fn(loose(tx))),
       }),
-      threads: new PgThreadStore(db),
+      threads: threadStore,
       effects: new PgEffectLedger(db),
       waits: new PgWaitStore(db),
       holds: new PgHoldStore(db),
@@ -256,6 +261,10 @@ export async function composeWorker(
     instanceId,
     clock,
     log,
+    loopGovernor:
+      options.loopGovernor ??
+      interimGovernor({ config, threads: threadStore, defaultForgeId: forges.defaultForgeId }),
+    agentStep: unavailableAgentStep(runtime.hostname),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);

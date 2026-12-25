@@ -219,6 +219,43 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     }
   });
 
+  it("keeps its state across runs: a repeated notice is recognised by a new process", async () => {
+    const [first] = (await jobs()).filter((job) => job.kind === "run.notice");
+    assert.ok(first !== undefined);
+    const alice = { login: "alice", id: "101" };
+    const worker = await compose();
+    try {
+      await worker.jobs.enqueue({
+        kind: "run.notice",
+        threadKey: THREAD,
+        dedupeKey: `${THREAD}:run.notice:again`,
+        payload: first.payload,
+      });
+      await worker.deps.holds.place(THREAD, "hold-1", "invented hold", alice);
+    } finally {
+      await worker.close();
+    }
+    lines.length = 0;
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    assert.equal(
+      events().filter((line) => line.event === "effect.would").length,
+      0,
+      "the effect recorded by the earlier run stops this one from repeating it",
+    );
+    const next = await compose();
+    try {
+      const held = await next.deps.holds.active(THREAD);
+      assert.deepEqual(
+        held.map((hold) => hold.id),
+        ["hold-1"],
+        "a hold outlives the process",
+      );
+      assert.ok(await next.deps.holds.lift(THREAD, "hold-1", alice));
+    } finally {
+      await next.close();
+    }
+  });
+
   it("leaves a job alone, attempt refunded, while another instance holds the repository", async () => {
     const worker = await compose();
     let jobId: string;

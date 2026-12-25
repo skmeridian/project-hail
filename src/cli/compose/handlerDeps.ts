@@ -7,7 +7,7 @@ import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
-import type { HandlerDeps, LoopVerdict, RepoSettings } from "../../pipeline/handlers/deps.js";
+import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
 import { ownAccountIds, toAuthzOptions } from "./access.js";
 import { toConsentPolicy } from "./loop.js";
 import { toReviewStages } from "./review.js";
@@ -39,6 +39,10 @@ export interface HandlerDepsInput {
   readonly clock: Clock;
   readonly log: Logger;
   readonly metrics: HandlerDeps["metrics"];
+  /** Bounds every loop. It counts for itself, from the stores; see `interimGovernor`. */
+  readonly loopGovernor: HandlerDeps["loopGovernor"];
+  /** What the review and fix handlers run agents with; see `unavailableAgentStep`. */
+  readonly agentStep: HandlerDeps["agentStep"];
 }
 
 /**
@@ -168,20 +172,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         ? { internal: "off", external: "off" }
         : { internal: stages.internal, external: stages.external };
     },
-    loopGovernor: (state): Promise<LoopVerdict> => {
-      // The interim bound until the loop governor is composed: the configured round limit, as a stop.
-      const slug = state.threadKey.replace(/#\d+(?:@.*)?$/u, "");
-      const limit = configFor(config, slug)?.review.max_rounds ?? 0;
-      return Promise.resolve(
-        state.cycle < limit
-          ? { action: "continue" }
-          : {
-              action: "stop",
-              reason: "max-rounds",
-              detail: `the pull request reached the configured limit of ${String(limit)} rounds`,
-            },
-      );
-    },
+    loopGovernor: input.loopGovernor,
+    agentStep: input.agentStep,
     self: (forgeId) => ({ accountIds: ownAccountIds(config.forges[forgeId]) }),
     clock,
     log,

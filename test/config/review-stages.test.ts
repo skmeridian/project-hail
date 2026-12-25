@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { toReviewStages } from "../../src/cli/compose/review.js";
-import { checkConfig } from "../../src/config/check.js";
+import { toMergeConfig } from "../../src/cli/compose/loop.js";
+import { toGateReviewConfig, toReviewStages } from "../../src/cli/compose/review.js";
+import { checkConfig, formatConfigCheck } from "../../src/config/check.js";
 import { parseConfig } from "../../src/config/parse.js";
-import { reviewStagesOf } from "../../src/config/reviewStages.js";
+import {
+  anyReviewRequired,
+  reviewStagesOf,
+  unreviewedMergeRefused,
+} from "../../src/config/reviewStages.js";
 import { assertIssue, minimal, widgets } from "./fixtures.js";
 import type { Raw } from "./fixtures.js";
+import { REVIEW_STAGE_CASES, STAGE_COMBINATIONS } from "./reviewStageCases.js";
 
 const REVIEWER = { type: "status-check", check: "second-opinion" };
 
@@ -74,28 +80,61 @@ describe("review stages", () => {
     assert.equal(stages(withDefaults({ review: { external: "off" } })).external, "off");
   });
 
-  it("refuses to merge with both stages off unless merge.allow_unreviewed is true", () => {
-    const bothOff = { review: { internal: "off", external: "off" } };
-    for (const mode of ["direct", "auto-merge", "queue"]) {
+  describe("a merge Hail writes needs a required stage or merge.allow_unreviewed", () => {
+    assert.equal(REVIEW_STAGE_CASES.length, 90);
+    for (const c of REVIEW_STAGE_CASES) {
+      it(`${c.refused ? "does not load" : "loads"}: ${c.name}`, () => {
+        const raw = withDefaults(
+          {
+            ...chain,
+            review: { internal: c.internal, external: c.external },
+            merge: { mode: c.mode, allow_unreviewed: c.allowUnreviewed },
+          },
+          true,
+        );
+        if (c.refused) {
+          assertIssue(
+            raw,
+            "defaults.merge.allow_unreviewed",
+            /must be true to merge while neither/u,
+          );
+        } else {
+          assert.deepEqual(stages(raw), { internal: c.internal, external: c.external });
+        }
+        assert.equal(
+          unreviewedMergeRefused(
+            { internal: c.internal, external: c.external },
+            { allowUnreviewed: c.allowUnreviewed, mergeWrites: c.mergeWrites },
+          ),
+          c.refused,
+        );
+      });
+    }
+
+    it("applies to the older spelling, to an override and to an advisory review with no reviewers", () => {
+      const message = /must be true to merge while neither/u;
       assertIssue(
-        withDefaults({ ...bothOff, merge: { mode } }),
+        withDefaults({ review: { enabled: false } }),
         "defaults.merge.allow_unreviewed",
-        /must be true to merge while review\.internal and review\.external are both off/u,
+        message,
       );
-    }
-    for (const mode of ["manual", "dry-run"]) {
-      assert.ok(parseConfig(withDefaults({ ...bothOff, merge: { mode } })));
-    }
-    assert.ok(parseConfig(withDefaults({ ...bothOff, merge: { allow_unreviewed: true } })));
-    assertIssue(
-      withDefaults({ review: { enabled: false } }),
-      "defaults.merge.allow_unreviewed",
-      /must be true/u,
-    );
-    const override = minimal({
-      repos: { "octo-org/widgets": { review: { internal: "off" } } },
+      const override = minimal({ repos: { "octo-org/widgets": { review: { internal: "off" } } } });
+      assertIssue(override, "defaults.merge.allow_unreviewed", message);
+      assertIssue(
+        withDefaults({ review: { internal: "advisory" } }),
+        "defaults.merge.allow_unreviewed",
+        message,
+      );
     });
-    assertIssue(override, "defaults.merge.allow_unreviewed", /must be true/u);
+
+    it("fails closed: only an explicit true allows, only an explicit false says nothing is written", () => {
+      const none = { internal: "advisory", external: "off" } as const;
+      assert.equal(unreviewedMergeRefused(none, {}), true);
+      assert.equal(unreviewedMergeRefused(none, { mergeWrites: false }), false);
+      assert.equal(unreviewedMergeRefused(none, { allowUnreviewed: true }), false);
+      assert.equal(anyReviewRequired(none), false);
+      assert.equal(anyReviewRequired({ internal: "off", external: "required" }), true);
+    });
   });
 
   it("rejects an unknown stage value", () => {
@@ -106,42 +145,83 @@ describe("review stages", () => {
     );
   });
 
-  it("config check warns about every stage that is advisory or off", () => {
-    const raw = withDefaults({ ...chain, review: { internal: "advisory", external: "off" } }, true);
-    const check = checkConfig(raw);
-    assert.equal(check.ok, true);
-    assert.deepEqual(check.warnings, [
-      {
-        path: 'repos["octo-org/widgets"].review.internal',
-        message:
-          "is advisory: the review runs and its verdict is posted, but it does not block a merge",
-      },
-      {
-        path: 'repos["octo-org/widgets"].review.external',
-        message: "is off: this review never runs",
-      },
-    ]);
-    assert.deepEqual(checkConfig(withDefaults(chain, true)).warnings, []);
-  });
+  describe("config check", () => {
+    const report = (sections: Raw) => {
+      const check = checkConfig(withDefaults(sections, true));
+      assert.equal(check.ok, true, JSON.stringify(check.problems));
+      return { warnings: check.warnings, notes: check.notes };
+    };
+    const REVIEW = 'repos["octo-org/widgets"].review';
 
-  it("config check does not warn when the external stage is off only because no reviewer is configured", () => {
-    assert.deepEqual(checkConfig(withDefaults({}, true)).warnings, []);
-    assert.deepEqual(checkConfig(withDefaults({ review: { external: "off" } }, true)).warnings, [
-      {
-        path: 'repos["octo-org/widgets"].review.external',
-        message: "is off: this review never runs",
-      },
-    ]);
-    assert.deepEqual(
-      checkConfig(withDefaults({ review: { enabled: false }, merge: { mode: "manual" } }, true))
-        .warnings,
-      [
-        {
-          path: 'repos["octo-org/widgets"].review.internal',
-          message: "is off: this review never runs",
+    it("says nothing about the default: internal required, external off for want of a reviewer", () => {
+      assert.deepEqual(report({}), { warnings: [], notes: [] });
+      assert.deepEqual(report(chain), { warnings: [], notes: [] });
+    });
+
+    for (const [internal, external, reviewed] of STAGE_COMBINATIONS) {
+      it(`${reviewed ? "does not warn" : "warns once, loudly"}: internal ${internal}, external ${external}`, () => {
+        const { warnings } = report({
+          ...chain,
+          review: { internal, external },
+          merge: { allow_unreviewed: true },
+        });
+        assert.equal(warnings.length, reviewed ? 0 : 1);
+        if (!reviewed) {
+          assert.equal(warnings[0]?.path, REVIEW);
+          assert.match(warnings[0]?.message ?? "", /^NO REVIEW IS REQUIRED: /u);
+          assert.match(
+            warnings[0]?.message ?? "",
+            new RegExp(`internal is ${internal} and external is ${external}`, "u"),
+          );
+        }
+      });
+    }
+
+    it("warns for an advisory internal review with no reviewers, whoever merges", () => {
+      const auto = report({ review: { internal: "advisory" }, merge: { allow_unreviewed: true } });
+      assert.equal(auto.warnings.length, 1);
+      assert.match(auto.warnings[0]?.message ?? "", /Hail merges such a pull request itself/u);
+      const manual = report({ review: { enabled: false }, merge: { mode: "manual" } });
+      assert.equal(manual.warnings.length, 1);
+      assert.match(manual.warnings[0]?.message ?? "", /a person merges \(merge\.mode manual\)/u);
+      assert.deepEqual(manual.notes, []);
+    });
+
+    it("notes, without warning, a stage set to advisory or off while another is required", () => {
+      assert.deepEqual(report({ ...chain, review: { internal: "advisory" } }), {
+        warnings: [],
+        notes: [
+          {
+            path: `${REVIEW}.internal`,
+            message:
+              "is advisory: the review runs and its verdict is posted, but it does not block a merge",
+          },
+        ],
+      });
+      assert.deepEqual(report({ review: { external: "off" } }), {
+        warnings: [],
+        notes: [{ path: `${REVIEW}.external`, message: "is off: this review never runs" }],
+      });
+    });
+
+    it("prints notes after warnings, and a switched-off repository has neither", () => {
+      const text = formatConfigCheck(checkConfig(withDefaults({ review: { external: "off" } })));
+      assert.match(
+        text,
+        /\nnotes \(1\):\n {2}- repos\["octo-org\/widgets"\]\.review\.external: is off/u,
+      );
+      const off = minimal({
+        repos: {
+          "octo-org/widgets": {
+            mode: "off",
+            review: { enabled: false },
+            merge: { mode: "manual" },
+          },
         },
-      ],
-    );
+      });
+      const check = checkConfig(off);
+      assert.deepEqual([check.warnings, check.notes], [[], []]);
+    });
   });
 
   it("toReviewStages hands the handlers the stages, and nothing for an unlisted repository", () => {
@@ -152,5 +232,30 @@ describe("review stages", () => {
       allowUnreviewedMerge: false,
     });
     assert.equal(toReviewStages(config, "octo-org/unlisted"), undefined);
+  });
+  it("the merge mapper and the gate mapper take stage requirements from reviewStagesOf only", () => {
+    const now = new Date("2026-03-01T00:00:00Z");
+    const mapped = (review: Raw) => {
+      const config = parseConfig(
+        withDefaults({ ...chain, review, merge: { allow_unreviewed: true } }, true),
+      );
+      const repo = config.repos["octo-org/widgets"];
+      assert.ok(repo);
+      return {
+        merge: toMergeConfig(config, repo, now),
+        gate: toGateReviewConfig(config, "octo-org/widgets"),
+      };
+    };
+    // A reviewer chain is configured in every case; only the stage setting differs.
+    assert.equal(mapped({}).merge.externalReviewRequired, true);
+    assert.equal(mapped({ external: "advisory" }).merge.externalReviewRequired, false);
+    assert.equal(mapped({ external: "off" }).merge.externalReviewRequired, false);
+    assert.equal(mapped({}).merge.allowUnreviewed, true);
+    assert.deepEqual(mapped({ internal: "advisory", external: "advisory" }).gate, {
+      internalReview: "advisory",
+      externalReview: "advisory",
+      allowUnreviewed: true,
+    });
+    assert.equal(toGateReviewConfig(parseConfig(minimal()), "octo-org/unlisted"), undefined);
   });
 });
