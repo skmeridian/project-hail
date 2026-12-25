@@ -113,6 +113,13 @@ describe("composeRunners", () => {
     });
   }
 
+  it("refuses an adapter file whose program is a relative path", async () => {
+    for (const command of ["./agent", "tools/agent", "tools\\agent", "\\agent", "C:agent"]) {
+      const text = JSON.stringify({ ...SPEC, command });
+      await assert.rejects(compose(withAgent(), text), /name on PATH or a full path/u, command);
+    }
+  });
+
   for (const [how, reference, secrets] of [
     ["directly", "${env:WIDGET_FORGE_SECRET}", {}],
     ["through a declared secret", "${secret:forge}", { forge: "env:WIDGET_FORGE_SECRET" }],

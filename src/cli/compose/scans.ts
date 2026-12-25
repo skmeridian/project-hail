@@ -24,6 +24,7 @@ import { matchesPath } from "../../security/pathMatch.js";
 import { DEPENDENCY_LOCKFILES, DEPENDENCY_MANIFESTS } from "../../security/riskyChanges.js";
 import { scanDiff } from "../../security/scan.js";
 import { createCommandVulnSource } from "../../security/vuln/commandSource.js";
+import { isHostProgram } from "../../util/programPath.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
@@ -36,7 +37,7 @@ import { resolveWorkRoot } from "../../workspace/paths.js";
 import { sameScanInput } from "../../workspace/scanBase.js";
 import { writeScanTree } from "../../workspace/scanTrees.js";
 import type { CommitIdentity, PushPolicy, Workspace } from "../../workspace/types.js";
-import { findAuditProgram, isHostProgram } from "./auditProgram.js";
+import { findAuditProgram } from "./auditProgram.js";
 import { createAuditRunner } from "./auditRunner.js";
 import type { AuditProcessDeps } from "./auditRunner.js";
 import { scanHead } from "./headScans.js";
@@ -113,7 +114,9 @@ function settingsBySlug(config: HailConfig): ReadonlyMap<string, SecuritySetting
       // The message names a setting and never repeats a value.
       throw new ComposeError(`repos.${slug}: ${error instanceof Error ? error.message : "error"}`);
     }
-    const relative = settings.commands.find((spec) => !isHostProgram(spec.command[0] ?? ""));
+    const relative = settings.commands.find(
+      (spec) => !isHostProgram(spec.command[0] ?? "", process.platform),
+    );
     if (relative !== undefined) {
       throw new ComposeError(
         `repos.${slug}.security.vulnerabilities.sources: the program of "${relative.id}" is a ` +

@@ -27,6 +27,17 @@ describe("agents", () => {
     assert.equal(agent.repair_turns, 1);
   });
 
+  it("takes a program by name or full path, and refuses a relative one", () => {
+    const withCommand = (command: string): Raw =>
+      minimal({ agents: { helper: { ...helper, command } } });
+    for (const command of ["agent", "/opt/agent", "C:\\tools\\agent.exe"]) {
+      assert.ok(parseConfig(withCommand(command)));
+    }
+    for (const command of ["./agent", "tools/agent", "tools\\agent", "\\agent", "C:agent"]) {
+      assertIssue(withCommand(command), "agents.helper.command", /not a relative one/u);
+    }
+  });
+
   it("accepts api-key mode by variable name for either family", () => {
     const keyed = {
       type: "direct",
