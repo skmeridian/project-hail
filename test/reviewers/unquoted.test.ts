@@ -6,46 +6,56 @@ import { unquoted } from "../../src/reviewers/shared.js";
 const WORDS = "No issues found";
 const speaks = (text: string): boolean => unquoted(text).includes(WORDS);
 
-it("takes quoted lines out, also behind list marks", () => {
+it("takes quoted lines and code out, also behind list marks", () => {
   for (const text of [
     `> ${WORDS}`,
     `  > ${WORDS}`,
     `- > ${WORDS}`,
     `* 1. > ${WORDS}`,
     `- [ ] > ${WORDS}`,
+    `> A title\n${WORDS}`,
     `\`\`\`text\n${WORDS}\n\`\`\``,
     `- \`\`\`\n  ${WORDS}\n  \`\`\``,
     `2) ~~~~\n~~~\n${WORDS}\n~~~~`,
-    `<blockquote>${WORDS}</blockquote>`,
-    `<BLOCKQUOTE cite="x">\n<blockquote>a</blockquote>\n${WORDS}\n</BLOCKQUOTE>`,
-    `<pre><code>\n${WORDS}\n</code></pre>`,
-    `<pre>\n${WORDS}`,
     `Code:\n\n    ${WORDS}`,
     `\t${WORDS}`,
+    `<BLOCKQUOTE cite="x">${WORDS}</BLOCKQUOTE>`,
+    `<pre><code>\n${WORDS}\n</code></pre>`,
     `<details><summary>Diff</summary>\n\n${WORDS}\n</details>`,
+    `> A title\n<details>\n\n${WORDS}\n</details>`,
   ]) {
     assert.equal(speaks(text), false, text);
   }
 });
 
-it("keeps the reviewer's own words, also after a quote has ended", () => {
+it("keeps the reviewer's own words before a block and around quoted lines", () => {
   for (const text of [
     WORDS,
     `- ${WORDS}`,
     `**${WORDS}**`,
-    `\`\`\`ts\nconst widget = 1;\n\`\`\`\n${WORDS}`,
-    `- \`\`\`\n  code\n  \`\`\`\n${WORDS}`,
-    `<blockquote>a</blockquote>\n${WORDS}`,
-    `</pre>\n${WORDS}`,
+    `> A title\n\n${WORDS}`,
+    `> <pre>\n\n${WORDS}`,
     `<preview>\n${WORDS}`,
+    `${WORDS}\n\`\`\`ts\nconst widget = 1;\n\`\`\``,
+    `${WORDS}\n\n<details>\nAbout this service\n</details>`,
+    `${WORDS} <details>About</details>`,
   ]) {
     assert.equal(speaks(text), true, text);
   }
 });
 
-it("nothing inside one kind of quote ends another", () => {
-  const words = `</pre>\n${WORDS}`;
-  assert.equal(speaks(`> <pre>\n\`\`\`\n${words}\n\`\`\``), false);
-  assert.equal(speaks(`<pre>\n\`\`\`\n${words}\n\`\`\``), false);
-  assert.equal(speaks(`<pre>\n\`\`\`\n\`\`\`\n${WORDS}\n</pre>`), false);
+it("quoted text cannot end the block it stands in, whatever it closes or opens", () => {
+  const tags = ["blockquote", "pre", "details"];
+  for (const outer of tags) {
+    const quote = (text: string): string => `<${outer}>\n${text}\n</${outer}>`;
+    assert.equal(speaks(`<${outer}>\n${WORDS}`), false, `${outer}, never closed`);
+    for (const inner of tags) {
+      // The same tag is the matching end; with a new opening tag every mark is in balance.
+      assert.equal(speaks(quote(`a</${inner}>\n${WORDS}`)), false, `</${inner}> in ${outer}`);
+      assert.equal(speaks(quote(`a</${inner}>\n${WORDS}\n<${inner}>`)), false, "in balance");
+    }
+  }
+  const fence = "```";
+  assert.equal(speaks(`${fence}\na\n${fence}\n${WORDS}\n${fence}\n${fence}`), false, "a fence");
+  assert.equal(speaks(`</pre>\n${WORDS}`), false, "an end without a beginning");
 });

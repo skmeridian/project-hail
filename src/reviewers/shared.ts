@@ -155,51 +155,42 @@ export function scannable(body: string): string {
 /** List marks in front of a line's own text: `- `, `2. `, `- [ ] `, also nested. */
 const LIST_MARKS = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)*/u;
 
-/** For each line, whether it is a `>` quote or in a code block (fenced, or indented by four spaces), also behind a list mark. */
-function inMarkdownQuote(lines: readonly string[]): boolean[] {
-  let fence: string | null = null;
-  return lines.map((line) => {
-    const start = line.replace(LIST_MARKS, "");
-    if (fence !== null) {
-      const close = /^\s*(`{3,}|~{3,})\s*$/u.exec(line)?.[1];
-      if (close?.startsWith(fence) === true) fence = null;
-      return true;
-    }
-    fence = /^(`{3,}|~{3,})/u.exec(start)?.[1] ?? null;
-    return fence !== null || start.startsWith(">") || /^(?: {4}| {0,3}\t)/u.test(line);
-  });
-}
-
-/** For each line, whether a `<blockquote>`, `<pre>` or `<details>` element is open on it. */
-function inHtmlQuote(lines: readonly string[]): boolean[] {
-  let depth = 0;
-  return lines.map((line) => {
-    let quoted = depth > 0;
-    for (const [, close] of line.matchAll(/<(\/?)(?:blockquote|pre|details)(?![\w-])/giu)) {
-      depth = close === "/" ? Math.max(0, depth - 1) : depth + 1;
-      quoted ||= depth > 0;
-    }
-    return quoted;
-  });
-}
+/** A code block's fence, and the HTML elements that hold quoted text or code. The words inside can hold the end mark too. */
+const FENCE = /^(?:`{3}|~{3})/u;
+const HTML_QUOTE = /<\/?(?:blockquote|pre|details)(?![\w-])/iu;
+const INDENTED_CODE = /^(?: {4}| {0,3}\t)/u;
 
 /**
- * The text without what it quotes: `>` lines and code blocks, also behind a
- * list mark, and the lines of `<blockquote>`, `<pre>` and `<details>`. Each
- * such line becomes a lone `>`. Pure. Takes {@link scannable} text.
+ * The words that are surely the writer's own: everything before the first
+ * fenced code block and the first `<blockquote>`, `<pre>` or `<details>`,
+ * without `>` quotes (also behind a list mark, and with the lines that go on
+ * under one) and without indented code. Pure. Takes {@link scannable} text.
  *
- * Invariant: whoever writes the pull request can make a reviewer quote a line
- * of their choice, so a quoted line never speaks for the reviewer. The two
- * rules read the whole text independently, so nothing written inside one kind
- * of quote can end another. A quote that is never closed runs to the end.
+ * Invariant: whoever writes the pull request can make a reviewer quote text
+ * of their choice, so quoted text never speaks for the reviewer. That text
+ * can itself hold a closing fence or tag and open a new one, which leaves
+ * every mark in balance. So the end of a block proves nothing, and nothing
+ * after the first one counts. A lone closing tag is treated the same way.
  */
 export function unquoted(text: string): string {
-  const lines = text.split("\n");
-  const markdown = inMarkdownQuote(lines);
-  const html = inHtmlQuote(lines);
-  return lines
-    .map((line, index) => (markdown[index] === true || html[index] === true ? ">" : line))
-    .join("\n");
+  const own: string[] = [];
+  let quoted = false;
+  for (const line of text.split("\n")) {
+    const start = line.replace(LIST_MARKS, "");
+    if (FENCE.test(start)) break;
+    if (start.startsWith(">")) {
+      quoted = true;
+    } else {
+      quoted &&= line.trim() !== "";
+      const tag = line.search(HTML_QUOTE);
+      if (tag >= 0) {
+        if (!quoted) own.push(line.slice(0, tag));
+        break;
+      }
+    }
+    own.push(quoted || INDENTED_CODE.test(line) ? ">" : line);
+  }
+  return own.join("\n");
 }
 
 /** Milliseconds of an ISO time, or null when it does not parse. A time that cannot be read orders nothing. */
