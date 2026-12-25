@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
-import { isDone } from "../../../src/pipeline/handlers/effect.js";
+import { isDone, markDone } from "../../../src/pipeline/handlers/effect.js";
+import { HostError } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { claimOfThread, renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { JudgedClaim } from "../../../src/pipeline/handlers/fixAfter.js";
@@ -363,11 +364,13 @@ test("a failing preserve never hides the job's own result", async () => {
 
 test("the loop governor is asked before every fix round and can park it", async () => {
   const w = await ready();
+  const head = w.head();
   w.agents.script(fixed());
   await run(w);
   assert.deepEqual(
-    w.governor.states.map((state) => [state.step, state.threadKey, state.cycle]),
-    [["fix", THREAD, 0]],
+    w.governor.questions,
+    [{ threadKey: THREAD, headSha: head, step: "fix" }],
+    "no counter is passed",
   );
 
   // The next review finds the same problem at the new head: the governor parks the second round.
@@ -380,9 +383,10 @@ test("the loop governor is asked before every fix round and can park it", async 
     until,
   };
   const parked = await run(w);
-  assert.equal(w.governor.states[1]?.head, w.head());
+  assert.equal(w.governor.questions[1]?.headSha, w.head());
   assert.equal(w.agents.calls.length, 1, "a parked round calls no model");
   assert.equal(notices(parked).length, 1);
+  assert.equal(notices(parked)[0]?.["notice"], "limit-parked", "a limit, not a failed fix");
   const waits = await w.waits();
   assert.equal(waits.length, 1);
   assert.equal(waits[0]?.expiresAt?.getTime(), until.getTime());
@@ -720,7 +724,8 @@ test("a run that pushed nothing is not a fix round; a push is", async () => {
   pushed.agents.script(fixed());
   await run(pushed);
   assert.equal(await pushed.steps.read({ threadKey: THREAD, headSha: start, step: "fix-run" }), 1);
-  assert.equal((await pushed.harness.threads.get(THREAD))?.cycle, 1, "the round is counted");
+  // One counter: the step ledger the governor reads. The thread's own is not touched.
+  assert.equal((await pushed.harness.threads.get(THREAD))?.cycle, 0);
 });
 
 const decline = (specRef: string): unknown => ({
@@ -756,7 +761,6 @@ test("accepted declines are that head's pass, and the head is not handed to a mo
   assert.equal(pass?.verdict, "pass");
   assert.equal(pass.detail["shadow"], undefined);
   assert.equal(await w.steps.read({ threadKey: THREAD, headSha: head, step: "fix-run" }), 1);
-  assert.equal((await w.harness.threads.get(THREAD))?.cycle, 1);
   assert.match(w.posted()[0] ?? "", /nothing to push/u);
 
   const again = await run(w);
@@ -850,6 +854,7 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
   assert.deepEqual(rows.map((row) => row.kind).sort(), [
     "fix-post",
     "fix-push",
+    "fix-shadowed",
     "fix-verified",
     "notice.terminal",
     "thread-reply",
@@ -859,7 +864,6 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
     rows.every((row) => row.detail?.["shadow"] === true),
     "every row is flagged",
   );
-  assert.equal((await w.harness.threads.get(THREAD))?.cycle, 1, "counted like a live round");
   assert.equal(await w.steps.read({ threadKey: THREAD, headSha: before, step: "fix-run" }), 1);
   assert.equal(w.fixCheckouts.released, 1);
 
@@ -910,11 +914,79 @@ test("a repository taken over by another instance during the run is not pushed t
     w.harness.epoch += 1;
     return fixed()(runner, request);
   });
-  const outcome = await run(w);
-  assert.equal(outcome.reason, "not-owned");
+  await assert.rejects(run(w), RunnersPausedError, "queued again, never dropped as ignored");
   assert.ok(!w.fixCheckouts.calls.some((call) => call.startsWith("push")));
   assert.deepEqual(w.posted(), []);
   assert.ok(w.fixCheckouts.calls.includes("preserve"));
+});
+
+test("a repository taken over after the push pauses the job before the next write", async () => {
+  const w = await ready();
+  w.fixCheckouts.onPushed = (head) => {
+    w.host.pushHead(w.pr, head);
+    w.harness.epoch += 1;
+  };
+  w.agents.script(fixed());
+  await assert.rejects(run(w), RunnersPausedError);
+  assert.deepEqual(w.posted(), []);
+});
+
+test("a queued pull request leaves the merge queue before the push, or nothing is pushed", async (t) => {
+  const queued = async (): Promise<World> => {
+    const w = await ready();
+    w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
+    w.host.setQueueState(w.pr, "queued");
+    w.agents.script(fixed());
+    return w;
+  };
+  const pushed = (w: World): boolean =>
+    w.fixCheckouts.calls.some((call) => call.startsWith("push"));
+
+  await t.test("dequeued first, then pushed", async () => {
+    const w = await queued();
+    let inQueue: unknown = "not pushed";
+    const onPushed = w.fixCheckouts.onPushed;
+    w.fixCheckouts.onPushed = (head) => {
+      inQueue = w.host.callsTo("mergeQueue.dequeue").length;
+      onPushed(head);
+    };
+    assert.equal((await run(w)).reason, "fix-pushed");
+    assert.equal(inQueue, 1);
+  });
+  for (const op of ["mergeQueue.dequeue", "mergeQueue.entry"] as const) {
+    await t.test(`${op} fails`, async () => {
+      const w = await queued();
+      w.host.fail(op, "transient", { times: 1 });
+      await assert.rejects(run(w), HostError);
+      assert.equal(pushed(w), false);
+      assert.ok(w.fixCheckouts.calls.includes("preserve"));
+    });
+  }
+  await t.test("still queued although a dequeue is on record", async () => {
+    const w = await queued();
+    w.effects.seed(THREAD, "fix-dequeue", `${w.head()}:`, "confirmed", w.head());
+    await assert.rejects(run(w), /still in the merge queue/u);
+    assert.equal(pushed(w), false);
+  });
+});
+
+test("shadow mode: a head another notice already stands at still runs its fix once", async () => {
+  const w = await ready();
+  const head = w.head();
+  w.harness.mode = "shadow";
+  const target = { host: w.deps.forges.get(w.host.forgeId), repo: w.pr.repo };
+  const terminal = { threadKey: THREAD, kind: "notice.terminal", key: head, head };
+  await markDone(w.deps, target, terminal, { reason: "another-stop" });
+  w.agents.script(fixed());
+  assert.equal((await run(w)).reason, "fix-shadowed");
+  assert.equal((await run(w)).reason, "already-shadowed");
+  assert.equal(w.agents.calls.length, 1);
+
+  // A trusted retry clears the terminal record, and the head may run again.
+  await w.effects.clearHead(THREAD, "notice.terminal", head);
+  w.agents.script(fixed());
+  assert.equal((await run(w)).reason, "fix-shadowed");
+  assert.equal(w.agents.calls.length, 2);
 });
 
 test("a repository with no fixer configured runs nothing", async () => {

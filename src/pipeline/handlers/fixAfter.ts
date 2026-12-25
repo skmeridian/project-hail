@@ -16,6 +16,7 @@ import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
+import { ownershipLost } from "./shared.js";
 
 /** Effect kinds of the fix step's outward writes. */
 export const FIX_POST_EFFECT = "fix-post";
@@ -313,7 +314,7 @@ export async function answerThreads(
       () => host.threads.reply(pr, thread.id, text),
       async () => ({ happened: (await readBack()) === true }),
     );
-    if (replied.status === "not-owned") continue;
+    if (replied.status === "not-owned") throw ownershipLost();
     // In shadow mode no reply exists to read back; the resolve it would earn is logged the same way.
     const shadow = replied.status === "shadowed";
     const decision = decideThreadResolution({
@@ -346,7 +347,8 @@ export async function answerThreads(
         return { happened: threads.find((item) => item.id === thread.id)?.resolved === true };
       },
     );
-    if (done.status === "shadowed" || done.status === "not-owned") continue;
+    if (done.status === "not-owned") throw ownershipLost();
+    if (done.status === "shadowed") continue;
     resolved += 1;
   }
   return resolved;
@@ -395,14 +397,14 @@ export function renderFixSummary(
  * consent re-read, ownership and lease fenced, an unknown outcome settled by
  * reading the bot's own comment back.
  */
-export function postFixSummary(
+export async function postFixSummary(
   deps: AgentStepDeps,
   to: FixAudience,
   body: string,
   pushed = true,
 ): Promise<PostResult> {
   const needle = fixHeading(to.newHead, pushed);
-  return postOnce(deps.kit, to.ctx, to.scope, {
+  const posted = await postOnce(deps.kit, to.ctx, to.scope, {
     threadKey: to.threadKey,
     effectKind: FIX_POST_EFFECT,
     effectKey: to.newHead,
@@ -410,4 +412,6 @@ export function postFixSummary(
     body,
     isThisPost: (comment) => comment.body.includes(needle),
   });
+  if (posted === "not-owned") throw ownershipLost();
+  return posted;
 }

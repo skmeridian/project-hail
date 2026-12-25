@@ -7,6 +7,7 @@ import type { HandlerContext } from "../../core/types.js";
 import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
@@ -16,17 +17,19 @@ import { judgeClaims } from "./fixAfter.js";
 import type { JudgedClaim } from "./fixAfter.js";
 import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
-import { markDone } from "./effect.js";
+import { effect, markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { FIX_RUN_STEP } from "./review.js";
 import type { StoredFinding } from "./reviewPrompt.js";
-import { nextStageKind, stopNotice, stopWith, withoutConsent } from "./shared.js";
+import { nextStageKind, ownershipLost, stopNotice, stopWith, withoutConsent } from "./shared.js";
 import { stepJob } from "./stages.js";
 
 /** The step name under which unusable fix results are counted per head. */
 export const FIX_STEP = "fix";
+/** The effect that takes a pull request out of the merge queue before a push. */
+export const DEQUEUE_EFFECT = "fix-dequeue";
 /** The record that a fix was pushed (in shadow mode: would have been), keyed by the head it produced. */
 export const FIX_PUSH_EFFECT = "fix-push";
 
@@ -59,6 +62,37 @@ export interface FixScene {
   readonly threadIds: readonly string[];
 }
 
+/**
+ * Takes the pull request out of the forge's merge queue before a push.
+ *
+ * Invariant: returns only when the queue was read and does not hold the pull
+ * request, or the forge has no queue. A failed read, a failed dequeue and an
+ * entry that is still there afterwards all throw, so the push does not happen
+ * and the job is retried from a fresh read.
+ */
+async function leaveMergeQueue(deps: AgentStepDeps, scene: FixScene): Promise<void> {
+  const { ctx, scope, threadKey, pull } = scene;
+  const { mergeQueue } = scope.host;
+  if (mergeQueue === undefined) return;
+  const entry = await mergeQueue.entry(scope.pr);
+  if (beforePush({ ok: true, value: entry }) === "push") return;
+  // Keyed by the entry, not only the head: the same head may be queued again later.
+  const key = `${pull.headSha}:${entry?.enqueuedAt ?? ""}`;
+  const left = await effect(
+    deps.kit,
+    ctx,
+    scope,
+    { threadKey, kind: DEQUEUE_EFFECT, key, head: pull.headSha },
+    () => mergeQueue.dequeue(scope.pr),
+    async () => ({ happened: (await mergeQueue.entry(scope.pr)) === null }),
+  );
+  if (left.status === "not-owned") throw ownershipLost();
+  if ((await mergeQueue.entry(scope.pr)) !== null) {
+    throw new TransientError("the pull request is still in the merge queue; nothing was pushed");
+  }
+  ctx.log.event("fix.dequeued", { head: pull.headSha });
+}
+
 /** What a disposition may name: the findings, which need an answer, and the open threads, which may have one. */
 export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Finding[] {
   const ids = new Set(scene.findings.map((finding) => finding.id));
@@ -80,6 +114,8 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   leaves the host.
  * - Before every push the diff that would leave is scanned for secrets, and
  *   the host's diff policy runs inside `push`. A hit refuses the push.
+ * - A pull request in a merge queue is taken out of it before the push. When
+ *   that fails or cannot be confirmed, nothing is pushed.
  * - A push is sent only when the repository's write mode is `live`. In
  *   shadow mode the same checks run as a dry run, `effect.would` is logged
  *   and the step goes on against the local head, so what follows a push is
@@ -142,11 +178,7 @@ export async function finishInCheckout(
   // A push is a write: it is sent only under the ownership epoch the job started with.
   const grant = await ownership(deps.kit, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
-    return {
-      kind: "ignored",
-      reason: "not-owned",
-      summary: "the repository is no longer this installation's; nothing was pushed",
-    };
+    throw ownershipLost();
   }
   const fresh = await host.prs.get(pr);
   const replan = (head: string | null): OutcomeWithFollowUps => ({
@@ -174,6 +206,7 @@ export async function finishInCheckout(
 
   // A push is not a code-host call, so the write guard cannot hold it back: ask it first.
   const live = writeModeOf(host, pr.repo) === "live";
+  if (live) await leaveMergeQueue(deps, scene);
   const push = await checkout.push(live ? "send" : "dry-run");
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
   switch (push.kind) {

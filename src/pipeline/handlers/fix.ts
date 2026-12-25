@@ -17,7 +17,7 @@ import type { TurnInput } from "./agentTurn.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { markDone, SHADOW_FLAG } from "./effect.js";
+import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
 import type { FixCheckout } from "./fixPorts.js";
 import { renderFixPrompt } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
@@ -43,6 +43,8 @@ import { stepJob } from "./stages.js";
 
 /** The reason a shadow round ends with, in the outcome and in its terminal record. */
 const SHADOWED = "fix-shadowed";
+/** The record that shadow mode finished the fix round of a head, keyed by that head. */
+export const FIX_SHADOWED_EFFECT = "fix-shadowed";
 
 /**
  * Builds the handler for `run.fixer`.
@@ -61,6 +63,10 @@ const SHADOWED = "fix-shadowed";
  * - A head whose blocking findings were all declined on a trusted
  *   instruction is recorded as passed (source `decline`), and is not handed
  *   to a model again. A deferred finding stays open and is a human's to decide.
+ * - The handler keeps no loop count of its own: a finished round is spent
+ *   once in the step ledger (`FIX_RUN_STEP`), which the governor reads.
+ * - A repository that changes hands during the job stops it before the next
+ *   write, and the job comes back later (paused), without a verdict or a notice.
  * - Shadow mode counts and records what live does. The head never moves
  *   there, so the round ends in a recorded terminal state at that head and
  *   the next event plans nothing.
@@ -117,8 +123,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     }
     const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: headSha, head: headSha };
     if (shadow) {
-      const ended = await kit.effects.get(threadKey, terminal.kind, terminal.key);
-      if (ended?.state === "confirmed" && ended.detail?.["reason"] === SHADOWED) {
+      // Both records: a trusted retry clears the terminal one, and then the head may run again.
+      const ran = await isDone(kit, scope, { ...terminal, kind: FIX_SHADOWED_EFFECT });
+      if (ran && (await isDone(kit, scope, terminal))) {
         skipped("already-shadowed");
         return {
           kind: "ignored",
@@ -156,7 +163,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const files = await host.prs.files(pr);
     const diff = await host.prs.diff(pr);
     const fixRuns = await deps.steps.byHead(threadKey, FIX_RUN_STEP);
-    const governed = await governRound(deps, { threadKey, head: headSha, step: "fix" }, log);
+    const governed = await governRound(deps, { threadKey, headSha, step: "fix" }, log);
     if (governed !== null) {
       skipped("loop-governor");
       return governed;
@@ -192,7 +199,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       role: fix.fix.assignment.role,
       profile: "workspace-write",
       settings: fix.fix,
-      round: Object.keys(fixRuns).length + 1,
+      round: Object.values(fixRuns).reduce((sum, runs) => sum + runs, 1),
       repoConfigTrusted: consent.authorTrusted,
       now: clock.now(),
       log,
@@ -282,9 +289,6 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       refuted: judged.filter((claim) => claim.judgement === "refuted").length,
       unanswered: coverage.unanswered.length,
     });
-    // The run handed back a result: a round, counted by compare-and-set and the same way in shadow.
-    const thread = await kit.threads.get(threadKey);
-    if (thread !== null) await kit.threads.beginCycle(threadKey, thread.cycle);
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
@@ -308,6 +312,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (mode === "shadow") {
       // The remote head never moved: nothing is queued at a head that does not exist there, and the
       // thread ends here in a recorded state, so the next event does not run the same round again.
+      // The round has a record of its own: another notice may already stand at this head.
+      await markDone(kit, scope, { ...terminal, kind: FIX_SHADOWED_EFFECT });
       await markDone(kit, scope, terminal, { reason: SHADOWED });
       return {
         kind: "done",
