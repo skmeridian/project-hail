@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) can ask one or more external reviewers for a second opinion after its own review has passed. An external reviewer is anything that reviews a pull request outside Hail's own agent run and answers on the pull request: a hosted review service, a person or team, a required check.
 
-Status: pre-alpha. The reviewer logic described here is implemented and unit-tested as pure functions, except where a section says otherwise. The pipeline step that calls it (`run.external-review`) and the configuration loader do not exist yet, so nothing on this page can be switched on today.
+Status: pre-alpha. The reviewer logic described here is implemented and unit-tested as pure functions, except where a section says otherwise. The pipeline step that calls it (the `run.external-review` handler in `src/pipeline/handlers`) exists and is tested against in-memory fakes; nothing registers it with a worker and the configuration loader does not build a chain yet, so nothing on this page can be switched on today. That handler does not launch `agent` reviewers: it reads the results the host recorded for them.
 
 Hail ships no preset for any product. A reviewer is recognised only by what you configure. The files in [`examples/reviewers/`](../examples/reviewers/README.md) are illustrations with invented names and phrases; verify every phrase against the product's current behaviour before relying on it.
 

@@ -1,0 +1,245 @@
+import type { Handler, JsonObject, NewJob } from "../../core/types.js";
+import type { MemberState } from "../../reviewers/chain.js";
+import type { FindingRef } from "../../reviewers/types.js";
+import { buildNotice, roundBrakeNotice } from "../notices.js";
+import { fingerprintFinding } from "../protocol/findingIdentity.js";
+import type { Notice } from "../types.js";
+
+import { readActivity, readChain } from "./externalChain.js";
+import type { ChainReading } from "./externalChain.js";
+import { stepJob } from "./stages.js";
+import { ignore, isOutcome } from "./common.js";
+import { consentStop, headSince, openStage, stopJob } from "./stageKit.js";
+import type { StageDeps, StageOutcome } from "./stageKit.js";
+
+/** Wait reason of a thread parked on its external reviewers. */
+export const EXTERNAL_PENDING = "external-pending";
+/** The shortest wait registered, so an expiry that is already due cannot spin the queue. */
+const MIN_WAIT_MS = 60_000;
+/** Log event of a job this handler ended without acting. */
+const EVENT = "external.skipped";
+/** The verdict source name the internal review owns; no external reviewer may use it. */
+const INTERNAL_SOURCE = "internal";
+
+/**
+ * What the fixer is told about one external finding: where it is and its
+ * host-computed identity. The reviewer's text is not stored; the fixer reads
+ * it from the code host by id, quoted as data.
+ *
+ * Invariant: the fingerprint's source is `external`, so it never equals the
+ * fingerprint of an internal finding, whatever path, line and title agree.
+ */
+function findingDetail(finding: FindingRef): JsonObject {
+  const title = finding.body.split(/\r?\n/u, 1)[0]?.slice(0, 200).trim() ?? "";
+  const print = fingerprintFinding(
+    {
+      title: title === "" ? `${finding.source}:${finding.id}` : title,
+      ...(finding.path === undefined ? {} : { file: finding.path }),
+      ...(finding.line === undefined ? {} : { line: finding.line }),
+    },
+    "external",
+  );
+  return {
+    source: finding.source,
+    id: finding.id,
+    ...(finding.path === undefined ? {} : { path: finding.path }),
+    ...(finding.line === undefined ? {} : { line: finding.line }),
+    fingerprint: { ...print },
+  };
+}
+
+/** Appends each member's settled verdict for this head to the verdict log, once. */
+async function recordVerdicts(
+  deps: StageDeps,
+  threadKey: string,
+  head: string,
+  cycle: number,
+  members: readonly MemberState[],
+): Promise<void> {
+  const known = await deps.verdicts.atHead(threadKey, head);
+  for (const { id, verdict } of members) {
+    // Only a verdict that names this head is recorded for it.
+    if ((verdict.kind !== "approved" && verdict.kind !== "changes") || verdict.at !== head)
+      continue;
+    const outcome = verdict.kind === "approved" ? "pass" : "changes";
+    if (known.some((row) => row.source === id && row.verdict === outcome)) continue;
+    const detail: JsonObject =
+      verdict.kind === "approved"
+        ? { evidenceId: verdict.evidenceId, binding: verdict.binding }
+        : { findings: verdict.findings.map(findingDetail) };
+    await deps.verdicts.record({
+      threadKey,
+      headSha: head,
+      source: id,
+      verdict: outcome,
+      cycle,
+      detail,
+    });
+  }
+}
+
+/**
+ * The handler of `run.external-review`: asks the configured reviewer chain
+ * about the current head and routes on its answer. Pure IO shell; every
+ * decision is `decideSummon`, `evaluateChain` or the loop governor.
+ *
+ * Invariants:
+ * - Stage `off`: nobody is asked and nothing is read; the thread goes to the gate.
+ * - Every verdict is for the head read in this job; it is appended to the
+ *   verdict log before the thread is routed.
+ * - The next step (fixer, gate, notice) is returned with the outcome and
+ *   stored with the job's ending in one write.
+ * - A chain that is still waiting leaves a wait WITH an expiry whose
+ *   follow-up is this stage again; past the configured limit the stage stops
+ *   with one notice instead of waiting on.
+ * - Consent is read immediately before the first summon; without it nothing
+ *   is asked and nothing is said.
+ * - `advisory`: verdicts are recorded and never block; the thread goes on to the gate.
+ */
+export function externalReviewHandler(deps: StageDeps): Handler {
+  return async (ctx): Promise<StageOutcome> => {
+    const threadKey = ctx.job.threadKey;
+    const target = await openStage(deps, ctx, EVENT);
+    if (isOutcome(target)) return target;
+    const { host, pr: ref, pull: pr, settings } = target;
+    const head = pr.headSha;
+    const mode = deps.stages(ref.repo).external;
+    const toGate: NewJob[] = [stepJob("run.merge", threadKey, head)];
+    const stop = (notice: Notice, summary: string): StageOutcome => {
+      deps.metrics.inc("hail_external_reviews_total", { result: notice.reason });
+      return { kind: "done", reason: notice.reason, summary, followUps: [stopJob(notice)] };
+    };
+    const context = { threadKey, head, retryTag: settings.tags.retry };
+
+    if (mode === "off") {
+      const skipped = ignore(ctx, EVENT, "stage-off", "external review is switched off here");
+      return { ...skipped, followUps: toGate };
+    }
+    const setup = deps.externalReview(ref.repo);
+    if (setup === null || setup.chain.reviewers.includes(INTERNAL_SOURCE)) {
+      return stop(
+        buildNotice({
+          kind: "config-invalid",
+          threadKey,
+          head,
+          reason: "external-not-configured",
+          what: "The external review did not run.",
+          why: "External review is switched on for this repository, but no usable reviewer chain is configured.",
+          actions: ["Ask the operator to configure the reviewer chain or to switch the stage off."],
+        }),
+        "no usable reviewer chain is configured",
+      );
+    }
+
+    const [activity, since, thread] = await Promise.all([
+      readActivity(deps, host, pr, threadKey),
+      headSince(deps, threadKey, head),
+      deps.threads.ensure(threadKey, ref.repo.slug, ref.number, ref.repo.id),
+    ]);
+    // Consent is the last read before the first write.
+    const withheld = await consentStop(deps, ctx, EVENT, ref);
+    if (withheld !== null) return withheld;
+
+    const reading: ChainReading = await readChain({
+      deps,
+      target,
+      setup,
+      threadKey,
+      activity,
+      headSince: since,
+      ctx,
+    });
+    await recordVerdicts(deps, threadKey, head, thread.cycle, reading.members);
+    const { verdict } = reading;
+    ctx.log.event("external.verdict", {
+      head,
+      verdict: verdict.kind,
+      summoned: [...reading.summoned],
+      mode,
+    });
+    const done = (summary: string, followUps: readonly NewJob[]): StageOutcome => {
+      deps.metrics.inc("hail_external_reviews_total", { result: verdict.kind });
+      return { kind: "done", reason: `external-${verdict.kind}`, summary, followUps };
+    };
+
+    switch (verdict.kind) {
+      case "approved":
+        return done(`approved by ${verdict.by.join(", ")}`, toGate);
+      case "changes": {
+        if (mode === "advisory") return done("findings recorded (advisory)", toGate);
+        const loop = await deps.loopGovernor({ threadKey, head, step: "fix", cycle: thread.cycle });
+        const now = deps.clock.now();
+        if (loop.action === "park" && loop.until.getTime() > now.getTime()) {
+          await deps.waits.wait(threadKey, head, loop.reason, ["command", "push"], loop.until, {
+            onExpiry: "resume",
+            followUp: { kind: "run.external-review", payload: { headSha: head } },
+          });
+          return done(`parked by the loop governor (${loop.reason})`, []);
+        }
+        if (loop.action !== "continue") {
+          return stop(
+            roundBrakeNotice(context, loop.reason, loop.detail),
+            "the loop limit was reached",
+          );
+        }
+        const fix = stepJob("run.fixer", threadKey, head);
+        return done(`${String(verdict.findings.length)} external finding(s)`, [
+          { ...fix, payload: { ...fix.payload, source: "external" } },
+        ]);
+      }
+      case "stalled":
+        if (mode === "advisory") return done("the chain stalled (advisory)", toGate);
+        return stop(
+          buildNotice({
+            kind: "external-review-stalled",
+            threadKey,
+            head,
+            reason: "external-stalled",
+            what: "The external review did not complete.",
+            why: verdict.reason,
+            actions: [
+              "Ask the external reviewer yourself, or change the reviewer configuration.",
+              `Comment \`${settings.tags.retry}\` to ask again at this commit, or push a new commit.`,
+            ],
+          }),
+          "the reviewer chain stalled",
+        );
+      case "waiting": {
+        const now = deps.clock.now().getTime();
+        const deadline = since.getTime() + Math.max(0, setup.waitMs);
+        if (now >= deadline) {
+          if (mode === "advisory") return done("no answer in time (advisory)", toGate);
+          return stop(
+            buildNotice({
+              kind: "external-review-stalled",
+              threadKey,
+              head,
+              reason: `${EXTERNAL_PENDING}-expired`,
+              what: "The external review did not complete.",
+              why: `No answer came within the configured limit from: ${verdict.on.join(", ")}.`,
+              actions: [
+                "Ask the external reviewer yourself, or check that it is installed and running.",
+                `Comment \`${settings.tags.retry}\` to ask again at this commit, or push a new commit.`,
+              ],
+            }),
+            "the external reviewers did not answer in time",
+          );
+        }
+        const silence = reading.nextSilenceAt?.getTime() ?? deadline;
+        const expiresAt = new Date(Math.max(now + MIN_WAIT_MS, Math.min(silence, deadline)));
+        await deps.waits.wait(
+          threadKey,
+          head,
+          EXTERNAL_PENDING,
+          ["comment", "review", "checks", "command"],
+          expiresAt,
+          {
+            onExpiry: "resume",
+            followUp: { kind: "run.external-review", payload: { headSha: head } },
+          },
+        );
+        return done(`waiting on ${verdict.on.join(", ")}`, []);
+      }
+    }
+  };
+}

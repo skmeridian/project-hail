@@ -1,0 +1,302 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { Job, JobKind } from "../../../src/core/types.js";
+import type { PullRequest, Target } from "../../../src/forge/types.js";
+import { SUMMON_EFFECT } from "../../../src/pipeline/handlers/externalChain.js";
+import { EXTERNAL_PENDING } from "../../../src/pipeline/handlers/externalReview.js";
+import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
+import { sameFinding } from "../../../src/pipeline/types.js";
+import type { FindingFingerprint } from "../../../src/pipeline/types.js";
+import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
+import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
+import type { ExternalReviewer, ReviewerPolicy } from "../../../src/reviewers/types.js";
+import { BOT } from "./harness.js";
+import { createStageHarness } from "./stageHarness.js";
+import type { StageHarness } from "./stageHarness.js";
+
+const HELPER = { login: "review-helper[bot]", id: "9001", isBot: true };
+const SUMMON_TEXT = "/review-helper review";
+const MINUTE = 60_000;
+
+function helper(policy: Partial<ReviewerPolicy> = {}, id = "helper"): ExternalReviewer {
+  return createCommentSummonedReviewer({
+    kind: "comment-summoned",
+    id,
+    actors: [{ id: HELPER.id, login: HELPER.login, bot: true }],
+    summon: { comment: SUMMON_TEXT },
+    approved: { in: ["comment"], match: "looks good", commit: "commit ([0-9a-f]{7,40})" },
+    changes: { unresolvedThreads: true, changesRequestedReviews: true },
+    declined: [],
+    policy: {
+      maxSummonsPerHead: 2,
+      silenceMinutes: 20,
+      summonIdentity: "bot",
+      autoReviewsOnPush: false,
+      allowTimeBoundApproval: false,
+      ...policy,
+    },
+  });
+}
+
+interface Scene {
+  readonly h: StageHarness;
+  readonly pr: PullRequest;
+  readonly target: Target;
+  readonly key: string;
+  run(): Promise<{ job: Job; queued: readonly Job[] }>;
+  summons(): string[];
+}
+
+const kinds = (queued: readonly Job[]): JobKind[] => queued.map((job) => job.kind);
+
+function scene(
+  mode: "required" | "advisory" | "off" = "required",
+  reviewers: readonly ExternalReviewer[] = [helper()],
+): Scene {
+  const h = createStageHarness({ stages: { internal: "off", external: mode } });
+  h.setup = {
+    chain: { mode: "all", reviewers: reviewers.map((r) => r.id) },
+    reviewers: createReviewerRegistry(reviewers),
+    waitMs: 120 * MINUTE,
+  };
+  const pr = h.addOptedInPr();
+  const target: Target = { kind: "pr", ...pr.ref };
+  return {
+    h,
+    pr,
+    target,
+    key: h.threadKey(pr.ref),
+    run: () => h.run(h.jobFor("run.external-review", pr.ref, { headSha: pr.headSha })),
+    summons: () =>
+      h.host
+        .peekComments(target)
+        .filter((c) => c.body.startsWith(SUMMON_TEXT))
+        .map((c) => c.body),
+  };
+}
+
+describe("run.external-review handler", () => {
+  it("does nothing but hand over to the gate when the stage is off", async () => {
+    const s = scene("off");
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.kind, "ignored");
+    assert.equal(job.outcome.reason, "stage-off");
+    assert.deepEqual(kinds(queued), ["run.merge"]);
+    assert.deepEqual(s.h.host.writes(), []);
+    assert.deepEqual(s.h.host.callsTo("comments.list"), []);
+    assert.ok(s.h.events().includes("external.skipped"));
+  });
+
+  it("summons once through the effect ledger and parks with an expiry; a redelivery does not summon again", async () => {
+    const s = scene();
+    const first = await s.run();
+    assert.equal(first.job.outcome?.reason, "external-waiting");
+    assert.equal(s.summons().length, 1);
+    assert.match(s.summons()[0] ?? "", new RegExp(`head=${s.pr.headSha} attempt=1`, "u"));
+    const effect = await s.h.effects.get(s.key, SUMMON_EFFECT, `helper:${s.pr.headSha}:1`);
+    assert.equal(effect?.state, "confirmed");
+    assert.equal(effect.head, s.pr.headSha);
+
+    const [wait] = await s.h.waits.list(s.key);
+    assert.equal(wait?.reason, EXTERNAL_PENDING);
+    assert.equal(wait.head, s.pr.headSha);
+    assert.equal(wait.expiresAt?.getTime(), s.h.clock.now().getTime() + 20 * MINUTE);
+    assert.equal(wait.followUp?.kind, "run.external-review");
+    assert.deepEqual(first.queued, []);
+
+    await s.run();
+    assert.equal(s.summons().length, 1, "a repeated job must not post a second summon");
+    assert.equal((await s.h.waits.list(s.key)).length, 1);
+  });
+
+  it("binds an approval to the head, appends it to the verdict log once, and routes to the gate", async () => {
+    const s = scene();
+    await s.run();
+    s.h.clock.advance(MINUTE);
+    s.h.host.addComment(s.target, HELPER, `looks good at commit ${s.pr.headSha}`);
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.reason, "external-approved");
+    assert.deepEqual(kinds(queued), ["run.merge"]);
+    assert.equal(queued[0]?.payload["headSha"], s.pr.headSha);
+    const [row] = await s.h.verdicts.history(s.key);
+    assert.equal(row?.source, "helper");
+    assert.equal(row.verdict, "pass");
+    assert.equal(row.headSha, s.pr.headSha);
+
+    await s.run();
+    assert.equal((await s.h.verdicts.history(s.key)).length, 1, "redelivery appends nothing");
+  });
+
+  it("does not count an approval of an earlier commit for the new head", async () => {
+    const s = scene();
+    await s.run();
+    s.h.clock.advance(MINUTE);
+    s.h.host.addComment(s.target, HELPER, `looks good at commit ${s.pr.headSha}`);
+    const head = s.h.host.pushHead(s.pr.ref);
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.reason, "external-waiting");
+    assert.deepEqual(queued, []);
+    assert.deepEqual(await s.h.verdicts.history(s.key), []);
+    assert.match(s.summons().at(-1) ?? "", new RegExp(`head=${head} attempt=1`, "u"));
+  });
+
+  it("routes findings to the fixer with external fingerprints that never equal an internal one", async () => {
+    const s = scene();
+    await s.run();
+    s.h.host.addThread(s.pr.ref, { author: HELPER, body: "Null check missing", line: 7 });
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.reason, "external-changes");
+    assert.deepEqual(kinds(queued), ["run.fixer"]);
+    assert.equal(queued[0]?.payload["source"], "external");
+    const [row] = await s.h.verdicts.history(s.key);
+    assert.equal(row?.verdict, "changes");
+    const findings = row.detail["findings"] as unknown as { fingerprint: FindingFingerprint }[];
+    const external = findings[0]?.fingerprint;
+    assert.ok(external);
+    assert.equal(external.source, "external");
+    const internal = fingerprintFinding(
+      { title: "Null check missing", file: "src/widget.ts", line: 7 },
+      "internal",
+    );
+    assert.equal(internal.titleHash, external.titleHash);
+    assert.equal(sameFinding(internal, external), false);
+  });
+
+  it("stops with one notice instead of a fix round when the loop governor says stop", async () => {
+    const s = scene();
+    s.h.governor = () => ({
+      action: "stop",
+      reason: "max-fix-rounds",
+      detail: "Three rounds ran.",
+    });
+    s.h.host.addThread(s.pr.ref, { author: HELPER });
+    const { queued } = await s.run();
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.equal(queued[0]?.payload["reason"], "max-fix-rounds");
+    await s.run();
+    const after = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual(kinds(after), ["run.notice"], "one notice job per (reason, head)");
+  });
+
+  it("records findings but does not block when the stage is advisory", async () => {
+    const s = scene("advisory");
+    s.h.host.addThread(s.pr.ref, { author: HELPER });
+    const { queued } = await s.run();
+    assert.deepEqual(kinds(queued), ["run.merge"]);
+    assert.equal((await s.h.verdicts.history(s.key))[0]?.verdict, "changes");
+  });
+
+  it("settles a summon whose outcome was never learned by reading back, not by posting again", async () => {
+    const s = scene();
+    const head = s.pr.headSha;
+    s.h.host.addComment(
+      s.target,
+      BOT,
+      `${SUMMON_TEXT}\n\n<!-- hail: summon reviewer=helper head=${head} attempt=1 -->`,
+    );
+    s.h.effects.seed(s.key, SUMMON_EFFECT, `helper:${head}:1`, "attempted", head);
+    await s.run();
+    assert.equal(s.summons().length, 1, "the summon already on the pull request is not repeated");
+    const first = await s.h.effects.get(s.key, SUMMON_EFFECT, `helper:${head}:1`);
+    assert.equal(first?.state, "confirmed");
+    assert.equal(await s.h.effects.get(s.key, SUMMON_EFFECT, `helper:${head}:2`), null);
+  });
+
+  it("sends the summon when the read-back shows the earlier attempt never arrived", async () => {
+    const s = scene();
+    s.h.effects.seed(s.key, SUMMON_EFFECT, `helper:${s.pr.headSha}:1`, "attempted", s.pr.headSha);
+    await s.run();
+    assert.equal(s.summons().length, 1);
+  });
+
+  it("asks a silent reviewer again within its budget, then stops with exactly one notice", async () => {
+    const s = scene();
+    await s.run();
+    s.h.clock.advance(20 * MINUTE);
+    const expired = await s.h.waits.takeExpired(s.h.clock.now(), 10);
+    assert.equal(expired.length, 1);
+    const followUp = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual(kinds(followUp), ["run.external-review"], "expiry hands over atomically");
+
+    await s.run();
+    assert.equal(s.summons().length, 2);
+    s.h.clock.advance(20 * MINUTE);
+    const { job, queued } = await s.run();
+    assert.equal(s.summons().length, 2, "the summon budget is per head");
+    assert.equal(job.outcome?.reason, "external-stalled");
+    const notices = queued.filter((q) => q.kind === "run.notice");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.payload["notice"], "external-review-stalled");
+    await s.run();
+    const after = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
+    assert.equal(after.length, 1);
+  });
+
+  it("stops with one notice when a reviewer that never falls silent passes the overall limit", async () => {
+    const s = scene("required", [helper({ silenceMinutes: 0 })]);
+    await s.run();
+    const [wait] = await s.h.waits.list(s.key);
+    assert.equal(wait?.expiresAt?.getTime(), s.h.clock.now().getTime() + 120 * MINUTE);
+    s.h.clock.advance(60 * MINUTE);
+    await s.run();
+    const [again] = await s.h.waits.list(s.key);
+    assert.equal(again?.expiresAt?.getTime(), wait.expiresAt.getTime(), "the limit does not slide");
+    s.h.clock.advance(60 * MINUTE);
+    const { queued } = await s.run();
+    assert.equal(queued.filter((q) => q.kind === "run.notice").length, 1);
+    assert.equal(queued[0]?.payload["reason"], "external-pending-expired");
+  });
+
+  it("asks nobody and says nothing without consent", async () => {
+    const s = scene();
+    s.h.host.editPr(s.pr.ref, { labels: [] });
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.kind, "ignored");
+    assert.equal(job.outcome.reason, "no-consent");
+    assert.deepEqual(s.h.host.writes(), []);
+    assert.deepEqual(queued, []);
+    assert.deepEqual(await s.h.waits.list(s.key), []);
+  });
+
+  it("stops with a notice when the stage is on and no chain is configured", async () => {
+    const s = scene();
+    s.h.setup = null;
+    const { queued } = await s.run();
+    assert.equal(queued[0]?.payload["reason"], "external-not-configured");
+    assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  it("writes nothing once the lease is lost", async () => {
+    const s = scene();
+    s.h.effects.leaseLost = true;
+    await s.run();
+    assert.deepEqual(s.summons(), []);
+  });
+
+  it("in shadow mode logs the summon it would send, sends nothing and records no summon", async () => {
+    const s = scene();
+    s.h.mode = "shadow";
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "external-waiting");
+    assert.deepEqual(s.h.host.writes(), []);
+    assert.ok(s.h.events().includes("effect.would"));
+    assert.deepEqual(
+      s.h.effects.all().filter((row) => row.kind.startsWith("external-summon")),
+      [],
+    );
+    assert.equal((await s.h.waits.list(s.key)).length, 1);
+
+    s.h.mode = "live";
+    await s.run();
+    assert.equal(s.summons().length, 1, "the summon happens for real once the repository is live");
+  });
+
+  it("leaves a repository alone when its writes are off", async () => {
+    const s = scene();
+    s.h.mode = "off";
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "writes-off");
+    assert.deepEqual(s.h.host.calls, []);
+  });
+});

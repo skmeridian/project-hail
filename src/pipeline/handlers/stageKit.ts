@@ -1,0 +1,137 @@
+import type { HandlerContext, NewJob, Outcome, VerdictLog } from "../../core/types.js";
+import type { PrRef, PullRequest, RepoRef } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
+import type { WriteMode } from "../../forge/writeGuard.js";
+import type { AgentReviewRecord, ReviewerChain, ReviewerRegistry } from "../../reviewers/types.js";
+import type { Notice } from "../types.js";
+
+import { ignore, isOutcome, noticeJob, readPr, scopeOf } from "./common.js";
+import type { Scope } from "./common.js";
+import type { HandlerDeps } from "./deps.js";
+import { readConsentOrRetry } from "./post.js";
+
+/** The external reviewer set-up of one repository, built by composition from the base branch's configuration. */
+export interface ExternalReviewSetup {
+  readonly chain: ReviewerChain;
+  readonly reviewers: ReviewerRegistry;
+  /**
+   * How long the chain may stay unanswered at one head, in milliseconds,
+   * counted from when the head was first seen. Past it the thread stops with
+   * one notice, so a reviewer that never falls silent cannot hold it for ever.
+   */
+  readonly waitMs: number;
+}
+
+/**
+ * What the stage handlers (external review, gate, merge) need on top of the
+ * shared bundle. Composition supplies every member; a handler reads no
+ * configuration itself.
+ */
+export interface StageDeps extends HandlerDeps {
+  /** The append-only record of accepted verdicts. */
+  readonly verdicts: VerdictLog;
+  /** The reviewer chain of a repository, or null when none is configured. */
+  externalReview(repo: RepoRef): ExternalReviewSetup | null;
+  /** Results the host recorded for `agent` reviewers at this head. Absent: no agent reviewer is configured. */
+  agentReviews?(threadKey: string, head: string): Promise<readonly AgentReviewRecord[]>;
+}
+
+/** An outcome together with the jobs stored with it in one write. */
+export type StageOutcome = Outcome & { readonly followUps?: readonly NewJob[] };
+
+/** Effect kind under which the first sighting of a head is recorded. */
+export const HEAD_SEEN_EFFECT = "head-seen";
+
+/**
+ * When Hail first saw this head, from its own record; the first call records
+ * "now". Waits about a head are measured from here.
+ *
+ * Invariant: the answer for one head never moves, however often the head is
+ * evaluated, so re-evaluating cannot extend a wait.
+ */
+export async function headSince(
+  deps: Pick<HandlerDeps, "effects" | "clock">,
+  threadKey: string,
+  head: string,
+): Promise<Date> {
+  const read = async (): Promise<Date | null> => {
+    const at = (await deps.effects.get(threadKey, HEAD_SEEN_EFFECT, head))?.detail?.["at"];
+    const ms = typeof at === "string" ? Date.parse(at) : Number.NaN;
+    return Number.isNaN(ms) ? null : new Date(ms);
+  };
+  const known = await read();
+  if (known !== null) return known;
+  const now = deps.clock.now();
+  await deps.effects.record(threadKey, HEAD_SEEN_EFFECT, head, { at: now.toISOString() });
+  // Another job may have recorded it first; the stored time wins.
+  return (await read()) ?? now;
+}
+
+/**
+ * The job that posts the one notice of a stop, from a built notice.
+ *
+ * Invariant: the job carries host-written text only (a `Notice` never holds
+ * untrusted text): why it stopped, then what a person can do.
+ */
+export function stopJob(notice: Notice): NewJob {
+  return noticeJob(notice.threadKey, {
+    kind: notice.kind,
+    reason: notice.reason,
+    head: notice.head,
+    detail: [notice.why, ...notice.actions].join(" "),
+  });
+}
+
+/** The pull request a stage job is about, read fresh, with everything a stage decides from. */
+export interface StageTarget extends Scope {
+  readonly pull: PullRequest;
+  /** `live`, or `shadow`: writes are held back by the guard and nothing may be recorded as sent. */
+  readonly mode: Exclude<WriteMode, "off">;
+}
+
+/**
+ * Opens a stage job: ownership and configuration first (`scopeOf`), then the
+ * write mode, then the pull request read fresh. Returns the outcome that ends
+ * the job when there is nothing to act on.
+ *
+ * Invariants: nothing is taken from the job payload but the thread key; a
+ * repository that is not owned, not configured or whose writes are off is
+ * left alone before any forge call; a closed or vanished pull request ends
+ * the job quietly.
+ */
+export async function openStage(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  event: string,
+): Promise<StageTarget | StageOutcome> {
+  const scope = await scopeOf(deps, ctx, event);
+  if (isOutcome(scope)) return scope;
+  const mode = writeModeOf(scope.host, scope.repo);
+  if (mode === "off") {
+    return ignore(ctx, event, "writes-off", "writes are off for this repository");
+  }
+  const pull = await readPr(scope);
+  if (pull?.state !== "open") {
+    return ignore(ctx, event, "not-open", `the pull request is ${pull?.state ?? "gone"}`);
+  }
+  return { ...scope, pull, mode };
+}
+
+/**
+ * Reads consent now and turns "no" into the outcome that ends the job, or
+ * returns null when consent holds.
+ *
+ * Invariants: called immediately before a side effect, never earlier; "no"
+ * ends the job without a notice (there is no consent to post one); consent
+ * that could not be read is never "granted": the job is retried.
+ */
+export async function consentStop(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  event: string,
+  pr: PrRef,
+): Promise<StageOutcome | null> {
+  const decision = await readConsentOrRetry(deps, pr);
+  if (decision.granted) return null;
+  return ignore(ctx, event, "no-consent", `consent is absent (${decision.reason})`);
+}
