@@ -3,7 +3,11 @@ import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/type
 
 import { commandHandler } from "./command.js";
 import type { HandlerDeps } from "./deps.js";
+import { externalReviewHandler } from "./externalReview.js";
 import { createFixHandler } from "./fix.js";
+import { gateHandler } from "./gate.js";
+import { gateDepsOf } from "./gateFacts.js";
+import { mergeHandler } from "./merge.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
@@ -60,8 +64,12 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
 
   "run.internal-review": createReviewHandler,
 
-  "run.external-review": notImplemented("run.external-review"),
-  "run.merge": notImplemented("run.merge"),
+  "run.external-review": (deps) => externalReviewHandler(gateDepsOf(deps)),
+  // The gate decides; its pass is carried out by the merge executor under the same kind.
+  "run.merge": (deps) => {
+    const stage = gateDepsOf(deps);
+    return gateHandler(stage, mergeHandler(stage));
+  },
   "run.resolve-conflict": notImplemented("run.resolve-conflict"),
   "run.update-branch": createUpdateBranchHandler,
   "run.cleanup-workspace": notImplemented("run.cleanup-workspace"),

@@ -40,6 +40,7 @@ import type { HostRuntime } from "./runtime.js";
 import { assertRootIsolation } from "./startChecks.js";
 import { unavailableAgentStep } from "./unavailableAgentStep.js";
 import { unavailableGovernor } from "./unavailableGovernor.js";
+import { unavailableMergeStep } from "./unavailableMergeStep.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
@@ -213,6 +214,7 @@ export async function composeWorker(
       verdicts: state.verdicts,
       steps: state.steps,
     }),
+    mergeStep: unavailableMergeStep(),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);

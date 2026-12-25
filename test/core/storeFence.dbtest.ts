@@ -21,8 +21,10 @@ import { ThreadRenamedError } from "../../src/core/threadNames.js";
 import { PgThreadStore } from "../../src/core/threads.js";
 import type { Lease, NewJob, OwnershipFence } from "../../src/core/types.js";
 import type { Queryable as UsageQueryable, TransactionalDb } from "../../src/core/usageStore.js";
+import { createUsageLedger, exclusiveLedger } from "../../src/core/usageStore.js";
 import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { PgWaitStore } from "../../src/core/waits.js";
+import { createBudgetLedger } from "../../src/pipeline/budgetLedger.js";
 import {
   PgCommandConsentStore,
   PgLimitGrantStore,
@@ -51,6 +53,7 @@ const TABLES = [
   "command_consent",
   "verdict",
   "step_budget",
+  "usage_ledger",
 ] as const;
 const PAST = new Date(Date.now() - 60_000);
 const RESUME = { followUp: { kind: "run.merge", payload: {} } } as const;
@@ -98,6 +101,14 @@ function stores(fence: WriteFence) {
     jobs: new PgJobStore(testDb.db, { fence, onExhausted: stopNotice }),
     budget: new PgRetryBudgetStore(strict, { fence }),
     artifacts: createArtifactStore(rowsOf(strict), { fence }),
+    usage: createBudgetLedger({
+      rules: [],
+      // Settling, releasing and expiring write outside the fence on purpose.
+      ledger: createUsageLedger(rowsOf(testDb.db)),
+      exclusive: exclusiveLedger(rowsOf(strict), { fence }),
+      now: () => new Date(),
+      unpricedCostUsd: null,
+    }),
   };
 }
 type Stores = ReturnType<typeof stores>;
@@ -145,6 +156,9 @@ const saved = (s: Stores): Promise<unknown> =>
     patch: new Uint8Array([1, 2, 3]),
     createdAt: PAST,
   });
+const RUN = { runId: "r1", threadKey: KEY, repo: "octo-org/widgets", runner: "hosted" };
+const USED = { inputTokens: 120, outputTokens: 30, estimated: false };
+const reservedRun = (s: Stores): Promise<unknown> => s.usage.reserve(RUN, USED);
 const AT = "2026-01-02T03:04:05.000Z";
 const optedIn = (s: Stores): Promise<unknown> => s.optIns.open(KEY, AT);
 const granted = (s: Stores): Promise<unknown> =>
@@ -204,6 +218,7 @@ const CASES: Readonly<Record<string, Case>> = {
   "jobs.supersedeQueued": { seed: queued, write: (s) => s.jobs.supersedeQueued(KEY, "stopped") },
   "budget.spend": { write: spent },
   "budget.reset": { seed: spent, write: (s) => s.budget.reset(KEY, HEAD) },
+  "usage.reserve": { write: reservedRun },
   "artifacts.save": { write: saved },
   "verdicts.record": {
     write: (s) =>
@@ -370,6 +385,33 @@ describe("ownership fence: queue writes that do not need it", () => {
     assert.equal(await jobs.requeueWithoutAttempt(await again(), requeue), true);
     assert.equal(await jobs.fail(await again(), { error: "later", retry: true }), true);
     assert.equal(await jobs.finish(await again(), { kind: "done", summary: "merged" }), true);
+  });
+});
+
+describe("ownership fence: what a run did is recorded whoever owns the repository", () => {
+  const usageRow = async () => {
+    const found = await testDb.db.query<{ state: string; tokens: number }>(
+      `SELECT state, (input_tokens + output_tokens)::int AS tokens FROM usage_ledger`,
+    );
+    return found.rows;
+  };
+
+  it("a run started before the takeover still settles its spend", async () => {
+    await reset();
+    const old = holding(await lease("hail-a"));
+    await reservedRun(old);
+    await takeover("hail-b");
+    assert.equal(await old.usage.settle("r1", USED), true);
+    assert.deepEqual(await usageRow(), [{ state: "settled", tokens: 150 }]);
+  });
+
+  it("a run that never started gives its reservation back, for the new owner to use", async () => {
+    await reset();
+    const old = holding(await lease("hail-a"));
+    await reservedRun(old);
+    await takeover("hail-b");
+    await old.usage.release("r1");
+    assert.deepEqual(await usageRow(), []);
   });
 });
 
