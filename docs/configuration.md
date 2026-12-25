@@ -454,7 +454,7 @@ A slug may be listed once; two entries that differ only by letter case are rejec
 
 ## `defaults`
 
-Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
+Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `mentions`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
 
 ### `trust`
 
@@ -523,6 +523,35 @@ The hidden markers Hail leaves in what it posts. Change the prefix when another 
 | --------------- | ------- | -------------------------------------------------- |
 | `prefix`        | `hail`  | The prefix (namespace) of the markers Hail writes. |
 | `read_prefixes` | `[]`    | Older prefixes that are still read, never written. |
+
+### `mentions`
+
+Whom Hail mentions when it stops and needs an answer from a person. Nobody by default.
+
+| Key      | Default | Meaning                                                                      |
+| -------- | ------- | ---------------------------------------------------------------------------- |
+| `people` | `[]`    | Up to 10 people, written as the table below says.                            |
+| `teams`  | `[]`    | Up to 10 teams, or groups on GitLab, where the code host can mention a team. |
+
+The mentions stand in one line at the end of the notice: `Needs an answer from: ...`. Only notices that wait for a person carry it, such as a stop, a park at a limit or a failed job. A budget warning, the message after a merge and other messages that only inform never do.
+
+- **Only the names listed here are ever mentioned.** An `@name` in anything else Hail posts is made harmless, so text from a pull request cannot notify anybody.
+- **One stop mentions people once.** A repeated job posts nothing new, and when a retry command ends in the same stop at the same commit, the new notice mentions nobody. A stop at a new commit is a new notice and does mention.
+- **Shadow mode mentions nobody,** because it posts nothing.
+
+Write names without the `@`:
+
+| Code host       | A person                 | A team                                        |
+| --------------- | ------------------------ | --------------------------------------------- |
+| GitHub          | the login                | `organization/team`                           |
+| GitLab          | the username             | the path of a group, such as `group/subgroup` |
+| Gitea / Forgejo | the username             | `organization/team`                           |
+| Bitbucket Cloud | the Atlassian account id | not available                                 |
+| Azure DevOps    | the user's id, a UUID    | not available                                 |
+
+A name that does not fit the repository's code host stops the configuration from loading. Teams on a host marked "not available" are ignored, and `hail config check` warns about them. Hail cannot check that an account or team exists, or that the code host will notify it: most hosts notify only people who can read the repository.
+
+These names decide nothing. Who may give Hail commands is set in [`authz`](#authz).
 
 ### `roles`
 
@@ -593,7 +622,9 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 **How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.
 
 - A new test in an existing file is recognised in JavaScript and TypeScript, when it is a whole `it`, `test` or `describe` call outside every existing test. Anything else, such as an import, a hook, a mock or a line inside a test, counts as a change to the existing tests. In other languages any change to an existing test file does.
-- With `harness_paths` set, these are guarded as well: a file that a test script in `package.json` names, and a changed file that a changed test imports and no other code uses. An entry point that no other code names, such as a route file, looks the same: a fix to it together with a new test for it goes to a person.
+- With `harness_paths` set, a file that a test script in `package.json` names is guarded as well (`harness-changed`), and so is an existing file that looks like a helper of the tests (`test-helper-changed`): a test imports it and no other code does. All JavaScript and TypeScript tests of the start commit count, not only the changed ones. Relative paths, `baseUrl` and `paths` of `tsconfig.json`, the usual `@/`, packages of the repository and the entry points in `package.json` are resolved. A mention of the file in a text or a comment is no import.
+- An import that cannot be resolved, or whose path is computed, is ignored unless a changed file may be its target; then a person decides, and the notice names both. The same goes for a repository with more than 20,000 files or 64 MB of code to read, or when reading takes longer than 20 seconds: "could not be determined".
+- A file that only the tests named after it import is their subject and no helper: `route.test.ts` beside `route.ts` or in a `__tests__` folder beside it, or `test/a/b.test.ts` for `src/a/b.ts`. For names that many folders have, such as `index`, `route` or `page`, the folder must match too. The test must exist at the start commit. As soon as another test imports the file, it is a shared helper, also when it has a test of its own, and a person decides. A file that exports only data is never cleared this way. An entry point that no code names and no test is named after goes to a person.
 - A pull request that is meant to change tests still works: its author changes them, or the fixer's refused change goes to a person with one notice. To let the fixer do it, set `allow`.
 - A new test runs code too, in the same process as the others. These rules make tampering visible; they are not a sandbox.
 
@@ -618,9 +649,13 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 | `review.max_rounds_per_pr`          | `{ max: 10, action: park }`                       | Internal review rounds over the life of the pull request.                                                                                    |
 | `external.max_rounds_per_head`      | `{ max: 3, action: stop }`                        | External review rounds at one commit.                                                                                                        |
 | `external.max_rounds_per_pr`        | `{ max: 8, action: park }`                        | External review rounds over the life of the pull request.                                                                                    |
-| `max_elapsed`                       | `{ max: 2d, action: park }`                       | Wall-clock time since the loop started.                                                                                                      |
-| `no_progress.max_repeated_findings` | `3`                                               | Times a finding may come back after a claimed fix.                                                                                           |
-| `no_progress.stalled_rounds`        | `3`                                               | Rounds in a row without fewer findings.                                                                                                      |
+| `external.max_unanswered_per_head`  | `{ max: 3, action: stop }`                        | Requests to external reviewers at one commit that ended without a verdict.                                                                   |
+| `external.max_unanswered_per_pr`    | `{ max: 12, action: park }`                       | The same over the life of the pull request.                                                                                                  |
+| `update.max_attempts_per_file`      | `{ max: 2, action: stop }`                        | Attempts of a model at one conflicting file since the last confirmed success on it.                                                          |
+| `update.max_rounds_per_pr`          | `{ max: 5, action: park }`                        | Conflict resolutions by a model over the life of the pull request, plus base-branch updates that led to a new review.                        |
+| `max_elapsed`                       | `{ max: 12h, action: park }`                      | Time in which its jobs were running since the loop started.                                                                                  |
+| `no_progress.max_repeated_findings` | `3`                                               | Times a finding may come back after a fix round, whatever the fixer answered.                                                                |
+| `no_progress.stalled_rounds`        | `3`                                               | Rounds in a row without fewer findings, or with only findings that do not block.                                                             |
 | `no_progress.flip_flop_rounds`      | `3`                                               | Rounds in a row with a new, different finding on the same lines.                                                                             |
 | `no_progress.action`                | `park`                                            | What happens when the loop is not converging: `stop` or `park`.                                                                              |
 | `park_timeout`                      | `7d`                                              | How long a parked pull request waits for a command.                                                                                          |
@@ -699,11 +734,18 @@ rules:
 | `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                |
 | `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                               |
 
-A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the account or app that must have reported the check; without it, anything able to post a status under that name could satisfy the requirement.
+A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the stable id of the account or app that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>` on GitHub (see [forges/github.md](forges/github.md)). Anything able to post a status can use any name, so a requirement written as a name alone is never satisfied, and the merge stops with a notice that asks you to bind it.
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`).
 
-**Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven` and the finding stays open for a person.
+**Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven`.
+
+**What an `unproven` claim means for the merge.**
+
+- **A finding of Hail's own review** needs no person. That review is one comment and opens no review thread, so nothing is left to resolve. After the fix Hail reviews the new commit, and that review decides: when it passes, the finding no longer blocks. This is the normal case when `claim_tests` is empty. What you lose is the evidence of a test: the fix rests on the review alone.
+- **A review thread of a person or an external reviewer** stays open until somebody resolves it, whatever the claim was judged. A resolved thread also needs an answer, and Hail's reply to an `unproven` claim is not one. See [reviewers.md](reviewers.md#threads-that-an-external-reviewer-opens).
+
+`hail config check` prints a note for every repository with a fixer and no `claim_tests`. [`examples/full.yaml`](../examples/full.yaml) shows the setting in a whole configuration.
 
 ```yaml
 checks:
@@ -758,13 +800,15 @@ Allowances come from this file only. A pull request cannot allow-list itself.
 
 A vulnerability source has a `type`:
 
-| `type`              | Keys                                                           | Meaning                                                                          |
-| ------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `forge-alerts`      | none                                                           | The forge's own dependency alerts, where it has them.                            |
-| `dependency-review` | none                                                           | The forge's dependency review of the pull request.                               |
-| `command`           | `name`, `run`, `format` or `mapping`, `timeout` (default `5m`) | An audit command run by Hail. Exactly one of `format` and `mapping` is required. |
+| `type`              | Keys                                                                                          | Meaning                                                                          |
+| ------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `forge-alerts`      | none                                                                                          | The forge's own dependency alerts, where it has them.                            |
+| `dependency-review` | none                                                                                          | The forge's dependency review of the pull request.                               |
+| `command`           | `name`, `run`, `format` or `mapping`, `timeout` (default `5m`), `config_files` (default `[]`) | An audit command run by Hail. Exactly one of `format` and `mapping` is required. |
 
 `format` names an output Hail can read directly: `pnpm-audit`, `npm-audit`, `pip-audit`, `cargo-audit` or `osv-scanner`. For any other tool that prints JSON, `mapping` gives dotted paths into the output: `items` (the list of findings), and within one finding `id`, `severity` and optionally `package`.
+
+The first element of `run` is a program name or an absolute path. A relative path would name a file of the pull request and is refused. `config_files` lists globs of files in the repository that configure the tool, such as its ignore list: Hail takes them from the base branch, so a pull request cannot change them. The files of common package managers are treated this way without being listed.
 
 Each entry of `risky_changes`:
 

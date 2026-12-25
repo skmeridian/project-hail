@@ -5,7 +5,11 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { authorize } from "../../../src/authz/matrix.js";
 import { resolveRole } from "../../../src/authz/roles.js";
-import { toAuthzOptions, toTrustPolicy } from "../../../src/cli/compose/access.js";
+import {
+  externalReviewerIds,
+  toAuthzOptions,
+  toTrustPolicy,
+} from "../../../src/cli/compose/access.js";
 import {
   toJanitorPolicy,
   toPolicyPlugins,
@@ -44,6 +48,28 @@ const widgets = repoOf("octo-org/widgets");
 const gadgets = repoOf("octo-org/gadgets");
 const gears = repoOf("octo-group/tools/gears");
 const NO_FACTS = { forgePermission: null, teams: [] };
+
+describe("externalReviewerIds", () => {
+  it("gives the account ids of the reviewers the repository lists, at any stage strength", () => {
+    const account = (id: string) => ({
+      type: "native-review",
+      accounts: [{ id, login: "helper" }],
+    });
+    const loaded = parseConfig({
+      ...minimal(),
+      reviewers: { first: account("9001"), second: account("9002"), unused: account("9003") },
+      repos: {
+        "octo-org/widgets": {
+          external_review: { reviewers: ["first", "second"] },
+          review: { external: "advisory" },
+        },
+      },
+    });
+    const repo = configFor(loaded, "octo-org/widgets");
+    assert.ok(repo);
+    assert.deepEqual(externalReviewerIds(loaded, repo), ["9001", "9002"]);
+  });
+});
 
 describe("toAuthzOptions", () => {
   const options = toAuthzOptions(config, widgets);
@@ -149,6 +175,16 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.deepEqual(checks.flaky, ["test-browser"]);
     assert.equal(checks.onFailure, "fix");
     assert.equal(toChecksConfig(gadgets).allowNoChecks, true);
+    const bound = parseConfig(
+      minimal({
+        repos: {
+          "octo-org/widgets": { checks: { required: [{ name: "build", source: "app:4242" }] } },
+        },
+      }),
+    );
+    const repo = configFor(bound, "octo-org/widgets");
+    assert.ok(repo);
+    assert.deepEqual(toChecksConfig(repo).required, [{ name: "build", sourceId: "app:4242" }]);
   });
 
   it("maps merge settings, with windows at the zone's offset on the day of the decision", () => {

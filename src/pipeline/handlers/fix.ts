@@ -11,7 +11,7 @@ import { buildNotice, fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
 import { parseResult } from "../protocol/parse.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { ParsedResult } from "../types.js";
+import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
@@ -20,6 +20,7 @@ import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
 import { answerFixCommand } from "./fixAnswer.js";
 import type { FixCheckout } from "./fixPorts.js";
+import { fixTrust, readableThreads } from "./fixThreads.js";
 import { renderFixPrompt } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
@@ -34,6 +35,7 @@ import { repairPrompt } from "./reviewPrompt.js";
 import {
   enterStep,
   governRound,
+  heldStop,
   internalAt,
   nextStageKind,
   ownershipLost,
@@ -76,8 +78,13 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  * - A person whose command finds nothing to fix gets one answer, per comment.
  * - Hail never pushes to a fork, and the round governor is asked before
  *   every round.
+ * - A pull request on hold is not worked on: the holds are read before the
+ *   round and again before the push.
  * - The agent never pushes. The host commits leftovers, scans the diff for
  *   secrets, applies its push policy and pushes with a head guard.
+ * - Review text reaches the fixer only from an account that may use the fix
+ *   command, or as a configured external reviewer's finding. A thread with
+ *   text withheld is never resolved by the host.
  * - Threads are answered by the host and resolved only on verified claims.
  * - A head whose blocking findings were all declined on a trusted
  *   instruction is recorded as passed (source `decline`), and is not handed
@@ -259,13 +266,18 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       );
     }
 
+    const held = await heldStop(kit, scope, at, log, "start", pull);
+    if (held !== null) {
+      skipped("hold");
+      return held;
+    }
     const files = await host.prs.files(pr);
     const diff = await host.prs.diff(pr);
     const fixRuns = await deps.steps.byHead(threadKey, ROUND_STEPS.fix);
     const governed = await governRound(deps, { threadKey, headSha, step: "fix" }, log);
-    if (governed !== null) {
+    if (governed.stopped !== null) {
       skipped("loop-governor");
-      return governed;
+      return governed.stopped;
     }
     if ((await deps.steps.read({ threadKey, headSha, step: FIX_STEP })) > settings.maxAutoRetries) {
       skipped("retry-brake");
@@ -280,7 +292,16 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
-    const threads = (await host.threads.list(pr)).filter((thread) => !thread.resolved);
+    const threads = await readableThreads(
+      (await host.threads.list(pr)).filter((thread) => !thread.resolved),
+      kit.self(scope.repo.forgeId).accountIds,
+      fixTrust(kit, scope),
+    );
+    const readable = threads.filter((thread) => thread.body !== null);
+    const withheld = threads.filter(
+      (thread) => thread.body === null || thread.withheldReplies > 0,
+    ).length;
+    if (withheld > 0) log.event("fix.text-withheld", { head: headSha, threads: withheld });
     const prompt = renderFixPrompt({
       pull,
       headSha,
@@ -291,6 +312,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       instructions,
       settings: fix.fix,
       nonce,
+      lineAllowance: governed.lineAllowance,
     });
     const turn: TurnInput = {
       jobId: job.id,
@@ -331,7 +353,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const scene: FixScene = {
       ...{ ctx, scope, threadKey, settings, fix, pull, findings },
       specLines: instructions.specLines,
-      threadIds: threads.map((thread) => thread.id),
+      threadIds: readable.map((thread) => thread.id),
+      lineAllowance: governed.lineAllowance,
     };
     const keep = { work: true };
     let ended: OutcomeWithFollowUps | Pushed;
@@ -398,11 +421,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       refuted: judged.filter((claim) => claim.judgement === "refuted").length,
       unanswered: coverage.unanswered.length,
     });
-    const claims = findings.flatMap(({ id, fingerprint }) => {
+    const claims = findings.map(({ id, fingerprint }) => {
       const claim = judged.find((item) => item.finding === id);
-      return claim === undefined
-        ? []
-        : [{ fingerprint: { ...fingerprint }, claimed: claim.claimed, judged: claim.judgement }];
+      const judgement: ClaimJudgement = claim?.judgement ?? "unanswered";
+      return {
+        fingerprint: { ...fingerprint },
+        claimed: claim?.claimed ?? null,
+        judged: judgement,
+      };
     });
     await markDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }, { claims });
     const again = await readConsentOrRetry(kit, pr);
@@ -417,6 +443,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       judged,
       settings,
       fix,
+      readable,
     );
     await postFixSummary(
       deps,
