@@ -231,7 +231,7 @@ With `mode: shadow` on a repository, Hail posts nothing, so **it asks no reviewe
 - A request that was not sent cannot be late or refused. Hail does not count silence or a refusal that somebody else got, and "asks" no second time.
 - When nobody answers within a day, Hail records one notice and goes on listening. A later answer for the same commit still counts.
 
-To see a pull request go all the way through in shadow mode, ask the reviewer yourself, with the same words as `summon_comment`. See [coexistence.md](coexistence.md#shadow-mode-beside-another-live-bot).
+With an answer that somebody else asked for, a pull request goes all the way through in shadow mode, up to the merge that Hail only logs (`merge-shadowed`). To see that, ask the reviewer yourself, with the same words as `summon_comment`. See [coexistence.md](coexistence.md#shadow-mode-beside-another-live-bot).
 
 ### 7. An agent as the external reviewer
 

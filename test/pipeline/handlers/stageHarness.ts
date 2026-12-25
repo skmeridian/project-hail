@@ -40,6 +40,8 @@ export interface StageHarness extends Harness {
   /** What the fact sources answer; a test changes a field to change the fact. */
   world: {
     checks: ChecksInput["verdict"];
+    /** The stable reason of the checks verdict; null: none. */
+    checksReason: string | null;
     /** The commit the checks verdict names; null: the pull request's head. */
     checksHead: string | null;
     secrets: ScanInput["outcome"];
@@ -108,6 +110,7 @@ export function createStageHarness(
     setup: null,
     world: {
       checks: "green",
+      checksReason: null,
       checksHead: null,
       secrets: "clean",
       vulnerabilities: "clean",
@@ -146,6 +149,7 @@ export function createStageHarness(
       Promise.resolve({
         head: harness.world.checksHead ?? pr.headSha,
         verdict: harness.world.checks,
+        ...(harness.world.checksReason === null ? {} : { reason: harness.world.checksReason }),
       }),
     scans: (pr) => {
       const { secrets, vulnerabilities } = harness.world;
