@@ -89,7 +89,10 @@ auth:
   # the sessions tried; other settings were not checked, so Hail uses this agent
   # only for pull requests whose content is trusted.
   # The CLI is assumed to renew its sign-in file, so runs that share it go one at a time.
-  subscription: { requires_trusted_repo_config: true, renews_sign_in: true }
+  subscription:
+    requires_trusted_repo_config: true
+    renews_sign_in: true
+    sign_in: { command: grok login }
   api-key: { isolate_config_home: true, requires_trusted_repo_config: true }
 output:
   format: jsonl

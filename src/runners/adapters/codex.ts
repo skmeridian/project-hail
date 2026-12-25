@@ -26,6 +26,8 @@ export const codex: AdapterSpecInput = {
   args: [
     ["exec", "--json", "--color", "never", "--ephemeral"],
     ["--ignore-user-config", "--ignore-rules"],
+    // `--config` is deprecated: a release that drops one of the keys below must fail, not run without it.
+    ["--strict-config"],
     // Without this a command the sandbox stopped can be run again OUTSIDE the sandbox.
     ["--config", 'approval_policy="never"'],
     // Instruction files of the checkout are written by the pull request.
@@ -51,6 +53,9 @@ export const codex: AdapterSpecInput = {
         ...["--sandbox", "workspace-write"],
         // The sandbox opens the whole of /tmp by default; the run has directories of its own.
         ...["--config", "sandbox_workspace_write.exclude_slash_tmp=true"],
+        ...["--config", "sandbox_workspace_write.exclude_tmpdir_env_var=true"],
+        // Off by default, but a default is not a promise.
+        ...["--config", "sandbox_workspace_write.network_access=false"],
         ...["--add-dir", "{scratch}"],
         // Git's directory is read-only by default, and the agent has to commit.
         ...["--add-dir", "{cwd}/.git"],
@@ -61,7 +66,7 @@ export const codex: AdapterSpecInput = {
     api_key_env: ["OPENAI_API_KEY", "CODEX_API_KEY"],
     config_home_env: "CODEX_HOME",
     // ChatGPT sign-ins are renewed in `auth.json`; the vendor allows no concurrent use of one file.
-    subscription: { renews_sign_in: true },
+    subscription: { renews_sign_in: true, sign_in: { command: "codex login" } },
     "api-key": { isolate_config_home: true },
   },
   output: {
@@ -140,7 +145,7 @@ export const codex: AdapterSpecInput = {
       self_exited_only: true,
       pattern: atLineStart(
         // The option parser's answer to a flag this version does not have.
-        "unexpected argument '--(?:ephemeral|ignore-user-config|ignore-rules|disable|web-search|no-subagents)\\b",
+        "unexpected argument '--(?:ephemeral|ignore-user-config|ignore-rules|strict-config|disable|web-search|no-subagents)\\b",
         "this (?:model|feature|version)[^\\n]{0,30}(?:requires|needs) a newer version",
         "please (?:update|upgrade) codex",
         "unsupported (?:cli )?version",

@@ -39,6 +39,7 @@ import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
 import type { StepKey } from "../../../src/pipeline/stepBudget.js";
 import { stepKey } from "../../../src/pipeline/stepBudget.js";
 import type {
+  AuthMode,
   Enforcement,
   FailureClass,
   InProcessRunner,
@@ -404,6 +405,8 @@ export interface AgentFakeOptions {
   readonly roleRunners?: readonly string[];
   readonly failover?: readonly string[];
   readonly minEnforcement?: Enforcement;
+  /** How every agent gets its credential. Default: `api-key`. */
+  readonly authMode?: AuthMode;
   readonly maxDataChars?: number;
   readonly advisoryFindings?: "fix" | "post-only";
   /** Default: `require`, as in the configuration. */
@@ -514,7 +517,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       budget,
       breakers,
       runners: registry,
-      runnerAuth: () => ({ mode: "api-key" }),
+      runnerAuth: () => ({ mode: options.authMode ?? "api-key" }),
       onExhaustion: async (event) => {
         if (event.kind !== "provider") return;
         exhaustions.push(`${event.runner}:${event.reason}`);
