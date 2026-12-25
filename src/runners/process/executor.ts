@@ -3,7 +3,8 @@ import type { AgentExecutor, RunResult, Runner } from "../types.js";
 import { runCli } from "./cliRun.js";
 import type { ExecutorDeps, HostRunRequest, RunEnding } from "./executorTypes.js";
 import { runInProcess } from "./inProcessRun.js";
-import { closeRunLog, openRunLog } from "./runLog.js";
+import { closeRunLog, endedBecause, openRunLog } from "./runLog.js";
+import { RunProgress } from "./runProgress.js";
 import { RunObserver } from "./runObserver.js";
 
 function describe(error: unknown): string {
@@ -12,8 +13,6 @@ function describe(error: unknown): string {
 
 /** The shape of a result-block nonce: the same rule the result protocol applies. */
 const RESULT_NONCE = /^[A-Za-z0-9_-]{16,64}$/u;
-/** The run's row is heartbeaten on activity at most this often. */
-const HEARTBEAT_MS = 15_000;
 
 /**
  * Builds the {@link AgentExecutor}: the single entry point for running an
@@ -66,19 +65,19 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
         rowFailed("check", error);
       }
 
-      let lastBeat = deps.clock.now().getTime();
+      const progress = new RunProgress(deps.clock, (made) => {
+        deps.runs
+          .touch(request.runId, made)
+          .catch((error: unknown) => rowFailed("heartbeat", error));
+      });
       const supervised: HostRunRequest = {
         ...request,
         onActivity: () => {
-          const now = deps.clock.now();
-          if (now.getTime() - lastBeat >= HEARTBEAT_MS) {
-            lastBeat = now.getTime();
-            deps.runs
-              .touch(request.runId, { lastActivityAt: now })
-              .catch((error: unknown) => rowFailed("heartbeat", error));
-          }
+          progress.sign();
           request.onActivity?.();
         },
+        onEvent: (event) => progress.event(event),
+        openCallSince: () => progress.openSince,
       };
 
       let ending: RunEnding;
@@ -88,7 +87,11 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
       const onStarted = (pid: number | undefined): void => {
         started = true;
         deps.runs
-          .touch(request.runId, { state: "running", ...(pid === undefined ? {} : { pid }) })
+          .touch(request.runId, {
+            state: "running",
+            ...(pid === undefined ? {} : { pid }),
+            ...(request.idleTimeoutMs === undefined ? {} : { idleLimitMs: request.idleTimeoutMs }),
+          })
           .catch((error: unknown) => rowFailed("started", error));
       };
       if (!RESULT_NONCE.test(request.resultNonce ?? "")) {
@@ -113,6 +116,8 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
           };
         }
       }
+
+      progress.stop();
 
       let preservedWork: PreservedWork | undefined;
       if (ending.interrupted !== undefined && deps.preserveWork !== undefined) {
@@ -144,6 +149,7 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
             state: killed ? "killed" : "exited",
             exitCode: ending.exitCode,
             failure: ending.failure.class === "none" ? null : ending.failure.class,
+            ended: endedBecause(ending),
           });
         } catch (error) {
           rowFailed("finish", error);

@@ -26,8 +26,9 @@ const common = {
   /** The last bound on one run, whatever it is doing: it ends a run that prints for ever. */
   timeout: duration.default("2h"),
   /**
-   * The normal end of a stuck run: this long without output. A run that keeps
-   * printing is alive. After the final answer a shorter limit of the host applies.
+   * The normal end of a stuck run: this long without output and without
+   * a process under the agent working. After the final answer a shorter limit of
+   * the host applies.
    */
   idle_timeout: duration.default(DEFAULT_IDLE_TIMEOUT),
   /** Other variables the runner may inherit (a proxy, a certificate bundle). Never a code-host credential. */
