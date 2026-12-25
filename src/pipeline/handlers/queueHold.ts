@@ -22,7 +22,7 @@ export const HELD_BY_OTHER = "held-in-queue";
 
 /**
  * The job that looks at Hail's merge-queue entry now, in place of the look
- * planned for later. Empty when Hail follows no entry. For the moment a hold
+ * planned for later. Empty when Hail follows no entry and waits for no answer. For the moment a hold
  * appears or consent ends: the queue may merge at any time. The entry is that
  * of the planned look, whose head may be older than `head`.
  *
@@ -42,7 +42,8 @@ export async function lookAtQueueNow(
   if (at === null) return [];
   const key = { threadKey, kind: MERGE_EFFECT, key: at };
   const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, key));
-  if (row === null || !isFollowed(row)) return [];
+  // An unanswered request may have made an entry too; the look settles it.
+  if (row === null || (row.state !== "attempted" && !isFollowed(row))) return [];
   await deps.jobs.supersedeQueued(threadKey, "queue-look", ["run.merge"]);
   return [executeJob(threadKey, at)];
 }
