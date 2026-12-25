@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
+import type { SqlParam } from "../../src/core/db.js";
 import { unfenced } from "../../src/core/ownershipFence.js";
 import { retentionRules, DEFAULT_RETENTION_DAYS, runRetention } from "../../src/core/retention.js";
 import { PgThreadStore } from "../../src/core/threads.js";
