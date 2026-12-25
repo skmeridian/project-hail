@@ -18,7 +18,12 @@ function disk(files: Record<string, string>): CommandFs {
   };
 }
 
-const env = { Path: "C:\\tools;C:\\node", PATHEXT: ".COM;.EXE;.BAT;.CMD" };
+const env = {
+  Path: "C:\\tools;C:\\node",
+  PATHEXT: ".COM;.EXE;.BAT;.CMD",
+  SystemRoot: "C:\\Windows",
+};
+const CMD = "C:\\Windows\\System32\\cmd.exe";
 const LAUNCHER_SHIM = [
   "@ECHO off",
   "SETLOCAL",
@@ -36,15 +41,86 @@ function resolve(command: string, args: string[], fs: CommandFs, platform: NodeJ
 }
 
 describe("resolveCommand", () => {
-  it("never rewrites a command outside Windows", () => {
-    const result = resolve("widget", ["a b", "$(x)"], disk({}), "linux");
-    assert.deepEqual(result, {
+  it("resolves a bare name through absolute PATH entries only, outside Windows", () => {
+    const posix = (command: string, PATH: string, files: Record<string, string>) =>
+      resolveCommand(
+        { command, args: ["a b", "$(x)"], cwd: "/work/job", env: { PATH }, platform: "linux" },
+        disk(files),
+      );
+    assert.deepEqual(posix("widget", "/opt/bin:/usr/bin", { "/usr/bin/widget": "" }), {
       ok: true,
-      file: "widget",
+      file: "/usr/bin/widget",
       args: ["a b", "$(x)"],
       verbatim: false,
       via: "direct",
     });
+    // An empty or relative entry means the working directory, which is the workspace.
+    const planted = { "/work/job/widget": "", "/work/job/bin/widget": "", widget: "" };
+    for (const PATH of ["", ":", ".", "bin", ".:bin::/usr/bin"]) {
+      assert.deepEqual(posix("widget", PATH, planted), {
+        ok: false,
+        error: "spawn widget ENOENT",
+      });
+    }
+    // A command given with a directory is taken as written, and must exist.
+    assert.equal(posix("./widget", "", planted).ok && true, true);
+    assert.equal(posix("/usr/bin/absent", "/usr/bin", planted).ok, false);
+  });
+
+  it("fails on a command that is not found instead of leaving the search to the system", () => {
+    assert.deepEqual(resolve("widget", [], disk({}), "win32"), {
+      ok: false,
+      error: "spawn widget ENOENT",
+    });
+  });
+
+  it("skips PATH entries that are not absolute on Windows", () => {
+    const fs = disk({
+      "C:\\work\\bin\\widget.exe": "",
+      "bin\\widget.exe": "",
+      "\\work\\bin\\widget.exe": "",
+      "\\\\server\\share\\widget.exe": "",
+    });
+    assert.equal(
+      findOnWindowsPath("widget", "C:\\work", { ...env, Path: "\\\\server\\share" }, fs),
+      "\\\\server\\share\\widget.exe",
+    );
+    // "\\work\\bin" and "/work/bin" have no drive: they are relative to the current drive.
+    const relative = { ...env, Path: "bin;.;;.\\bin;\\work\\bin;/work/bin;C:bin" };
+    assert.equal(findOnWindowsPath("widget", "C:\\work", relative, fs), null);
+    assert.equal(
+      resolveCommand(
+        { command: "widget", args: [], cwd: "C:\\work", env: relative, platform: "win32" },
+        fs,
+      ).ok,
+      false,
+    );
+  });
+
+  it("never falls back to a bare cmd.exe or powershell.exe", () => {
+    const batch = disk({ "C:\\tools\\widget.cmd": "@echo off\r\n" });
+    assert.deepEqual(resolve("widget", [], batch, "win32"), {
+      ok: false,
+      error: "spawn cmd.exe ENOENT",
+    });
+    const script = disk({ "C:\\tools\\widget.ps1": "" });
+    assert.deepEqual(resolve("widget", [], script, "win32"), {
+      ok: false,
+      error: "spawn powershell.exe ENOENT",
+    });
+    // A relative ComSpec is not trusted; the one under SystemRoot is used.
+    const withCmd = disk({ "C:\\tools\\widget.cmd": "@echo off\r\n", [CMD]: "", "cmd.exe": "" });
+    const result = resolveCommand(
+      {
+        command: "widget",
+        args: [],
+        cwd: "C:\\work",
+        env: { ...env, ComSpec: "cmd.exe" },
+        platform: "win32",
+      },
+      withCmd,
+    );
+    assert.equal(result.ok && result.file, CMD);
   });
 
   it("starts a native executable directly, found through the child's PATH and PATHEXT", () => {
@@ -82,11 +158,11 @@ describe("resolveCommand", () => {
   });
 
   it("falls back to cmd.exe for any other batch file, with escaped arguments", () => {
-    const fs = disk({ "C:\\tools\\widget.cmd": "@echo off\r\ncall other.exe %*\r\n" });
+    const fs = disk({ "C:\\tools\\widget.cmd": "@echo off\r\ncall other.exe %*\r\n", [CMD]: "" });
     const result = resolve("widget", ["a & b"], fs, "win32");
     assert.ok(result.ok);
     assert.equal(result.via, "cmd");
-    assert.equal(result.file, "cmd.exe");
+    assert.equal(result.file, CMD);
     assert.equal(result.verbatim, true);
     assert.deepEqual(result.args.slice(0, 3), ["/d", "/s", "/c"]);
     assert.equal(result.args[3], batchCommandLine("C:\\tools\\widget.cmd", ["a & b"]));
@@ -106,17 +182,6 @@ describe("resolveCommand", () => {
     assert.equal(result.file, "C:\\tools\\pwsh.exe");
     assert.deepEqual(result.args.slice(-3), ["-File", "C:\\tools\\widget.ps1", "a b"]);
     assert.equal(result.verbatim, false);
-  });
-
-  it("leaves an unknown command for the spawn to report", () => {
-    const result = resolve("missing", [], disk({}), "win32");
-    assert.deepEqual(result, {
-      ok: true,
-      file: "missing",
-      args: [],
-      verbatim: false,
-      via: "direct",
-    });
   });
 });
 

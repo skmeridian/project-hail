@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import type { Logger, ResourceOwner, TwoPhaseResourceTracker } from "../../core/types.js";
 import type { ProcessHost, SpawnSpec, SpawnedProcess } from "../types.js";
+import { RUN_MARKER_ENV } from "./marker.js";
+
+export { RUN_MARKER_ENV };
 
 /** Dependencies of {@link withTrackedProcess}. */
 export interface TrackedSpawnDeps {
@@ -10,7 +13,13 @@ export interface TrackedSpawnDeps {
   /** This host's name, as the ledger records it. A process is only ever killed from its own host. */
   readonly hostName: string;
   readonly log?: Logger;
-  /** Epoch milliseconds; the default is the system clock. Used for the process generation. */
+  /**
+   * Reads a live process's generation (its start time, as the operating
+   * system reports it). This must be the same reader the janitor's process
+   * remover uses, because the two values are compared for equality.
+   */
+  readonly inspect?: (pid: number) => Promise<{ readonly generation: string } | null>;
+  /** Epoch milliseconds; the default is the system clock. Used only when there is no `inspect`. */
   readonly now?: () => number;
 }
 
@@ -22,15 +31,8 @@ export interface TrackedSpawnOptions {
 }
 
 /**
- * The variable that carries the run's ledger marker into the child and, by
- * inheritance, into everything the child starts. If the host dies between
- * the spawn and attaching the pid, the marker is how the child is found.
- */
-export const RUN_MARKER_ENV = "HAIL_RUN_MARKER";
-
-/**
- * The generation recorded with a pid: when the process was started, in epoch
- * milliseconds. A pid is reused over time; a pid and its start time are not.
+ * A generation from the host's own clock, for a host without an operating
+ * system reader. A pid is reused over time; a pid and its start time are not.
  */
 export function processGeneration(startedAtMs: number): string {
   return String(Math.trunc(startedAtMs));
@@ -62,8 +64,8 @@ export function pidOfLocator(locator: string): number | null {
  * `finally`.
  *
  * The intent is recorded BEFORE the spawn, with a fresh marker that is also
- * stamped on the child's environment; the pid and its generation are attached
- * right after. A crash at any point therefore leaves a row the janitor can
+ * stamped on the child's environment; the pid and its generation (the start
+ * time the operating system reports) are attached right after. A crash at any point therefore leaves a row the janitor can
  * act on, and if recording the intent fails, nothing is started. Whatever
  * `use` does (returns, throws, is aborted), the whole process tree is gone
  * and awaited before the row is released and before this function settles,
@@ -89,11 +91,18 @@ export async function withTrackedProcess<T>(
     const startedAtMs = (deps.now ?? Date.now)();
     child = deps.host.spawn({ ...spec, env: { ...spec.env, [RUN_MARKER_ENV]: marker } });
     if (child.pid !== undefined) {
-      await deps.ledger.attach(
-        record.id,
-        processLocator(child.pid),
-        processGeneration(startedAtMs),
-      );
+      const generation =
+        deps.inspect === undefined
+          ? processGeneration(startedAtMs)
+          : await deps
+              .inspect(child.pid)
+              .then((identity) => identity?.generation)
+              .catch(() => undefined);
+      // Without a readable generation the pid could not be verified later, so it is not
+      // recorded at all: the row keeps its marker, and the marker is how the child is found.
+      if (generation !== undefined) {
+        await deps.ledger.attach(record.id, processLocator(child.pid), generation);
+      }
     }
     return await use(child);
   } finally {

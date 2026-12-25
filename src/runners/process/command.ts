@@ -56,9 +56,45 @@ function envValue(env: Readonly<Record<string, string>>, name: string): string |
 }
 
 /**
+ * True for a path that means the same place whatever the working directory
+ * and the current drive are. On Windows that needs a drive letter or a UNC
+ * root: `\\dir` counts as absolute for the path library but is still relative
+ * to the current drive, which a child can choose.
+ */
+export function isFullDirectory(dir: string, windows: boolean): boolean {
+  if (!windows) return path.posix.isAbsolute(dir);
+  return /^[A-Za-z]:[\\/]/u.test(dir) || /^[\\/]{2}[^\\/]+[\\/]+[^\\/]+/u.test(dir);
+}
+
+/** A command that could not be found, worded like the operating system's own error. */
+function notFound(command: string): CommandResolution {
+  return { ok: false, error: `spawn ${command} ENOENT` };
+}
+
+/**
+ * Finds the file a bare command name refers to on a POSIX system, using the
+ * child's PATH. Only absolute PATH entries are searched: an empty or relative
+ * entry would mean "the working directory", which is the workspace.
+ */
+export function findOnPosixPath(
+  command: string,
+  env: Readonly<Record<string, string>>,
+  fs: CommandFs,
+): string | null {
+  for (const directory of (env["PATH"] ?? "").split(":")) {
+    if (!isFullDirectory(directory, false)) continue;
+    const candidate = path.posix.join(directory, command);
+    if (fs.isFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
  * Finds the file a command name refers to on Windows, using the child's PATH
  * and PATHEXT. The working directory is deliberately not searched for a bare
- * name, so a file planted in a workspace can never shadow a real tool.
+ * name, and PATH entries that are not absolute are skipped (they would be
+ * read relative to the working directory), so a file planted in a workspace
+ * can never shadow a real tool.
  */
 export function findOnWindowsPath(
   command: string,
@@ -78,7 +114,7 @@ export function findOnWindowsPath(
     : (envValue(env, "PATH") ?? "")
         .split(";")
         .map((dir) => dir.trim().replace(/^"(.*)"$/u, "$1"))
-        .filter((dir) => dir !== "");
+        .filter((dir) => isFullDirectory(dir, true));
 
   for (const directory of directories) {
     const base = hasDirectory ? win.resolve(cwd, command) : win.join(directory, command);
@@ -88,6 +124,18 @@ export function findOnWindowsPath(
     }
   }
   return null;
+}
+
+/** A file under the child's `SystemRoot\\System32`, or null when it is not there. */
+function inSystem32(
+  env: Readonly<Record<string, string>>,
+  fs: CommandFs,
+  ...parts: string[]
+): string | null {
+  const root = envValue(env, "SystemRoot");
+  if (root === undefined || !isFullDirectory(root, true)) return null;
+  const file = win.join(root, "System32", ...parts);
+  return fs.isFile(file) ? file : null;
 }
 
 /**
@@ -137,22 +185,32 @@ export function batchCommandLine(file: string, args: readonly string[]): string 
  * itself); another batch file runs through `cmd.exe` with fully escaped
  * arguments; a PowerShell script runs through `-File`, which takes arguments
  * literally. Arguments that cannot be passed safely are refused.
+ *
+ * On every platform the result names an existing file by its full path. A
+ * bare name that is not on an absolute PATH entry is an error: the operating
+ * system is never left to search for it, because its search can include the
+ * working directory.
  */
 export function resolveCommand(input: CommandInput, fs: CommandFs): CommandResolution {
   const { command, args, cwd, env, platform } = input;
-  if (platform !== "win32")
-    return { ok: true, file: command, args, verbatim: false, via: "direct" };
+  if (platform !== "win32") {
+    const file = command.includes("/")
+      ? path.posix.resolve(cwd, command)
+      : findOnPosixPath(command, env, fs);
+    if (file === null || !fs.isFile(file)) return notFound(command);
+    return { ok: true, file, args, verbatim: false, via: "direct" };
+  }
 
   const found = findOnWindowsPath(command, cwd, env, fs);
-  // Not found: let the spawn itself report it, so the error names the command.
-  if (found === null) return { ok: true, file: command, args, verbatim: false, via: "direct" };
+  if (found === null) return notFound(command);
 
   const extension = win.extname(found).toLowerCase();
   if (extension === ".ps1") {
     const shell =
       findOnWindowsPath("pwsh.exe", cwd, env, fs) ??
       findOnWindowsPath("powershell.exe", cwd, env, fs) ??
-      "powershell.exe";
+      inSystem32(env, fs, "WindowsPowerShell", "v1.0", "powershell.exe");
+    if (shell === null) return notFound("powershell.exe");
     return {
       ok: true,
       file: shell,
@@ -183,9 +241,15 @@ export function resolveCommand(input: CommandInput, fs: CommandFs): CommandResol
       error: "an argument contains a line break, which cannot be passed to a batch file safely",
     };
   }
+  const named = envValue(env, "ComSpec");
+  const comSpec =
+    named !== undefined && isFullDirectory(named, true) && fs.isFile(named)
+      ? named
+      : (inSystem32(env, fs, "cmd.exe") ?? findOnWindowsPath("cmd.exe", cwd, env, fs));
+  if (comSpec === null) return notFound("cmd.exe");
   return {
     ok: true,
-    file: envValue(env, "ComSpec") ?? "cmd.exe",
+    file: comSpec,
     args: ["/d", "/s", "/c", batchCommandLine(found, args)],
     verbatim: true,
     via: "cmd",

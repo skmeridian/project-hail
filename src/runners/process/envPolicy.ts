@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { looksLikeSecret } from "../../util/redact.js";
 import type { ChildEnvPlan, RunnerAuth } from "../types.js";
+import { isFullDirectory } from "./command.js";
 
 /** The per-job directories every child's home, temporary and cache variables point at. */
 export interface JobDirs {
@@ -93,17 +94,6 @@ export const BASE_ENV_NAMES: readonly string[] = [
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
 ];
-
-/**
- * True for a directory that means the same place whatever the working
- * directory and current drive are. On Windows that needs a drive letter or a
- * UNC root: `\\dir` is "absolute" to the path library but still relative to
- * the current drive.
- */
-export function isFullDirectory(dir: string, windows: boolean): boolean {
-  if (!windows) return path.posix.isAbsolute(dir);
-  return /^[A-Za-z]:[\\/]/u.test(dir) || /^[\\/]{2}[^\\/]+[\\/]+[^\\/]+/u.test(dir);
-}
 
 /** The only host-prefixed names the host itself may set for a child. */
 const HOST_SET_NAMES = new Set(["HAIL_RESULT_FILE"]);
