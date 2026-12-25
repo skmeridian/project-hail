@@ -2,6 +2,7 @@ import type { JobKind } from "../../../src/core/types.js";
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import type { ExternalReviewSetup, StageDeps } from "../../../src/pipeline/handlers/stageKit.js";
+import type { AgentReviewRecord } from "../../../src/reviewers/types.js";
 import { MemoryVerdictLog } from "../../fakes/memoryVerdictLog.js";
 import { createHarness } from "./harness.js";
 import type { Harness, HarnessOptions } from "./harness.js";
@@ -12,6 +13,8 @@ export interface StageHarness extends Harness {
   readonly verdicts: MemoryVerdictLog;
   /** The reviewer chain `deps.externalReview` returns; null: none configured. */
   setup: ExternalReviewSetup | null;
+  /** What the host recorded for `agent` reviewers, in any head. */
+  reviewsByAgents: readonly AgentReviewRecord[];
   /** Names of the logged events, in order. */
   events(): string[];
 }
@@ -35,6 +38,7 @@ export function createStageHarness(
   const added: Omit<StageHarness, keyof Harness> = {
     verdicts,
     setup: null,
+    reviewsByAgents: [],
     events: () => base.log.events.map((entry) => entry.name),
     stage: undefined as unknown as StageDeps,
   };
@@ -43,6 +47,7 @@ export function createStageHarness(
     ...base.deps,
     verdicts,
     externalReview: () => harness.setup,
+    agentReviews: () => Promise.resolve(harness.reviewsByAgents),
     ...extra(harness),
   };
   Object.assign(harness, { stage });
