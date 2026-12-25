@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { EXIT_FAILURE, EXIT_OK, runCli } from "../../src/cli/run.js";
-import { looselyTyped } from "../../src/core/breakerClear.js";
-import { createBreakerStore } from "../../src/core/breakerStore.js";
 import { connectDb } from "../../src/core/db.js";
 import type { BudgetScope } from "../../src/core/types.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../src/pipeline/handlers/common.js";
@@ -38,9 +36,10 @@ describe("hail breaker against Postgres", () => {
     return { code, text: out() + err() };
   };
   const pause = (scope: BudgetScope, scopeId: string, until: Date | null = null) =>
-    createBreakerStore(looselyTyped(scratch.db), () => OPENED).open({
-      ...{ scope, scopeId, reason: "auth", until, nextProbeAt: null, detail: {} },
-    });
+    scratch.db.query(
+      "INSERT INTO breaker (scope, scope_id, reason, opened_at, until) VALUES ($1, $2, 'auth', $3, $4)",
+      [scope, scopeId, OPENED, until],
+    );
   const thread = (pr: number, repo = REPO) =>
     scratch.db.query(
       "INSERT INTO thread (thread_key, repo, pr, head_sha, repo_id) VALUES ($1, $2, $3, 'c1', $2)",

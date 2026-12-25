@@ -32,9 +32,9 @@ function turn(w: World, patch: Partial<TurnInput> = {}): TurnInput {
 }
 
 function reviewRole(w: World) {
-  const settings = w.agent.settings;
-  if (settings === null) throw new Error("the world has no agent settings");
-  return settings.review;
+  const review = w.agent.settings?.review ?? null;
+  if (review === null) throw new Error("the world has no review role");
+  return review;
 }
 
 const RUN = {
