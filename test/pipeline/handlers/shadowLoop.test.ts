@@ -289,6 +289,21 @@ test("jobs about two commits do not replace each other, and one commit has one j
   assert.notEqual(key(1), unpushedFixJob(THREAD, "h1", commit(1)).dedupeKey);
 });
 
+test("a hold placed after the first round stops the next one, with one notice", async () => {
+  const w = await shadowWorld();
+  w.agents.script(review("changes"), fixes(), async (runner, request) => {
+    await w.harness.holds.place(THREAD, "comment:1", "held by command", {
+      id: "u-mona",
+      login: "mona",
+    });
+    return review("changes")(runner, request);
+  });
+  const { reasons, last } = await loop(w);
+  assert.equal(reasons.at(-1), "hold");
+  assert.equal(notices(last).length, 1);
+  assert.equal(w.agents.calls.length, 3, "no agent ran for the held fix");
+});
+
 test("the agent that made a stored commit does not review it", async () => {
   const w = await shadowWorld();
   assert.ok(w.agent.settings);

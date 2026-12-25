@@ -100,7 +100,7 @@ const NO_WORK_EFFECT = "fix-no-work";
 export function createFixHandler(kit: HandlerDeps): StepHandler {
   const deps = agentStepDeps(kit);
   return async (ctx): Promise<OutcomeWithFollowUps> => {
-    const { job, log } = ctx;
+    const { job, log, clock } = ctx;
     const entry = await enterStep(deps, ctx, "fix.skipped");
     if (!("scope" in entry)) return entry;
     const { scope, threadKey, settings, consent } = entry;
@@ -345,7 +345,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!("newHead" in ended)) return ended;
 
     // The round ended. What follows is outward text: consent is read once more.
-    const { newHead, result, judged, mode, unanswered, kept } = ended;
+    const { newHead, result, judged, mode, unanswered } = ended;
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
