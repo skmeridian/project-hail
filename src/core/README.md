@@ -28,16 +28,16 @@ Status: the interfaces are in `types.ts` (see [docs/architecture.md](../../docs/
 
 The worker refuses to start on a job store that does not declare `transactionalFollowUps`. The worker is tested against the in-memory fake; the fake and the Postgres job store (see the end of this page) pass the same conformance suite in `test/core/jobStoreConformance.ts`.
 
-Also implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, ingest deduplication by object version with its Postgres store (`processedEvents.ts`, `processedEventsPg.ts`: a comment or review delivered by webhook and by polling is enqueued once), thread coverage checks and logging. Not in the tree yet: the Postgres thread, effect, wait and verdict stores and their migrations. Nothing composes the worker into a `hail` command. Typed configuration lives in `src/config`, not here.
+Also implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, ingest deduplication by object version with its Postgres store (`processedEvents.ts`, `processedEventsPg.ts`: a comment or review delivered by webhook and by polling is enqueued once), thread coverage checks and logging. Not in the tree yet: a Postgres agent-run store and its migration. Nothing composes the worker into a `hail` command. Typed configuration lives in `src/config`, not here.
 
 ## Postgres job store
 
-| File                                      | What it provides                                                                                                     |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `db.ts`, `dbErrors.ts`                    | The database boundary (`Db`), connection-error classification, and `withDbRetry` (replays only what is replay-safe)  |
-| `migrate.ts`                              | The migration runner: every file in `migrations/`, numeric order, one transaction per file, safe to run concurrently |
-| `queue.ts`, `queueSql.ts`, `queueReap.ts` | `PgJobStore`: idempotent ingest, dedupe while queued, one claimed job per thread, fenced leases, reaping             |
-| `jobRow.ts`, `storeTypes.ts`              | Row mapping and typed outcomes; additive store types not yet in the shared contracts                                 |
+| File                                      | What it provides                                                                                                                                                                                                                                                                   |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `db.ts`, `dbErrors.ts`                    | The database boundary (`Db`), connection-error classification, and `withDbRetry` (replays only what is replay-safe)                                                                                                                                                                |
+| `migrate.ts`                              | The migration runner: every file in `migrations/`, numeric order, one transaction per file, one lock for the whole run; records a checksum per file and refuses an edited applied file or a database ahead of the code; `schemaStatus` reads whether the schema is exactly current |
+| `queue.ts`, `queueSql.ts`, `queueReap.ts` | `PgJobStore`: idempotent ingest, dedupe while queued, one claimed job per thread, fenced leases, reaping                                                                                                                                                                           |
+| `jobRow.ts`, `storeTypes.ts`              | Row mapping and typed outcomes; additive store types not yet in the shared contracts                                                                                                                                                                                               |
 
 Queue rules worth knowing before changing the SQL:
 
@@ -56,15 +56,17 @@ Queue rules worth knowing before changing the SQL:
 
 ## Postgres state stores
 
-| File                  | What it provides                                                                                                                                               |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ownershipFence.ts`   | `WriteFence`, the one seam every store of repository state is built with; `ownershipWriteFence` for a running instance, `unfenced(reason)` for tests and tools |
-| `threads.ts`          | `PgThreadStore`: per-pull-request state; a renamed repository keeps its thread; cycle and head move only by compare-and-set                                    |
-| `holds.ts`            | `PgHoldStore`: merge holds that live in the database, not in the pull request text                                                                             |
-| `effects.ts`          | `PgEffectLedger` and `runOnce`: an outward write happens at most once; an attempted effect is settled by its probe, never re-sent blindly                      |
-| `waits.ts`            | `PgWaitStore`: every wait expires; resume and expiry enqueue the follow-up job in the same transaction; stale-head waits are dropped                           |
-| `runtimeConfig.ts`    | `PgRuntimeConfigStore`: operator settings with an audit trail                                                                                                  |
-| `retryBudgetStore.ts` | `PgRetryBudgetStore`: counters per thread, head and step                                                                                                       |
+| File                  | What it provides                                                                                                                                                                                              |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ownershipFence.ts`   | `WriteFence`, the one seam every store of repository state is built with; `ownershipWriteFence` for a running instance, `unfenced(reason)` for tests and tools                                                |
+| `threads.ts`          | `PgThreadStore`: per-pull-request state; a renamed repository keeps its thread; cycle and head move only by compare-and-set                                                                                   |
+| `holds.ts`            | `PgHoldStore`: merge holds that live in the database, not in the pull request text                                                                                                                            |
+| `effects.ts`          | `PgEffectLedger` and `runOnce`: an outward write happens at most once; an attempted effect is settled by its probe, never re-sent blindly                                                                     |
+| `waits.ts`            | `PgWaitStore`: every wait expires; resume and expiry enqueue the follow-up job in the same transaction; stale-head waits are dropped                                                                          |
+| `runtimeConfig.ts`    | `PgRuntimeConfigStore`: operator settings with an audit trail                                                                                                                                                 |
+| `retryBudgetStore.ts` | `PgRetryBudgetStore`: counters per thread, head and step                                                                                                                                                      |
+| `verdictsPg.ts`       | `PgVerdictLog`: the append-only verdict log; a verdict recorded in shadow mode is never returned once the repository is live                                                                                  |
+| `stateRows.ts`        | What the verdict log and the stores in `src/pipeline/stores` share: rows kept apart by mode, one writer per thread at a time, the place an ownership fence plugs in, and the move to a new key after a rename |
 
 ### The ownership fence
 
@@ -74,7 +76,7 @@ One Hail instance acts on a repository at a time, but an instance that lost its 
 - **The ownership row is locked first**, before any row or advisory lock of the store, so fenced writes cannot deadlock with each other.
 - **There is no default.** Leaving the fence out does not compile. A test or a tool that writes without an owner says `unfenced("why")`; a test keeps that out of `src/`.
 - **A job that hits the fence is handed back** without spending an attempt (retry class `paused`), so the new owner can claim it at once.
-- `ensure` moves a renamed thread's rows (waits, holds, effects, retry budgets, queued jobs) and is fenced for the new key, which names the same repository.
+- `ensure` moves a renamed thread's rows in the other stores with it and is fenced for the new key, which names the same repository.
 - A `confirm` refused after its outward write was sent leaves the effect `attempted`; the new owner settles it by probing and does not send it again blind.
 - `takeExpired` sweeps thread by thread and leaves the waits of repositories another instance holds to that instance.
 
@@ -83,7 +85,7 @@ The job queue is shared by all instances, so its fence is decided method by meth
 | Method                                                  | Protected by               | Why                                                                                                                                                                                                                                 |
 | ------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ingest`                                                | the delivery id            | Webhook ingest is stateless: any process may record what the code host said, and it holds no lease. It decides nothing; the job checks consent and ownership when it runs. A process that only ingests passes a fence that refuses. |
-| `claim`, `heartbeat`                                    | the job lease              | A claim is how an instance finds work. A job of a repository another instance holds is handed back when it starts.                                                                                                                  |
+| `claim`, `heartbeat`                                    | the job lease              | A claim is how an instance finds work. What the job then writes for a repository this instance does not hold is refused by the other stores.                                                                                        |
 | `finish`, `fail`, `requeue*`, with their follow-up jobs | the job lease              | They record how this claim ended. Refusing them after a takeover would leave the job claimed until it is reaped, and hold the thread up for the new owner. Each follow-up checks ownership again when it runs.                      |
 | `reap*`                                                 | staleness of the job lease | Shared maintenance. The holder may be an instance that no longer exists, and only a lease that went silent is taken.                                                                                                                |
 | `enqueue`, `enqueueAt`, `supersede`, `supersedeQueued`  | **the ownership fence**    | They act for a repository with no job lease behind them. A stale owner could start work, or end work the new owner queued.                                                                                                          |

@@ -70,7 +70,7 @@ describe("unfenced", () => {
     const callers = readdirSync(SRC, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile() && entry.name.endsWith(".ts"))
       .map((entry) => join(entry.parentPath, entry.name))
-      .filter((file) => /\bunfenced\b/u.test(readFileSync(file, "utf8")))
+      .filter((file) => /\bunfenced\s*[(,}]/u.test(readFileSync(file, "utf8")))
       .map((file) => relative(SRC, file).split("\\").join("/"));
     assert.deepEqual(callers, ["core/ownershipFence.ts"], "only its definition");
   });

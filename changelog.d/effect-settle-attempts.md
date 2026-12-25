@@ -1,0 +1,1 @@
+Fixed: A side effect whose earlier outcome is unknown is settled by reading the code host before the state is recorded. When nothing can settle it, the job fails at once with one notice instead of using up its retries. A record another worker has just reserved is never overwritten, in live or in shadow mode.

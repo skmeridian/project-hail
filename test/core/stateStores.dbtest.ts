@@ -184,7 +184,9 @@ describe("PgThreadStore: a renamed repository", () => {
     const oldKey = "octo-org/widgets#7";
     const newKey = "octo-org/gizmos#7";
     await threads.ensure(oldKey, "octo-org/widgets", 7, "repo-42");
-    await waits.wait(oldKey, "aaa", "checks-pending", ["checks"]);
+    await waits.wait(oldKey, "aaa", "checks-pending", ["checks"], undefined, {
+      onExpiry: "notice",
+    });
     await holds.place(oldKey, "h1", "freeze", { id: "1001", login: "alice" });
     await budget.spend({ threadKey: oldKey, head: "aaa", step: "run.fixer" }, "attempt");
     await testDb.db.query(
@@ -263,6 +265,24 @@ describe("PgWaitStore: atomic hand-over", () => {
       (await waits.list(key)).length,
       1,
       "no wait, no job and no notice must not happen",
+    );
+  });
+
+  it("ends a stored wait that names no follow-up in a notice", async () => {
+    await reset();
+    // As an earlier version could write it: wait() refuses this now.
+    await testDb.db.query(
+      `INSERT INTO thread_wait (thread_key, head, reason, resume_on, expires_at, on_expiry)
+       VALUES ('octo-org/widgets#1', 'aaa', 'checks-pending', '{checks}', now() - interval '1 minute', 'resume')`,
+    );
+    assert.equal(
+      (await new PgWaitStore(testDb.db, { fence }).takeExpired(new Date(), 10)).length,
+      1,
+    );
+    const jobs = await new PgJobStore(testDb.db, { fence, onExhausted: stopNotice }).list();
+    assert.deepEqual(
+      jobs.map((job) => [job.kind, job.payload["reason"]]),
+      [["run.notice", "checks-pending"]],
     );
   });
 
