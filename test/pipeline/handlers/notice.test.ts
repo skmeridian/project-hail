@@ -7,6 +7,7 @@ import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/han
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
 import { BOB, createHarness } from "./harness.js";
 import type { Harness } from "./harness.js";
+import { assertShadowParity } from "./parity.js";
 
 const DETAIL = "The same finding came back three times.";
 
@@ -46,6 +47,18 @@ describe("notice handler", () => {
     assert.match(bodies[0] ?? "", /<!-- hail: notice /u);
     assert.equal(await harness.effects.has(threadKey, TERMINAL_NOTICE_EFFECT, pr.headSha), true);
     assert.deepEqual(harness.metrics, ["hail_notices_total{kind=fix-failed}"]);
+  });
+
+  it("a limit notice sends nobody to a retry that would only reach the limit again", async () => {
+    const { harness, pr, threadKey } = setup();
+    const detail = "The loop reached its round limit. Push a commit.";
+    const reason = "limit-fix-max-rounds-per-head";
+    const request = { kind: "limit-reached", reason, head: pr.headSha, detail } as const;
+    await harness.run(noticeJob(threadKey, request));
+    const [body] = posts(harness, pr.ref);
+    assert.match(body ?? "", /Stopped at a limit/u);
+    assert.match(body ?? "", /Push a commit\./u);
+    assert.doesNotMatch(body ?? "", /bot:retry/u);
   });
 
   it("posts exactly one notice per stop however many jobs ask for it", async () => {
@@ -179,15 +192,35 @@ describe("notice handler", () => {
     assert.match(body, /the gate could not be read/u);
   });
 
-  it("in shadow mode logs the notice, posts nothing and records nothing", async () => {
+  it("in shadow mode makes the same state transitions as live and withholds only the post", async () => {
+    const scenario = async (harness: Harness): Promise<void> => {
+      const pr = harness.addOptedInPr();
+      const threadKey = harness.threadKey(pr.ref);
+      const stop = { kind: "fix-failed", reason: "max-rounds", head: pr.headSha, detail: DETAIL };
+      await harness.run(noticeJob(threadKey, { ...stop, kind: "fix-failed" }));
+      const again = noticeJob(threadKey, { ...stop, kind: "fix-failed" });
+      await harness.run({ ...again, dedupeKey: `${again.dedupeKey}:again` });
+    };
+    const { live, shadow } = await assertShadowParity(scenario);
+    assert.equal(live.host.writes().length, 1);
+    const flagged = shadow.effects.all().map((row) => [row.kind, row.detail?.["shadow"]]);
+    assert.deepEqual(flagged.sort(), [
+      [NOTICE_EFFECT, true],
+      [TERMINAL_NOTICE_EFFECT, true],
+    ]);
+    assert.deepEqual(shadow.metrics, [], "nothing was posted, so nothing is counted");
+  });
+
+  it("posts for real once a repository that ran in shadow goes live", async () => {
     const { harness, pr, threadKey, job } = setup();
     harness.mode = "shadow";
-    const report = await harness.run(job());
-    assert.equal(report.job.outcome?.reason, "shadowed");
+    assert.equal((await harness.run(job())).job.outcome?.reason, "shadowed");
     assert.deepEqual(harness.host.writes(), []);
-    assert.equal(await harness.effects.has(threadKey, TERMINAL_NOTICE_EFFECT, pr.headSha), false);
     harness.mode = "live";
     assert.equal((await harness.run(job({}, ":live"))).job.outcome?.reason, "posted");
+    assert.equal((await harness.run(job({}, ":live2"))).job.outcome?.reason, "already");
+    assert.equal(posts(harness, pr.ref).length, 1);
+    assert.ok(threadKey);
   });
 
   it("fails a job that names no valid notice instead of posting something made up", async () => {

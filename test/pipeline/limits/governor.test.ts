@@ -10,13 +10,14 @@ import type {
 } from "../../../src/pipeline/limits/loopTypes.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
 import type { ReviewRound } from "../../../src/pipeline/limits/progress.js";
-import { GOVERNOR_STEP, toLoopVerdict } from "../../../src/pipeline/limits/verdict.js";
+import { limitNoticeKind, toLoopVerdict } from "../../../src/pipeline/limits/verdict.js";
+import { buildNotice } from "../../../src/pipeline/notices.js";
 import { LIMIT_BOUNDS } from "../../../src/util/limitBounds.js";
 
 const T0 = new Date("2026-03-01T00:00:00Z");
 const after = (minutes: number): Date => new Date(T0.getTime() + minutes * 60_000);
 const NONE = { lockfiles: [], excludedPaths: [] };
-const TREE = { baseGeneratedPaths: [], manifestPaths: [] };
+const TREE = { baseGeneratedPaths: [], manifestPaths: [], baseManifestPaths: [] };
 const lines = (count: number) =>
   measureChange([{ path: "src/a.ts", addedLines: count, deletedLines: 0 }], NONE, TREE);
 
@@ -67,7 +68,7 @@ describe("decideLoop", () => {
     const decision = decideLoop(state({ roundsAtHead: max, roundsForPr: max }), CONFIG);
     assert.equal(decision.kind, "stop");
     assert.equal(decision.limit, "fix.max_rounds_per_head");
-    assert.equal(decision.notice.reason, "limit.fix.max_rounds_per_head");
+    assert.equal(decision.notice.reason, "limit-fix-max-rounds-per-head");
     assert.ok(decision.notice.actions.length >= 2);
     const moved = state({ headSha: "h2", roundsAtHead: 0, roundsForPr: max });
     assert.equal(decideLoop(moved, CONFIG).kind, "continue");
@@ -96,7 +97,8 @@ describe("decideLoop", () => {
     assert.equal(late.kind, "park");
     assert.equal(late.limit, "max_elapsed");
     assert.equal(decideLoop(state({ now: after(2 * 24 * 60) }), CONFIG).kind, "continue");
-    assert.equal(decideLoop(state({ loopStartedAt: new Date(Number.NaN) }), CONFIG).kind, "park");
+    // No extension can cover a time nobody can read, so waiting for one would be waiting for nothing.
+    assert.equal(decideLoop(state({ loopStartedAt: new Date(Number.NaN) }), CONFIG).kind, "stop");
   });
 
   it("a size limit stops the loop with a finding that is never fixable", () => {
@@ -129,7 +131,7 @@ describe("decideLoop", () => {
     const decision = decideLoop(state({ step: "review", history: stuck }), CONFIG);
     assert.equal(decision.kind, "park");
     assert.equal(decision.limit, "no_progress");
-    assert.equal(decision.notice.reason, "no-progress.repeated-finding");
+    assert.equal(decision.notice.reason, "no-progress-repeated-finding");
     assert.equal(decision.progress?.kind, "no-progress");
   });
 
@@ -284,16 +286,84 @@ describe("decideLoop", () => {
     assert.equal(big.kind, "continue");
   });
 
-  it("maps to the handler kit's verdict, and a park always has a bounded expiry", () => {
-    assert.deepEqual(GOVERNOR_STEP, {
-      "internal-review": "review",
-      fix: "fix",
-      "external-review": "external",
+  it("past a hard ceiling it stops even when the configured limit is far below it", () => {
+    const { ceiling } = LIMIT_BOUNDS["pr.max_changed_lines"];
+    const park = { max: 5, action: "park" } as const;
+    const config: LoopLimitsConfig = {
+      ...CONFIG,
+      rounds: { ...CONFIG.rounds, fix: { perHead: park, perPr: park } },
+      size: {
+        ...CONFIG.size,
+        pr: { ...CONFIG.size.pr, maxChangedLines: { max: 100, action: "park" } },
+      },
+    };
+    const rounds = LIMIT_BOUNDS["fix.max_rounds_per_pr"].ceiling;
+    const past: [string, Partial<LoopState>, Partial<LoopState>][] = [
+      ["rounds", { roundsForPr: rounds - 1 }, { roundsForPr: rounds }],
+      ["time", { now: after(30 * 24 * 60) }, { now: after(30 * 24 * 60 + 1) }],
+      ["size", { size: { pr: lines(ceiling) } }, { size: { pr: lines(ceiling + 1) } }],
+    ];
+    for (const [name, below, above] of past) {
+      assert.equal(decideLoop(state(below), config).kind, "park", name);
+      const decision = decideLoop(state(above), config);
+      assert.equal(decision.kind, "stop", name);
+      assert.match(decision.notice.actions.join(" "), /cannot be extended/u, name);
+    }
+  });
+
+  it("a finding that came back as often as the ceiling allows stops, whatever was granted", () => {
+    const { ceiling } = LIMIT_BOUNDS["no_progress.max_repeated_findings"];
+    const round = (n: number): ReviewRound => ({
+      headSha: `h${n}`,
+      source: "internal",
+      findings: [A],
+      claimedFixed: [A],
     });
+    const history = Array.from({ length: ceiling + 1 }, (_, n) => round(n));
+    const grants = [grant({ limit: "no_progress", amount: 99 })];
+    const step = "review";
+    assert.equal(
+      decideLoop(state({ step, history: history.slice(1), grants }), CONFIG).kind,
+      "continue",
+    );
+    assert.equal(decideLoop(state({ step, history, grants }), CONFIG).kind, "stop");
+  });
+
+  it("every reason is one the notice builder accepts", () => {
+    const reached: Partial<LoopState>[] = [
+      ...(["review", "fix", "external"] as const).flatMap((step) => [
+        { step, roundsAtHead: 99 },
+        { step, roundsForPr: 99 },
+      ]),
+      { now: after(10 ** 6) },
+      { size: { pr: lines(10 ** 6) } },
+      { history: stuck },
+    ];
+    for (const over of reached) {
+      const decision = decideLoop(state(over), CONFIG);
+      assert.ok(decision.kind !== "continue");
+      const input = { kind: "limit-reached", threadKey: "octo-org/widgets#1", head: "h1" } as const;
+      const notice = buildNotice({ ...input, ...decision.notice });
+      assert.equal(notice.reason, decision.notice.reason);
+    }
+  });
+
+  it("a limit is announced as a limit, never as a failed fix", () => {
+    assert.equal(limitNoticeKind("stop"), "limit-reached");
+    assert.equal(limitNoticeKind("park"), "limit-parked");
+  });
+
+  it("the verdict's detail carries what a person can do", () => {
+    const verdict = toLoopVerdict(decideLoop(state({ roundsAtHead: 2 }), CONFIG), T0, 1000);
+    assert.ok(verdict.action === "stop");
+    assert.match(verdict.detail, /Push a commit.*bot:extend/u);
+  });
+
+  it("maps to the handler kit's verdict, and a park always has a bounded expiry", () => {
     assert.deepEqual(toLoopVerdict(decideLoop(state(), CONFIG), T0, 1000), { action: "continue" });
     const stop = toLoopVerdict(decideLoop(state({ roundsForPr: 99 }), CONFIG), T0, 1000);
     assert.equal(stop.action, "stop");
-    assert.equal(stop.action === "stop" && stop.reason, "limit.fix.max_rounds_per_pr");
+    assert.equal(stop.action === "stop" && stop.reason, "limit-fix-max-rounds-per-pr");
     const park = toLoopVerdict(decideLoop(state({ history: stuck }), CONFIG), T0, 60_000);
     assert.deepEqual(park.action === "park" && park.until, after(1));
     const forever = toLoopVerdict(decideLoop(state({ history: stuck }), CONFIG), T0, Infinity);

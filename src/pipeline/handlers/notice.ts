@@ -10,6 +10,7 @@ import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { markDone } from "./effect.js";
 import { postOnce } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 
@@ -23,6 +24,8 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "external-review-stalled": "The external review did not finish.",
   "budget-warning": "A budget is close to its limit.",
   "budget-exhausted": "A budget ran out and work on this pull request stopped.",
+  "limit-reached": "The loop stopped at a size limit or a loop bound.",
+  "limit-parked": "The loop is parked at a limit and waits for a command.",
   "runner-unavailable": "No agent runner was available for this step.",
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
@@ -36,6 +39,15 @@ function isNoticeKind(value: unknown): value is NoticeKind {
 function text(payload: JsonObject, key: string): string | null {
   const value = payload[key];
   return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** What a person can do. At a limit the reason says it: a plain retry would only reach the limit again. */
+function actionsFor(kind: NoticeKind, retry: string): readonly string[] {
+  if (INFORMATIONAL_NOTICES.includes(kind)) return [];
+  if (kind === "limit-reached" || kind === "limit-parked") {
+    return ["Take one of the steps named in the reason above."];
+  }
+  return [`Comment ${retry} to try again at this commit, or push a new commit.`];
 }
 
 /** Why a failed job stopped: its stored outcome, read from the job row, never from the notice job's payload. */
@@ -67,7 +79,6 @@ export async function noticeFor(
     kind === "job-failed" && text(payload, "detail") === null
       ? await failureDetail(deps, payload)
       : (text(payload, "detail") ?? "No further detail was recorded.");
-  const retry = tagHint(scope.settings.tags.retry);
   try {
     return buildNotice({
       kind,
@@ -76,9 +87,7 @@ export async function noticeFor(
       reason,
       what: WHAT[kind],
       why,
-      actions: INFORMATIONAL_NOTICES.includes(kind)
-        ? []
-        : [`Comment ${retry} to try again at this commit, or push a new commit.`],
+      actions: actionsFor(kind, tagHint(scope.settings.tags.retry)),
     });
   } catch {
     return null;
@@ -157,23 +166,19 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   if (result === "no-consent" || result === "not-owned") {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
   }
+  if (!informational) {
+    // The same transition in shadow and live: a stop was announced at this head, so a human
+    // has the next move. In shadow the row is flagged and nothing was posted.
+    const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
+    await markDone(deps, scope, terminal, { kind: notice.kind, reason: notice.reason });
+  }
   if (result === "shadowed") {
-    // Nothing was sent, so nothing is recorded: the notice is posted for real once the repository is live.
     ctx.log.event("notice.shadowed", { notice: notice.kind, reason: notice.reason, head });
     return {
       kind: "done",
       summary: "shadow mode: the notice was logged, not posted",
       reason: result,
     };
-  }
-  if (!informational) {
-    const taken = await deps.effects.reserve(threadKey, TERMINAL_NOTICE_EFFECT, head, head);
-    if (taken.reserved || taken.existing.state !== "confirmed") {
-      await deps.effects.confirm(threadKey, TERMINAL_NOTICE_EFFECT, head, {
-        kind: notice.kind,
-        reason: notice.reason,
-      });
-    }
   }
   if (result === "posted") deps.metrics.inc("hail_notices_total", { kind: notice.kind });
   ctx.log.event(result === "posted" ? "notice.posted" : "notice.duplicate", {
