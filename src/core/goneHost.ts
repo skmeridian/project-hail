@@ -66,8 +66,7 @@ async function readSigns(db: Queryable, gone: string): Promise<HostSigns> {
             clock_timestamp() AS now`,
     [gone, workerIdPrefix(gone)],
   );
-  const row: Record<string, unknown> = found.rows[0] ?? {};
-  const { jobs, runs, seen, now } = row;
+  const { jobs, runs, seen, now } = (found.rows[0] ?? {}) as Record<string, unknown>;
   if (typeof jobs !== "number" || typeof runs !== "number" || !(now instanceof Date)) {
     throw new TypeError("the signs of life of a host could not be read");
   }
