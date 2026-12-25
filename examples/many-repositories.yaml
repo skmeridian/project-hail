@@ -1,0 +1,83 @@
+# Project Hail: a starting point for one installation that serves many repositories.
+#
+# Pull requests in different repositories do not conflict, so more can run at
+# once. What matters is sharing: strict defaults for all, small overrides, and
+# a daily budget for each repository. All values are invented placeholders, and
+# the figures are starting points. Hail is pre-alpha: this file validates, but
+# the loop is not runnable yet. The reasons are in docs/recommendations.md.
+
+version: 1
+
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+  webhook_secret: env:HAIL_WEBHOOK_SECRET
+
+forges:
+  main:
+    kind: github
+    bot_id: "4000"
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: ${secret:app_key}
+    webhook:
+      secret: ${secret:webhook_secret}
+    # Every repository shares one account's limits at the code host.
+    pacing: { write_spacing: 2s, min_remaining: 500 }
+
+agents:
+  alpha:
+    type: cli
+    adapter: example-cli-a
+    auth: { mode: subscription }
+  beta:
+    type: cli
+    adapter: example-cli-b
+    auth: { mode: subscription }
+
+budgets:
+  limits:
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
+    # No `id`: the limit applies to each repository separately.
+    - { scope: repo, window: per_day, unit: agent_runs, limit: 60 }
+    - { scope: global, window: per_day, unit: agent_runs, limit: 200 }
+
+workspace:
+  # More repositories need a larger cache of git objects.
+  max_disk: 60GB
+  min_free_disk: 10GB
+  cache: { max_size: 20GB }
+
+jobs:
+  # Per worker. To run more, add a worker on another machine.
+  concurrency: 4
+
+defaults:
+  trust:
+    maintainers:
+      - { id: "1001", login: alice }
+      - { id: "1002", login: bob }
+  roles:
+    review: { agents: [beta], failover: [alpha] }
+    fix: { agents: [alpha], failover: [beta] }
+  limits:
+    # Aim for under 500 lines. Over this, a person decides.
+    pr:
+      max_changed_lines: { max: 800, action: park }
+  fix:
+    test_paths: ["test/**"]
+  merge:
+    # A person merges, unless a repository below says otherwise.
+    mode: manual
+    ready_label: ready-to-merge
+
+repos:
+  # List every repository: an event for one that is missing here is dropped.
+  # This one has proved itself, so Hail merges.
+  octo-org/widgets:
+    merge: { mode: direct }
+  # Live, with a person merging.
+  octo-org/gadgets: {}
+  # New: decide and log only.
+  octo-org/gears: { mode: shadow }
+  octo-org/sprockets: { mode: shadow }

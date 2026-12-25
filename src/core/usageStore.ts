@@ -10,6 +10,8 @@
  * Every statement is a single idempotent statement, so a replay after a lost
  * connection cannot double-count.
  */
+import type { Queryable as DbQueryable } from "./db.js";
+import { currentThread } from "./threadNames.js";
 import { reservedCost } from "./usage.js";
 import type {
   LedgerEntry,
@@ -124,9 +126,13 @@ export interface TransactionalDb extends Queryable {
   transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T>;
 }
 
-/** Builds the usage ledger over a database connection. Requires `migrations/110_usage.sql`. */
+/** Builds the usage ledger over a database connection. Requires `migrations/110_usage.sql` and the `thread` table. */
 export function createUsageLedger(db: Queryable): UsageLedger {
   return {
+    async currentNames(threadKey: string, repo: string) {
+      return (await currentThread(db, threadKey)) ?? { threadKey, repo };
+    },
+
     async reserve(r: UsageReservation): Promise<boolean> {
       const result = await db.query(
         `INSERT INTO usage_ledger
@@ -245,6 +251,56 @@ export function createUsageLedger(db: Queryable): UsageLedger {
   };
 }
 
+/** Taken by whoever checks and reserves, and by a rename, so neither misses the other's rows. */
+const LOCK_LEDGER = "SELECT pg_advisory_xact_lock(hashtext('hail.usage_ledger'))";
+
+/**
+ * Moves a pull request's usage to its new key and repository name after a
+ * rename, inside the transaction that moved the thread, so its budgets keep
+ * what was already spent.
+ */
+export async function rekeyUsage(
+  tx: DbQueryable,
+  from: string,
+  to: string,
+  repo: string,
+): Promise<void> {
+  await tx.query(LOCK_LEDGER);
+  await tx.query(`UPDATE usage_ledger SET thread_key = $2, repo = $3 WHERE thread_key = $1`, [
+    from,
+    to,
+    repo,
+  ]);
+}
+
+/**
+ * Makes the usage of a repository's other pull requests count under its
+ * current name. Called when a thread is created or re-keyed: the others are
+ * re-keyed only when they are next seen, but what they spent counts against
+ * the repository at once.
+ *
+ * They are found by the immutable repository id and never by the old name,
+ * which another repository may have taken since.
+ */
+export async function moveRepoUsage(
+  tx: DbQueryable,
+  threadKey: string,
+  repo: string,
+): Promise<void> {
+  const stale = await tx.query<{ thread_key: string }>(
+    `SELECT t.thread_key FROM thread own
+     JOIN thread t ON t.forge = own.forge AND t.repo_id = own.repo_id
+     WHERE own.thread_key = $1 AND t.repo <> $2`,
+    [threadKey, repo],
+  );
+  if (stale.rowCount === 0) return;
+  await tx.query(LOCK_LEDGER);
+  await tx.query(
+    `UPDATE usage_ledger SET repo = $2 WHERE thread_key = ANY($1::text[]) AND repo <> $2`,
+    [stale.rows.map((row) => row.thread_key), repo],
+  );
+}
+
 /**
  * Runs a block with exclusive access to the ledger: at most one such block is
  * in progress at a time across every worker and host, and what it writes
@@ -262,7 +318,7 @@ export type ExclusiveLedger = <T>(fn: (ledger: UsageLedger) => Promise<T>) => Pr
 export function exclusiveLedger(db: TransactionalDb): ExclusiveLedger {
   return (fn) =>
     db.transaction(async (tx) => {
-      await tx.query("SELECT pg_advisory_xact_lock(hashtext('hail.usage_ledger'))");
+      await tx.query(LOCK_LEDGER);
       return fn(createUsageLedger(tx));
     });
 }

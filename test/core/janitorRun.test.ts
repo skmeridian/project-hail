@@ -36,6 +36,36 @@ describe("runJanitor: crashes", () => {
     await world.destroy();
   });
 
+  it("ends the runs of a vanished host first and reclaims what they own in the same run", async () => {
+    const world = await makeWorld(temp);
+    const gone: OwnerRef = { kind: "run", id: "run-gone" };
+    const alive: OwnerRef = { kind: "run", id: "run-alive" };
+    await world.workspace("ws-gone", gone);
+    await world.workspace("ws-alive", alive);
+    world.leases.set(gone, alive);
+    world.runs.abandoned.add(gone.id);
+    world.advance(10 * MINUTE);
+
+    assert.deepEqual((await runJanitor(world.deps(), { dryRun: true })).items, []);
+    assert.deepEqual(world.runs.asked, [], "a dry run ends nothing");
+
+    world.runs.failing = true;
+    assert.deepEqual((await runJanitor(world.deps())).items, [], "a failure condemns nothing");
+    world.runs.failing = false;
+
+    const report = await runJanitor(world.deps({ policy: { runLostAfterMs: 90_000 } }));
+    assert.deepEqual(outcome(report), ["done owner-gone ws-gone"]);
+    assert.equal(world.runs.asked.at(-1), 90);
+    assert.deepEqual(
+      world.events.filter((event) => event.name.startsWith("gc.runs")),
+      [
+        { name: "gc.runs.failed", fields: { error: "run table unreachable" } },
+        { name: "gc.runs.lost", fields: { count: 1, runs: "run-gone" } },
+      ],
+    );
+    await world.destroy();
+  });
+
   it("removes a directory left by a crash that never reached the ledger", async () => {
     const world = await makeWorld(temp);
     const stale = path.join(world.work, "octo-org", "ws-unknown");

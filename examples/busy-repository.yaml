@@ -1,0 +1,93 @@
+# Project Hail: a starting point for one repository with many pull requests.
+#
+# Merge conflicts and merging set the pace here, so this file is built against
+# both. It assumes you already ran the repository in shadow mode, and that the
+# merge queue is turned on at the code host. All values are invented
+# placeholders, and the figures are starting points. Hail is pre-alpha: this
+# file validates, but the loop is not runnable yet. The reasons are in
+# docs/recommendations.md.
+
+version: 1
+
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+  webhook_secret: env:HAIL_WEBHOOK_SECRET
+
+forges:
+  main:
+    kind: github
+    bot_id: "4000"
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: ${secret:app_key}
+    webhook:
+      secret: ${secret:webhook_secret}
+
+agents:
+  alpha:
+    type: cli
+    adapter: example-cli-a
+    auth: { mode: subscription }
+    # Allow for long, quiet thinking.
+    idle_timeout: 20m
+  beta:
+    type: cli
+    adapter: example-cli-b
+    auth: { mode: subscription }
+    idle_timeout: 20m
+
+reviewers:
+  second-opinion:
+    type: native-review
+    accounts:
+      - { id: "5150", login: review-service }
+    silence: 30m
+
+budgets:
+  limits:
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
+    - { scope: global, window: per_day, unit: agent_runs, limit: 200 }
+
+jobs:
+  # Per worker. More agents do not help while conflicts set the pace.
+  concurrency: 4
+
+defaults:
+  trust:
+    maintainers:
+      - { id: "1001", login: alice }
+      - { id: "1002", login: bob }
+  roles:
+    review: { agents: [beta], failover: [alpha] }
+    fix: { agents: [alpha], failover: [beta] }
+  review:
+    # Both required, because Hail merges without a person.
+    internal: required
+    external: required
+  external_review:
+    reviewers: [second-opinion]
+  rules:
+    # One small changelog file per pull request, so nobody edits the same one.
+    changelog-fragment-required: { mode: required, paths: ["changelog.d/*.md"] }
+  limits:
+    # Small pull requests conflict less. Over this, a person decides.
+    pr:
+      max_changed_lines: { max: 500, action: park }
+  fix:
+    test_paths: ["test/**"]
+  security:
+    risky_changes:
+      - { id: ci-config, paths: [".github/**"], action: require-approval }
+  merge:
+    # The queue tests each pull request together with what merges before it.
+    mode: queue
+    delete_branch: true
+  sync:
+    # The queue already does this; requiring it too would update every branch after every merge.
+    require_up_to_date: false
+    lockfiles:
+      - { path: pnpm-lock.yaml, regenerate: [pnpm, install, --lockfile-only] }
+
+repos:
+  octo-org/widgets: {}

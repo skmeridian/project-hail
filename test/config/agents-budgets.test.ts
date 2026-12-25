@@ -285,8 +285,8 @@ describe("settings that bound loops", () => {
       undefined,
       "an older spelling without a default",
     );
-    assert.equal(repo?.limits.no_progress.max_repeated_findings, 2);
-    assert.equal(repo?.limits.review.max_rounds_per_pr.max, 6);
+    assert.equal(repo?.limits.no_progress.max_repeated_findings, 3);
+    assert.equal(repo?.limits.review.max_rounds_per_pr.max, 10);
     assert.equal(repo?.roles.review?.allow_downgrade, undefined);
     assert.equal(config.jobs.max_deferrals, 200);
     assert.equal(config.cleanup.transcripts.max_file_size, "20MB");

@@ -47,12 +47,15 @@ export const DEFAULT_LOOP_LIMITS: LoopLimitsConfig = {
   rounds: {
     review: {
       perHead: bound("review.max_rounds_per_head"),
-      perPr: bound("review.max_rounds_per_pr"),
+      perPr: bound("review.max_rounds_per_pr", "park"),
     },
-    fix: { perHead: bound("fix.max_rounds_per_head"), perPr: bound("fix.max_rounds_per_pr") },
+    fix: {
+      perHead: bound("fix.max_rounds_per_head"),
+      perPr: bound("fix.max_rounds_per_pr", "park"),
+    },
     external: {
       perHead: bound("external.max_rounds_per_head"),
-      perPr: bound("external.max_rounds_per_pr"),
+      perPr: bound("external.max_rounds_per_pr", "park"),
     },
   },
   maxElapsedMs: bound("max_elapsed", "park"),
@@ -89,6 +92,12 @@ export interface ExtendGrant {
   readonly expiresAt: Date;
   /** Required for a per-head limit: the head the grant was given at. It applies to no other head. */
   readonly headSha?: string;
+  /**
+   * For a used `no_progress` grant: how many recorded reviews (`history`)
+   * there were when it was used. It stays in force until another review is
+   * recorded, so it buys one lap, however often the governor is asked in it.
+   */
+  readonly usedAtHistory?: number;
   /** Stable account id of the human who granted it. For the audit record; never compared here. */
   readonly grantedBy: string;
 }
@@ -119,7 +128,7 @@ export interface LoopState {
 
 /** A limit that was passed but only warns. Post once per `(key, head)`. */
 export interface LoopWarning {
-  /** Stable code, for example `limit.file.max_lines` or `size.unmeasured`. */
+  /** Stable code, for example `limit.file.max_lines`. */
   readonly key: string;
   readonly finding?: SizeFinding;
 }
@@ -136,6 +145,15 @@ export interface LoopNotice {
 
 /** The governor's answer. */
 export type LoopDecision =
+  | {
+      /**
+       * No limit is reached, but the change could not be measured, so nobody
+       * knows that it is within the size limits. No round may start: the
+       * caller asks again later. Never a silent `continue`.
+       */
+      readonly kind: "unmeasured";
+      readonly warnings: readonly LoopWarning[];
+    }
   | {
       readonly kind: "continue";
       readonly warnings: readonly LoopWarning[];

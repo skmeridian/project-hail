@@ -1,5 +1,7 @@
-import type { Db } from "./db.js";
+import type { Db, Queryable, ReplaySafety } from "./db.js";
 import { asJsonObject, fenceParams } from "./jobRow.js";
+import { fencedWrite } from "./ownershipFence.js";
+import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
 import { FENCE } from "./queueSql.js";
 import { EffectNotSentError } from "./types.js";
 import type { EffectLedger, EffectRecord, EffectState, JsonObject, Lease } from "./types.js";
@@ -88,7 +90,7 @@ function toRecord(row: EffectRow): EffectRecord {
   };
 }
 
-/** Options for {@link PgEffectLedger}. */
+/** Options every {@link EffectLedger} implementation shares. */
 export interface EffectLedgerOptions {
   /**
    * A reservation that stayed `reserved` this long belongs to a process that
@@ -99,6 +101,9 @@ export interface EffectLedgerOptions {
   readonly staleReservationSeconds?: number;
 }
 
+/** Options for {@link PgEffectLedger}: the shared ones and the required ownership fence. */
+export type PgEffectLedgerOptions = EffectLedgerOptions & FencedStoreOptions;
+
 /** Default age after which an untouched reservation may be taken over. */
 export const DEFAULT_STALE_RESERVATION_SECONDS = 900;
 
@@ -106,14 +111,20 @@ export const DEFAULT_STALE_RESERVATION_SECONDS = 900;
  * The effect ledger on Postgres. Each transition is one statement that
  * states the state it expects, so concurrent workers cannot both move a row
  * and a replayed statement cannot apply twice.
+ *
+ * Every write runs behind the ownership fence, in the fence's transaction. A
+ * `confirm` refused after the outward write was sent leaves the effect
+ * `attempted`, which the new owner settles by probing.
  */
 export class PgEffectLedger implements EffectLedger {
+  private readonly fence: WriteFence;
   private readonly staleSeconds: number;
 
   constructor(
     private readonly db: Db,
-    options: EffectLedgerOptions = {},
+    options: PgEffectLedgerOptions,
   ) {
+    this.fence = options.fence;
     this.staleSeconds = Math.max(
       1,
       options.staleReservationSeconds ?? DEFAULT_STALE_RESERVATION_SECONDS,
@@ -141,8 +152,8 @@ export class PgEffectLedger implements EffectLedger {
     key: string,
     detail?: JsonObject,
   ): Promise<boolean> {
-    const result = await this.db.retry("replay-safe", () =>
-      this.db.query(
+    const result = await this.write(threadKey, "replay-safe", (tx) =>
+      tx.query(
         `INSERT INTO effect (thread_key, kind, key, state, detail)
          VALUES ($1, $2, $3, 'confirmed', $4::jsonb)
          ON CONFLICT (thread_key, kind, key) DO UPDATE
@@ -179,9 +190,9 @@ export class PgEffectLedger implements EffectLedger {
   ): Promise<
     { readonly reserved: true } | { readonly reserved: false; readonly existing: EffectRecord }
   > {
-    return this.db.retry("no-replay", async () => {
+    return this.write(threadKey, "no-replay", async (tx) => {
       for (let round = 0; round < 4; round += 1) {
-        const taken = await this.db.query(
+        const taken = await tx.query(
           `INSERT INTO effect (thread_key, kind, key, state, head)
            VALUES ($1, $2, $3, 'reserved', $4)
            ON CONFLICT (thread_key, kind, key) DO UPDATE
@@ -191,7 +202,7 @@ export class PgEffectLedger implements EffectLedger {
           [threadKey, kind, key, head ?? null, this.staleSeconds],
         );
         if (taken.rowCount > 0) return { reserved: true } as const;
-        const existing = await this.db.query<EffectRow>(
+        const existing = await tx.query<EffectRow>(
           `SELECT ${COLUMNS} FROM effect WHERE thread_key = $1 AND kind = $2 AND key = $3`,
           [threadKey, kind, key],
         );
@@ -216,8 +227,8 @@ export class PgEffectLedger implements EffectLedger {
     lease?: Lease,
   ): Promise<boolean> {
     if (lease === undefined) {
-      const plain = await this.db.retry("replay-safe", () =>
-        this.db.query(
+      const plain = await this.write(threadKey, "replay-safe", (tx) =>
+        tx.query(
           `UPDATE effect SET state = 'attempted', updated_at = now()
            WHERE thread_key = $1 AND kind = $2 AND key = $3 AND state = 'reserved'`,
           [threadKey, kind, key],
@@ -227,8 +238,8 @@ export class PgEffectLedger implements EffectLedger {
     }
     const fence = fenceParams(lease);
     if (fence === null) return false;
-    const fenced = await this.db.retry("replay-safe", () =>
-      this.db.query(
+    const fenced = await this.write(threadKey, "replay-safe", (tx) =>
+      tx.query(
         `UPDATE effect SET state = 'attempted', updated_at = now()
          WHERE thread_key = $4 AND kind = $5 AND key = $6 AND state = 'reserved'
            AND EXISTS (SELECT 1 FROM job WHERE ${FENCE})`,
@@ -239,8 +250,8 @@ export class PgEffectLedger implements EffectLedger {
   }
 
   async confirm(threadKey: string, kind: string, key: string, detail?: JsonObject): Promise<void> {
-    await this.db.retry("replay-safe", () =>
-      this.db.query(
+    await this.write(threadKey, "replay-safe", (tx) =>
+      tx.query(
         `INSERT INTO effect (thread_key, kind, key, state, detail)
          VALUES ($1, $2, $3, 'confirmed', $4::jsonb)
          ON CONFLICT (thread_key, kind, key) DO UPDATE
@@ -257,8 +268,8 @@ export class PgEffectLedger implements EffectLedger {
     key: string,
     provenAbsent = false,
   ): Promise<boolean> {
-    const result = await this.db.retry("replay-safe", () =>
-      this.db.query(
+    const result = await this.write(threadKey, "replay-safe", (tx) =>
+      tx.query(
         `DELETE FROM effect
          WHERE thread_key = $1 AND kind = $2 AND key = $3
            AND (state = 'reserved' OR ($4::boolean AND state = 'attempted'))`,
@@ -269,13 +280,21 @@ export class PgEffectLedger implements EffectLedger {
   }
 
   async clearHead(threadKey: string, kind: string, head: string): Promise<number> {
-    const result = await this.db.retry("replay-safe", () =>
-      this.db.query(`DELETE FROM effect WHERE thread_key = $1 AND kind = $2 AND head = $3`, [
+    const result = await this.write(threadKey, "replay-safe", (tx) =>
+      tx.query(`DELETE FROM effect WHERE thread_key = $1 AND kind = $2 AND head = $3`, [
         threadKey,
         kind,
         head,
       ]),
     );
     return result.rowCount;
+  }
+
+  private write<T>(
+    threadKey: string,
+    safety: ReplaySafety,
+    fn: (tx: Queryable, attempt: number) => Promise<T>,
+  ): Promise<T> {
+    return fencedWrite(this.db, this.fence, threadKey, safety, fn);
   }
 }

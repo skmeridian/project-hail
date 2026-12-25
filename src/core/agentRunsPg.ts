@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { Db } from "./db.js";
+import type { LostRunMarker } from "./janitorRun.js";
 import { writeState } from "./stateRows.js";
 import type { StateStoreOptions } from "./stateRows.js";
 import type {
@@ -70,7 +71,7 @@ function toRecord(row: AgentRunRow): AgentRunRecord {
  * ownership lease must still be able to say its process has ended, or the
  * janitor would take the run's resources for live ones for ever.
  */
-export class PgAgentRunStore implements AgentRunStore {
+export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
   constructor(
     private readonly db: Db,
     private readonly options: StateStoreOptions,
@@ -135,6 +136,34 @@ export class PgAgentRunStore implements AgentRunStore {
         [runId, end.state, end.exitCode, end.failure],
       ),
     );
+  }
+
+  /**
+   * Ends, as `lost`, the runs nobody supervises any more: the run's own
+   * heartbeat is older than `staleSeconds` AND the job claim it was started
+   * under is gone or equally silent. A quiet agent sends no heartbeat for a
+   * long time, so its worker's claim alone keeps the run alive. A later claim
+   * of the same job is another attempt with its own run and does not.
+   *
+   * One statement on the database clock: a heartbeat that arrives first
+   * wins. Not fenced, for the reason `finish` is not, and because the janitor
+   * cleans up after workers that no longer own anything.
+   */
+  async markLost(staleSeconds: number): Promise<readonly string[]> {
+    const result = await this.db.retry("replay-safe", () =>
+      this.db.query<{ id: string }>(
+        `UPDATE agent_run r SET state = 'lost', failure = 'host-gone', finished_at = now()
+         WHERE r.finished_at IS NULL
+           AND r.heartbeat_at < now() - make_interval(secs => $1)
+           AND NOT EXISTS (
+             SELECT 1 FROM job j
+             WHERE j.id::text = r.job_id AND j.state = 'claimed' AND j.claimed_at <= r.started_at
+               AND j.heartbeat_at >= now() - make_interval(secs => $1))
+         RETURNING r.id`,
+        [staleSeconds],
+      ),
+    );
+    return result.rows.map((row) => row.id);
   }
 
   async get(runId: string): Promise<AgentRunRecord | null> {
