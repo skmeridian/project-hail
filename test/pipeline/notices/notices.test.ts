@@ -233,6 +233,15 @@ describe("builders", () => {
     assert.throws(() => gateBlockedNotice(context, []), TypeError);
   });
 
+  it("says once what two conditions say in the same words, and counts what differs", () => {
+    const same = blocker("required-unread", "Not all rules could be read.");
+    const twice = [same, { ...same, predicate: "host-rules" }];
+    assert.equal(gateBlockedNotice(context, twice).why, same.message);
+    const held = blocker("hold", "Held.");
+    const { why } = gateBlockedNotice(context, [...twice, held, blocker("hold", "Held twice.")]);
+    assert.equal(why, `${same.message} (2 more: hold, hold)`);
+  });
+
   it("writes tag hints in backticks", () => {
     assert.equal(tagHint("bot:retry"), "`bot:retry`");
     assert.equal(tagHint("bot:`retry`"), "`bot:retry`");
