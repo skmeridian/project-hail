@@ -179,6 +179,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       tags: DEFAULT_COMMAND_TAG_SET,
       holdMarker: "bot:hold-merge",
       markerNamespace: "hail",
+      mentions: { people: [], teams: [] },
       ...options.settings,
     },
     threadKey,
