@@ -175,7 +175,7 @@ export function waitStoreSuite(
       );
     });
 
-    it("on expiry enqueues the follow-up for a resume wait but not for a notice wait", async () => {
+    it("on expiry enqueues the follow-up of a resume wait and the notice job of a notice wait", async () => {
       const { waits, jobs, now } = await make();
       const past = new Date(now().getTime() - 1_000);
       await waits.wait(T1, "aaa", "checks-pending", ["checks"], past, {
@@ -189,12 +189,36 @@ export function waitStoreSuite(
       const expired = await waits.takeExpired(now(), 10);
       assert.deepEqual(expired.map((wait) => wait.onExpiry).sort(), ["notice", "resume"]);
       const queued = await jobs.list({ states: ["queued"] });
-      assert.deepEqual(
-        queued.map((job) => [job.threadKey, job.kind]),
-        [[T1, "run.merge"]],
-      );
-      // The notice wait still names its follow-up, for whoever handles the notice.
+      assert.deepEqual(queued.map((job) => [job.threadKey, job.kind]).sort(), [
+        [T1, "run.merge"],
+        [T2, "run.notice"],
+      ]);
+      // The notice job says which wait ran out, at which head; the wait's own follow-up is not run.
+      const notice = queued.find((job) => job.kind === "run.notice");
+      assert.deepEqual(notice?.payload, {
+        notice: "wait-expired",
+        reason: "human-ruling",
+        headSha: "ccc",
+        detail: 'The wait "human-ruling" ran out before anything it was waiting for happened.',
+      });
       assert.equal(expired.find((wait) => wait.onExpiry === "notice")?.followUp?.kind, "run.fixer");
+    });
+
+    it("never pushes a wait's expiry out when the thread is parked again", async () => {
+      const { waits, now } = await make();
+      const soon = new Date(now().getTime() + 60_000);
+      const later = new Date(now().getTime() + 3_600_000);
+      await waits.wait(T1, "aaa", "checks-pending", ["checks"], soon);
+      // Re-parking on every event must not keep a wait alive for ever.
+      await waits.wait(T1, "aaa", "checks-pending", ["checks", "push"], later);
+      await waits.wait(T1, "aaa", "checks-pending", ["checks", "push"]);
+      const [wait] = await waits.list(T1);
+      assert.equal(wait?.expiresAt?.getTime(), soon.getTime());
+      assert.deepEqual(wait.resumeOn, ["checks", "push"]);
+      // An earlier expiry still applies.
+      const sooner = new Date(now().getTime() + 30_000);
+      await waits.wait(T1, "aaa", "checks-pending", ["checks"], sooner);
+      assert.equal((await waits.list(T1))[0]?.expiresAt?.getTime(), sooner.getTime());
     });
 
     it("clears every wait of a thread without enqueueing anything", async () => {
