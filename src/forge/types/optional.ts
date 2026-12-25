@@ -141,8 +141,9 @@ export interface BodyHistory {
   /** Who last edited it: null when nobody did, undefined when that is not certain. */
   readonly editor: Actor | null | undefined;
   /**
-   * Every version there was, newest first and the author's own text last. The
-   * first is the body itself. Undefined when the forge does not give them all.
+   * Every version there was, newest first and the author's own text last, by
+   * the author's account id. The first is the body itself. Undefined when the
+   * forge does not give them all.
    */
   readonly revisions?: readonly BodyRevision[];
 }

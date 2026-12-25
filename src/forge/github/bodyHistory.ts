@@ -70,7 +70,10 @@ export function bodyEditorOf(node: JsonRecord, pull: PullRequest): Actor | null 
  * GitHub's documentation calls the `diff` of an edit a summary. In fact it is
  * the whole text after the edit, and that is relied on only while it shows:
  * the newest one has to be the body itself. A version that was deleted, or
- * more versions than one page holds, make the history incomplete.
+ * more versions than one page holds, make the history incomplete. So does an
+ * oldest version that is not by the author of the pull request, by id, or whose
+ * account is gone: the text it was opened with is missing then, and a line in
+ * it would pass for the first editor's.
  */
 export function bodyRevisionsOf(
   node: JsonRecord,
@@ -86,6 +89,8 @@ export function bodyRevisionsOf(
     const editor = graphqlActor(at(edit, "editor"));
     revisions.push({ body: text, editor: editor?.id === undefined ? null : editor });
   }
+  const opener = revisions.at(-1)?.editor?.id;
+  if (opener === undefined || opener !== pull.author.id) return undefined;
   return sameText(revisions[0]?.body ?? "", pull.body) ? revisions : undefined;
 }
 

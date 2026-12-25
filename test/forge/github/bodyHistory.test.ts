@@ -137,7 +137,8 @@ describe("GitHub pull requests: who last edited the body", () => {
     );
     const gone = edits([
       { editedAt: EDITED, editor: bob, diff: BODY },
-      { editedAt: OPENED, editor: null, diff: BODY },
+      { editedAt: "2026-01-01T12:00:00Z", editor: null, diff: BODY },
+      { editedAt: OPENED, editor: alice, diff: "Adds a widget." },
     ]);
     const unnamed = await read(node(editedBy(bob, { userContentEdits: gone })));
     assert.equal(unnamed.revisions?.[1]?.editor, null);
@@ -161,6 +162,27 @@ describe("GitHub pull requests: who last edited the body", () => {
       assert.notEqual(result.editor, "unknown", what);
       assert.deepEqual(result.specLines, [], what);
     }
+  });
+
+  it("gives no versions when the oldest is not the text that the author opened with", async () => {
+    const newest = { editedAt: EDITED, editor: bob, diff: BODY };
+    const first = { editedAt: OPENED, editor: alice, diff: BODY };
+    const missing: Record<string, unknown> = {
+      // The author's line would pass for one of bob, who is trusted.
+      "only the edit is on record": edits([newest]),
+      "the opener's account is gone": edits([newest, { ...first, editor: null }]),
+      "another account has the author's login": edits([
+        newest,
+        { ...first, editor: account("alice", 999) },
+      ]),
+    };
+    for (const [what, userContentEdits] of Object.entries(missing)) {
+      const result = await read(node(editedBy(bob, { userContentEdits })));
+      assert.equal(result.revisions, undefined, what);
+      assert.deepEqual(result.specLines, [], what);
+    }
+    const whole = await read(node(editedBy(bob, { userContentEdits: edits([newest, first]) })));
+    assert.deepEqual(whole.specLines, ["docs/widget.md"]);
   });
 
   it("asks about a body without instructions only when told to", async () => {
