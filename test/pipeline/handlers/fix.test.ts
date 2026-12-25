@@ -769,6 +769,24 @@ test("every run with a final answer is one round, whatever became of the answer"
   }
 });
 
+test("a crash right after the push arrived leaves the round counted, once", async () => {
+  const w = await ready();
+  const headSha = w.head();
+  w.fixCheckouts.onPushed = (head) => {
+    w.host.pushHead(w.pr, head);
+    throw new Error("the worker was killed");
+  };
+  w.agents.script(fixed());
+  await assert.rejects(run(w), /killed/u);
+  const spent = () => w.steps.read({ threadKey: THREAD, headSha, step: "fix-run" });
+  assert.equal(await spent(), 1);
+
+  // The job comes back, finds the pushed head and has nothing to repeat.
+  assert.equal((await run(w)).reason, "no-verdict-at-head");
+  assert.equal(await spent(), 1);
+  assert.equal(w.agents.calls.length, 1);
+});
+
 const decline = (specRef: string): unknown => ({
   finding: "F1",
   kind: "declined",
