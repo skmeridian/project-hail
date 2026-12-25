@@ -2,7 +2,7 @@
 
 Hail's loop of review and fix rounds always ends. This page lists every limit that ends it, what each one does when reached, and what a person can do then. Token and cost budgets are a separate mechanism, described in [budgets.md](budgets.md).
 
-> **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), and the `limits` section loads from the configuration file. They are **not yet wired** into the job handlers, and the `extend` command is not handled yet: its command word, its permission and the shape of a grant exist, nothing writes a grant.
+> **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), and the `limits` section loads from the configuration file. They are **not yet wired** into a running worker. The `extend` command records a grant; nothing spends one yet.
 
 ## Principles
 
