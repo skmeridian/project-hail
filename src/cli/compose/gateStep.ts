@@ -1,7 +1,8 @@
 import { configFor } from "../../config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
-import type { Clock } from "../../core/types.js";
+import { killSwitchOn } from "../../core/killSwitch.js";
+import type { Clock, RuntimeConfigStore } from "../../core/types.js";
 import { createUsageLedger } from "../../core/usageStore.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import type { CheckRun, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
@@ -35,6 +36,10 @@ export interface GateStepInput {
   readonly forges: ForgeRegistry;
   readonly db: Db;
   readonly clock: Clock;
+  /** Both scans of a pull request's head (`composeScans`). */
+  readonly scans: Pick<GateFactSources, "scans" | "runScans">;
+  /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
+  readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
 }
 
 /**
@@ -114,7 +119,6 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  * - A fact is read now or reported as unreadable. A configured condition
  *   that is not composed (a policy plugin, a required rule, a risky-change
  *   approval) blocks with a notice that names the setting.
- * - No scanner is composed yet, so both scans are unreadable, never clean.
  * - The external reviewers are built here, so a definition that cannot work
  *   stops the start ({@link composeExternalReviewers}).
  * - A budget stops a merge only when it is exhausted and its policy ends in
@@ -136,10 +140,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
 
   const facts: GateFactSources = {
     checks: (pull, runs) => Promise.resolve(checksInputOf(listed(pull.ref.repo), pull, runs)),
-    scans: (pull) => {
-      const unread = { head: pull.headSha, outcome: "unreadable" } as const;
-      return Promise.resolve({ secrets: unread, vulnerabilities: unread });
-    },
+    ...input.scans,
     budget: async (threadKey) => {
       const ref = prRefFromThreadKey(threadKey, forges.defaultForgeId);
       if (ref === null) throw new GatePartUnavailableError("budgets of an unreadable thread key");
@@ -152,7 +153,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     trustedIds: (repo) => listed(repo).authz.roles.maintainer.users.map(({ id }) => id),
-    killSwitch: () => Promise.reject(new GatePartUnavailableError("the global stop for merges")),
+    killSwitch: () => killSwitchOn(input.runtimeConfig),
   };
 
   return {

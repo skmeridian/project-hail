@@ -45,6 +45,7 @@ const UNREAD_FACTS: GateFactSources = {
     const scan = { head: pr.headSha, outcome: "unreadable" } as const;
     return Promise.resolve({ secrets: scan, vulnerabilities: scan });
   },
+  runScans: () => Promise.reject(new Error("nothing to scan with")),
   budget: () => Promise.resolve({ stopped: false, statuses: [] }),
   body: () => Promise.reject(new Error("no body source")),
   trustedIds: () => [],
@@ -178,6 +179,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       rateLimits: DEFAULT_COMMAND_RATE_LIMITS,
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,
+      holdMarker: "bot:hold-merge",
       markerNamespace: "hail",
       mentions: { people: [], teams: [] },
       ...options.settings,

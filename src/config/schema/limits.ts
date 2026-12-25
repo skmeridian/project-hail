@@ -104,6 +104,8 @@ export const limits = z
     /** Conflict resolutions by a model, and updates from the base branch that led to a new review. */
     update: z
       .strictObject({
+        /** Tries of a model at one conflicting file since the last confirmed success on it. */
+        max_attempts_per_file: loopBound("update.max_attempts_per_file"),
         max_rounds_per_pr: loopBound("update.max_rounds_per_pr", "park"),
       })
       .prefault({}),
