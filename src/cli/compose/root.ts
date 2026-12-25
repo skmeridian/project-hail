@@ -6,6 +6,7 @@ import { PgEffectLedger } from "../../core/effects.js";
 import { PgHoldStore } from "../../core/holds.js";
 import { PgThreadStore } from "../../core/threads.js";
 import { PgWaitStore } from "../../core/waits.js";
+import { DecisionFence } from "../../core/decisionFence.js";
 import { createHandlerRegistry } from "../../core/handlers.js";
 import { defaultFailureNotice, JOB_FAILED_NOTICE } from "../../core/jobEndings.js";
 import { createLogger } from "../../core/log.js";
@@ -31,7 +32,6 @@ import { parseDuration } from "../../util/duration.js";
 import { composeForges } from "./forges.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toRetryPolicy } from "./host.js";
-import { JobFences } from "./jobFences.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
@@ -114,14 +114,14 @@ function loose(db: Queryable): {
   return { query: (text, values) => db.query(text, values as readonly SqlParam[]) };
 }
 
-/** Wraps a registry so that every handler runs under its job's fence, and `after` runs however it ends. */
-function jobRegistry(fences: JobFences, after: () => Promise<void>): HandlerRegistry {
+/** Wraps a registry so that `after` runs when any handler ends, however it ends. */
+function flushingRegistry(after: () => Promise<void>): HandlerRegistry {
   const inner = createHandlerRegistry();
   return {
     register: (kind, handler) => {
       inner.register(kind, async (ctx) => {
         try {
-          return await fences.run(ctx, () => handler(ctx));
+          return await handler(ctx);
         } finally {
           await after();
         }
@@ -216,8 +216,8 @@ export async function composeWorker(
     },
   });
   await assertSchemaCurrent(db, runtime);
-  const fences = new JobFences();
-  const fence = fences.inJob;
+  const decisions = new DecisionFence();
+  const fence = decisions.check;
   const jobs = new PgJobStore(db, {
     fence,
     onExhausted: exhaustedNotice,
@@ -264,7 +264,7 @@ export async function composeWorker(
       },
     },
   });
-  const registry = registerHandlers(deps, {}, jobRegistry(fences, flush));
+  const registry = registerHandlers(deps, {}, flushingRegistry(flush));
 
   const ttlMs = parseDuration(config.routing.lease_ttl);
   const lease = { instanceId, ttlMs };
@@ -311,21 +311,22 @@ export async function composeWorker(
         const worker = await startWorker(
           {
             store: jobs,
+            decisions,
             registry,
             clock,
             log,
             failureNotice: defaultFailureNotice,
-            retryBudget: new PgRetryBudgetStore(db, { fence: fences.afterJob }),
+            retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig: new PgRuntimeConfigStore(db),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide: (repo) =>
                 ownershipOf({ config, forges, ownership, identities, instanceId }, repo),
-              onOwned: (claimed, repo, epoch) => {
+              onOwned: ({ job }, repo, epoch) => {
                 const repoId = identities.leaseKeyOf(repo);
                 if (repoId !== null) {
-                  fences.admit(claimed, { repoId, instanceId, epoch });
+                  decisions.bind({ repoId, instanceId, epoch }, (key) => key === job.threadKey);
                 }
               },
               retryAt: () => new Date(now().getTime() + retryAfterMs),
