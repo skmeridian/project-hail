@@ -7,7 +7,6 @@ import { createUsageLedger } from "../../core/usageStore.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import type { CheckRun, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { createBudgetPolicy, NO_ESTIMATE } from "../../pipeline/budget.js";
-import { checksVerdict, resolveRequired } from "../../pipeline/checks/index.js";
 import type { AnyPredicate } from "../../pipeline/gate/evaluate.js";
 import { DEFAULT_GATE_CONFIG } from "../../pipeline/gate/inputs.js";
 import type { ChecksInput } from "../../pipeline/gate/inputs.js";
@@ -17,7 +16,8 @@ import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
 import { toTrustPolicy } from "./access.js";
-import { toBudgetRules, toChecksConfig, toExhaustionConfig, toMergeConfig } from "./loop.js";
+import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
+import { requiredChecksOf } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -80,21 +80,7 @@ export function checksInputOf(
   pull: PullRequest,
   runs: Readable<readonly CheckRun[]>,
 ): ChecksInput {
-  const settings = toChecksConfig(repo);
-  const reported = runs.ok ? runs.value : [];
-  // A forge that marks no result either way does not report what its branch protection requires.
-  const marks =
-    repo.checks.use_branch_protection && reported.some((run) => run.required !== undefined);
-  const forgeRequired = marks
-    ? ({ ok: true, value: reported.filter((run) => run.required === true) } as const)
-    : null;
-  const required = resolveRequired({ forgeRequired, reported, config: settings });
-  const { head, verdict, reason, transient } = checksVerdict(
-    runs,
-    required,
-    pull.headSha,
-    settings,
-  );
+  const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs);
   return { head, verdict, reason, ...(transient === true ? { transient } : {}) };
 }
 

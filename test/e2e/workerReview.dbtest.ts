@@ -9,13 +9,17 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { runtimeOf } from "../../src/cli/commands/worker.js";
+import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../src/cli/compose/root.js";
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { runCli } from "../../src/cli/run.js";
 import { loadConfig } from "../../src/config/load.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
 import { connectDb } from "../../src/core/db.js";
+import { PgJobStore } from "../../src/core/queue.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
 import { readMigrations } from "../../src/core/migrate.js";
+import { executeJob } from "../../src/pipeline/handlers/gate.js";
 import { testContext } from "../cli/support.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
@@ -328,6 +332,23 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.equal(would.length, 1, "exactly one notice, and only logged");
       assert.match(JSON.stringify(would), /\(1 more: vulns-within-policy-unreadable\)/u);
       assertNothingWritten(text);
+
+      // The job a passing gate queues is the merge executor's. It asks the gate again and is stopped by it.
+      const queue = new PgJobStore(scratch.db, {
+        fence: unfenced("no worker runs now"),
+        onExhausted: exhaustedNotice,
+      });
+      const { jobId } = await queue.enqueue(executeJob(`${SLUG}#7`, head));
+      const merge = await hail("worker", "--mode", "once");
+      const { rows } = await scratch.db.query("SELECT state FROM job WHERE id = $1", [jobId]);
+      assert.deepEqual(rows, [{ state: "done" }], merge.text);
+      const blocked = eventsOf(merge.text).filter((line) => line["event"] === "gate.blocked");
+      assert.deepEqual(
+        blocked.map((line) => [line["at"], line["reason"], line["head"]]),
+        [["merge", "secrets-clean-unreadable", head]],
+        "only the executor says `at: merge`",
+      );
+      assertNothingWritten(merge.text);
     } finally {
       await writeFile(adapter, reviewing);
     }
