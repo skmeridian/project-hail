@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Security, risky changes: a lockfile change is excused only by a change to its own manifest (same ecosystem, in the lockfile's directory or below) instead of by any manifest anywhere; a renamed file is judged at its old path as well as its new one (`evaluateRiskyChanges` accepts `{ path, previousPath }`); and the CI rule also covers the scripts the base branch's CI definitions call (`scriptsCalledByCi`, passed as `RiskContext.ciScripts`).
 - Prompts: a repository overlay is placed in the instruction section, so `renderPrompt` now requires its source and accepts only the configuration or the base branch (with the base commit it was read at); a source naming the pull request's head, or the commit under review, is refused. **Behaviour change:** `PromptRequest.overlay` is `{ text, source }` instead of a string.
 - Result protocol: the per-run nonce is mandatory. `renderPrompt`, `extractResultBlock`, `parseResult`, `formatResultBlock` and `repairMessage` require it, and a block with bare marker lines is never a result.
 - Label consent: a consent label counts only when the code host says who applied it and that account may opt a pull request in now (never the bot itself). An unreadable answer is no consent. New `ConsentGrant` type, `EditHistory.labelAppliedBy`, `Actor.id`, consent reason `granter-untrusted`. **Behaviour change:** the consent reader needs `labelAppliedBy`; without it `label` consent grants nothing, and no adapter implements it yet.
