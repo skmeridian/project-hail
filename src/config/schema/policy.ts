@@ -56,6 +56,8 @@ export const commands = z
     retry: tag.default("bot:retry"),
     /** Approves a risky change at the current head, where the forge has no commit-bound approval. */
     approve: tag.default("bot:approve"),
+    /** Waives one optional rule for this pull request at the current head: the tag, then the rule id. */
+    waive: tag.default("bot:waive"),
     /** Body marker that holds a merge. */
     hold: tag.default("bot:hold-merge"),
     /** Body marker that demands evidence from the fixer. */
