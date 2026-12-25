@@ -467,6 +467,77 @@ describe("GitHost", () => {
     }
   });
 
+  it("does not believe a ref, HEAD or packed-refs it did not write itself", async () => {
+    const topic = await freshBranch({ "src/topic.txt": "v1\n" });
+    const elsewhere = await remoteSha("main");
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      await commitFiles(root.git, ws.path, { "src/topic.txt": "v2\n" }, "fix");
+      const headFile = path.join(ws.gitDir, "HEAD");
+      const refFile = path.join(ws.gitDir, "refs", "heads", topic.name);
+      const packedFile = path.join(ws.gitDir, "packed-refs");
+      const original = {
+        head: await readFile(headFile, "utf8"),
+        ref: await readFile(refFile, "utf8"),
+      };
+      const rewrites: [string, () => Promise<void>, () => Promise<void>][] = [
+        [
+          "the branch ref",
+          () => writeFile(refFile, `${elsewhere}\n`, "utf8"),
+          () => writeFile(refFile, original.ref, "utf8"),
+        ],
+        [
+          "packed-refs",
+          async () => {
+            await rm(refFile);
+            await writeFile(packedFile, `${elsewhere} refs/heads/${topic.name}\n`, "utf8");
+          },
+          async () => {
+            await rm(packedFile);
+            await writeFile(refFile, original.ref, "utf8");
+          },
+        ],
+        [
+          "HEAD, detached",
+          () => writeFile(headFile, `${elsewhere}\n`, "utf8"),
+          () => writeFile(headFile, original.head, "utf8"),
+        ],
+        [
+          "HEAD, another branch",
+          () => writeFile(headFile, "ref: refs/heads/main\n", "utf8"),
+          () => writeFile(headFile, original.head, "utf8"),
+        ],
+      ];
+      for (const [name, rewrite, restore] of rewrites) {
+        await rewrite();
+        const outcome = await rig.host.push(ws, { auth });
+        assert.deepEqual(
+          outcome.kind === "refused" ? outcome.violations.map((v) => v.rule) : [outcome.kind],
+          ["git-dir-changed"],
+          name,
+        );
+        await assert.rejects(rig.host.head(ws), WorkspaceTamperedError, name);
+        await assert.rejects(rig.host.mergeBase(ws, "main", auth), WorkspaceTamperedError, name);
+        assert.equal(await remoteSha(topic.name), topic.sha, name);
+        await restore();
+      }
+      // An index or a leftover fetch ref found there is not used either.
+      await writeFile(path.join(ws.gitDir, "index"), "not an index", "utf8");
+      await mkdir(path.join(ws.gitDir, "refs", "hail"), { recursive: true });
+      await writeFile(path.join(ws.gitDir, "refs", "hail", "base"), `${topic.sha}\n`, "utf8");
+      await origin.commit("main", { "src/base-refs.txt": "base\n" }, "base moves");
+      const merged = await rig.host.mergeBase(ws, "main", auth);
+      assert.equal(merged.kind === "merged" ? merged.theirs : "", await remoteSha("main"));
+      assert.equal((await rig.host.push(ws, { auth })).kind, "pushed");
+      // The ref a fetch used is gone again.
+      const kept = await readdir(path.join(ws.gitDir, "refs", "hail", "tmp")).catch(() => []);
+      assert.deepEqual(kept, []);
+    } finally {
+      await lease.release();
+    }
+  });
+
   it("refuses to push a head it cannot read and verify from the agent's repository", async () => {
     const topic = await freshBranch({ "src/topic.txt": "v1\n" });
     const lease = await rig.checkout(topic.name, topic.sha);
