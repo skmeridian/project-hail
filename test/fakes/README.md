@@ -14,6 +14,7 @@ A fake implements the same interface as the real adapter and stays deliberately 
 | `secrets.ts`             | `SecretProvider`, `SecretFileReader`, `SecretExecRunner` | Scripted answers; also `inventedValue` for run-time test values.                                    |
 | `secretFetch.ts`         | `SecretFetch`, `TokenSource`                             | A scripted HTTP boundary for the secret providers; an unexpected request fails the test.            |
 | `memoryJobStore.ts`      | `JobStore`                                               | Single-process; passes the shared job store conformance suite (`test/core/jobStoreConformance.ts`). |
+| `repoOwnershipStore.ts`  | `RepoOwnershipStore`                                     | Manual clock; passes the shared contract suite (`test/core/repoOwnership.contract.ts`).             |
 | `memoryRetryBudget.ts`   | `RetryBudgetStore`                                       | One counter per `(thread, head, step)`.                                                             |
 
 `fakeCodeHost.ts` is the fake `CodeHost` (its services live in `codeHost/`). Seed it with the `add…` and `set…` methods, run the code under test against the `CodeHost` members, then assert on `calls`, `writes()` or the `peek…` methods. `fail` and `rateLimit` make any operation, every read or every write fail. It passes the shared conformance suite in [`test/forge`](../forge/README.md), so what a test learns from it holds for a real adapter.
