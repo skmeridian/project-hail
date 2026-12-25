@@ -62,9 +62,11 @@ Queue rules worth knowing before changing the SQL:
 | `decisionFence.ts`    | `DecisionFence`: the fence of a running worker, bound to the lease each job or tick decided under                                                                                                             |
 | `threads.ts`          | `PgThreadStore`: per-pull-request state; a renamed repository keeps its thread; cycle and head move only by compare-and-set                                                                                   |
 | `threadNames.ts`      | Finds a thread by its key of today or by one it had before a rename.                                                                                                                                          |
+| `repoNames.ts`        | Which repository has a name now; moves the pause of a renamed repository with it.                                                                                                                             |
 | `holds.ts`            | `PgHoldStore`: merge holds that live in the database, not in the pull request text                                                                                                                            |
 | `effects.ts`          | `PgEffectLedger` and `runOnce`: an outward write happens at most once; an attempted effect is settled by its probe, never re-sent blindly                                                                     |
 | `waits.ts`            | `PgWaitStore`: every wait expires; resume and expiry enqueue the follow-up job in the same transaction; stale-head waits are dropped                                                                          |
+| `breakerClear.ts`     | Ends a pause by hand and queues the work it held up, in one transaction.                                                                                                                                      |
 | `runtimeConfig.ts`    | `PgRuntimeConfigStore`: operator settings with an audit trail                                                                                                                                                 |
 | `retryBudgetStore.ts` | `PgRetryBudgetStore`: counters per thread, head and step                                                                                                                                                      |
 | `verdictsPg.ts`       | `PgVerdictLog`: the append-only verdict log; a verdict recorded in shadow mode is never returned once the repository is live                                                                                  |
@@ -79,7 +81,6 @@ One Hail instance acts on a repository at a time, but an instance that lost its 
 - **There is no default.** Leaving the fence out does not compile. A test or a tool that writes without an owner says `unfenced("why")`; a test keeps that out of `src/`.
 - **A job that hits the fence is handed back** without spending an attempt (retry class `paused`), so the new owner can claim it at once.
 - `ensure` moves a renamed thread's rows in the other stores with it and is fenced for the new key, which names the same repository.
-- A `confirm` refused after its outward write was sent leaves the effect `attempted`; the new owner settles it by probing and does not send it again blind.
 - `takeExpired` sweeps thread by thread and leaves the waits of repositories another instance holds to that instance.
 
 The job queue is shared by all instances, so its fence is decided method by method:
