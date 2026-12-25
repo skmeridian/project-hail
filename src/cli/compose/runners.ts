@@ -192,7 +192,11 @@ export async function composeRunners(
   };
 }
 
-/** The API-key variables every configured agent may read, for redaction. Names only. */
+/**
+ * The VALUES of the API keys the configured agents may read, so they can be
+ * registered for redaction. Secret: for that use only. Never log, store or
+ * pass them on.
+ */
 export function agentKeyValues(config: HailConfig, env: ConfigEnv): string[] {
   return Object.values(config.agents)
     .flatMap((agent) => agent.auth.api_key_env ?? [])
