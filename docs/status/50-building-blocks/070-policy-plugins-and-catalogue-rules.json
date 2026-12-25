@@ -1,0 +1,12 @@
+{
+  "item": "Policy plugins and catalogue rules",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/policy/load.test.ts",
+    "test/policy/compose.test.ts",
+    "test/policy/rules.test.ts"
+  ],
+  "limits": "Not loaded from configuration by any command."
+}

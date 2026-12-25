@@ -1,0 +1,4 @@
+{
+  "title": "Configuration and commands",
+  "intro": "A command is listed as working only when it is in the command table in `src/cli/run.ts`. Everything else the documentation names is planned."
+}

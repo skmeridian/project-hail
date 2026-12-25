@@ -446,13 +446,46 @@ describe("run.merge handler: the merge executor", () => {
     });
 
     it("live to shadow after a call without an answer: shadow settles it by reading", async () => {
-      const s = flipping("live", ["live", "live", "shadow"]);
+      const s = flipping("live", ["live", "live", "live", "shadow"]); // the guard asks twice
       s.h.host.fail("prs.merge", "transient", { times: 1 });
       await s.merge();
       s.h.mode = "shadow";
       assert.equal((await s.merge()).job.outcome?.reason, "merge-unconfirmed");
       assert.equal((await s.row())?.state, "attempted");
       assert.equal(s.sent("prs.merge"), 1);
+    });
+
+    it("live: a job lost after the attempt is on record sends nothing and settles nothing", async () => {
+      const s = scene();
+      const { store, effects } = s.h;
+      const mark = effects.markAttempted.bind(effects);
+      effects.markAttempted = async (...args) => {
+        const marked = await mark(...args);
+        if (args[1] === MERGE_EFFECT) store.heartbeat = () => Promise.resolve(false);
+        return marked;
+      };
+      await s.merge();
+      assert.equal(s.sent("prs.merge"), 0);
+      assert.equal((await s.row())?.state, "attempted", "the next holder settles it by reading");
+      assert.ok(s.h.events().includes("job.lease-lost"), s.h.events().join(" "));
+      assert.ok(!s.h.events().some((name) => name.startsWith("merge.")), s.h.events().join(" "));
+    });
+
+    it("live: an unreadable lease at the merge sends nothing and settles nothing in this run", async () => {
+      const s = scene();
+      const { store, effects } = s.h;
+      const mark = effects.markAttempted.bind(effects);
+      effects.markAttempted = async (...args) => {
+        const marked = await mark(...args);
+        if (args[1] === MERGE_EFFECT) {
+          store.heartbeat = () => Promise.reject(new Error("the database is away"));
+        }
+        return marked;
+      };
+      const { job } = await s.merge();
+      assert.equal(job.state, "queued");
+      assert.equal(s.sent("prs.merge"), 0);
+      assert.equal((await s.row())?.state, "attempted");
     });
 
     it("shadow: a lost lease sends nothing", async () => {
@@ -635,6 +668,66 @@ describe("run.merge handler: the merge executor", () => {
       assert.equal((await s.row(QUEUE_FAILURE_EFFECT))?.state, "confirmed");
       assert.equal((await s.merge()).job.outcome?.reason, "merge-already-done");
       assert.equal(s.sent("mergeQueue.enqueue"), 1);
+    });
+
+    describe("the notice of an eviction", () => {
+      const BATCH = "b".repeat(40);
+      /** A pull request the queue let go of, one look before Hail calls it an eviction. */
+      const dropped = async (minutes = 1): Promise<Scene> => {
+        const s = queued();
+        await s.merge();
+        const at = new Date(s.h.clock.now().getTime() + minutes * MINUTE).toISOString();
+        const { host } = s.h;
+        host.setQueueState(s.pr.ref, null);
+        host.setQueueRemoval(s.pr.ref, { at, reason: "checks-failed", batchSha: BATCH });
+        host.addPipeline(
+          s.pr.ref.repo,
+          { id: "77", key: "ci", ref: "queue", headSha: BATCH, status: "completed" },
+          "✖ adds the total (2ms)\nAssertionError: 3 !== 4\n",
+        );
+        Object.assign(s.h.stage.facts, {
+          queueChecks: (_repo: unknown, commit: string) => {
+            assert.equal(commit, BATCH, "the commit the queue tested, not the head");
+            return Promise.resolve([{ name: "unit", pipelineId: "77" }]);
+          },
+          checkLog: () => ({ maxBytes: 32_768, locateSecrets: () => [] }),
+        });
+        await s.merge();
+        return s;
+      };
+      const told = async (s: Scene): Promise<string> => {
+        const jobs = (await s.merge()).queued.filter((job) => job.kind === "run.notice");
+        assert.equal(jobs.length, 1);
+        assert.equal((await s.row(QUEUE_FAILURE_EFFECT))?.state, "confirmed");
+        const detail = jobs[0]?.payload["detail"];
+        assert.ok(typeof detail === "string");
+        return detail;
+      };
+
+      it("names the check, the test and the error", async () => {
+        const text = await told(await dropped());
+        assert.match(text, /`unit` \(`adds the total`: `AssertionError: 3 !== 4`\)/u);
+      });
+
+      it("says that it could not be read, when a read fails or the record is of an earlier entry", async () => {
+        const unread = /could not be read/u;
+        const noRecord = await dropped();
+        noRecord.h.host.fail("mergeQueue.lastRemoval", "transient");
+        assert.match(await told(noRecord), unread);
+
+        const noChecks = await dropped();
+        const queueChecks = () => Promise.reject(new Error("no access"));
+        Object.assign(noChecks.h.stage.facts, { queueChecks });
+        assert.match(await told(noChecks), /because checks failed\. Which .* could not be read/u);
+
+        assert.match(await told(await dropped(-1)), unread);
+      });
+
+      it("names the check alone when its log cannot be read", async () => {
+        const s = await dropped();
+        s.h.host.fail("ci.failedLog", "forbidden");
+        assert.match(await told(s), /on the commit it tested: `unit`\./u);
+      });
     });
 
     it("takes a rejected entry out, and goes back to the gate when the head moved", async () => {

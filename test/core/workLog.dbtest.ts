@@ -106,12 +106,25 @@ describe("PgWorkLog", () => {
     assert.deepEqual(await minutes(), []);
   });
 
-  it("is pruned by retention", async () => {
+  it("is pruned long after its pull request closed, and never while it is open", async () => {
+    const threads = new PgThreadStore(testDb.db, { fence: unfenced("work log tests") });
+    await threads.ensure(KEY, "octo-org/widgets", 7);
     const job = await run(5);
     await jobs.finish(job.lease, { kind: "done", summary: "ok" });
-    await testDb.db.query(`UPDATE work_log SET ended_at = now() - interval '200 days'`);
+    await testDb.db.query(
+      `UPDATE work_log SET started_at = started_at - interval '200 days',
+                           ended_at = ended_at - interval '200 days'`,
+    );
     const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter((r) => r.table === "work_log");
-    const [result] = await runRetention(driver, rules);
-    assert.deepEqual([result?.status, result?.rows], ["done", 1]);
+    const pass = async () => {
+      const [result] = await runRetention(driver, rules);
+      return [result?.status, result?.rows];
+    };
+    assert.deepEqual(await pass(), ["done", 0]);
+    assert.deepEqual(await minutes(), [5], "an open pull request keeps the time it has used");
+    await threads.setClosed(KEY, true);
+    assert.deepEqual(await pass(), ["done", 0], "closed only now");
+    await testDb.db.query("UPDATE thread SET closed_at = now() - interval '200 days'");
+    assert.deepEqual(await pass(), ["done", 1]);
   });
 });

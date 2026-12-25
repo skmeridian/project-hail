@@ -1,5 +1,5 @@
 import { FOLLOWS_QUEUE } from "../../core/killSwitch.js";
-import { LeaseLostError } from "../../core/types.js";
+import { isLeaseNotHeld } from "../../core/types.js";
 import type { NewJob } from "../../core/types.js";
 import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
@@ -160,8 +160,8 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
       left = now.state === "open" && now.headSha === head;
     }
   } catch (error) {
-    // A lost lease ends the job. Anything else leaves the entry where it was, or unknown.
-    if (error instanceof LeaseLostError) throw error;
+    // A lease that is lost or cannot be read ends the job. Anything else leaves the entry where it was, or unknown.
+    if (isLeaseNotHeld(error)) throw error;
   }
   ctx.log.event("merge.held", { head, reason, left });
   if (!left) {

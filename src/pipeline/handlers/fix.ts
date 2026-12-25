@@ -16,7 +16,8 @@ import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
 import { answerFixCommand } from "./fixAnswer.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
-import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
+import { checkOutputRoom } from "./fixPrompt.js";
+import type { FixPromptInput } from "./fixPrompt.js";
 import { FIX_STEP } from "./fixPush.js";
 import type { FixScene } from "./fixPush.js";
 import { answeredAt } from "./fixClaims.js";
@@ -27,7 +28,7 @@ import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
-import { EXTERNAL_DECLINED_EFFECT, readFixWork } from "./fixWork.js";
+import { EXTERNAL_DECLINED_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
 import type { Scene } from "./reviewPost.js";
 import { unpushedCommitOf } from "./reviewSubject.js";
@@ -44,8 +45,8 @@ import {
   withoutConsent,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
-import { endShadowRound, runShadowFix } from "./shadowFix.js";
-import { resumeShadowedFix } from "./shadowLoop.js";
+import { runShadowFix } from "./shadowFix.js";
+import { endShadowRound, resumeShadowedFix } from "./shadowLoop.js";
 
 /** The reason a shadow round ends with, in the outcome and in its terminal record. */
 const SHADOWED = "fix-shadowed";
@@ -90,6 +91,9 @@ const NO_WORK_EFFECT = "fix-no-work";
  *   only the retry brake (`FIX_STEP`).
  * - A repository that changes hands during the job stops it before the next
  *   write, and the job comes back later (paused), without a verdict or a notice.
+ * - When a configured check fails on the fixer's commits, nothing is pushed
+ *   and the fixer corrects them in the same checkout. That is a round like
+ *   any other: it is counted, and the governor is asked before it.
  * - Shadow mode counts and records what live does. The head never moves
  *   there, so the round ends in a recorded terminal state at that head and
  *   the next event plans nothing.
@@ -169,7 +173,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       ...{ threadKey, kind: EXTERNAL_DECLINED_EFFECT, head: headSha },
       key: `${headSha}:${id}`,
     });
+    const trust = fixTrust(kit, scope);
     const work = await readFixWork({
+      trust,
       ...{ scope, pull, history, shadow },
       stages: settings.stages,
       fixSeverities: settings.fixSeverities,
@@ -251,12 +257,16 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         const summary = "advisory findings, and this repository has no fixer";
         return { kind: "ignored", reason: "no-fixer", summary, followUps: [onward] };
       }
+      const objectors =
+        settings.stages.external === "required" ? objectorsAt(history, headSha) : [];
+      const from =
+        objectors.length === 0 ? "" : ` Changes were asked for by: ${objectors.join(", ")}.`;
       const notice = buildNotice({
         kind: "gate-blocked",
         ...at,
         reason: "no-fixer",
         what: "The findings at this commit are waiting for a person.",
-        why: `${String(work.blockingIds.length)} blocking finding(s) are open, and this repository has no fixer.`,
+        why: `${String(work.blockingIds.length)} blocking finding(s) are open, and this repository has no fixer.${from}`,
         actions: ["Answer the findings and push a new commit."],
       });
       return stopWith(notice, "this repository has no fixer; a person answers the findings");
@@ -302,7 +312,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const threads = await readableThreads(
       (await host.threads.list(pr)).filter((thread) => !thread.resolved),
       kit.self(scope.repo.forgeId).accountIds,
-      fixTrust(kit, scope),
+      trust,
     );
     const readable = threads.filter((thread) => thread.body !== null);
     const withheld = threads.filter(
@@ -315,7 +325,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       signal: ctx.signal,
       maxBytes: Math.min(checkLog.maxBytes, checkOutputRoom(fix.fix.maxDataChars)),
     });
-    const prompt = renderFixPrompt({
+    const promptInput: FixPromptInput = {
       checkOutput,
       pull,
       headSha,
@@ -327,7 +337,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       settings: fix.fix,
       nonce,
       lineAllowance: governed.lineAllowance,
-    });
+    };
     const turn = fixTurn(scoped, fix, fixRuns, consent.authorTrusted);
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
@@ -341,7 +351,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       threadIds: readable.map((thread) => thread.id),
       lineAllowance: governed.lineAllowance,
     };
-    const ended = await runFixRound(deps, scene, { prompt: prompt.text, nonce }, turn, ticket, () =>
+    const ended = await runFixRound(deps, scene, promptInput, turn, ticket, () =>
       deps.fixCheckouts.acquire({
         ...{ pull, headSha, threadKey, jobId: job.id },
         ...{ profile: "workspace-write", signal: ctx.signal },
