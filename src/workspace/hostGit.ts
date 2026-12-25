@@ -5,11 +5,12 @@ import path from "node:path";
 import type { Logger } from "../core/types.js";
 import {
   assertWritable,
-  isShadowId,
+  isIssuedPushCredential,
   sendWhenLive,
   WriteRefusedError,
   writeModeOf,
 } from "../forge/writeGuard.js";
+import type { RepoRef } from "../forge/types.js";
 import type { AgentHead } from "./agentRepo.js";
 import {
   assertSealed,
@@ -426,6 +427,7 @@ export class GitHost implements HostGit {
     const { repo } = workspace;
     // Refused before any work: writes are off, or the host is not the guarded one.
     assertWritable(host, repo, PUSH_OP);
+    assertPlainRemote(request.auth.url, repo.slug);
     const expected = request.expectedRemoteHead ?? workspace.headSha;
     assertFullSha(expected, "the expected remote head");
     const refuse = (violations: PushViolation[]): PushOutcome => {
@@ -495,7 +497,7 @@ export class GitHost implements HostGit {
 
     // In shadow the remote is not contacted at all: the credential is a stand-in.
     if (writeModeOf(host, repo) === "live") {
-      assertPushCredential(request.auth, repo.slug);
+      assertPushCredential(request.auth, repo);
       // Check, then act: the remote must still be where the run believes it is.
       const before = await this.remoteHead(workspace, request.auth, request.signal);
       if (before !== expected) return { kind: "head-moved", remoteHead: before };
@@ -512,7 +514,7 @@ export class GitHost implements HostGit {
           detail: { head: facts.newHead, expectedRemoteHead: expected, files: facts.files.length },
         },
         async () => {
-          assertPushCredential(request.auth, repo.slug);
+          assertPushCredential(request.auth, repo);
           // A plain push: no force flag of any kind, so the remote can only move forward.
           await git.run(
             [
@@ -555,20 +557,41 @@ export class GitHost implements HostGit {
 export const PUSH_OP = "git.push";
 
 /**
- * A push is sent only with a credential the guard handed out for pushing:
- * not a fetch credential, and not the stand-in shadow mode returns. A remote
- * that needs no credential (a local path) passes.
+ * A push is sent only with the credential the write guard itself issued for
+ * this repository while it was live. No credential, a fetch credential, a
+ * copy of an issued one, a hand-made object and shadow mode's stand-in are
+ * all refused: whatever is not in the guard's own registry does not push.
  */
-function assertPushCredential(auth: PushAuth, slug: string): void {
-  // Read as an unknown shape: the type says "push", a caller's cast may not.
-  const credentials: { readonly use?: string; readonly password: string } | undefined =
-    auth.credentials;
-  if (credentials === undefined) return;
-  if (credentials.use !== "push") {
-    throw new WriteRefusedError(PUSH_OP, slug, "the credential was not issued for pushing");
+function assertPushCredential(auth: PushAuth, repo: RepoRef): void {
+  // Read as unknown: the type says a push credential, a caller's cast may say otherwise.
+  const credentials: unknown = auth.credentials;
+  if (credentials === undefined || credentials === null) {
+    throw new WriteRefusedError(PUSH_OP, repo.slug, "a push needs an issued push credential");
   }
-  if (isShadowId(credentials.password)) {
-    throw new WriteRefusedError(PUSH_OP, slug, "the push credential was withheld by shadow mode");
+  if (!isIssuedPushCredential(credentials, repo)) {
+    throw new WriteRefusedError(
+      PUSH_OP,
+      repo.slug,
+      "the credential was not issued for pushing to this repository by the write guard",
+    );
+  }
+}
+
+/**
+ * A remote that names its own credentials is refused in every mode: they
+ * would authenticate a push the guard never released a credential for. That
+ * covers userinfo in a URL of any scheme and the `user@host:path` form.
+ */
+function assertPlainRemote(remote: string, slug: string): void {
+  let carries = /^[^/\\@:]+@[^/\\:]+:/u.test(remote);
+  try {
+    const url = new URL(remote);
+    carries ||= url.username !== "" || url.password !== "";
+  } catch {
+    // Not a URL: a local path, or the scp-like form tested above.
+  }
+  if (carries) {
+    throw new WriteRefusedError(PUSH_OP, slug, "the remote URL carries credentials of its own");
   }
 }
 

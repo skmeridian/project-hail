@@ -70,6 +70,27 @@ export class WriteRefusedError extends Error implements ClassifiedError {
 }
 
 const shadowedResults = new WeakSet<object>();
+/** Push credentials the guard issued in `live`, with the repository each was issued for. */
+const issuedPushCredentials = new WeakMap<object, string>();
+const PUSH_CREDENTIALS_OP = "identity.pushCredentials";
+
+const repoKey = (repo: RepoRef): string => `${repo.forgeId}\n${repo.slug.toLowerCase()}`;
+
+/**
+ * True only for the very object a guarded host's `identity.pushCredentials`
+ * returned in `live` mode for this repository. Nothing outside this module
+ * can make it true: a copy of an issued credential, a hand-made object with
+ * the right fields, a fetch credential, shadow mode's stand-in and a
+ * credential issued for another repository are all false. `git push`
+ * requires it, so a push cannot be given a token the guard did not release.
+ */
+export function isIssuedPushCredential(credentials: unknown, repo: RepoRef): boolean {
+  return (
+    typeof credentials === "object" &&
+    credentials !== null &&
+    issuedPushCredentials.get(credentials) === repoKey(repo)
+  );
+}
 const guards = new WeakMap<CodeHost, GuardState>();
 
 /**
@@ -257,11 +278,46 @@ async function holdBack(
 function guardedWrite(op: string, send: Method, spec: Spec, state: GuardState): Method {
   return async (...args) => {
     const would = spec(...args);
-    if (decideOrRefuse(op, would.repo, state) === "live") return send(...args);
+    if (decideOrRefuse(op, would.repo, state) === "live") {
+      const sent: unknown = await send(...args);
+      if (op === PUSH_CREDENTIALS_OP && typeof sent === "object" && sent !== null) {
+        // Frozen, so the issued object cannot be given another secret afterwards.
+        issuedPushCredentials.set(Object.freeze(sent), repoKey(would.repo));
+      }
+      return sent;
+    }
     await holdBack(op, would, state);
     const result = would.shadow?.(state.context);
     if (typeof result === "object" && result !== null) shadowedResults.add(result);
     return result;
+  };
+}
+
+/**
+ * `identity.gitCredentials` is a read, but on most forges the token it
+ * returns could push. Outside `live` the guard therefore hands it on only
+ * when the adapter marked it `access: "read"`; otherwise it answers null (no
+ * credential: fetch anonymously) and logs `credential.withheld`. With this,
+ * a repository in shadow or off has no write-capable git token anywhere in
+ * the process, so even a `git push` that bypassed the push shell would have
+ * nothing to authenticate with.
+ */
+function guardedFetchCredentials(send: Method, state: GuardState): Method {
+  return async (...args) => {
+    const repo = args[0] as RepoRef;
+    let mode: WriteMode;
+    try {
+      mode = state.decide(repo);
+    } catch {
+      mode = "off";
+    }
+    // The adapter is asked in every mode: only its answer says whether the token is read-only.
+    const credentials = (await send(...args)) as { readonly access?: unknown } | null;
+    if (credentials === null || mode === "live" || credentials.access === "read") {
+      return credentials;
+    }
+    state.deps.log.event("credential.withheld", { op: "identity.gitCredentials", repo: repo.slug });
+    return null;
   };
 }
 
@@ -274,10 +330,10 @@ function guardedService(name: ServiceKey, service: object, state: GuardState): o
     // An optional member the adapter does not offer stays absent, so capability probing still works.
     if (typeof member !== "function") continue;
     const send = (...args: readonly unknown[]): unknown => Reflect.apply(member, service, args);
-    guarded[method] =
-      kind === "read"
-        ? send
-        : guardedWrite(`${name}.${method}`, send, specs[method] as Spec, state);
+    const op = `${name}.${method}`;
+    if (op === "identity.gitCredentials") guarded[method] = guardedFetchCredentials(send, state);
+    else if (kind === "read") guarded[method] = send;
+    else guarded[method] = guardedWrite(op, send, specs[method] as Spec, state);
   }
   return guarded;
 }
