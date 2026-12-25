@@ -102,6 +102,15 @@ async function asked(
   return { w, thread };
 }
 
+test("without a fixer, the notice names the external reviewer that asked for changes", async () => {
+  const { w } = await asked([]);
+  w.agent.fixSettings = null;
+  const [row] = (await w.verdicts.history(THREAD)).filter(({ source }) => source !== "internal");
+  assert.ok(row);
+  const [notice] = notices(await run(w));
+  assert.ok(JSON.stringify(notice).includes(`Changes were asked for by: ${row.source}.`));
+});
+
 const answersOnly = (w: World): void => {
   w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: w.head() };
 };

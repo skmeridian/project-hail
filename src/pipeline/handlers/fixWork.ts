@@ -42,14 +42,8 @@ export interface ExternalRef {
   readonly body?: string;
 }
 
-/**
- * The findings the external reviewers have on record at `head`. Pure.
- *
- * Invariant: only the newest row of each reviewer at this head counts, so an
- * approval after a request for changes withdraws it; a malformed entry is
- * dropped, never guessed at.
- */
-export function externalRefsAt(records: readonly VerdictRecord[], head: string): ExternalRef[] {
+/** The newest record of each external reviewer that asks for changes at `head`. Pure. */
+function objectionsAt(records: readonly VerdictRecord[], head: string): VerdictRecord[] {
   const newest = new Map<string, VerdictRecord>();
   for (const record of records) {
     if (record.headSha !== head) continue;
@@ -59,9 +53,29 @@ export function externalRefsAt(records: readonly VerdictRecord[], head: string):
       newest.set(record.source, record);
     }
   }
+  return [...newest.values()].filter((record) => record.verdict === "changes");
+}
+
+/**
+ * The configured names of the external reviewers that ask for changes at
+ * `head`. Pure.
+ *
+ * Invariant: a reviewer whose newest answer at this head approves is not named.
+ */
+export function objectorsAt(records: readonly VerdictRecord[], head: string): string[] {
+  return objectionsAt(records, head).map((record) => record.source);
+}
+
+/**
+ * The findings the external reviewers have on record at `head`. Pure.
+ *
+ * Invariant: only the newest row of each reviewer at this head counts, so an
+ * approval after a request for changes withdraws it; a malformed entry is
+ * dropped, never guessed at.
+ */
+export function externalRefsAt(records: readonly VerdictRecord[], head: string): ExternalRef[] {
   const refs = new Map<string, ExternalRef>();
-  for (const record of newest.values()) {
-    if (record.verdict !== "changes") continue;
+  for (const record of objectionsAt(records, head)) {
     const raw: unknown = record.detail["findings"];
     for (const item of Array.isArray(raw) ? (raw as readonly unknown[]) : []) {
       if (typeof item !== "object" || item === null) continue;

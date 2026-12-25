@@ -5,6 +5,7 @@ import { hostname } from "node:os";
 import { nodeConfigFiles } from "../config/nodeFiles.js";
 import { connectDb } from "../core/db.js";
 import { readMigrations } from "../core/migrate.js";
+import { createNewFile } from "../util/newFile.js";
 import { systemClock } from "./compose/runtime.js";
 import { runCli } from "./run.js";
 
@@ -27,6 +28,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
   stderr: (text) => process.stderr.write(text),
   env: process.env,
   files: nodeConfigFiles,
+  createFile: createNewFile,
   connectDb,
   readMigrations: () => readMigrations(),
   fetch: (url, init) => fetch(url, init),
