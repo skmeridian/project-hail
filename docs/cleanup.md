@@ -92,6 +92,7 @@ Two limits: a budget for everything under the managed directories together, and 
 | `effect`          | every "did I do this already" check: notices, merges, pushes, fix claims                   | stays                                    |
 | `work_log`        | the limit on running time                                                                  | stays                                    |
 | `conflict_try`    | the limit on conflict attempts                                                             | stays                                    |
+| `shadow_decision` | the comparison of shadow mode with what people did                                         | stays                                    |
 | `job` (finished)  | clearing a pause, which queues again what ended because of it; a notice about a failed job | age decides                              |
 | `processed_event` | webhook and polling ingest, so that a comment is taken in once                             | age decides                              |
 
