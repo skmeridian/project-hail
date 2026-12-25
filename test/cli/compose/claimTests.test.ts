@@ -41,7 +41,12 @@ const NAMED: ClaimTestCommand = {
   ]),
   ...{ files: ["**/*.test.mjs"], report: "junit" },
 };
-const SETTINGS: ClaimSettings = { setup: [], tests: [NAMED], harnessPaths: ["**/package.json"] };
+const SETTINGS: ClaimSettings = {
+  setup: [],
+  tests: [NAMED],
+  harnessPaths: ["**/package.json"],
+  testPaths: ["test/**"],
+};
 /** A test file with the test "counts" and another one that always fails. */
 const suite = (body: string): string =>
   'import assert from "node:assert/strict";\nimport { existsSync, readFileSync } from "node:fs";\n' +
@@ -142,8 +147,8 @@ describe("the claim test runner", () => {
   it("runs only the named test, at the claimed commit, and takes its result from the report", async () => {
     const files = { "src/a.txt": "fixed\n", [TEST]: READS_SOURCE };
     const seen = await observe(files);
-    assert.deepEqual(seen.run, { kind: "passed", testsRun: 1 });
-    assert.equal(started.length, 1);
+    assert.deepEqual(seen.run, { kind: "passed", testsRun: 1, failedBefore: true });
+    assert.equal(started.length, 2, "at the claimed commit, then without the fix");
     assert.equal(started[0]?.args.at(-1), TEST);
   });
 
@@ -154,18 +159,50 @@ describe("the claim test runner", () => {
     assert.equal(started.length, 2, "the base was asked as well");
   });
 
-  it("says when the test passed before the fix, and when the pull request had broken it", async () => {
-    const reads = (text: string): string =>
-      suite(`assert.match(readFileSync("src/a.txt", "utf8"), /${text}/u);`);
-    // Any text will do, so it passed at the start head as well.
-    const old = await observe({ "src/b.txt": "x\n" }, { base: { [TEST]: reads("topic") } });
-    assert.deepEqual([old.run.kind, old.failedBefore], ["passed", false]);
-    // Passes on the base, broken by the pull request's own commit, repaired by the fix.
+  /** The kind of a passing run and what it says about the time before the fix. */
+  const beforeOf = async (
+    files: Record<string, string>,
+    base: Record<string, string> = {},
+  ): Promise<boolean | null | string> => {
+    const { run } = await observe(files, { base });
+    return run.kind === "passed" ? run.failedBefore : run.kind;
+  };
+  const reads = (text: string): string =>
+    suite(`assert.match(readFileSync("src/a.txt", "utf8"), /${text}/u);`);
+
+  it("runs a test the fixer added on the old code too, where it must fail", async () => {
+    assert.equal(await beforeOf({ "src/a.txt": "new\n", [TEST]: reads("new") }), true);
+    assert.equal(await beforeOf({ "src/a.txt": "new\n", [TEST]: suite("") }), false);
+    // Its helper goes with it: the test fails for want of the fix, not of its own files.
+    const helped = `import { ok } from "./help.mjs";\n${suite("ok();")}`;
+    const help = { "test/help.mjs": "export const ok = () => undefined;\n", [TEST]: helped };
+    assert.equal(await beforeOf({ "src/a.txt": "new\n", ...help }), false);
+  });
+
+  it("counts a file the runner reports as failed to load, and nothing less, as failing", async () => {
+    const files = {
+      "src/lib.mjs": "export const added = () => 1;\n",
+      [TEST]: `import { added } from "../src/lib.mjs";\n${suite("assert.equal(added(), 1);")}`,
+    };
+    // Used by the product as well, or the push policy takes it for a helper of the tests.
+    const base = {
+      "src/lib.mjs": "export const other = 1;\n",
+      "src/main.mjs": 'import "./lib.mjs";\n',
+    };
+    assert.equal(await beforeOf(files, base), true);
+    // The setup works only with the fix, so on the old code nothing ran at all.
+    const setup = [command("prepare", ["-e", "require('fs').readFileSync('src/new.txt')"])];
+    const { run } = await observe(
+      { "src/new.txt": "x\n", [TEST]: suite("") },
+      { settings: { ...SETTINGS, setup } },
+    );
+    assert.deepEqual(run, { kind: "passed", testsRun: 1, failedBefore: null });
+  });
+
+  it("tells a test that passed all along from one the pull request had broken", async () => {
+    assert.equal(await beforeOf({ "src/b.txt": "x\n" }, { [TEST]: reads("topic") }), false);
     const base = { "src/a.txt": "good\n", [TEST]: reads("good") };
-    const repaired = await observe({ "src/a.txt": "good again\n" }, { base });
-    assert.deepEqual([repaired.run.kind, repaired.failedBefore], ["passed", true]);
-    const added = await observe({ "src/a.txt": "new\n", [TEST]: reads("new") });
-    assert.deepEqual([added.run.kind, added.failedBefore], ["passed", undefined]);
+    assert.equal(await beforeOf({ "src/a.txt": "good again\n" }, base), true);
   });
 
   it("does not blame the fixer for a test that fails on the base too", async () => {
@@ -309,7 +346,7 @@ describe("claimSettingsFor", () => {
     assert.deepEqual(settings.tests, [{ ...entry, name: "claimed test", timeoutMs: 1_200_000 }]);
     assert.ok(settings.harnessPaths.includes("**/package.json"));
     const other = claimSettingsFor(config, { forgeId: "other", slug: "octo-org/widgets" });
-    assert.deepEqual(other, { setup: [], tests: [], harnessPaths: [] });
+    assert.deepEqual(other, { setup: [], tests: [], harnessPaths: [], testPaths: [] });
   });
 
   it("refuses a command that could not name one test or report it", () => {

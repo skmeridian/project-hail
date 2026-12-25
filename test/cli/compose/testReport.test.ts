@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { parseReport, testsNamed } from "../../../src/cli/compose/testReport.js";
+import { fileFailed, parseReport, testsNamed } from "../../../src/cli/compose/testReport.js";
 
 const FILE = "test/a.test.mjs";
 const JUNIT = `<?xml version="1.0" encoding="utf-8"?>
@@ -45,6 +45,18 @@ describe("a JUnit report", () => {
     for (const name of [FILE, `/work/repo/${FILE}`, `C:\\work\\test\\a.test.mjs`]) {
       assert.deepEqual(outcomes(`<testsuites><testcase name="${name}"/></testsuites>`, name), []);
     }
+  });
+
+  it("knows a file that failed to load from a test that failed", () => {
+    const failed = (name: string): boolean => {
+      const text = `<testsuites><testcase name="${name}"><failure/></testcase></testsuites>`;
+      return fileFailed(parseReport("junit", text) ?? [], FILE);
+    };
+    assert.deepEqual([failed(FILE), failed(`/w/${FILE}`), failed("a")], [true, true, false]);
+    const passed = parseReport("junit", `<testsuite><testcase name="${FILE}"/></testsuite>`);
+    assert.equal(fileFailed(passed ?? [], FILE), false);
+    const jest = { testResults: [{ name: `/w/${FILE}`, status: "failed", assertionResults: [] }] };
+    assert.equal(fileFailed(parseReport("jest-json", JSON.stringify(jest)) ?? [], FILE), true);
   });
 
   it("refuses a report that is cut short or is none", () => {

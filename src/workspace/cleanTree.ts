@@ -87,7 +87,7 @@ async function applyOverlay(
  * Invariants:
  * - The files come from the host's sealed git directory, never from the
  *   agent's working tree, so nothing uncommitted or ignored is in them.
- * - With an `overlay`, every file it covers is as in the overlay's commit,
+ * - With `overlays`, every file one covers is as in that overlay's commit,
  *   including those the commit adds or deletes, and `overlaid` names each
  *   one that differed.
  * - The directory is not inside anything an agent could write: tools that
@@ -104,7 +104,8 @@ export async function withCleanTree<T>(
     readonly commit: string;
     readonly jobId: string;
     readonly signal: AbortSignal;
-    readonly overlay?: TreeOverlay;
+    /** Must not cover the same file twice. */
+    readonly overlays?: readonly TreeOverlay[];
   },
   use: (tree: CleanTree) => Promise<T>,
 ): Promise<T> {
@@ -136,8 +137,10 @@ export async function withCleanTree<T>(
       signal,
     };
     await git.run(["read-tree", `${commit}^{tree}`], at);
-    const { overlay } = request;
-    const overlaid = overlay === undefined ? [] : await applyOverlay(git, commit, overlay, at);
+    const overlaid: string[] = [];
+    for (const overlay of request.overlays ?? []) {
+      overlaid.push(...(await applyOverlay(git, commit, overlay, at)));
+    }
     await git.run(["checkout-index", "--all", "--force"], at);
     return await use({ ...dirs, overlaid });
   } finally {

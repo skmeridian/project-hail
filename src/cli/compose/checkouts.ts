@@ -61,9 +61,7 @@ export interface ClaimedTest {
  * Runs the test a fix claim names, at the claimed commit, confined like an
  * agent and without credentials.
  */
-export type RunClaimedTest = (
-  claim: ClaimedTest,
-) => Promise<Pick<FixClaimObservation, "run" | "failedBefore">>;
+export type RunClaimedTest = (claim: ClaimedTest) => Promise<FixClaimObservation["run"]>;
 
 /** What {@link createCheckoutPorts} joins. */
 export interface CheckoutPortOptions {
@@ -230,7 +228,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
             ? null
             : await hostGit.hasFile(workspace, sha, test, signal);
         const { runClaimedTest } = options;
-        const ran: Awaited<ReturnType<RunClaimedTest>> =
+        const run: FixClaimObservation["run"] =
           runClaimedTest !== undefined &&
           shaOnBranch &&
           testExists === true &&
@@ -241,8 +239,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
                 startHead: workspace.headSha,
                 ...(request.onActivity === undefined ? {} : { onActivity: request.onActivity }),
               })
-            : { run: { kind: "not-run" } };
-        return { shaOnBranch, testExists, ...ran };
+            : { kind: "not-run" };
+        return { shaOnBranch, testExists, run };
       },
     };
   };

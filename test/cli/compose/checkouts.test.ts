@@ -142,7 +142,7 @@ describe("composeCheckouts", () => {
     const ran: string[] = [];
     const ports = await compose((claim) => {
       ran.push(claim.test ?? "");
-      return Promise.resolve({ run: { kind: "passed", testsRun: 1 } });
+      return Promise.resolve({ kind: "passed", testsRun: 1, failedBefore: true });
     });
     const request = await requestFor();
     await withFix(ports, request, async (checkout) => {
@@ -172,7 +172,7 @@ describe("composeCheckouts", () => {
       assert.deepEqual(good, {
         shaOnBranch: true,
         testExists: true,
-        run: { kind: "passed", testsRun: 1 },
+        run: { kind: "passed", testsRun: 1, failedBefore: true },
       });
       const unnamed = await checkout.observeClaim({ sha, test: named.test });
       assert.deepEqual(unnamed.run, { kind: "not-run" }, "a file alone names no test");

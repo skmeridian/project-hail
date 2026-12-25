@@ -82,15 +82,21 @@ function parseJestJson(text: string): ReportedTest[] | null {
     return null;
   }
   if (!isRecord(root) || !Array.isArray(root["testResults"])) return null;
-  return list(root["testResults"]).flatMap((file) =>
-    list(isRecord(file) ? file["assertionResults"] : []).flatMap((entry): ReportedTest[] => {
+  return list(root["testResults"]).flatMap((file) => {
+    if (!isRecord(file)) return [];
+    const entries = list(file["assertionResults"]);
+    // A file that could not be loaded has no tests, only a status of its own.
+    if (entries.length === 0 && file["status"] === "failed" && typeof file["name"] === "string") {
+      return [{ path: [file["name"]], outcome: "failed" as const }];
+    }
+    return entries.flatMap((entry): ReportedTest[] => {
       if (!isRecord(entry) || typeof entry["title"] !== "string") return [];
       const { status } = entry;
       const groups = list(entry["ancestorTitles"]).filter((name) => typeof name === "string");
       const outcome = status === "passed" || status === "failed" ? status : "skipped";
       return [{ path: [...groups, entry["title"]], outcome }];
-    }),
-  );
+    });
+  });
 }
 
 /** The tests of a report, or null when it is no complete report of that format. */
@@ -110,6 +116,13 @@ function isFileEntry(name: string, file: string): boolean {
   const path = name.replace(/\\/gu, "/");
   return path === file || path.endsWith(`/${file}`);
 }
+
+/**
+ * Whether the report says the file itself failed, which is how runners report
+ * a file that could not be loaded.
+ */
+export const fileFailed = (tests: readonly ReportedTest[], file: string): boolean =>
+  tests.some(({ path, outcome }) => outcome === "failed" && isFileEntry(path.at(-1) ?? "", file));
 
 /**
  * The tests of a report that carry a claimed name, alone or with any number
