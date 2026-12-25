@@ -1122,11 +1122,13 @@
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/limits/measure.test.ts",
+            "test/pipeline/limits/measurePullRequest.test.ts",
             "test/pipeline/limits/size.test.ts",
             "test/pipeline/limits/progress.test.ts",
-            "test/pipeline/limits/governor.test.ts"
+            "test/pipeline/limits/governor.test.ts",
+            "test/pipeline/limits/storeGovernor.test.ts"
           ],
-          "limits": "Pure functions tested on invented figures. No handler builds the governor's state from the stores, so no real pull request has been measured or stopped. The `limits` configuration section loads and maps onto them."
+          "limits": "Tested on invented figures and in-memory stores. `storeGovernor` builds the governor's state from the stores, but the worker still runs with `unavailableGovernor`, which starts no round. `measurePullRequest` needs a checkout reader that does not exist yet, so no real pull request has been measured or stopped. A change that cannot be measured never lets a round start. The `limits` configuration section loads and maps onto them."
         }
       ]
     },
