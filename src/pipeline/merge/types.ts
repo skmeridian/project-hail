@@ -192,7 +192,17 @@ export interface MergeRefusal {
   readonly onExpiry?: Notice;
 }
 
-/** Whether the head branch is deleted after the merge, and the rule that decided. */
+/**
+ * What the configured rules say about the head branch, once it is merged. A
+ * forecast, made while the pull request is open: it never permits a deletion.
+ */
+export interface BranchForecast {
+  readonly wouldDelete: boolean;
+  /** Stable lowercase code. */
+  readonly reason: string;
+}
+
+/** Whether the head branch of a merged pull request is deleted now, and the rule that decided. */
 export interface BranchDeletion {
   readonly delete: boolean;
   /** Stable lowercase code. */
@@ -211,7 +221,7 @@ export interface MergePlan {
   /** null when the strategy writes no new commit message (`rebase`, `fast-forward`) or the mode is `manual`. */
   readonly commitTitle: string | null;
   readonly commitBody: string | null;
-  readonly deleteBranch: BranchDeletion;
+  readonly deleteBranch: BranchForecast;
   readonly headGuard: "native" | "emulated";
 }
 

@@ -683,11 +683,12 @@ describe("run.external-review handler", () => {
     assert.deepEqual(states[1], states[0]);
   });
 
-  it("leaves a repository alone when its writes are off", async () => {
+  it("asks nobody when writes are off, and stops with one notice job", async () => {
     const s = scene();
     s.h.mode = "off";
-    const { job } = await s.run();
+    const { job, queued } = await s.run();
     assert.equal(job.outcome?.reason, "writes-off");
-    assert.deepEqual(s.h.host.calls, []);
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.deepEqual(s.h.host.writes(), []);
   });
 });
