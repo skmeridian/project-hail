@@ -739,17 +739,15 @@ describe("run.external-review handler", () => {
     assert.equal(s.summons().length, 1, "and only once");
   });
 
-  it("moves through the same states in shadow as live, to the stall", async () => {
+  // Shadow parity ends at the first request: one that was never sent cannot be late, so shadow
+  // neither repeats it nor stalls on it. externalShadow.test.ts has the rules that hold instead.
+  it("moves through the same states in shadow as live, up to the first request", async () => {
     const states: unknown[] = [];
     for (const mode of ["live", "shadow"] as const) {
-      const s = scene();
+      const s = scene("required", [helper({ silenceMinutes: 0 })]);
       s.h.mode = mode;
-      await s.run();
-      s.h.clock.advance(20 * MINUTE);
-      await s.run();
-      s.h.clock.advance(20 * MINUTE);
       const { job } = await s.run();
-      assert.equal(job.outcome?.reason, "external-stalled", mode);
+      assert.equal(job.outcome?.reason, "external-waiting", mode);
       states.push(await storeState(s.h));
       if (mode === "shadow") assert.deepEqual(s.h.host.writes(), []);
     }

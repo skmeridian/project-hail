@@ -222,7 +222,14 @@ Also set a spending limit in the service itself. A service that reviews every pu
 
 ### 6. Try it in shadow mode
 
-With `mode: shadow` on a repository, Hail decides and logs, and posts nothing, so it does not ask a reviewer either. A service that reviews by itself still runs, and still costs. See [coexistence.md](coexistence.md#shadow-mode).
+With `mode: shadow` on a repository, Hail posts nothing, so **it asks no reviewer**. It can only use an answer that somebody else asked for: a person, another bot, or a service that reviews by itself. Such a service still runs, and still costs.
+
+- Hail says once whom it would have asked, and about which commit: the log event `external.would-ask` and the result of the job.
+- An answer counts under the same rules as live: from the configured account and for the current commit. It may be older than Hail's first look. The log event `external.unrequested` names the reviewer.
+- A request that was not sent cannot be late or refused. Hail does not count silence or a refusal that somebody else got, and "asks" no second time.
+- When nobody answers within a day, Hail records one notice and goes on listening. A later answer for the same commit still counts.
+
+To see a pull request go all the way through in shadow mode, ask the reviewer yourself, with the same words as `summon_comment`. See [coexistence.md](coexistence.md#shadow-mode-beside-another-live-bot).
 
 ### 7. An agent as the external reviewer
 
