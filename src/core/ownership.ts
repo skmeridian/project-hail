@@ -32,6 +32,12 @@ export function repoOwnershipId(forgeInstance: string, repo: OwnedRepo): string 
   return id === "" ? null : `${origin}#id:${id}`;
 }
 
+/** The immutable repository id in a lease key made by {@link repoOwnershipId}; empty when it holds none. */
+export function repoIdOfLease(leaseKey: string): string {
+  const at = leaseKey.lastIndexOf("#id:");
+  return at === -1 ? "" : leaseKey.slice(at + "#id:".length);
+}
+
 /** What a read of the ownership table said. `readable: false` when the read failed for any reason. */
 export type OwnershipReading =
   { readonly readable: true; readonly owner: RepoOwnership | null } | { readonly readable: false };

@@ -11,7 +11,7 @@ import { FakeUsageLedger } from "./usageLedger.js";
  */
 export function serialExclusive(ledger: UsageLedger): ExclusiveLedger {
   let tail: Promise<unknown> = Promise.resolve();
-  return (fn) => {
+  return (_threadKey, fn) => {
     const run = tail.then(() => fn(ledger));
     tail = run.catch(() => undefined);
     return run;
