@@ -80,6 +80,25 @@ describe("router", () => {
     assert.deepEqual(report.queued, []);
   });
 
+  it("logs and counts each event of an unconfigured repository, whatever the ownership seam says", async () => {
+    const harness = createHarness({
+      overrides: { mayAct: () => Promise.resolve({ allowed: false as const }) },
+    });
+    const pr = harness.addOptedInPr();
+    harness.settings = null;
+    harness.host.clearCalls();
+    const report = await harness.run(harness.jobFor("pr.opened", pr.ref));
+    assert.equal(report.job.outcome?.reason, "repo-not-configured");
+    const logged = harness.log.events.filter((entry) => entry.name === "repo.unconfigured.warn");
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0]?.fields["repo"], "octo-org/widgets");
+    assert.deepEqual(
+      harness.metrics.filter((entry) => entry.includes("unconfigured")),
+      ["hail_unconfigured_repo_events_total{}"],
+    );
+    assert.deepEqual(harness.host.calls, []);
+  });
+
   it("enqueues nothing without consent and stands the thread down when consent is withdrawn", async () => {
     const harness = createHarness();
     const pr = harness.addOptedInPr();
@@ -123,6 +142,29 @@ describe("router", () => {
       { id: "consent", detail: "granter-untrusted" },
     ]);
     assert.deepEqual(report.queued, []);
+  });
+
+  it("never takes an added label for consent when nobody can say who applied it", async () => {
+    // As polling reports it: the event names the label but no account.
+    const polled = { label: "bot" };
+    const unnamed = createHarness();
+    const pr = unnamed.addOptedInPr();
+    const history = unnamed.host.editHistory;
+    assert.ok(history?.labelAppliedBy !== undefined);
+    // The positive control: the same event opts in once the forge names a trusted account.
+    const named = createHarness();
+    const trusted = named.addOptedInPr();
+    await named.run(named.jobFor("pr.labeled", trusted.ref, polled));
+    assert.notEqual(await named.optIns.get(named.threadKey(trusted.ref)), null);
+
+    history.labelAppliedBy = () => Promise.resolve(null);
+    const report = await unnamed.run(unnamed.jobFor("pr.labeled", pr.ref, polled));
+    assert.equal(report.job.outcome?.reason, "no-consent");
+    assert.deepEqual(report.job.outcome?.blockers, [
+      { id: "consent", detail: "granter-untrusted" },
+    ]);
+    assert.deepEqual(report.queued, []);
+    assert.equal(await unnamed.optIns.get(unnamed.threadKey(pr.ref)), null);
   });
 
   it("fails closed when consent cannot be read: nothing is enqueued and the job is retried", async () => {
