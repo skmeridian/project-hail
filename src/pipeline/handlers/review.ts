@@ -15,6 +15,7 @@ import { openTicket } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { readPr } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
 import type { StepHandler } from "./ports.js";
@@ -155,6 +156,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       settings.distinctFromFixer === "off" ? [] : await authorsOf(deps, threadKey, headSha);
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
+    logIgnoredSpec(log, instructions, headSha);
     const prior = [...internal].reverse().find((record) => record.verdict === "changes");
     const rendered = renderReviewPrompt({
       pull,
@@ -236,7 +238,10 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       return unusableStop(decision.reason, decision.detail);
     }
 
-    const summary = ran.parsed.ok ? ran.parsed.value.summary : "";
+    const summary = withIgnoredSpecNote(
+      ran.parsed.ok ? ran.parsed.value.summary : "",
+      instructions,
+    );
     const findings = [...decision.blocking, ...decision.minor];
     await deps.verdicts.record({
       threadKey,
