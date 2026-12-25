@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedCount } from "./limits.js";
 import {
   account,
   count,
@@ -54,6 +55,8 @@ export const commands = z
     review: tag.default("bot:review"),
     /** Asks for one more automatic attempt after a stop at the current head. */
     retry: tag.default("bot:retry"),
+    /** Raises one limit once for this pull request, after a stop or park at a limit. */
+    extend: tag.default("bot:extend"),
     /** Approves a risky change at the current head, where the forge has no commit-bound approval. */
     approve: tag.default("bot:approve"),
     /** Waives one optional rule for this pull request at the current head: the tag, then the rule id. */
@@ -99,10 +102,10 @@ export const review = z
     incremental: z.boolean().default(true),
     /** With `incremental`, still review the whole pull request every N rounds. The last review before a merge is always whole. */
     full_every_rounds: positiveInt.default(3),
-    /** Rounds in which the same finding may come back before the thread is parked for a human. */
-    max_repeated_findings: positiveInt.default(2),
-    /** Review rounds per pull request before the loop stops with one notice. */
-    max_rounds: positiveInt.default(6),
+    /** Older spelling of `limits.no_progress.max_repeated_findings`. When set, the lower of the two applies. */
+    max_repeated_findings: boundedCount("no_progress.max_repeated_findings").optional(),
+    /** Older spelling of `limits.review.max_rounds_per_pr.max`. When set, the lower of the two applies. */
+    max_rounds: boundedCount("review.max_rounds_per_pr").optional(),
     /** Re-runs when a run produced no valid result block. No block means the step did not happen. */
     max_unusable_results: count.default(2),
     /** Findings of these severities send the pull request to the fixer. */
@@ -130,8 +133,8 @@ export const fix = z
     protected_paths: globs.default([]),
     /** Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides. */
     test_paths: globs.default([]),
-    /** The most lines one fixer run may change. Omitted: no cap. */
-    max_changed_lines: positiveInt.optional(),
+    /** Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. */
+    max_changed_lines: boundedCount("fix.max_changed_lines_per_round").optional(),
   })
   .prefault({});
 

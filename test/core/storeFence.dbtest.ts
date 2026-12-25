@@ -1,0 +1,216 @@
+// Every store of repository state writes behind the ownership fence: after a
+// takeover the old holder's writes are refused and change nothing. Each write
+// method of each fenced store has one case here; a new one belongs in the list.
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+
+import type { Db } from "../../src/core/db.js";
+import {
+  OwnershipLostError,
+  ownershipWriteFence,
+  unfenced,
+} from "../../src/core/ownershipFence.js";
+import type { WriteFence } from "../../src/core/ownershipFence.js";
+import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
+import { PgThreadStore } from "../../src/core/threads.js";
+import type { OwnershipFence } from "../../src/core/types.js";
+import { PgWaitStore } from "../../src/core/waits.js";
+import { openTestDb } from "./support/testDb.js";
+import type { TestDb } from "./support/testDb.js";
+
+const REPO = "https://forge.example#id:101";
+const KEY = "octo-org/widgets#1";
+const OTHER_KEY = "octo-org/gadgets#1";
+const HEAD = "a1b2c3d";
+const TABLES = ["thread", "thread_wait", "job"] as const;
+const PAST = new Date(Date.now() - 60_000);
+const RESUME = { followUp: { kind: "run.merge", payload: {} } } as const;
+
+let testDb: TestDb;
+
+before(async () => {
+  testDb = await openTestDb();
+});
+
+after(async () => {
+  await testDb.close();
+});
+
+/** The stores over one fence. A write outside a transaction fails: the fence could not cover it. */
+function stores(fence: WriteFence) {
+  const strict: Db = {
+    query: (text, params) =>
+      /\b(?:INSERT|UPDATE|DELETE)\b/u.test(text)
+        ? Promise.reject(new Error(`a write outside the fenced transaction: ${text}`))
+        : testDb.db.query(text, params),
+    transaction: (fn) => testDb.db.transaction(fn),
+    retry: (safety, fn) => testDb.db.retry(safety, fn),
+    close: () => Promise.resolve(),
+  };
+  return {
+    threads: new PgThreadStore(strict, { fence }),
+    waits: new PgWaitStore(strict, { fence }),
+  };
+}
+type Stores = ReturnType<typeof stores>;
+
+/** One write method: what has to be there first, and the call. */
+interface Case {
+  readonly seed?: (s: Stores) => Promise<unknown>;
+  readonly write: (s: Stores) => Promise<unknown>;
+}
+
+const thread = (s: Stores): Promise<unknown> => s.threads.ensure(KEY, "octo-org/widgets", 1);
+const parked = (s: Stores): Promise<unknown> =>
+  s.waits.wait(KEY, HEAD, "checks-pending", ["checks"], undefined, RESUME);
+
+const CASES: Readonly<Record<string, Case>> = {
+  "threads.ensure": { write: thread },
+  "threads.ensure (with a repository id)": {
+    write: (s) => s.threads.ensure(KEY, "octo-org/widgets", 1, "101"),
+  },
+  "threads.ensure (rename)": {
+    seed: (s) => s.threads.ensure("octo-org/old-name#1", "octo-org/old-name", 1, "101"),
+    write: (s) => s.threads.ensure(KEY, "octo-org/widgets", 1, "101"),
+  },
+  "threads.beginCycle": { seed: thread, write: (s) => s.threads.beginCycle(KEY, 0) },
+  "threads.handBackCycle": {
+    seed: async (s) => {
+      await thread(s);
+      await s.threads.beginCycle(KEY, 0);
+    },
+    write: (s) => s.threads.handBackCycle(KEY, 1),
+  },
+  "threads.setPhase": { seed: thread, write: (s) => s.threads.setPhase(KEY, "fixing") },
+  "threads.setHead": { seed: thread, write: (s) => s.threads.setHead(KEY, HEAD, null) },
+  "waits.wait": { write: parked },
+  "waits.resume": { seed: parked, write: (s) => s.waits.resume(KEY, "checks", HEAD) },
+  "waits.clear": { seed: parked, write: (s) => s.waits.clear(KEY) },
+};
+
+const seeding = unfenced("seeds a fence test");
+
+async function reset(): Promise<void> {
+  await testDb.db.query(`TRUNCATE ${TABLES.join(", ")}, repo_ownership RESTART IDENTITY CASCADE`);
+}
+
+/** Everything the stores hold, as text. */
+async function contents(): Promise<string> {
+  const rows: unknown[] = [];
+  for (const table of TABLES) {
+    rows.push((await testDb.db.query(`SELECT * FROM ${table} t ORDER BY t::text`)).rows);
+  }
+  return JSON.stringify(rows);
+}
+
+async function lease(instanceId: string): Promise<OwnershipFence> {
+  const claim = await createRepoOwnershipStore({
+    query: async (text, values) => testDb.db.query(text, values as string[]),
+  }).claim(REPO, instanceId, 600_000);
+  assert.ok(claim.held, `${instanceId} takes the lease`);
+  return claim.ownership;
+}
+
+/** The current holder stalls until its lease runs out, and another instance takes the repository. */
+async function takeover(by: string): Promise<OwnershipFence> {
+  await testDb.db.query(
+    `UPDATE repo_ownership SET expires_at = claimed_at + interval '1 microsecond'`,
+  );
+  return lease(by);
+}
+
+const holding = (held: OwnershipFence): Stores => stores(ownershipWriteFence(() => held));
+
+describe("ownership fence: every store write", () => {
+  for (const [name, { seed, write }] of Object.entries(CASES)) {
+    it(`${name}: refused after a takeover, and nothing changed`, async () => {
+      await reset();
+      await seed?.(stores(seeding));
+      const old = await lease("hail-a");
+      const next = await takeover("hail-b");
+      const before = await contents();
+      await assert.rejects(write(holding(old)), OwnershipLostError);
+      // The same instance under its old epoch is just as stale.
+      await assert.rejects(write(holding({ ...next, epoch: next.epoch - 1 })), OwnershipLostError);
+      await assert.rejects(write(stores(ownershipWriteFence(() => null))), OwnershipLostError);
+      assert.equal(await contents(), before);
+      await write(holding(next));
+      assert.notEqual(await contents(), before, "the new holder's write goes through");
+    });
+  }
+
+  it("a write past the fence commits before a takeover can happen", async () => {
+    await reset();
+    await thread(stores(seeding));
+    const old = await lease("hail-a");
+    let claimed: Promise<OwnershipFence> | undefined;
+    const order: string[] = [];
+    const { threads } = stores(async (tx, key) => {
+      await ownershipWriteFence(() => old)(tx, key);
+      // The takeover starts while the write's transaction is open; it has to wait for it.
+      claimed = takeover("hail-b").then((next) => {
+        order.push("takeover");
+        return next;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      order.push("write");
+    });
+    assert.equal(await threads.beginCycle(KEY, 0), 1);
+    assert.ok(claimed);
+    await claimed;
+    assert.deepEqual(order, ["write", "takeover"]);
+    await assert.rejects(holding(old).threads.beginCycle(KEY, 1), OwnershipLostError);
+  });
+});
+
+describe("ownership fence: the expiry sweep", () => {
+  const overdue = async (keys: readonly string[]): Promise<void> => {
+    const { waits } = stores(seeding);
+    for (const key of keys) await waits.wait(key, HEAD, "checks", ["checks"], PAST, RESUME);
+  };
+
+  it("takes the waits of repositories this instance holds and leaves the others", async () => {
+    await reset();
+    // More unowned threads than one page, all ahead of the owned one.
+    await testDb.db.query(
+      `INSERT INTO thread_wait (thread_key, head, reason, resume_on, expires_at, on_expiry)
+       SELECT 'octo-org/gadgets#' || n, 'a', 'checks', '{checks}', now() - interval '1 hour', 'notice'
+       FROM generate_series(1, 130) n`,
+    );
+    await overdue([KEY]);
+    const held = await lease("hail-a");
+    const { waits } = stores(
+      ownershipWriteFence((key) => (key.startsWith("octo-org/widgets#") ? held : null)),
+    );
+    const taken = await waits.takeExpired(new Date(), 1);
+    assert.deepEqual(
+      taken.map((wait) => wait.threadKey),
+      [KEY],
+    );
+    const jobs = await testDb.db.query(`SELECT thread_key FROM job`);
+    assert.deepEqual(jobs.rows, [{ thread_key: KEY }]);
+    const left = await testDb.db.query(`SELECT count(*)::int AS n FROM thread_wait`);
+    assert.deepEqual(left.rows, [{ n: 130 }]);
+  });
+
+  it("takes nothing after a takeover", async () => {
+    await reset();
+    await overdue([KEY, OTHER_KEY]);
+    const old = await lease("hail-a");
+    const next = await takeover("hail-b");
+    const before = await contents();
+    assert.deepEqual(await holding(old).waits.takeExpired(new Date(), 10), []);
+    assert.equal(await contents(), before);
+    assert.equal((await holding(next).waits.takeExpired(new Date(), 10)).length, 2);
+  });
+
+  it("does not let one failing hand-over hold up the threads after it", async () => {
+    await reset();
+    const { waits } = stores(seeding);
+    await waits.wait("", HEAD, "checks", ["checks"], new Date(PAST.getTime() - 1_000), RESUME);
+    await overdue([KEY]);
+    await assert.rejects(waits.takeExpired(new Date(), 10), /threadKey/u);
+    assert.equal((await waits.list("")).length, 1);
+    assert.equal((await waits.list(KEY)).length, 0);
+  });
+});

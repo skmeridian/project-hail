@@ -28,6 +28,7 @@ import type {
   Runner,
 } from "../../runners/types.js";
 import type { PromptOverlay } from "../prompts.js";
+import type { Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
 import type { FixCheckoutPort, FixSettings } from "./fixPorts.js";
@@ -60,6 +61,11 @@ export interface AgentRepoSettings {
   readonly review: RoleSettings;
   /** `review.advisory_findings`: what happens to the findings of an advisory internal review. */
   readonly advisoryFindings: "fix" | "post-only";
+  /**
+   * `review.blocking_severities`: the severities an advisory stage's finding
+   * must have to be worth a fix round. A finding of an external reviewer ranks as MAJOR.
+   */
+  readonly fixSeverities: readonly Severity[];
   /** Automatic re-runs of a step that produced no usable result, per head. */
   readonly maxAutoRetries: number;
 }

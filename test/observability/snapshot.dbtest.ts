@@ -10,6 +10,7 @@ import { after, before, describe, it } from "node:test";
 import pg from "pg";
 
 import type { SqlParam } from "../../src/core/db.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
 import { PgWaitStore } from "../../src/core/waits.js";
 import { formatStatus } from "../../src/observability/formatStatus.js";
 import { readSnapshot } from "../../src/observability/snapshot.js";
@@ -142,7 +143,7 @@ describe("the default snapshot against the migrated schema", () => {
   });
 
   it("reads every section, and sees a parked thread", async () => {
-    const waits = new PgWaitStore(testDb.db);
+    const waits = new PgWaitStore(testDb.db, { fence: unfenced("snapshot test without an owner") });
     await waits.wait("octo-org/widgets#1", "aaa", "checks-pending", ["checks"], undefined, {
       onExpiry: "notice",
     });
