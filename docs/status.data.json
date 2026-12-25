@@ -910,6 +910,7 @@
             "test/pipeline/handlers/review.test.ts",
             "test/pipeline/handlers/distinctReviewer.test.ts",
             "test/cli/compose/agentStep.dbtest.ts",
+            "test/cli/compose/requiredChecks.test.ts",
             "test/e2e/workerReview.dbtest.ts"
           ],
           "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. `hail worker --capabilities agent` composes it. **No review runs yet:** the handler asks the loop governor first, and the worker still composes the one that refuses, until a change can be measured. One end-to-end test runs a review through the worker with a governor put in its place, and one shows what the command does today: a labelled pull request ends in one failure notice. No model has ever produced a review for it. `review.distinct_from_fixer` is enforced here, but the fixer that records who wrote a head is not composed yet.",
@@ -919,9 +920,13 @@
           "item": "Fixer handler",
           "level": "unit",
           "wired": "no",
-          "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/fix.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores, a fake agent, a fake checkout and the fake code host. The adapter to the workspace module (`src/cli/compose/checkouts.ts`) is tested on its own with real `git` against a local repository; the two have never run together, and no command runs either.",
+          "date": "2026-12-25",
+          "evidence": [
+            "test/pipeline/handlers/fix.test.ts",
+            "test/cli/compose/agentStep.dbtest.ts",
+            "test/e2e/workerReview.dbtest.ts"
+          ],
+          "limits": "Tested through the real job runner over in-memory stores, a fake agent, a fake checkout and the fake code host. `composeAgentStep` builds its ports from the configuration for repositories in shadow mode, tested with a scripted agent as a real child process, real git and Postgres; a live repository is refused. One end-to-end test runs a review and a fix through the worker with a governor put in its place, and the fix is refused because it edits the test script. **No fix runs yet:** the worker still composes the loop governor that refuses. A claim is checked by running the test it names when `checks.claim_tests` covers it, tested through the same composition; without that setting every claim is unproven. No model has ever produced a fix for it.",
           "covers": ["job:run.fixer"]
         },
         {
@@ -1179,7 +1184,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["test/security/vuln.test.ts", "test/security/fromConfig.test.ts"],
-          "limits": "The command runner in tests is a fake; no real audit command is started by Hail."
+          "limits": "Started as a real process with an invented tool in tests."
         },
         {
           "item": "Remembered scan results (bound to head, base and settings; maximum age)",
@@ -1187,7 +1192,19 @@
           "wired": "no",
           "date": "2026-12-25",
           "evidence": ["test/core/scanResultsPg.dbtest.ts", "test/security/outcome.test.ts"],
-          "limits": "Nothing writes or reads a result yet."
+          "limits": "Only `composeScans` uses it, and no command calls that yet."
+        },
+        {
+          "item": "Scanning a pull request head (`composeScans`: every commit for secrets, head and branch point for vulnerabilities)",
+          "level": "integration",
+          "wired": "no",
+          "date": "2026-12-25",
+          "evidence": [
+            "test/cli/compose/scans.test.ts",
+            "test/cli/compose/headScans.test.ts",
+            "test/workspace/scanTrees.test.ts"
+          ],
+          "limits": "Tested on temporary git repositories with an invented audit tool; `npm audit` and `pnpm audit` were run through it once by hand on Linux. No head on a real code host was scanned."
         },
         {
           "item": "Forge-backed vulnerability sources (`forge-alerts`, `dependency-review`)",
