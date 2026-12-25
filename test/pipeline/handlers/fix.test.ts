@@ -32,7 +32,13 @@ function fixed(seed: FixSeed = {}): ScriptedStep {
     startHead: seed.startHead ?? request.headSha,
     commits: [COMMIT],
     dispositions: seed.dispositions ?? [
-      { finding: "F1", kind: "fixed", sha: COMMIT, test: "test/widget.test.ts" },
+      {
+        finding: "F1",
+        kind: "fixed",
+        sha: COMMIT,
+        test: "test/widget.test.ts",
+        testName: "counts",
+      },
     ],
     evidence: [{ command: "pnpm test", outcome: "passed" }],
     threadReplies: seed.threadReplies ?? [],
@@ -46,6 +52,7 @@ function withThreads(...threadIds: string[]): readonly unknown[] {
     kind: "fixed",
     sha: COMMIT,
     test: "test/widget.test.ts",
+    testName: "counts",
   }));
 }
 
@@ -626,7 +633,7 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   assert.equal(after.get(named.id)?.resolved, true);
   assert.equal(after.get(farAway.id)?.resolved, true, "position plays no part");
   assert.equal(after.get(nearby.id)?.resolved, false, "F1's fix does not count for it");
-  assert.equal(after.get(untested.id)?.resolved, false, "the canonical form names a test");
+  assert.equal(after.get(untested.id)?.resolved, false, "it names no test");
   assert.equal(after.get(deferred.id)?.resolved, false, "a deferral closes nothing");
 
   // The first line is what the merge gate reads.
@@ -636,7 +643,7 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   );
   assert.match(reply(deferred.id), /^Deferred to #12\.\n/u);
   assert.match(reply(nearby.id), /^\*\*Hail:\*\* the fixer gave no disposition/u);
-  assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, verified\./u);
+  assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, unproven\./u);
   assert.equal(await w.effects.has(THREAD, "fix-verified", COMMIT), true, "the gate's record");
 });
 
