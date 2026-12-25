@@ -44,7 +44,8 @@ export async function seeRepoName(
   await tx.query(`SELECT pg_advisory_xact_lock($1, hashtext($2))`, [NAME_LOCK_SPACE, forge]);
   const rows = await tx.query<{ repo_id: string; repo: string; held: boolean }>(
     `SELECT repo_id, repo, held FROM repo_name
-     WHERE forge = $1 AND (repo_id = $2 OR (repo = $3 AND held))`,
+     WHERE forge = $1 AND (repo_id = $2 OR (repo = $3 AND held))
+     ORDER BY repo_id FOR UPDATE`,
     [forge, repoId, repo],
   );
   const own = rows.rows.find((row) => row.repo_id === repoId);
