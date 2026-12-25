@@ -896,9 +896,10 @@
           "date": "2026-12-24",
           "evidence": [
             "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts"
+            "test/pipeline/handlers/registry.test.ts",
+            "test/pipeline/handlers/externalReview.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled.",
+          "limits": "The default registry still holds the placeholder. The handler is written and unit-tested against in-memory fakes (`test/pipeline/handlers/externalReview.test.ts`), but no composition registers it, no reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
           "covers": ["job:run.external-review"]
         },
         {
@@ -1258,7 +1259,7 @@
         },
         {
           "item": "Status snapshot queries and the `hail status` report text",
-          "level": "unit",
+          "level": "integration",
           "wired": "no",
           "date": "2026-12-24",
           "evidence": [
@@ -1266,7 +1267,7 @@
             "test/observability/snapshot.dbtest.ts",
             "src/observability/README.md"
           ],
-          "limits": "The Postgres test runs the SQL against temporary tables in an assumed shape, not against Hail's migrations, so it does not count as integration-tested. There is no `hail status` command. To raise: point the test at the migrated schema.",
+          "limits": "The Postgres test runs every query against the migrated schema; the aggregation details run against temporary tables. There is no `hail status` command.",
           "covers": [
             "observability:snapshot.ts",
             "observability:snapshotQueries.ts",
