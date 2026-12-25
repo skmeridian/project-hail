@@ -5,9 +5,10 @@ import path from "node:path";
 
 import type {
   Clock,
+  HoldingTracker,
   NewResource,
+  ResourceOwner,
   ResourceRecord,
-  ResourceTracker,
   TimerHandle,
 } from "../../../src/core/types.js";
 import type { Exec, ExecResult, ExecSpec } from "../../../src/workspace/exec.js";
@@ -50,7 +51,7 @@ export function memoryAdvisory(): AdvisoryLock & { taken: string[] } {
 }
 
 /** An in-memory resource ledger that records the order of calls. */
-export class MemoryTracker implements ResourceTracker {
+export class MemoryTracker implements HoldingTracker {
   readonly records = new Map<string, ResourceRecord>();
   /** Called at registration, to prove nothing exists on disk yet. */
   onRegister: ((resource: NewResource) => Promise<void>) | undefined;
@@ -82,6 +83,15 @@ export class MemoryTracker implements ResourceTracker {
     if (record?.state !== "active") return Promise.reject(new Error("unknown resource"));
     this.records.set(resourceId, { ...record, expiresAt });
     return Promise.resolve();
+  }
+
+  /** Who holds a row, by its id. */
+  readonly holders = new Map<string, ResourceOwner>();
+
+  hold(resourceId: string, holder: ResourceOwner): Promise<boolean> {
+    if (this.records.get(resourceId)?.state !== "active") return Promise.resolve(false);
+    this.holders.set(resourceId, holder);
+    return Promise.resolve(true);
   }
 
   /** Rows not yet released. */

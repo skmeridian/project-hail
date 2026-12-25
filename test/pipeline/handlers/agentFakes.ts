@@ -252,6 +252,8 @@ export class SwitchBudget {
 export class FakeCheckouts {
   readonly acquired: CheckoutRequest[] = [];
   released = 0;
+  /** For each release: the run that left a process, or null. */
+  readonly left: (string | null)[] = [];
   failWith: Error | null = null;
 
   acquire(request: CheckoutRequest): Promise<Checkout> {
@@ -260,8 +262,9 @@ export class FakeCheckouts {
     return Promise.resolve({
       cwd: `checkout-${String(this.acquired.length)}`,
       scratchDir: `scratch-${String(this.acquired.length)}`,
-      release: () => {
+      release: (left?: { readonly runId: string }) => {
         this.released += 1;
+        this.left.push(left?.runId ?? null);
         return Promise.resolve();
       },
     });
@@ -316,6 +319,8 @@ export class FakeFixCheckouts {
   readonly acquired: CheckoutRequest[] = [];
   readonly calls: string[] = [];
   released = 0;
+  /** For each release: the run that left a process, or null. */
+  readonly left: (string | null)[] = [];
   /** What the diff of the agent's commits looks like. */
   diff = "diff --git a/src/widget.ts b/src/widget.ts\n@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n";
   /** What `push` answers; a function is called at push time. */
@@ -342,8 +347,9 @@ export class FakeFixCheckouts {
     return Promise.resolve({
       cwd: "checkout",
       scratchDir: "scratch",
-      release: () => {
+      release: (left?: { readonly runId: string }) => {
         this.released += 1;
+        this.left.push(left?.runId ?? null);
         return Promise.resolve();
       },
       commitLeftovers: () => note("commitLeftovers", true),

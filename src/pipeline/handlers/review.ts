@@ -83,6 +83,7 @@ async function runReview(
     await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
     throw error;
   }
+  let left: { readonly runId: string } | undefined;
   try {
     await ctx.heartbeat();
     const run = {
@@ -102,6 +103,7 @@ async function runReview(
       detail: "the run did not reach a final answer",
     };
     let { result } = first;
+    if (result.processLeft === true) left = { runId: first.ticket.runId };
     if (result.ok) {
       // Counted before the answer is judged: a run that cannot be used was paid for all the same.
       const { headSha } = subject;
@@ -120,12 +122,13 @@ async function runReview(
       if (repair.kind === "ran") {
         result = repair.result;
         used = repair.ticket;
+        if (result.processLeft === true) left = { runId: used.runId };
         parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
       }
     }
     return { parsed, result, ticket: used };
   } finally {
-    await checkout.release();
+    await checkout.release(left);
   }
 }
 

@@ -118,8 +118,11 @@ export interface Checkout {
   readonly cwd: string;
   /** A registered per-job directory the agent may write to. */
   readonly scratchDir: string;
-  /** Idempotent; never throws. */
-  release(): Promise<void>;
+  /**
+   * Idempotent; never throws. `left` names a run whose process could not be
+   * ended: the checkout is then neither removed nor used again.
+   */
+  release(left?: { readonly runId: string }): Promise<void>;
 }
 
 /** The only way a handler gets a checkout. Throws a classified error when the head is not the requested commit. */

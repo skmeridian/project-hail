@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
@@ -318,6 +318,48 @@ describe("GitWorkspaceManager", () => {
     // One row for the agent's directory and one for the host's.
     assert.equal(rig.tracker.active().length, 2);
     assert.deepEqual(await listing(rig.workRoot, "jobs"), []);
+  });
+
+  it("leaves a checkout with a process in it to the janitor", async () => {
+    const rig = await makeRig(root, "eph-left", { mode: "ephemeral" }, false);
+    const lease = await rig.manager.acquire(request());
+    await lease.release({ runId: "run-1" });
+    await lease.release(); // the first call counts
+    assert.equal(await pathExists(lease.workspace.path), true);
+    const rows = rig.tracker.active();
+    assert.equal(rows.length, 2);
+    for (const { id } of rows) {
+      assert.deepEqual(rig.tracker.holders.get(id), { kind: "run", id: "run-1" });
+    }
+  });
+
+  it("gives no later job a kept checkout that a process was left in", async () => {
+    const rig = await makeRig(root, "kept-left", { mode: "per-thread", ttlMs: 60_000 }, false);
+    const first = await rig.manager.acquire(request());
+    const { agentDir, hostDir, path: tree } = first.workspace;
+    await first.release({ runId: "run-1" });
+    const rows = rig.tracker.active();
+    assert.equal(rows.length, 2);
+    for (const { id, expiresAt } of rows) {
+      assert.deepEqual(rig.tracker.holders.get(id), { kind: "run", id: "run-1" });
+      assert.ok((expiresAt?.getTime() ?? Infinity) <= Date.now(), "the janitor need not wait");
+    }
+
+    const next = async (): Promise<string> => {
+      const lease = await rig.manager.acquire(request({ owner: { kind: "job", id: "job-2" } }));
+      await lease.release();
+      return lease.workspace.path;
+    };
+    await writeFile(path.join(tree, "late.txt"), "written by the process\n", "utf8");
+    assert.notEqual(await next(), tree);
+    assert.equal(await pathExists(path.join(tree, "late.txt")), true, "nothing was cleaned");
+    // The janitor removes one half after the other.
+    await rm(hostDir, { recursive: true });
+    assert.notEqual(await next(), tree);
+    assert.equal(await pathExists(path.join(tree, "late.txt")), true);
+    await rm(agentDir, { recursive: true });
+    for (const { id } of rows) await rig.tracker.release(id);
+    assert.equal(await next(), tree);
   });
 
   it("trusts nothing left in a kept checkout's git directory between jobs", async () => {

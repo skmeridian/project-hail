@@ -213,6 +213,7 @@ test("a run whose process could not be ended: nothing is taken from its checkout
   assert.equal(w.agents.calls.length, 1);
   assert.deepEqual(w.fixCheckouts.calls, []);
   assert.equal(w.fixCheckouts.released, 1);
+  assert.deepEqual(w.fixCheckouts.left, [w.agents.calls[0]?.request.runId]);
 });
 
 test("a head that moved during the run: nothing is pushed, the work is preserved, the thread is planned again", async () => {

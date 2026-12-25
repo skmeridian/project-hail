@@ -1,0 +1,1 @@
+Fixed: A file that another program holds for a moment no longer ends a base merge or loses what an agent left: Hail tries again, and then retries the job. The log line `workspace.leftovers.skipped` also counts submodules at another commit than the recorded one.

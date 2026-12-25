@@ -54,6 +54,20 @@ export interface FinishedRound extends Pushed {
   readonly unanswered: readonly string[];
 }
 
+/** What becomes of the checkout when the round ends. */
+interface Keep {
+  /** Whether the work in it is saved. */
+  work: boolean;
+  /** The run whose process could not be ended. */
+  left?: { readonly runId: string };
+}
+
+/** The process of this run may still write to the checkout: nothing is taken from it and nobody gets it next. */
+function leftBy(keep: Keep, { runId }: Ticket): void {
+  keep.work = false;
+  keep.left = { runId };
+}
+
 /**
  * Runs the fixer in the checkout, asks once more for an answer that cannot be
  * read, and hands the tree to the host (`finishInCheckout`). When a configured
@@ -98,7 +112,7 @@ export async function runFixRound(
     throw error;
   }
 
-  const keep = { work: true };
+  const keep: Keep = { work: true };
   const authors: string[] = [];
   /** The number the step ledger gave the latest round at this commit: the one whose answer is judged below. */
   let number = 1;
@@ -120,7 +134,7 @@ export async function runFixRound(
     };
     const first = await runTurn(deps, turn, run, ticket);
     if (first.kind !== "ran") return refusalStop(first, at);
-    if (first.result.processLeft === true) keep.work = false;
+    if (first.result.processLeft === true) leftBy(keep, first.ticket);
     const unfinished: ParsedResult<CheckedFixResult> = {
       ok: false,
       why: "missing",
@@ -137,7 +151,7 @@ export async function runFixRound(
       });
       if (repair.kind === "ran") {
         answer = repair.result;
-        if (answer.processLeft === true) keep.work = false;
+        if (answer.processLeft === true) leftBy(keep, repair.ticket);
         authors.push(...repair.started);
         parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
       }
@@ -188,7 +202,7 @@ export async function runFixRound(
         log.event("fix.preserve-failed", { head: headSha });
       }
     }
-    await checkout.release();
+    await checkout.release(keep.left);
   }
   if (!("newHead" in ended)) return ended;
 

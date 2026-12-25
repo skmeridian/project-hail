@@ -105,3 +105,13 @@ export interface ResourceTracker {
   /** Extends a time-to-live, for a resource reused on purpose. This counts as a use. */
   extend(resourceId: string, expiresAt: Date): Promise<void>;
 }
+
+/** {@link ResourceTracker} that can also say who still uses a resource of another owner. */
+export interface HoldingTracker extends ResourceTracker {
+  /**
+   * Names a holder. The janitor keeps a held resource while its holder is
+   * alive, and a path while a process of the holder may still write there.
+   * False when the resource is no longer active.
+   */
+  hold(resourceId: string, holder: ResourceOwner): Promise<boolean>;
+}

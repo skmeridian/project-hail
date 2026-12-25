@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import type { Clock, Logger, ResourceTracker } from "../core/types.js";
+import type { Clock, HoldingTracker, Logger } from "../core/types.js";
 import type { MirrorCache } from "./cache.js";
 import { readStamp } from "./cache.js";
 import { resetGitDirConfig, sealGitDir, writeAgentRepo } from "./agentRepo.js";
@@ -14,6 +14,7 @@ import { assertFullSha, assertSafeBranchName, isSafeSourceRef } from "./refs.js"
 import { clearStaleGitLocks, pathExists, removeTree } from "./remove.js";
 import { HeadMovedError } from "./types.js";
 import type {
+  LeftProcess,
   Workspace,
   WorkspaceLease,
   WorkspaceManager,
@@ -23,6 +24,8 @@ import type {
 
 const STAMP = "resource.json";
 const HOST_STAMP = "host-resource.json";
+/** In the host's half of a kept checkout that a process may still write to. */
+const LEFT_STAMP = "process-left.json";
 
 /** The two directories of one workspace: one under the work root, one under the host root. */
 interface Dirs {
@@ -38,7 +41,7 @@ export interface GitWorkspaceManagerOptions {
   readonly layout: WorkRootLayout;
   readonly lock: KeyedLock;
   readonly cache: MirrorCache;
-  readonly tracker: ResourceTracker;
+  readonly tracker: HoldingTracker;
   readonly clock: Clock;
   readonly log: Logger;
   /** This host's name in the ledger. */
@@ -54,6 +57,11 @@ export interface GitWorkspaceManagerOptions {
  * directory is made and removed when the lease is released. With the
  * per-thread policy one checkout per pull request is kept between jobs,
  * locked while in use, and given a time-to-live that each use extends.
+ *
+ * A checkout given back with a process still in it is never removed here and
+ * never used again. Its ledger rows are held by the run, so the janitor
+ * waits until that process is gone. Until then the thread's jobs get
+ * checkouts of their own.
  */
 export class GitWorkspaceManager implements WorkspaceManager {
   private readonly options: GitWorkspaceManagerOptions;
@@ -120,9 +128,13 @@ export class GitWorkspaceManager implements WorkspaceManager {
       throw error;
     }
     let released = false;
-    const release = async (): Promise<void> => {
+    const release = async (left?: LeftProcess): Promise<void> => {
       if (released) return;
       released = true;
+      if (left !== undefined) {
+        await this.leave(request, [record.id, hostRecordId], left);
+        return;
+      }
       try {
         await removeTree(layout.root, dirs.agentDir);
         await tracker.release(record.id);
@@ -163,13 +175,31 @@ export class GitWorkspaceManager implements WorkspaceManager {
     // Held for the whole lease: two jobs never share one checkout.
     const unlock: ReleaseLock = await lock.acquire(dirs.agentDir, request.signal);
     let released = false;
-    const release = async (): Promise<void> => {
+    const ids: string[] = [];
+    const release = async (left?: LeftProcess): Promise<void> => {
       if (released) return;
       released = true;
+      if (left !== undefined) {
+        try {
+          await writeFile(path.join(dirs.hostDir, LEFT_STAMP), JSON.stringify(left), "utf8");
+        } catch {
+          // Nothing would tell the next job, so the lock stays taken as long as this worker runs.
+          await this.leave(request, ids, left);
+          return;
+        }
+        // Nobody uses it again, so its time is up; the janitor still waits for the process.
+        if (await this.leave(request, ids, left)) {
+          for (const id of ids) await tracker.extend(id, clock.now()).catch(() => undefined);
+        }
+      }
       await unlock().catch(() => undefined);
       log.event("workspace.released", { thread: request.threadKey, mode: "per-thread" });
     };
     try {
+      if (await isLeftBehind(dirs)) {
+        await release();
+        return await this.acquireEphemeral(request);
+      }
       const expiresAt = new Date(clock.now().getTime() + ttlMs);
       // The stamps live in the host's half: an agent cannot point the ledger elsewhere.
       const stamp = path.join(dirs.hostDir, STAMP);
@@ -177,7 +207,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
       const repoDir = path.join(dirs.agentDir, "repo");
       const gitDir = path.join(dirs.hostDir, "git");
       let resourceId = await readStamp(stamp);
-      const hostResourceId = await readStamp(hostStamp);
+      let hostResourceId = await readStamp(hostStamp);
       let reused = false;
       if (
         resourceId !== null &&
@@ -227,11 +257,13 @@ export class GitWorkspaceManager implements WorkspaceManager {
           expiresAt,
         });
         resourceId = record.id;
+        hostResourceId = hostRecord.id;
         await makeScratch(dirs);
         await writeFile(stamp, JSON.stringify({ resourceId }), "utf8");
         await writeFile(hostStamp, JSON.stringify({ resourceId: hostRecord.id }), "utf8");
         fromCache = await this.populate(request, dirs);
       }
+      ids.push(...[resourceId, hostResourceId].filter((id) => id !== null));
       return {
         workspace: await this.describe(request, dirs, resourceId ?? "", reused, fromCache),
         release,
@@ -240,6 +272,25 @@ export class GitWorkspaceManager implements WorkspaceManager {
       await release();
       throw error;
     }
+  }
+
+  /** Ties the workspace's rows to a run whose process may still write there. True when both are tied. */
+  private async leave(
+    request: WorkspaceRequest,
+    ids: readonly string[],
+    left: LeftProcess,
+  ): Promise<boolean> {
+    const { tracker, log } = this.options;
+    let held = 0;
+    for (const id of ids) {
+      const done = await tracker.hold(id, { kind: "run", id: left.runId }).catch(() => false);
+      if (done) held += 1;
+    }
+    log.event("workspace.left", {
+      ...{ thread: request.threadKey, mode: this.options.policy.mode, run: left.runId },
+      held: held === ids.length,
+    });
+    return held === ids.length;
   }
 
   /**
@@ -353,6 +404,17 @@ export class GitWorkspaceManager implements WorkspaceManager {
       fromCache,
     };
   }
+}
+
+/**
+ * Whether a kept checkout belongs to the janitor: a process may still write
+ * to it, or it is half removed. Both halves come and go one after the other,
+ * so a half without the host's stamps counts as well.
+ */
+async function isLeftBehind({ agentDir, hostDir }: Dirs): Promise<boolean> {
+  if (await pathExists(path.join(hostDir, LEFT_STAMP))) return true;
+  const known = await pathExists(path.join(hostDir, STAMP));
+  return !known && ((await pathExists(agentDir)) || (await pathExists(hostDir)));
 }
 
 /**

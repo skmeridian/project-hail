@@ -35,4 +35,12 @@ describe("linksLeadingOut", () => {
     assert.deepEqual(out({ "p/q/r": "../..", far: "p/q/r/../../../x" }), ["far"]);
     assert.deepEqual(out({ a: "b/x", b: "a" }), ["a", "b"]);
   });
+
+  it("follows a link that another spelling of its name reaches on some systems", () => {
+    assert.deepEqual(out({ "p/q/r": "../..", far: "P/Q/R/../../../x" }), ["far"]);
+    assert.deepEqual(out({ "p/q/\u00e9": "../..", far: "p/q/e\u0301/../../../x" }), ["far"]);
+    // One name there, two links here.
+    assert.deepEqual(out({ "d/a": "x", "d/A": "y", b: "d/a" }), ["d/a", "d/A", "b"]);
+    assert.deepEqual(out({ "d/a": "x", "D/B": "y", c: "d/b" }), []);
+  });
 });

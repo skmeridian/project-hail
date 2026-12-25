@@ -9,7 +9,7 @@ import type { Db } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import { PgScanResultStore } from "../../core/scanResultsPg.js";
 import type { ScanResultStore } from "../../core/scanResultsPg.js";
-import type { Clock, Logger, TwoPhaseResourceTracker } from "../../core/types.js";
+import type { Clock, HoldingTracker, Logger, TwoPhaseResourceTracker } from "../../core/types.js";
 import type { ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { createNodeProcessHost } from "../../runners/process/nodeProcessHost.js";
 import { createProcessControl } from "../../runners/process/processControl.js";
@@ -65,7 +65,7 @@ export interface ComposeScansInput {
   readonly fence: WriteFence;
   /** The guarded hosts, the same objects the handlers get. */
   readonly forges: Pick<ForgeRegistry, "get">;
-  readonly tracker: TwoPhaseResourceTracker;
+  readonly tracker: TwoPhaseResourceTracker & HoldingTracker;
   /** The immutable id of a repository, or null when it is not known. */
   readonly leaseKeyOf: (repo: RepoRef) => string | null;
   readonly clock: Clock;

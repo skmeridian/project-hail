@@ -1,6 +1,8 @@
 import type {
+  HoldingTracker,
   NewResource,
   ResourceIntent,
+  ResourceOwner,
   ResourceRecord,
   TwoPhaseResourceTracker,
 } from "../../src/core/types.js";
@@ -10,9 +12,9 @@ import type {
  * and a journal of calls so a test can assert "registered before created" and
  * "released at the end".
  */
-export class MemoryResourceTracker implements TwoPhaseResourceTracker {
+export class MemoryResourceTracker implements TwoPhaseResourceTracker, HoldingTracker {
   readonly rows = new Map<string, ResourceRecord>();
-  /** Every call in order, as `register:<id>`, `intent:<id>`, `attach:<id>=<locator>`, `release:<id>`, `extend:<id>`. */
+  /** Every call in order, as `register:<id>`, `intent:<id>`, `attach:<id>=<locator>`, `release:<id>`, `extend:<id>`, `hold:<id>`. */
   readonly journal: string[] = [];
   /** When set, the next `register` rejects with this error. */
   failNextRegister: Error | undefined;
@@ -76,6 +78,11 @@ export class MemoryResourceTracker implements TwoPhaseResourceTracker {
     if (row !== undefined) this.rows.set(resourceId, { ...row, expiresAt });
     this.journal.push(`extend:${resourceId}`);
     return Promise.resolve();
+  }
+
+  hold(resourceId: string, holder: ResourceOwner): Promise<boolean> {
+    this.journal.push(`hold:${resourceId}=${holder.kind}:${holder.id}`);
+    return Promise.resolve(this.rows.get(resourceId)?.state === "active");
   }
 
   /** Rows not yet released. Empty at the end of a test means nothing leaked. */
