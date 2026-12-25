@@ -5,8 +5,10 @@
 --
 -- made_head is set only when the host has confirmed on the code host that the
 -- resolved merge of exactly (head, base) arrived. That clears the files of the
--- row, and of earlier rows, from the count per file. No row is ever removed or
--- changed for another reason: a new head or a moved base clears nothing.
+-- row, and of earlier rows, from the count per file. returned_at is set when
+-- the model provably never started: the row then does not count for its files,
+-- but still for the pull request. No row is ever removed or changed for
+-- another reason: a new head or a moved base clears nothing.
 CREATE TABLE IF NOT EXISTS conflict_try (
   id         bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   thread_key text        NOT NULL CHECK (thread_key <> ''),
@@ -21,7 +23,9 @@ CREATE TABLE IF NOT EXISTS conflict_try (
   started_at timestamptz NOT NULL DEFAULT now(),
   made_head  text,
   settled_at timestamptz,
-  CHECK ((made_head IS NULL) = (settled_at IS NULL))
+  returned_at timestamptz,
+  CHECK ((made_head IS NULL) = (settled_at IS NULL)),
+  CHECK (made_head IS NULL OR returned_at IS NULL)
 );
 
 CREATE INDEX IF NOT EXISTS conflict_try_thread ON conflict_try (thread_key, shadow, id);

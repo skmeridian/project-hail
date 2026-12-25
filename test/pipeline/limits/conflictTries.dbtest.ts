@@ -157,6 +157,39 @@ describe("conflict resolutions per file", () => {
     assert.equal(await w.attempt(6, "a.ts"), FILE_STOP);
   });
 
+  it("an attempt whose model never started goes back to its files, with its extension", async () => {
+    const w = await optedIn();
+    const back = (n: number, ordinal: number) =>
+      w.conflicts.returned({
+        ...{ threadKey: KEY, headSha: `h${n}`, baseSha: `b${n}` },
+        conflictTry: { ordinal, extension: null },
+      });
+    await w.attempt(1, "a.ts");
+    await back(1, 1);
+    await back(1, 1);
+    await w.attempt(2, "a.ts");
+    await back(9, 2);
+    assert.equal(await w.attempt(3, "a.ts"), "started", "one is given back, one counts");
+    assert.equal(await w.attempt(4, "a.ts"), FILE_STOP);
+    await w.extend(4);
+    assert.equal(await w.attempt(4, "a.ts"), "started");
+    await back(4, 4);
+    assert.equal(await w.attempt(4, "a.ts"), "started", "the same extension");
+    assert.equal(await w.attempt(4, "a.ts"), FILE_STOP);
+    await back(4, 5);
+    assert.equal(await w.attempt(6, "b.ts"), PR_PARK, "still counted for the pull request");
+  });
+
+  it("an attempt that succeeded is not given back", async () => {
+    const w = await optedIn();
+    await w.attempt(1, "a.ts");
+    await w.confirm(1);
+    const merge = { threadKey: KEY, headSha: "h1", baseSha: "b1" };
+    await w.conflicts.returned({ ...merge, conflictTry: { ordinal: 1, extension: null } });
+    const [only] = await w.conflicts.list(KEY);
+    assert.deepEqual([only?.settled, only?.returned], [true, false]);
+  });
+
   it("no extension passes the ceiling", async () => {
     const w = await optedIn();
     for (const n of [1, 2]) await w.attempt(n, "a.ts");

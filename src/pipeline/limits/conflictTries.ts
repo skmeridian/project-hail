@@ -2,11 +2,15 @@ import type { ConflictFile, ConflictTry, RepeatedConflict } from "../handlers/de
 
 /** One attempt of a model to resolve a conflict, as recorded. */
 export interface RecordedTry {
+  readonly headSha: string;
+  readonly baseSha: string;
   readonly files: readonly ConflictFile[];
   /** Comment id of the limit grant it used up, or null. */
   readonly extension: string | null;
   /** The host confirmed that the resolved merge arrived on the code host. */
   readonly settled: boolean;
+  /** Given back: the model never started. It counts for the pull request, not for its files. */
+  readonly returned: boolean;
 }
 
 /** The merge an attempt is made for: this commit of the pull request with this commit of the base. */
@@ -42,6 +46,14 @@ export interface ConflictTries {
    * Never call it for a push that failed or whose outcome is unknown.
    */
   settled(merge: ConflictMerge & { readonly madeHead: string }): Promise<void>;
+  /**
+   * Gives an attempt back to its files, and the extension it used up, because
+   * it is certain that the model never started (a usage limit, an overload, a
+   * refusal before any output). It stays counted for the pull request, which
+   * bounds the repeats. Harmless when repeated, and for a settled attempt.
+   * Never call it when a run may have started or its outcome is unknown.
+   */
+  returned(merge: ConflictMerge & { readonly conflictTry: ConflictTry }): Promise<void>;
 }
 
 /** How often one file that conflicts now was tried before in this pull request. */
@@ -49,47 +61,56 @@ export interface FileTries {
   readonly file: ConflictFile;
   /** Attempts since the last confirmed success on this file. The limit is on these. */
   readonly open: number;
-  /** All attempts, confirmed ones included. */
-  readonly ever: number;
+  /** Whether it conflicted before, in another merge than the one asked about. */
+  readonly before: boolean;
 }
 
 const namesOf = ({ path, renamedFrom }: ConflictFile): string[] =>
   renamedFrom === undefined ? [path] : [path, renamedFrom];
 
+/** The conflict a question is about. */
+export interface ConflictNow {
+  readonly files: readonly ConflictFile[];
+  readonly headSha: string;
+  /** Undefined when the asker did not say; no earlier attempt is taken for the same merge then. */
+  readonly baseSha: string | undefined;
+}
+
 /**
  * Counts the attempts at each file that conflicts now. Pure.
  *
  * Invariants:
- * - An attempt counts for every file that conflicted in it.
+ * - An attempt counts for every file that conflicted in it, unless it was
+ *   given back.
  * - Only a confirmed attempt clears a file, and only a file that was in it.
  * - A file is the same file under every name git reported for it, now or in
  *   an earlier attempt, so a rename does not start it at zero.
  */
 export function countFileTries(
   tries: readonly RecordedTry[],
-  files: readonly ConflictFile[],
+  { files, headSha, baseSha }: ConflictNow,
 ): FileTries[] {
   return files.map((file) => {
     const names = new Set(namesOf(file));
     let open = 0;
-    let ever = 0;
+    let before = false;
     let cleared = false;
     for (const attempt of [...tries].reverse()) {
       const same = attempt.files.filter((was) => namesOf(was).some((name) => names.has(name)));
       if (same.length === 0) continue;
       for (const name of same.flatMap(namesOf)) names.add(name);
-      ever += 1;
+      before ||= attempt.headSha !== headSha || attempt.baseSha !== baseSha;
       cleared ||= attempt.settled;
-      if (!cleared) open += 1;
+      if (!cleared && !attempt.returned) open += 1;
     }
-    return { file, open, ever };
+    return { file, open, before };
   });
 }
 
 /** The files that conflict for the second time or more in this pull request. Pure. */
 export function repeatedConflicts(counts: readonly FileTries[]): RepeatedConflict[] {
   return counts
-    .filter(({ ever }) => ever > 0)
+    .filter(({ before }) => before)
     .map(({ file: { path, otherPr } }) => ({
       path,
       ...(otherPr === undefined ? {} : { otherPr }),

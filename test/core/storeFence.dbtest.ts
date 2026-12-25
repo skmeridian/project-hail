@@ -262,6 +262,10 @@ const CASES: Readonly<Record<string, Case>> = {
     seed: tried,
     write: (s) => s.conflicts.settled({ ...MERGED, madeHead: "m1" }),
   },
+  "conflicts.returned": {
+    seed: tried,
+    write: (s) => s.conflicts.returned({ ...MERGED, conflictTry: { ordinal: 1, extension: null } }),
+  },
   "artifacts.take": { seed: saved, write: (s) => s.artifacts.take("w1", "run-2", new Date()) },
 };
 

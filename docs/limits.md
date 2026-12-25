@@ -90,7 +90,7 @@ A pull request that stays open for long in a busy repository can reach `update.m
 
 A file that conflicts again and again is the sign of two pull requests that change the same lines. Resolving it once more costs a run and a new review and solves nothing, so `update.max_attempts_per_file` counts for each file:
 
-- **The count goes up before the model starts,** for every file that conflicts, and is stored first. A crash, a failed run, a refused push and an unknown outcome stay counted.
+- **The count goes up before the model starts,** for every file that conflicts, and is stored first. A crash, a failed run, a refused push and an unknown outcome stay counted. Only when it is certain that the model never started (a usage limit, an overload) does the attempt go back to its files. It still counts for the pull request, so this cannot repeat without end.
 - **Only a confirmed success clears it,** and only for the files that conflicted then: Hail has read back from the code host that the merge of exactly that commit and that commit of the base branch arrived. A new commit, a push by Hail and a base branch that moved clear nothing.
 - **One file at its limit stops the whole resolution.** Files that conflict for the first time start at zero, but they do not rescue one that is used up. The notice names the file, the other pull request where it is known, and the advice to merge one after the other.
 - **A renamed file keeps its count** where git reports the rename. Where git does not, `update.max_rounds_per_pr` is the backstop. That count is never cleared, not by a success either.

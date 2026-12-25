@@ -9,6 +9,9 @@ interface TryRow {
   readonly files: readonly ConflictFile[];
   readonly extension: string | null;
   readonly settled: boolean;
+  readonly returned: boolean;
+  readonly headSha: string;
+  readonly baseSha: string;
 }
 
 /**
@@ -22,6 +25,8 @@ interface TryRow {
  *   grant is used up by one attempt: writes to a thread run one at a time.
  * - `settled` touches only the newest attempt at exactly this head and base,
  *   and a made head settles one attempt, however often it is reported.
+ * - `returned` touches only the attempt it names, never a settled one. Should
+ *   the numbers have moved since, nothing matches and the attempt stays counted.
  */
 export class PgConflictTries implements ConflictTries {
   constructor(
@@ -33,12 +38,14 @@ export class PgConflictTries implements ConflictTries {
     const shadow = this.options.isShadow(threadKey);
     const { rows } = await this.db.retry("replay-safe", () =>
       this.db.query<TryRow>(
-        `SELECT files, extension, made_head IS NOT NULL AS settled FROM conflict_try
+        `SELECT files, extension, head AS "headSha", base AS "baseSha",
+                made_head IS NOT NULL AS settled, returned_at IS NOT NULL AS returned
+         FROM conflict_try
          WHERE thread_key = $1 AND shadow = $2 ORDER BY id`,
         [threadKey, shadow],
       ),
     );
-    return rows.map(({ files, extension, settled }) => ({ files, extension, settled }));
+    return rows;
   }
 
   async started(attempt: Parameters<ConflictTries["started"]>[0]): Promise<void> {
@@ -73,10 +80,24 @@ export class PgConflictTries implements ConflictTries {
         `UPDATE conflict_try SET made_head = $5, settled_at = now()
          WHERE made_head IS NULL
            AND id = (SELECT max(id) FROM conflict_try
-                     WHERE thread_key = $1 AND shadow = $2 AND head = $3 AND base = $4)
+                     WHERE thread_key = $1 AND shadow = $2 AND head = $3 AND base = $4
+                       AND returned_at IS NULL)
            AND NOT EXISTS (SELECT 1 FROM conflict_try
                            WHERE thread_key = $1 AND shadow = $2 AND made_head = $5)`,
         [threadKey, shadow, headSha, baseSha, madeHead],
+      );
+    });
+  }
+
+  async returned(merge: Parameters<ConflictTries["returned"]>[0]): Promise<void> {
+    const { threadKey, headSha, baseSha, conflictTry } = merge;
+    await writeState(this.db, this.options, threadKey, "replay-safe", async (tx, shadow) => {
+      await tx.query(
+        `UPDATE conflict_try SET returned_at = now()
+         WHERE made_head IS NULL AND returned_at IS NULL AND head = $3 AND base = $4
+           AND id = (SELECT id FROM conflict_try WHERE thread_key = $1 AND shadow = $2
+                     ORDER BY id OFFSET $5::int - 1 LIMIT 1)`,
+        [threadKey, shadow, headSha, baseSha, conflictTry.ordinal],
       );
     });
   }

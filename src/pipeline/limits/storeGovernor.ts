@@ -247,8 +247,11 @@ export function storeGovernor(
       external: externals,
     });
     const now = deps.clock.now();
-    const counts = files === null ? null : countFileTries(tries, files);
-    const extensions = tries.flatMap(({ extension }) => (extension === null ? [] : [extension]));
+    const counts =
+      files === null ? null : countFileTries(tries, { files, headSha, baseSha: question.baseSha });
+    const extensions = tries.flatMap(({ extension, returned }) =>
+      extension === null || returned ? [] : [extension],
+    );
     const state = {
       step,
       headSha,
