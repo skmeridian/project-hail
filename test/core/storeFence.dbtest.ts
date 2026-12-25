@@ -17,6 +17,7 @@ import type { WriteFence } from "../../src/core/ownershipFence.js";
 import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import { PgRetryBudgetStore } from "../../src/core/retryBudgetStore.js";
+import { PgScanResultStore } from "../../src/core/scanResultsPg.js";
 import { ThreadRenamedError } from "../../src/core/threadNames.js";
 import { PgThreadStore } from "../../src/core/threads.js";
 import type { Lease, NewJob, OwnershipFence } from "../../src/core/types.js";
@@ -56,6 +57,7 @@ const TABLES = [
   "verdict",
   "step_budget",
   "shadow_commit",
+  "scan_result",
   "usage_ledger",
 ] as const;
 const PAST = new Date(Date.now() - 60_000);
@@ -93,6 +95,7 @@ function stores(fence: WriteFence) {
   const state = { isShadow: () => false, fence };
   return {
     verdicts: new PgVerdictLog(strict, state),
+    scans: new PgScanResultStore(strict, state),
     optIns: new PgOptInStore(strict, state),
     limitGrants: new PgLimitGrantStore(strict, state),
     commandConsent: new PgCommandConsentStore(strict, state),
@@ -234,6 +237,15 @@ const CASES: Readonly<Record<string, Case>> = {
         cycle: 1,
         detail: {},
       }),
+  },
+  "scans.save": {
+    write: (s) =>
+      s.scans.save(
+        KEY,
+        { repoId: REPO, pr: 1, kind: "secrets", head: HEAD, base: "b2c3d4e", configHash: "x" },
+        { outcome: "clean", findings: [] },
+        0,
+      ),
   },
   "optIns.open": { write: optedIn },
   "optIns.close": { seed: optedIn, write: (s) => s.optIns.close(KEY) },
@@ -607,6 +619,8 @@ describe("a repository takes the name of a renamed one", () => {
     const parkedUnder = async (key: string): Promise<string[]> => {
       const found: string[] = [];
       for (const table of TABLES) {
+        // Bound to the repository's immutable id and not to a name, so there is nothing to move.
+        if (table === "scan_result") continue;
         const rows = await testDb.db.query(`SELECT 1 FROM ${table} WHERE thread_key = $1`, [key]);
         if (rows.rowCount > 0) found.push(table);
       }

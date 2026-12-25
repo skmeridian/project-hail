@@ -124,7 +124,8 @@ export function toFixSettings(
       bytes(repo.review.max_diff_size),
     ),
     scanPush: (diff) => decidePush(scanDiff(diff, secrets)),
-    // The configuration has no key for either. Nothing runs a claimed test yet, so no claim is verified.
+    // The configuration has no key for either: a claim that names no test, or a test that also
+    // passes without the fix, is unproven and stays open for a person. It is never verified.
     claimPolicy: { requireTest: false, requireFailFirst: false },
     failingChecks: reads.failingChecks,
     mayResolveThread: ({ author }) => author?.id !== undefined && own.includes(author.id),

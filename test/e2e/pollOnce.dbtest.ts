@@ -70,7 +70,9 @@ describe("hail poll --once, end to end", () => {
     const read = init.method === "GET" || (query !== "" && !query.includes("mutation"));
     requests.push({ line: `${init.method} ${pathname}`, read });
     const listing = url.includes("/repos/octo-org/widgets/pulls?");
-    const answer = query === "" ? (listing ? pulls : []) : { data: graphql(query) };
+    const repository = pathname === "/repos/octo-org/widgets";
+    const rest = repository ? { id: 11, full_name: "octo-org/widgets" } : listing ? pulls : [];
+    const answer = query === "" ? rest : { data: graphql(query) };
     return Promise.resolve({
       status,
       headers: { forEach: (callback) => void callback("application/json", "content-type") },
@@ -116,6 +118,8 @@ describe("hail poll --once, end to end", () => {
       [],
     );
     assert.match(result.text, /"deferred":0/u);
+    const stored = await scratch.db.query("SELECT cursor->>'repoId' AS id FROM poll_cursor");
+    assert.deepEqual(stored.rows, [{ id: "11" }]);
     assert.ok(!result.text.includes(CREDENTIAL));
     assert.ok(!result.text.includes(testDatabaseUrl()));
   });

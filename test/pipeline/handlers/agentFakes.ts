@@ -267,7 +267,7 @@ export class FakeCheckouts {
 const VERIFIED: FixClaimObservation = {
   shaOnBranch: true,
   testExists: true,
-  run: { kind: "passed", testsRun: 3 },
+  run: { kind: "passed", testsRun: 3, failedBefore: true },
 };
 
 /** The commits of shadow mode, by id. A commit that is not here is gone. */
