@@ -244,7 +244,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const { checkouts } = await composeCheckouts({
     ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
-    artifacts: createArtifactStore(db),
+    artifacts: createArtifactStore(db, { fence }),
     maxPatchBytes: DEFAULT_MAX_PATCH_BYTES,
     pushPolicyFor: () => {
       throw new AgentPortUnavailableError("the push policy");
