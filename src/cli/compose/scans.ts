@@ -86,6 +86,7 @@ const matchesAny = (patterns: readonly string[], file: string): boolean =>
 const NOTHING_LEAVES: PushPolicy = {
   protectedPaths: ["**"],
   testPaths: [],
+  harnessPaths: [],
   lockfiles: [],
   maxFiles: 0,
   maxFileBytes: 0,
