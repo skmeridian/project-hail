@@ -80,7 +80,7 @@ export interface OptInStore {
    * Records an opt-in. Idempotent: an opt-in already in force keeps its time
    * and its actor. `byId` is the stable account id of who opted the pull
    * request in, for the record only; pass it whenever the forge named one.
-   * `writes` is the mode the job is pinned to; when it is not the mode that holds now, nothing is recorded and it rejects as transient.
+   * `writes` is the mode the job is pinned to; the row is live only when that and the mode now are both live.
    */
   open(
     threadKey: string,
@@ -109,7 +109,7 @@ export interface LimitGrant {
 export interface LimitGrantStore {
   /**
    * Records a grant. Idempotent per `(threadKey, commentId)`. @returns true when newly recorded.
-   * `writes` is the mode the job is pinned to; when it is not the mode that holds now, nothing is recorded and it rejects as transient.
+   * `writes` is the mode the job is pinned to; the row is live only when that and the mode now are both live.
    */
   grant(grant: LimitGrant, writes?: JobWriteMode): Promise<boolean>;
 }

@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { PgAgentRunStore } from "../../../src/core/agentRunsPg.js";
 import type { Db } from "../../../src/core/db.js";
+import type { StateStoreOptions } from "../../../src/core/stateRows.js";
 import { unfenced } from "../../../src/core/ownershipFence.js";
 import type { JobWriteMode } from "../../../src/core/types.js";
 import { PgVerdictLog } from "../../../src/core/verdictsPg.js";
@@ -57,73 +58,92 @@ describe("shadowStateOf", () => {
   });
 });
 
-describe("a write of a job whose mode no longer holds", () => {
-  const threadKey = "octo-org/widgets#7";
-  const headSha = "a".repeat(40);
-  const unused = (): never => {
-    throw new Error("the database was used");
+/** A database that keeps the row mode of every insert it is given, and answers nothing useful. */
+function recordingDb(): { readonly db: Db; readonly shadowFlags: boolean[] } {
+  const shadowFlags: boolean[] = [];
+  const query: Db["query"] = (text, params) => {
+    const flag = params?.find((value) => typeof value === "boolean");
+    if (/^\s*INSERT/u.test(text) && typeof flag === "boolean") shadowFlags.push(flag);
+    return Promise.resolve({ rows: [], rowCount: 0 });
   };
-  const db: Db = { query: unused, transaction: unused, retry: unused, close: unused };
+  const db: Db = {
+    query,
+    transaction: (fn) => fn({ query }),
+    retry: (_safety, fn) => fn(1),
+    close: () => Promise.resolve(),
+  };
+  return { db, shadowFlags };
+}
 
-  /** Every write that flags its row by the mode, made by a job pinned to `writes`. */
-  function writesOf(
-    nowLive: boolean,
-    writes: JobWriteMode,
-  ): Record<string, () => Promise<unknown>> {
-    const options = { isShadow: () => !nowLive, fence: unfenced("no database here") };
-    return {
-      verdict: () =>
-        new PgVerdictLog(db, options).record(
-          { threadKey, headSha, source: "internal", verdict: "pass", cycle: 1, detail: {} },
-          writes,
-        ),
-      step: () => new PgStepLedger(db, options).spend({ threadKey, headSha, step: "fix" }, writes),
-      optIn: () =>
-        new PgOptInStore(db, options).open(threadKey, "2026-03-01T00:00:00Z", undefined, writes),
-      grant: async () =>
-        new PgLimitGrantStore(db, options).grant(
-          { threadKey, head: headSha, grantedBy: { id: "101", login: "alice" }, commentId: "1" },
-          writes,
-        ),
-      run: () =>
-        new PgAgentRunStore(db, options).start(
-          {
-            jobId: "job-1",
-            threadKey,
-            role: "review",
-            runner: "helper",
-            model: null,
-            host: "host-1",
-            resultPath: null,
-            transcriptPath: null,
-          },
-          writes,
-        ),
-    };
+const threadKey = "octo-org/widgets#7";
+const headSha = "a".repeat(40);
+
+/** Every write that flags its row by the mode, made by a job pinned to `writes`. */
+function writesOf(
+  db: Db,
+  options: StateStoreOptions,
+  writes: JobWriteMode,
+): Record<string, () => Promise<unknown>> {
+  return {
+    verdict: () =>
+      new PgVerdictLog(db, options).record(
+        { threadKey, headSha, source: "internal", verdict: "pass", cycle: 1, detail: {} },
+        writes,
+      ),
+    step: () => new PgStepLedger(db, options).spend({ threadKey, headSha, step: "fix" }, writes),
+    optIn: () =>
+      new PgOptInStore(db, options).open(threadKey, "2026-03-01T00:00:00Z", undefined, writes),
+    grant: () =>
+      new PgLimitGrantStore(db, options).grant(
+        { threadKey, head: headSha, grantedBy: { id: "101", login: "alice" }, commentId: "1" },
+        writes,
+      ),
+    run: () =>
+      new PgAgentRunStore(db, options).start(
+        {
+          jobId: "job-1",
+          threadKey,
+          role: "review",
+          runner: "helper",
+          model: null,
+          host: "host-1",
+          resultPath: null,
+          transcriptPath: null,
+        },
+        writes,
+      ),
+  };
+}
+
+/** The flag each store wrote. What it makes of the empty answer afterwards does not matter here. */
+async function flagsOf(options: StateStoreOptions, writes: JobWriteMode) {
+  const flags: Record<string, readonly boolean[]> = {};
+  for (const name of Object.keys(writesOf(recordingDb().db, options, writes))) {
+    const { db, shadowFlags } = recordingDb();
+    await writesOf(db, options, writes)
+      [name]?.()
+      .catch(() => undefined);
+    flags[name] = shadowFlags;
   }
+  return flags;
+}
 
-  for (const [writes, nowLive] of [
-    ["shadow", true],
-    ["off", true],
-    ["live", false],
-  ] as const) {
-    it(`pinned to ${writes}, the repository now ${nowLive ? "live" : "not live"}: nothing is recorded`, async () => {
-      for (const [name, write] of Object.entries(writesOf(nowLive, writes))) {
-        const refused = { name: "StateModeChangedError", retryClass: "transient" };
-        await assert.rejects(write, refused, name);
-      }
-    });
-  }
+const all = (flag: boolean) => ({
+  verdict: [flag],
+  step: [flag],
+  optIn: [flag],
+  grant: [flag],
+  run: [flag],
+});
 
-  it("reaches the database when the mode still holds", async () => {
-    for (const [writes, nowLive] of [
-      ["live", true],
-      ["shadow", false],
-      ["off", false],
-    ] as const) {
-      for (const [name, write] of Object.entries(writesOf(nowLive, writes))) {
-        await assert.rejects(async () => write(), /the database was used/u, name);
-      }
+describe("a row a job writes", () => {
+  const fence = unfenced("no database here");
+  for (const writes of ["live", "shadow", "off"] as const) {
+    for (const nowLive of [true, false]) {
+      const live = writes === "live" && nowLive;
+      it(`pinned to ${writes}, now ${nowLive ? "live" : "not live"}: ${live ? "live" : "shadow"}`, async () => {
+        assert.deepEqual(await flagsOf({ isShadow: () => !nowLive, fence }, writes), all(!live));
+      });
     }
-  });
+  }
 });

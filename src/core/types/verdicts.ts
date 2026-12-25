@@ -70,7 +70,7 @@ export interface VerdictStore {
    * `(threadKey, headSha, source)` again adds a newer record; readers take the
    * highest `seq`. (Contract v1 described this as "latest write wins"; the
    * observable result for `atHead` and `latest` is unchanged.)
-   * `writes` is the mode the job is pinned to; when it is not the mode that holds now, nothing is recorded and it rejects as transient.
+   * `writes` is the mode the job is pinned to; the row is live only when that and the mode now are both live.
    */
   record(verdict: Omit<VerdictRecord, "recordedAt" | "seq">, writes?: JobWriteMode): Promise<void>;
   /** The newest verdict of each source for exactly this head. */
