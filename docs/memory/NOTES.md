@@ -216,6 +216,12 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 
 ---
 
+## 2026-12-24: GitHub adapter complete behind the forge interface
+
+- `src/forge/github` implements `CodeHost` (reads, writes, review threads, merge queue, branch update, edit history with `labelAppliedBy`) and the webhook source. `createGitHubCodeHost` assembles it; nothing composes it into the `hail` command yet.
+- [`docs/forges/github.md`](../forges/github.md) lists every call, its documentation, the App permission it needs and what was verified. Reads were run live and read-only with `scripts/verify-github.mjs`; no write has ever been sent to a real repository.
+- Open: writes need a first run against a disposable repository; App installation tokens, review threads with content and a real merge-queue entry were not exercised live; GitHub Enterprise Server is unchecked.
+
 ## 2026-12-24: Configuration, second pass
 
 - The schema now covers `secrets` (with `${secret:NAME}` references), `observability`, `policy.plugins`, `supervisor`, `routing.owned_repos`, a per-repository `mode` (`live`, `shadow`, `off`), `authz`, `markers` and `merge.allow_emulated_head_guard`. `src/config` imports `src/secrets` for the declaration rules.

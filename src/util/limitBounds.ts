@@ -18,7 +18,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** Keys are the configuration paths under `limits`. Elapsed time is in milliseconds. */
+/** Keys are the configuration paths under `limits`. Times are in milliseconds. */
 export const LIMIT_BOUNDS = {
   "pr.max_changed_lines": { default: 1500, ceiling: 20_000 },
   "pr.max_files": { default: 60, ceiling: 1000 },
@@ -33,6 +33,7 @@ export const LIMIT_BOUNDS = {
   "external.max_rounds_per_head": { default: 3, ceiling: 10 },
   "external.max_rounds_per_pr": { default: 6, ceiling: 30 },
   max_elapsed: { default: 2 * DAY, ceiling: 30 * DAY },
+  park_timeout: { default: 7 * DAY, ceiling: 30 * DAY },
   "no_progress.max_repeated_findings": { default: 2, ceiling: 5 },
   "no_progress.stalled_rounds": { default: 3, ceiling: 10 },
   "no_progress.flip_flop_rounds": { default: 3, ceiling: 10 },
