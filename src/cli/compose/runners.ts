@@ -5,12 +5,16 @@ import { parse as parseYaml } from "yaml";
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
 import { parseSecretRef } from "../../config/schema/primitives.js";
 import type { AgentConfig, HailConfig } from "../../config/types.js";
+import type { AgentAccount } from "../../pipeline/handlers/ports.js";
 import { BUNDLED_ADAPTERS } from "../../runners/adapters/index.js";
 import { createDirectRunner, directRunnerFromSettings } from "../../runners/direct/index.js";
 import { createRunnerRegistry } from "../../runners/registry.js";
 import type { CliRunnerConfig } from "../../runners/registry.js";
+import { parseAdapterSpec } from "../../runners/spec/schema.js";
 import type { ProcessHost, RunnerAuth, RunnerRegistry, Runner } from "../../runners/types.js";
 import { parseDuration } from "../../util/duration.js";
+import { agentAccounts } from "./accounts.js";
+import type { AccountMember } from "./accounts.js";
 
 /** A configured agent that cannot be composed. Names the agent and the setting, never a value. */
 export class RunnerConfigError extends Error {
@@ -33,6 +37,8 @@ export interface ComposedRunners {
   authOf(agentId: string): RunnerAuth;
   /** @throws for an id that is not configured. */
   limitsOf(agentId: string): AgentLimits;
+  /** The account behind the agent's sign-in, or null for an agent that runs with an API key. */
+  accountOf(agentId: string): AgentAccount | null;
 }
 
 /** What {@link composeRunners} needs from the host. */
@@ -134,6 +140,7 @@ export async function composeRunners(
   const direct: Runner[] = [];
   const auths = new Map<string, RunnerAuth>();
   const limits = new Map<string, AgentLimits>();
+  const members: AccountMember[] = [];
   for (const [id, agent] of Object.entries(config.agents)) {
     assertNoHostCredential(id, agent, forbidden);
     limits.set(id, {
@@ -166,6 +173,15 @@ export async function composeRunners(
       },
     });
     const { mode, api_key_env: apiKeyEnv, config_home_env: configHomeEnv } = agent.auth;
+    const { auth: offered } = parseAdapterSpec(spec);
+    if (mode === "subscription") {
+      members.push({
+        agentId: id,
+        ...(agent.account === undefined ? {} : { named: agent.account }),
+        signIn: configHomeEnv ?? offered.config_home_env ?? agent.adapter,
+        renews: offered.subscription?.renews_sign_in === true,
+      });
+    }
     auths.set(id, {
       mode,
       passthroughEnv,
@@ -185,8 +201,10 @@ export async function composeRunners(
       throw new RunnerConfigError(id, `its adapter does not offer auth mode ${mode}`);
     }
   }
+  const accounts = agentAccounts(config.accounts, members);
   return {
     registry,
+    accountOf: (id) => accounts.get(id) ?? null,
     authOf: (id) => known(auths, id),
     limitsOf: (id) => known(limits, id),
   };
