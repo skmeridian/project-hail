@@ -14,6 +14,8 @@ it("takes quoted lines and code out, also behind list marks", () => {
     `* 1. > ${WORDS}`,
     `- [ ] > ${WORDS}`,
     `> A title\n${WORDS}`,
+    `- > A title\n${WORDS}`,
+    `> A title\n\n${WORDS}`,
     `\`\`\`text\n${WORDS}\n\`\`\``,
     `- \`\`\`\n  ${WORDS}\n  \`\`\``,
     `2) ~~~~\n~~~\n${WORDS}\n~~~~`,
@@ -28,13 +30,13 @@ it("takes quoted lines and code out, also behind list marks", () => {
   }
 });
 
-it("keeps the reviewer's own words before a block and around quoted lines", () => {
+it("keeps the reviewer's own words before the first quote or block", () => {
   for (const text of [
     WORDS,
     `- ${WORDS}`,
     `**${WORDS}**`,
-    `> A title\n\n${WORDS}`,
-    `> <pre>\n\n${WORDS}`,
+    `- a\n    - b\n\n${WORDS}`,
+    `${WORDS}\n\n> A title`,
     `<preview>\n${WORDS}`,
     `${WORDS}\n\`\`\`ts\nconst widget = 1;\n\`\`\``,
     `${WORDS}\n\n<details>\nAbout this service\n</details>`,
