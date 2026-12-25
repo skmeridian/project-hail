@@ -61,6 +61,37 @@ describe("classifyExit", () => {
     assert.equal(classifyExit(spec, onStdout).class, "failed");
   });
 
+  it("never returns a breaker class for a run the host killed, whatever the rule says", () => {
+    const stderr = "request failed (status 429)";
+    for (const killed of [{ timedOut: true }, { idleKilled: true }, { postFinalKilled: true }]) {
+      assert.deepEqual(classifyExit(spec, exit({ stderr, ...killed })), { class: "failed" });
+      const auth = exit({ stderr: "request failed (status 401)", ...killed });
+      assert.deepEqual(classifyExit(spec, auth), { class: "failed" });
+      // A transient class opens no breaker, so it is still read.
+      const busy = exit({ stderr: "server is overloaded", ...killed });
+      assert.equal(classifyExit(spec, busy).class, "capacity");
+    }
+  });
+
+  it("scans stdout of a plain-text CLI only when a rule names it", () => {
+    const text = (streams?: ("stderr" | "stdout")[]) =>
+      parseAdapterSpec({
+        ...exampleSpec,
+        output: { format: "text", final: { from: ["text-all"] } },
+        failures: [
+          {
+            class: "auth",
+            pattern: "^not signed in",
+            ...(streams === undefined ? {} : { streams }),
+          },
+        ],
+      });
+    const prose = exit({ stdout: "not signed in" });
+    assert.equal(classifyExit(text(), prose).class, "failed");
+    assert.equal(classifyExit(text(), exit({ stderr: "not signed in" })).class, "auth");
+    assert.equal(classifyExit(text(["stdout"]), prose).class, "auth");
+  });
+
   it("honours exit codes", () => {
     const coded = parseAdapterSpec({
       ...exampleSpec,

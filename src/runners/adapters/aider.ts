@@ -1,4 +1,7 @@
 import type { AdapterSpecInput } from "../spec/schema.js";
+import { atLineStart } from "./anchor.js";
+
+const LITELLM = "litellm\\.\\w*";
 
 /**
  * aider (`aider`), an agent CLI that works with many model providers,
@@ -13,8 +16,17 @@ import type { AdapterSpecInput } from "../spec/schema.js";
  *
  * aider normally reads `.aider.conf.yml` and `.env` from the repository
  * root. In a pull request those files are untrusted, so api-key mode points
- * both at empty files in the scratch directory. Its history files are kept
- * out of the workspace in both modes.
+ * both at empty files in the scratch directory. Subscription mode cannot:
+ * the operator's keys reach aider through the same mechanism. That mode is
+ * therefore marked `requires_trusted_repo_config`, and assignment refuses it
+ * for a pull request whose content is not trusted (a fork, an author who is
+ * not on the allowlist). Its history files are kept out of the workspace in
+ * both modes.
+ *
+ * stdout is the model's prose, so failures are classified from stderr only.
+ * There is no line in the output that marks the final answer while the
+ * process is still running (after the answer aider may still apply edits and
+ * commit), so the `final` event is emitted when the process has exited.
  */
 export const aider: AdapterSpecInput = {
   command: "aider",
@@ -54,20 +66,31 @@ export const aider: AdapterSpecInput = {
       "DEEPSEEK_API_KEY",
     ],
     // aider has no sign-in of its own: this mode uses the keys in the operator's own aider configuration.
-    subscription: {},
+    subscription: { requires_trusted_repo_config: true },
     "api-key": { args: ["--config", "{file:config}", "--env-file", "{file:env}"] },
   },
   output: { format: "text", final: { from: ["text-all"] } },
   failures: [
     {
       class: "usage-exhausted",
-      pattern: "insufficient_quota|exceeded your current quota|credit balance is too low",
+      self_exited_only: true,
+      streams: ["stderr"],
+      pattern: atLineStart(
+        `${LITELLM}(?:RateLimitError|BadRequestError|APIError): [^\\n]{0,200}(?:insufficient_quota|exceeded your current quota|credit balance is too low)`,
+      ),
     },
-    { class: "auth", pattern: "litellm\\.\\w*AuthenticationError" },
+    {
+      class: "auth",
+      self_exited_only: true,
+      streams: ["stderr"],
+      pattern: atLineStart(`${LITELLM}AuthenticationError`),
+    },
     {
       class: "capacity",
-      pattern:
-        "litellm\\.\\w*(?:RateLimitError|ServiceUnavailableError|InternalServerError|APIConnectionError)|connection refused",
+      streams: ["stderr"],
+      pattern: atLineStart(
+        `${LITELLM}(?:RateLimitError|ServiceUnavailableError|InternalServerError|APIConnectionError)`,
+      ),
     },
   ],
 };

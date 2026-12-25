@@ -7,7 +7,7 @@
 import { BUNDLED_ADAPTERS } from "./adapters/index.js";
 import { createCliRunner } from "./spec/runner.js";
 import type { CliRunnerOptions } from "./spec/runner.js";
-import type { CapabilityProfile, Enforcement, Runner, RunnerRegistry } from "./types.js";
+import type { AuthMode, CapabilityProfile, Enforcement, Runner, RunnerRegistry } from "./types.js";
 
 /** One CLI runner as configured. Exactly one of `adapter` and `spec` is set. */
 export interface CliRunnerConfig extends CliRunnerOptions {
@@ -71,5 +71,24 @@ export function enforcementTable(
 ): Record<string, Enforcement | undefined> {
   const table: Record<string, Enforcement | undefined> = {};
   for (const id of registry.ids()) table[id] = registry.get(id)?.profiles[profile];
+  return table;
+}
+
+/**
+ * Which runners read configuration from the repository checkout with the
+ * auth mode they are configured with, in the shape assignment expects.
+ * `authModeOf` returns a runner's configured mode. When it is unknown, a
+ * runner that has any such mode counts as needing trust: the safe reading.
+ */
+export function trustedRepoConfigTable(
+  registry: RunnerRegistry,
+  authModeOf: (runnerId: string) => AuthMode | undefined,
+): Record<string, boolean> {
+  const table: Record<string, boolean> = {};
+  for (const id of registry.ids()) {
+    const modes = registry.get(id)?.requiresTrustedRepoConfig ?? [];
+    const mode = authModeOf(id);
+    table[id] = modes.length > 0 && (mode === undefined || modes.includes(mode));
+  }
   return table;
 }
