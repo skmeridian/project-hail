@@ -82,6 +82,8 @@ The first row that applies wins. Three points deserve attention:
 - A wait is a row in the database with an expiry, not a timer in a process. A scheduled tick sweeps expired deadlines; it is safe to run late, twice or concurrently.
 - **Stuck checks.** A code host can leave a check queued or running forever. A required check that has been unfinished for longer than `checks.stuck_after` blocks with the reason `checks-stuck`, even before the deadline. A check whose age is unknown is bounded by the deadline instead.
 
+- **A check event only wakes the gate.** Code hosts report a check for a commit, so the event goes to every pull request whose head is that commit and whose loop is under way. Many events become one look for each pull request. Nothing the event says counts: the gate reads the checks itself.
+
 ### Failures are classified by rule
 
 | Class            | Rule                                                                                            | Reaction                                                       |
