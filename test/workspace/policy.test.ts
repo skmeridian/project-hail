@@ -38,6 +38,7 @@ const facts = (overrides: Partial<PushFacts> = {}): PushFacts => ({
   files: [file("src/widget.ts")],
   secrets: [],
   disableMarkers: [],
+  testSupport: [],
   ...overrides,
 });
 
@@ -49,7 +50,7 @@ describe("evaluatePushPolicy", () => {
     assert.deepEqual(rules(facts()), []);
     assert.deepEqual(rules(facts({ files: [file("test/new.test.ts", { status: "added" })] })), []);
     assert.deepEqual(
-      rules(facts({ files: [file("test/a.test.ts", { addedLines: 3, deletedLines: 0 })] })),
+      rules(facts({ files: [file("test/a.test.ts", { addedLines: 3, onlyNewTests: true })] })),
       [],
     );
   });
@@ -114,6 +115,13 @@ describe("evaluatePushPolicy", () => {
     assert.deepEqual(rules(facts({ files: [file("src/a.test.ts", { deletedLines: 2 })] })), [
       "test-expectation-changed:needs-human",
     ]);
+    // Lines added to an existing test can switch it off as well as removed ones can.
+    assert.deepEqual(rules(facts({ files: [file("test/a.test.ts", { addedLines: 1 })] })), [
+      "test-expectation-changed:needs-human",
+    ]);
+    const support = facts({ files: [file("scripts/run.mjs")], testSupport: ["scripts/run.mjs"] });
+    assert.deepEqual(rules(support), ["harness-changed:needs-human"]);
+    assert.deepEqual(evaluatePushPolicy(support, { ...POLICY, harnessPaths: [] }), []);
     // Binary test data cannot be judged by lines, so it is treated as changed.
     assert.deepEqual(
       rules(facts({ files: [file("test/data.bin", { addedLines: null, deletedLines: null })] })),
@@ -146,9 +154,17 @@ describe("evaluatePushPolicy", () => {
 
   it("routes added skip markers and early returns in tests to a human", () => {
     const marker = { path: "test/a.test.ts", line: 4 };
-    assert.deepEqual(rules(facts({ files: [file("test/a.test.ts")], disableMarkers: [marker] })), [
+    const disabled = facts({ files: [file("test/a.test.ts")], disableMarkers: [marker] });
+    assert.deepEqual(rules(disabled), [
       "test-disabled:needs-human",
+      "test-expectation-changed:needs-human",
     ]);
+    // Being allowed to change tests is not being allowed to switch one off.
+    const allowed = evaluatePushPolicy(disabled, { ...POLICY, mayChangeTests: true });
+    assert.deepEqual(
+      allowed.map(({ rule }) => rule),
+      ["test-disabled"],
+    );
     // The same text outside the test paths is ordinary code.
     assert.deepEqual(rules(facts({ disableMarkers: [{ path: "src/widget.ts", line: 4 }] })), []);
   });

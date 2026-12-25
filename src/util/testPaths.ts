@@ -3,13 +3,17 @@
  * repository configures nothing, so the guards built on them are on by default.
  */
 
-/** Test files of the common layouts. */
+/** Test files, their helpers, snapshots and data in the common layouts. */
 export const DEFAULT_TEST_PATHS: readonly string[] = [
   "**/test/**",
   "**/tests/**",
   "**/spec/**",
   "**/__tests__/**",
   "**/__snapshots__/**",
+  "**/fixtures/**",
+  "**/__fixtures__/**",
+  "**/testdata/**",
+  "**/test-data/**",
   "**/*.test.*",
   "**/*.spec.*",
   "**/*_test.*",
@@ -20,7 +24,7 @@ export const DEFAULT_TEST_PATHS: readonly string[] = [
   "**/*Tests.cs",
 ];
 
-/** Files that decide which tests run and how: manifests with scripts, runner and compiler settings, task files. */
+/** Files that decide which tests run and how: manifests with scripts, runner and compiler settings, task files, CI workflows, automatic mocks. */
 export const DEFAULT_HARNESS_PATHS: readonly string[] = [
   "**/package.json",
   "**/pnpm-workspace.yaml",
@@ -58,5 +62,15 @@ export const DEFAULT_HARNESS_PATHS: readonly string[] = [
   "**/phpunit.xml*",
   "**/mix.exs",
   "**/Makefile",
+  "**/__mocks__/**",
+  "**/.env*",
+  ".github/workflows/**",
+  ".github/actions/**",
+  ".gitlab-ci.yml",
+  "azure-pipelines*.yml",
+  ".azure-pipelines/**",
+  "bitbucket-pipelines.yml",
+  ".circleci/**",
+  "Jenkinsfile",
   "**/justfile",
 ];
