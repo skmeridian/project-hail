@@ -196,6 +196,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     // What a deployment does until the loop governor is composed. When that lands this test changes.
     assert.equal((await hail("poll", "--once")).code, 0);
     const { code, text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+    assert.doesNotMatch(text, /takes no agent jobs/u);
     assert.deepEqual(await jobs(), [
       { kind: "pr.opened", state: "failed", attempts: 1, reason: "handler-error" },
       { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
@@ -217,6 +218,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.match(agent.text, /worker cannot start: .*helper.*could not be read/u);
       const short = await hail("worker", "--mode", "once");
       assert.equal(short.code, 0, "a worker without agent jobs reads no adapter file");
+      assert.match(short.text, /WARNING: this worker takes no agent jobs\..*--capabilities agent/u);
     } finally {
       await writeFile(configFile, good);
     }

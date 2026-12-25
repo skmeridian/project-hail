@@ -112,6 +112,18 @@ describe("the stages of a repository", () => {
     assert.match(text, /octo-org\/gears \(shadow: Hail decides and logs, and writes nothing\)\n/u);
   });
 
+  it("says that reviews and fixes need a worker that takes agent jobs, and only when there are any", () => {
+    const advice =
+      /NOTE: Reviews and fixes run only on a worker started with --capabilities agent\./u;
+    const report = (...stages: Parameters<typeof config>) =>
+      formatConfigCheck(checkConfig(config(...stages)));
+    assert.match(report("required", "off", false, "manual"), advice);
+    assert.match(report("off", "off", true, "manual"), advice);
+    assert.doesNotMatch(report("off", "required", false, "manual"), advice);
+    const off = minimal({ repos: { "octo-org/widgets": { mode: "off" } } });
+    assert.doesNotMatch(formatConfigCheck(checkConfig(off)), advice);
+  });
+
   it("switching the reviews off leaves consent, limits, checks, security and rules as they were", () => {
     const rest = (raw: Raw) => {
       const { trust, authz, consent, limits, checks, security, rules, gate, sync } = widgets(raw);

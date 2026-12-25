@@ -48,7 +48,7 @@ What it is not yet:
 
 The manifests under `deploy/` still show the target command lines (`--loop`, `--once`, `--drain`); they are marked as not runnable yet.
 
-Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`.
+Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`. The default is `short`. If no worker runs with `--capabilities agent`, review and fix jobs stay in the queue. `hail config check` says so when a repository has such jobs, and a `short` worker prints a warning when it starts; when you run both kinds of worker, that warning is expected.
 
 | Capability | Jobs                                                                  | Needs                                                                                 | Time                                                                                      |
 | ---------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |

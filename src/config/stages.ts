@@ -15,7 +15,14 @@ export interface StageSummary {
   readonly mode: RepoConfig["mode"];
   /** One line per stage, in the order a pull request meets them. Empty for a repository that is `off`. */
   readonly stages: readonly StageLine[];
+  /** True when an internal review or a fix round can start, which only a worker that takes agent jobs runs. */
+  readonly needsAgentWorker: boolean;
 }
+
+/** What to do about agent jobs, for `hail config check` and the start of a worker that does not take them. */
+export const AGENT_WORKER_ADVICE =
+  "Reviews and fixes run only on a worker started with --capabilities agent. " +
+  "Without one, their jobs stay in the queue.";
 
 const REVIEW = {
   required: "required: it runs, and a merge needs its pass",
@@ -54,13 +61,14 @@ function fixerLine(repo: RepoConfig): string {
  */
 export function stagesOf(repo: RepoConfig): StageSummary {
   const { slug, mode } = repo;
-  if (mode === "off") return { slug, mode, stages: [] };
+  if (mode === "off") return { slug, mode, stages: [], needsAgentWorker: false };
   const review = reviewStagesOf(repo);
   const unreviewed =
     !personMerges(repo) && !anyReviewRequired(review) ? ", with no review required" : "";
   return {
     slug,
     mode,
+    needsAgentWorker: review.internal !== "off" || repo.fix.enabled,
     stages: [
       { stage: "internal review", does: REVIEW[review.internal] },
       { stage: "external review", does: REVIEW[review.external] },
@@ -70,15 +78,17 @@ export function stagesOf(repo: RepoConfig): StageSummary {
   };
 }
 
-/** The `stages` block of the report: one entry per repository. */
+/** The `stages` block of the report: one entry per repository, then what the agent jobs of any of them need. */
 export function formatStages(summaries: readonly StageSummary[]): string[] {
   const HEAD = {
     live: "",
     shadow: " (shadow: Hail decides and logs, and writes nothing)",
     off: " (off: Hail ignores this repository)",
   } as const;
-  return summaries.flatMap(({ slug, mode, stages }) => [
+  const lines = summaries.flatMap(({ slug, mode, stages }) => [
     `  ${slug}${HEAD[mode]}`,
     ...stages.map(({ stage, does }) => `    ${stage}: ${does}`),
   ]);
+  const advise = summaries.some((summary) => summary.needsAgentWorker);
+  return advise ? [...lines, `  NOTE: ${AGENT_WORKER_ADVICE}`] : lines;
 }
