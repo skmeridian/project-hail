@@ -6,7 +6,9 @@
  * 1. **Confinement.** Nothing outside the configured root is ever deleted.
  *    The target must sit strictly inside the root, both as written and after
  *    resolving links in its parent chain, and links met during the walk are
- *    unlinked, never followed.
+ *    unlinked, never followed. Every directory is re-verified after it is
+ *    listed, so a directory swapped for a link while the walk is running
+ *    stops the walk instead of steering it (see `fsConfine.ts`).
  * 2. **Persistence.** Windows (and network or antivirus-scanned file systems
  *    anywhere) report `EPERM`, `EBUSY` or `ENOTEMPTY` for files that are only
  *    briefly held. Each operation is retried with backoff, and read-only
@@ -21,20 +23,49 @@
 import * as nodeFs from "node:fs/promises";
 import path from "node:path";
 
-/** The slice of `node:fs/promises` that removal needs; injectable for tests. */
-export interface RemoveFs {
-  lstat(target: string): Promise<{
-    isDirectory(): boolean;
-    isSymbolicLink(): boolean;
-    size: number;
-    mode: number;
-  }>;
+import type { ConfineFs, Level } from "./fsConfine.js";
+import {
+  assertConfined,
+  comparable,
+  enterDirectory,
+  errorCode,
+  identityOf,
+  isInsideOrEqual,
+  openDirPinned,
+  SwappedError,
+  UnsafePathError,
+  verifyDirectory,
+} from "./fsConfine.js";
+
+export {
+  errorCode,
+  isAcceptableRoot,
+  isInside,
+  isInsideOrEqual,
+  UnsafePathError,
+} from "./fsConfine.js";
+
+/**
+ * The slice of `node:fs/promises` that removal needs; injectable for tests.
+ * Without `openDir` the walk still re-verifies every directory by path.
+ */
+export interface RemoveFs extends ConfineFs {
   readdir(target: string): Promise<string[]>;
   unlink(target: string): Promise<void>;
   rmdir(target: string): Promise<void>;
   chmod(target: string, mode: number): Promise<void>;
-  realpath(target: string): Promise<string>;
 }
+
+/** The real file system, with directories opened link-safely where the platform can. */
+export const NODE_REMOVE_FS: RemoveFs = {
+  lstat: (target) => nodeFs.lstat(target),
+  realpath: (target) => nodeFs.realpath(target),
+  readdir: (target) => nodeFs.readdir(target),
+  unlink: (target) => nodeFs.unlink(target),
+  rmdir: (target) => nodeFs.rmdir(target),
+  chmod: (target, mode) => nodeFs.chmod(target, mode),
+  openDir: openDirPinned,
+};
 
 /** Options for {@link removeTree}. */
 export interface RemoveTreeOptions {
@@ -55,7 +86,7 @@ export interface RemoveTreeOptions {
    * files fails in bounded time instead of waiting per file. Default 30 s.
    */
   readonly retryBudgetMs?: number;
-  /** File-system implementation. Default `node:fs/promises`. */
+  /** File-system implementation. Default {@link NODE_REMOVE_FS}. */
   readonly fs?: RemoveFs;
   /** Sleep implementation. Default a real timer. */
   readonly sleep?: (ms: number) => Promise<void>;
@@ -64,7 +95,10 @@ export interface RemoveTreeOptions {
 /** One entry that could not be removed. */
 export interface RemoveFailure {
   readonly path: string;
-  /** The error code (`EBUSY`, `EPERM`, ...) or `UNKNOWN`. */
+  /**
+   * The error code (`EBUSY`, `EPERM`, ...) or `UNKNOWN`. `ESWAPPED` means a
+   * directory was replaced during the walk, which then stopped.
+   */
   readonly code: string;
   readonly message: string;
 }
@@ -90,80 +124,15 @@ export interface RemoveTreeResult {
 /** Failures listed in a result; the count is always exact. */
 export const MAX_REPORTED_FAILURES = 20;
 
-/**
- * Thrown when a removal is refused because it could touch something outside
- * the root. This is a programming or configuration error, never retried.
- */
-export class UnsafePathError extends Error {
-  override readonly name = "UnsafePathError";
-  constructor(
-    message: string,
-    /** The offending path. */
-    readonly target: string,
-  ) {
-    super(message);
-  }
-}
-
 const RETRYABLE = new Set(["EBUSY", "EPERM", "EACCES", "ENOTEMPTY", "EMFILE", "ENFILE", "EAGAIN"]);
 const PERMISSION = new Set(["EPERM", "EACCES"]);
 
-/** Reads the `code` of a Node system error without trusting its shape. */
-export function errorCode(error: unknown): string {
-  if (typeof error === "object" && error !== null && "code" in error) {
-    const code = error.code;
-    if (typeof code === "string") return code;
-  }
-  return "UNKNOWN";
-}
-
-function comparable(target: string): string {
-  const resolved = path.resolve(target);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
-/**
- * True when `target` is strictly inside `root` (not the root itself), judged
- * on the paths as written: no file-system access, `..` segments are resolved,
- * and comparison ignores case on Windows. Links are NOT resolved; use
- * {@link removeTree} for anything that deletes.
- */
-export function isInside(root: string, target: string): boolean {
-  const relative = path.relative(comparable(root), comparable(target));
-  return relative !== "" && !path.isAbsolute(relative) && relative.split(path.sep)[0] !== "..";
-}
-
-/** True when `target` is the root itself or strictly inside it. */
-export function isInsideOrEqual(root: string, target: string): boolean {
-  return comparable(root) === comparable(target) || isInside(root, target);
-}
-
-/**
- * A root is acceptable for bulk deletion only if a mistake cannot take the
- * machine with it: it must be absolute and at least two levels below the
- * file-system root (so `/`, `C:\` and `/home` are refused).
- */
-export function isAcceptableRoot(root: string): boolean {
-  if (!path.isAbsolute(root)) return false;
-  const resolved = path.resolve(root);
-  const rest = resolved.slice(path.parse(resolved).root.length);
-  return rest.split(path.sep).filter((segment) => segment !== "").length >= 2;
-}
-
-function assertConfined(root: string, target: string): void {
-  if (!path.isAbsolute(root) || !path.isAbsolute(target)) {
-    throw new UnsafePathError("removal needs absolute paths for both root and target", target);
-  }
-  if (!isAcceptableRoot(root)) {
-    throw new UnsafePathError(`refusing to remove under the shallow root ${root}`, target);
-  }
-  if (!isInside(root, target)) {
-    throw new UnsafePathError(`refusing to remove ${target}: not strictly inside ${root}`, target);
-  }
-}
-
 interface Walk {
   readonly fs: RemoveFs;
+  /** The root with links resolved; every directory walked must stay inside it. */
+  readonly realRoot: string;
+  /** Set when a swap was detected: nothing more is touched. */
+  aborted: boolean;
   readonly sleep: (ms: number) => Promise<void>;
   readonly retries: number;
   readonly baseDelayMs: number;
@@ -185,13 +154,62 @@ function recordFailure(walk: Walk, target: string, error: unknown): void {
   }
 }
 
+/** One entry of a directory being walked. */
+interface Spot {
+  /** Its real path, for reports. */
+  readonly logical: string;
+  /** The path it is operated on through. */
+  readonly via: string;
+  /** A path naming the directory that contains it. */
+  readonly parent: string;
+}
+
+function spotOf(parent: Level, name: string): Spot {
+  return {
+    logical: path.join(parent.logical, name),
+    via: path.join(parent.base, name),
+    // An anchor is a link to the directory; the trailing `.` names the directory itself.
+    parent: parent.anchored ? `${parent.base}${path.sep}.` : parent.base,
+  };
+}
+
+/** Records why the walk can no longer be trusted, and stops it. */
+function abort(walk: Walk, target: string, error: unknown): void {
+  walk.aborted = true;
+  recordFailure(walk, target, error);
+}
+
+/**
+ * Re-verifies a directory by path. False when the walk must not act on it:
+ * it is gone, or it was swapped (which also stops the whole walk).
+ */
+async function confirm(walk: Walk, level: Level): Promise<boolean> {
+  try {
+    return await verifyDirectory(walk.fs, walk.realRoot, level);
+  } catch (error) {
+    abort(walk, level.logical, error);
+    return false;
+  }
+}
+
+/**
+ * The check before each entry. An anchored level cannot be redirected by a
+ * path swap, so it needs none; any other level is verified again, because
+ * its entries are addressed by a path that may have changed since the last
+ * entry.
+ */
+async function stillSafe(walk: Walk, level: Level): Promise<boolean> {
+  if (walk.aborted) return false;
+  return level.anchored || confirm(walk, level);
+}
+
 /**
  * Runs one delete operation with retry. `ENOENT` counts as success: the entry
  * is gone, which is the goal. Returns the error when retries are exhausted.
  */
 async function attempt(
   walk: Walk,
-  target: string,
+  spot: Spot,
   operation: () => Promise<void>,
   onRetry?: (code: string) => Promise<void>,
 ): Promise<unknown> {
@@ -203,7 +221,7 @@ async function attempt(
       const code = errorCode(error);
       if (code === "ENOENT") return undefined;
       if (!RETRYABLE.has(code) || tries >= walk.retries || walk.retryBudgetMs <= 0) return error;
-      if (PERMISSION.has(code)) await makeWritable(walk, target);
+      if (PERMISSION.has(code)) await makeWritable(walk, spot);
       if (onRetry !== undefined) await onRetry(code);
       const delay = Math.min(walk.baseDelayMs * 2 ** tries, walk.maxDelayMs);
       walk.retryBudgetMs -= Math.max(delay, 1);
@@ -216,8 +234,8 @@ async function attempt(
  * Best effort: a read-only entry, or a read-only parent, blocks deletion.
  * Only owner bits are added, so nothing becomes more visible to other users.
  */
-async function makeWritable(walk: Walk, target: string): Promise<void> {
-  for (const candidate of [target, path.dirname(target)]) {
+async function makeWritable(walk: Walk, spot: Spot): Promise<void> {
+  for (const candidate of [spot.via, spot.parent]) {
     try {
       const stat = await walk.fs.lstat(candidate);
       if (stat.isSymbolicLink()) continue; // chmod would act on the link's target
@@ -229,71 +247,109 @@ async function makeWritable(walk: Walk, target: string): Promise<void> {
   }
 }
 
-async function removeLink(walk: Walk, target: string): Promise<void> {
-  const error = await attempt(walk, target, async () => {
+async function removeLink(walk: Walk, spot: Spot): Promise<void> {
+  const error = await attempt(walk, spot, async () => {
     try {
-      await walk.fs.unlink(target);
+      await walk.fs.unlink(spot.via);
     } catch (unlinkError) {
       // A directory link or junction on Windows may need rmdir; rmdir on a
       // link removes the link only and fails on a real non-empty directory.
       const code = errorCode(unlinkError);
       if (code !== "EPERM" && code !== "EISDIR") throw unlinkError;
-      await walk.fs.rmdir(target);
+      await walk.fs.rmdir(spot.via);
     }
   });
   if (error === undefined) walk.links += 1;
-  else recordFailure(walk, target, error);
+  else recordFailure(walk, spot.logical, error);
 }
 
-async function removeEntry(walk: Walk, target: string): Promise<void> {
+async function removeEntry(walk: Walk, parent: Level, name: string): Promise<void> {
+  if (!(await stillSafe(walk, parent))) return;
+  const spot = spotOf(parent, name);
   let stat;
   try {
-    stat = await walk.fs.lstat(target);
+    stat = await walk.fs.lstat(spot.via);
   } catch (error) {
-    if (errorCode(error) !== "ENOENT") recordFailure(walk, target, error);
+    if (errorCode(error) !== "ENOENT") recordFailure(walk, spot.logical, error);
     return;
   }
-  if (stat.isSymbolicLink()) return removeLink(walk, target);
+  if (stat.isSymbolicLink()) return removeLink(walk, spot);
   if (!stat.isDirectory()) {
-    const error = await attempt(walk, target, () => walk.fs.unlink(target));
+    const error = await attempt(walk, spot, () => walk.fs.unlink(spot.via));
     if (error === undefined) {
       walk.files += 1;
       walk.bytes += stat.size;
     } else {
-      recordFailure(walk, target, error);
+      recordFailure(walk, spot.logical, error);
     }
     return;
   }
 
+  const identity = identityOf(stat);
   const failuresBefore = walk.failureCount;
-  await removeChildren(walk, target);
+  await removeChildren(walk, spot, identity);
   if (walk.failureCount > failuresBefore) return; // rmdir cannot succeed; do not add noise
   const error = await attempt(
     walk,
-    target,
-    () => walk.fs.rmdir(target),
+    spot,
+    // On a link swapped in at the last moment this fails or removes only the link.
+    () => walk.fs.rmdir(spot.via),
     // Something was written while we were deleting: clear it and try again.
     async (code) => {
-      if (code === "ENOTEMPTY") await removeChildren(walk, target);
+      if (code === "ENOTEMPTY") await removeChildren(walk, spot, identity);
     },
   );
   if (error === undefined) walk.dirs += 1;
-  else recordFailure(walk, target, error);
+  else recordFailure(walk, spot.logical, error);
 }
 
-async function removeChildren(walk: Walk, directory: string): Promise<void> {
-  let names: string[] = [];
-  const error = await attempt(walk, directory, async () => {
-    names = await walk.fs.readdir(directory);
+/**
+ * Empties one directory. The directory is opened and checked against what
+ * was examined, listed, and then verified again BEFORE the listing is used:
+ * a listing read from a directory that is no longer the examined one inside
+ * the root is discarded.
+ */
+async function removeChildren(walk: Walk, spot: Spot, identity: string | null): Promise<void> {
+  const entered: { level?: Level; names: string[] } = { names: [] };
+  const error = await attempt(walk, spot, async () => {
+    const level = await enterDirectory(walk.fs, spot.logical, spot.via, identity);
+    try {
+      entered.names = await walk.fs.readdir(level.base);
+    } catch (readError) {
+      await level.close().catch(() => undefined);
+      throw readError;
+    }
+    entered.level = level;
   });
   if (error !== undefined) {
-    recordFailure(walk, directory, error);
+    if (error instanceof SwappedError) abort(walk, spot.logical, error);
+    else recordFailure(walk, spot.logical, error);
     return;
   }
-  for (const name of names) {
-    await removeEntry(walk, path.join(directory, name));
+  const level = entered.level;
+  if (level === undefined) return; // the directory vanished before it was opened
+  try {
+    if (!(await confirm(walk, level))) return;
+    for (const name of entered.names) {
+      if (walk.aborted) return;
+      await removeEntry(walk, level, name);
+    }
+  } finally {
+    // Closed before the caller removes the directory itself.
+    await level.close().catch(() => undefined);
   }
 }
+
+const NOTHING_THERE: RemoveTreeResult = Object.freeze({
+  existed: false,
+  removed: true,
+  bytes: 0,
+  files: 0,
+  dirs: 0,
+  links: 0,
+  failures: [],
+  failureCount: 0,
+});
 
 const realSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => {
@@ -311,6 +367,9 @@ const realSleep = (ms: number): Promise<void> =>
  * - Never follows a symbolic link or junction: a link is unlinked and its
  *   destination is left untouched, whether the link is the target itself or
  *   is met inside the tree.
+ * - A directory that is swapped for a link or for another directory while
+ *   the walk is running stops the walk with an `ESWAPPED` failure; what the
+ *   link points to is not listed for deletion.
  * - A missing target is success (`existed: false, removed: true`), so calling
  *   this twice is harmless.
  * - Never throws for an entry it could not delete; those are listed in the
@@ -321,9 +380,28 @@ export async function removeTree(
   options: RemoveTreeOptions,
 ): Promise<RemoveTreeResult> {
   assertConfined(options.root, target);
-  const fs = options.fs ?? nodeFs;
+  const fs = options.fs ?? NODE_REMOVE_FS;
+  // Resolve links in the PARENT chain only. The target's own last segment is
+  // deliberately not resolved: if it is a link, the link is what gets removed.
+  let realRoot: string;
+  let realParent: string;
+  try {
+    realRoot = await fs.realpath(path.resolve(options.root));
+    realParent = await fs.realpath(path.dirname(path.resolve(target)));
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return NOTHING_THERE;
+    throw error;
+  }
+  if (!isInsideOrEqual(realRoot, realParent)) {
+    throw new UnsafePathError(
+      `refusing to remove ${target}: its parent resolves outside ${options.root}`,
+      target,
+    );
+  }
   const walk: Walk = {
     fs,
+    realRoot,
+    aborted: false,
     sleep: options.sleep ?? realSleep,
     retries: options.retries ?? 6,
     baseDelayMs: options.baseDelayMs ?? 40,
@@ -347,31 +425,37 @@ export async function removeTree(
     failureCount: walk.failureCount,
   });
 
-  // Resolve links in the PARENT chain only. The target's own last segment is
-  // deliberately not resolved: if it is a link, the link is what gets removed.
-  let realRoot: string;
-  let realParent: string;
+  let name = path.basename(path.resolve(target));
+  let parentIdentity: string | null;
   try {
-    realRoot = await fs.realpath(path.resolve(options.root));
-    realParent = await fs.realpath(path.dirname(path.resolve(target)));
+    const stat = await fs.lstat(path.join(realParent, name));
+    if (stat.isDirectory() && !stat.isSymbolicLink()) {
+      // Use the file system's own spelling of the name (case, short names),
+      // so that resolved paths can be compared exactly during the walk.
+      const spelled = await fs.realpath(path.join(realParent, name));
+      if (comparable(path.dirname(spelled)) === comparable(realParent)) {
+        name = path.basename(spelled);
+      }
+    }
+    parentIdentity = identityOf(await fs.lstat(realParent));
   } catch (error) {
     if (errorCode(error) === "ENOENT") return gone(false);
     throw error;
   }
-  if (!isInsideOrEqual(realRoot, realParent)) {
-    throw new UnsafePathError(
-      `refusing to remove ${target}: its parent resolves outside ${options.root}`,
-      target,
-    );
-  }
-  const realTarget = path.join(realParent, path.basename(path.resolve(target)));
 
+  let parent: Level;
   try {
-    await fs.lstat(realTarget);
+    parent = await enterDirectory(fs, realParent, realParent, parentIdentity);
   } catch (error) {
-    if (errorCode(error) === "ENOENT") return gone(false);
-    throw error;
+    if (error instanceof SwappedError) throw new UnsafePathError(error.message, target);
+    // A parent that cannot be opened for reading can still be deleted from.
+    const close = (): Promise<void> => Promise.resolve();
+    parent = { logical: realParent, base: realParent, identity: null, anchored: false, close };
   }
-  await removeEntry(walk, realTarget);
+  try {
+    await removeEntry(walk, parent, name);
+  } finally {
+    await parent.close().catch(() => undefined);
+  }
   return gone(true);
 }

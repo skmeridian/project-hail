@@ -59,7 +59,7 @@ The decision is one pure function, `planJanitor` in `src/core/janitor.ts`. Given
 | `disk-pressure`                             | When still over the disk budget: idle kept checkouts first, then shared store entries, least recently used first                                                                                         |
 | `host-gone`                                 | Nothing on disk: rows of a machine whose janitor has been silent for a week are marked released, because nobody can reach that disk any more                                                             |
 
-Processes and containers are stopped before files are removed, and credential files are removed before anything else.
+Processes and containers are always stopped before any file is removed, whatever the dependencies between rows say; credential files are removed next, then everything else. A path is not removed at all while a process or container that could be writing to it (same owner, the owner holding the path, or linked by a dependency, on the same host) has not been confirmed stopped: if the janitor is not stopping that process in this run, or tried and failed, the path waits for a later run and the plan carries a `writer-alive` warning. A process kind therefore needs a working remover; without one its paths are never deleted.
 
 ## What the janitor never does
 
@@ -67,11 +67,13 @@ Processes and containers are stopped before files are removed, and credential fi
 - **It never deletes outside a managed directory.** Removal is confined to the configured roots; a ledger row that points elsewhere is refused and reported, not followed.
 - **It never mistakes a reused path or process id for its own.** A directory is removed only if its `.hail-resource` file still holds the registered generation, a file only if it is the same file, a process only if its start time matches. A process id with nothing to verify it by is never killed. When the check fails the thing is left alone and the row is closed with a note.
 - **It never follows a link.** A symbolic link or junction is unlinked and its destination is left alone, so a link from a checkout into a shared store cannot wipe the store. A path that reaches outside a root through a link is refused.
+- **It does not trust a directory to stay what it was.** A live process can replace a directory with a link while the walk is inside it. Every directory is opened without following a link where the platform can, compared with the directory that was examined, and after it is listed its resolved path is verified again to be unchanged and inside the root. A listing that fails the check is discarded and the whole removal stops with an `ESWAPPED` failure. On Linux entries are then addressed through the opened directory itself, so a later swap cannot redirect a delete. On Windows and macOS Node offers no such addressing: the path is re-verified before every entry, which leaves a window of one system call. That window is closed by the order above, not by the walk.
+- **It never deletes another machine's path.** The path remover itself refuses a row registered on a different host, whoever calls it.
 - **It never sweeps a directory it was not given.** Untracked entries are only removed from a directory that carries the marker file `.hail-root`, which Hail writes only into a directory that was empty or new. A mistyped root that points at a directory holding other files is refused at start-up and is never swept.
 - **It never acts on stale facts.** The ledger is read before the leases. A release is skipped if the row changed since the plan was made. An untracked path is re-checked against the ledger and for new writes immediately before it is deleted.
 - **It never hides a failure.** A removal that fails stays in the ledger as `releasing` with its error and attempt count, is logged as `gc.failed`, and is retried.
 
-Deletion itself (`src/util/fsRemove.ts`) retries `EPERM`, `EBUSY` and `ENOTEMPTY` with bounded backoff, clears read-only bits before retrying, and works on paths longer than 260 characters on Windows.
+Deletion itself (`src/util/fsRemove.ts`, with the confinement checks in `src/util/fsConfine.ts`) retries `EPERM`, `EBUSY` and `ENOTEMPTY` with bounded backoff, clears read-only bits before retrying, and works on paths longer than 260 characters on Windows.
 
 ## Disk budget
 

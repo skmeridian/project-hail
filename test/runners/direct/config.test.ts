@@ -7,6 +7,7 @@ import { parse as parseYaml } from "yaml";
 
 import { agent as agentSchema } from "../../../src/config/schema/agents.js";
 
+import { runsArbitraryCode } from "../../../src/runners/direct/commandPolicy.js";
 import { directRunnerFromSettings } from "../../../src/runners/direct/config.js";
 import type { DirectAgentSettings } from "../../../src/runners/direct/config.js";
 import { createDirectRunner } from "../../../src/runners/direct/runner.js";
@@ -96,8 +97,8 @@ describe("direct runner settings", () => {
         mode: "tool-loop",
         tools: {
           commands: [
-            ["git", "commit"],
-            ["pnpm", "test"],
+            ["git", "commit", "-m", "{text}"],
+            ["git", "status", "--short"],
           ],
           max_turns: 12,
           max_total_tokens: 50_000,
@@ -113,8 +114,11 @@ describe("direct runner settings", () => {
     });
 
     const write = options.toolHost?.({ cwd: process.cwd(), profile: "workspace-write" });
-    assert.deepEqual(write?.commands, ["git commit", "pnpm test"]);
-    await write?.runCommand({ command: "pnpm", args: ["test"] }, new AbortController().signal);
+    assert.deepEqual(write?.commands, ["git commit -m {text}", "git status --short"]);
+    await write?.runCommand(
+      { command: "git", args: ["status", "--short"] },
+      new AbortController().signal,
+    );
     assert.deepEqual(processHost.spawned[0]?.env, { PATH: "bin" });
 
     const read = options.toolHost?.({ cwd: process.cwd(), profile: "read-only" });
@@ -125,7 +129,54 @@ describe("direct runner settings", () => {
     const { options } = directRunnerFromSettings("r", { ...local, tools: { max_turns: 5 } });
     assert.equal(options.toolHost, undefined);
     assert.equal(options.toolLimits, undefined);
+    assert.deepEqual(createDirectRunner(options).profiles, { "read-only": "tool-policy" });
+  });
+
+  it("declares single-shot sandboxed only when the host mediates the model client", () => {
+    const { options } = directRunnerFromSettings("r", local, { hostMediatedModel: true });
     assert.deepEqual(createDirectRunner(options).profiles, { "read-only": "sandboxed" });
+  });
+
+  it("refuses an allow-list entry that would hand the model code execution", () => {
+    const withCommands = (commands: string[][], sandbox_wrapper?: string[]) =>
+      directRunnerFromSettings("local-fix", {
+        ...local,
+        mode: "tool-loop",
+        tools: { commands, sandbox_wrapper },
+      });
+    for (const entry of [
+      ["pnpm", "test"],
+      ["npm", "run", "lint"],
+      ["node", "{path}"],
+      ["python3", "-m", "pytest"],
+      ["bash", "-c", "{text}"],
+      ["make"],
+      ["./scripts/check"],
+    ]) {
+      assert.throws(
+        () => withCommands([entry]),
+        /agent local-fix: tools\.commands: .* runs code it is given/u,
+        entry.join(" "),
+      );
+    }
+    assert.throws(() => withCommands([["git", "add", "{paths}", "-v"]]), /must be the last/u);
+    assert.throws(() => withCommands([["git", "add", "{files}"]]), /unknown placeholder/u);
+    assert.throws(() => withCommands([["git"]], []), /sandbox_wrapper must start with a command/u);
+
+    // The same entry is accepted once the operator names a sandbox, and runs inside it.
+    const processHost = new FakeProcessHost();
+    const { options } = directRunnerFromSettings(
+      "local-fix",
+      {
+        ...local,
+        mode: "tool-loop",
+        tools: { commands: [["pnpm", "test"]], sandbox_wrapper: ["sandbox-run", "--"] },
+      },
+      { processHost },
+    );
+    const tools = options.toolHost?.({ cwd: process.cwd(), profile: "workspace-write" });
+    void tools?.runCommand({ command: "pnpm", args: ["test"] }, new AbortController().signal);
+    assert.deepEqual(tools?.commands, ["pnpm test"]);
   });
 
   it("rejects what the runner cannot honour", () => {
@@ -182,6 +233,10 @@ describe("direct runner settings and the configuration schema", () => {
       assert.equal(runner.local, id.startsWith("local-"));
       assert.equal(auth.apiKeyEnv === undefined, id.startsWith("local-"));
       assert.equal(options.toolHost !== undefined, parsed.mode === "tool-loop");
+      // The example must not teach an allow-list that hands the model code execution.
+      for (const entry of parsed.tools.commands) {
+        assert.equal(runsArbitraryCode(entry[0] ?? ""), false, entry.join(" "));
+      }
     }
   });
 });

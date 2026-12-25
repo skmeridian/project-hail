@@ -284,6 +284,8 @@ const comment = (text: string, over: Partial<Comment> = {}): Comment => ({
   author: alice,
   body: text,
   createdAt: T0,
+  // Known unedited: without `edited` or `updatedAt` the edit state is unknown.
+  edited: false,
   lastEditor: null,
   ...over,
 });

@@ -25,7 +25,7 @@ export function minimal(patch: Raw = {}): Raw {
       helper: { type: "cli", adapter: "example-cli", auth: { mode: "subscription" } },
     },
     defaults: {
-      trust: { maintainers: ["alice"] },
+      trust: { maintainers: [{ id: "1001", login: "alice" }] },
       roles: { review: { agents: ["helper"] }, fix: { agents: ["helper"] } },
     },
     repos: { "octo-org/widgets": {} },

@@ -24,6 +24,7 @@ import type {
   OwnerLiveness,
 } from "./janitorTypes.js";
 import type { CleanupLog, Removers } from "./resourceTracking.js";
+import { isRunningKind, mayWriteTo } from "./janitorPlanning.js";
 import { pathRemovers, releaseResource } from "./resourceTracking.js";
 import type { OwnerRef, ResourceRecord, ResourceStore } from "./resources.js";
 import { LEASED_OWNER_KINDS, PATH_KINDS, ownerKey } from "./resources.js";
@@ -257,7 +258,13 @@ export async function runJanitor(
   const readDisk = deps.readDisk ?? readDiskSpace;
   const diskPath = (deps.roots.find((root) => root.role === "work") ?? deps.roots[0])?.path;
   // Path kinds always use the confined remover; it cannot be overridden.
-  const removers = { ...deps.removers, ...pathRemovers(deps.roots.map((root) => root.path)) };
+  const removers = {
+    ...deps.removers,
+    ...pathRemovers(
+      deps.roots.map((root) => root.path),
+      deps.host,
+    ),
+  };
 
   if (!dryRun) await deps.store.heartbeatHost(deps.host);
   const resources = await deps.store.list();
@@ -291,6 +298,9 @@ export async function runJanitor(
   }
 
   const items: JanitorItem[] = [];
+  const byId = new Map(resources.map((row) => [row.id, row]));
+  // Processes and containers this run tried to stop and could not confirm stopped.
+  const unstopped: ResourceRecord[] = [];
   for (const action of plan.actions) {
     if (dryRun) {
       const bytes = action.type === "forget" ? 0 : (action.bytes ?? 0);
@@ -298,8 +308,12 @@ export async function runJanitor(
       continue;
     }
     let outcome: Outcome;
+    const row = action.type === "release" ? byId.get(action.resourceId) : undefined;
     if (options.signal?.aborted === true) {
       outcome = { status: "skipped", bytes: 0, detail: "run aborted" };
+    } else if (row !== undefined && unstopped.some((runner) => mayWriteTo(runner, row))) {
+      // Never delete under a writer that may still be alive; retried next run.
+      outcome = { status: "skipped", bytes: 0, detail: "its process could not be stopped" };
     } else {
       const mtime =
         action.type === "remove-path" ? scannedMtime.get(path.resolve(action.path)) : undefined;
@@ -311,6 +325,7 @@ export async function runJanitor(
         detail: message(error),
       }));
     }
+    if (row !== undefined && isRunningKind(row) && outcome.status !== "done") unstopped.push(row);
     items.push({ action, ...outcome });
     deps.log?.event(outcome.status === "failed" ? "gc.failed" : `gc.${action.type}`, {
       target: action.type === "remove-path" ? action.path : action.locator,

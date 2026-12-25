@@ -25,12 +25,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Contracts for every module (`src/*/types.ts`): job queue with fenced leases, code-host interface with capabilities, agent runners with subscription and API-key authentication, external reviewers, gate predicates, result shapes and the framework-free webhook handler. Interfaces only; no implementation yet.
 - Pure helpers in `src/util`: multi-forge thread keys, hidden markers, command tags, untrusted-text quoting, secret redaction, durations.
 - `docs/architecture.md`.
+- Public documentation set: project history, concepts, threat model, FAQ and roadmap.
+- Decision records 0006 (policy plugins and supervised reload) and 0007 (requirements R1 to R11). These record intent; none of it is implemented yet.
+
+### Changed
+
+- History and roadmap no longer list hot code reload and compiled-in policy as "not carried over". They are replaced, respectively, by supervised worker generations (optional, VM-only, `hail supervise`) and by configuration and policy plugins. Both are planned.
+- Roadmap statuses brought in line with `main`, with new rows for checks and merges, security, secret handling and observability.
 - Contracts, second revision (additive): effect states with a lease fence, lease tokens, transactional follow-up jobs on finish and on waits, an append-only verdict log with provenance, finding fingerprints, fix-claim verification outcomes, planned head and result file on agent runs, more facts on pull requests, comments, checks and mergeability, a `protected_branch` error kind, and new resource kinds.
 - Invariants 20 to 28 ("Loop safety") in `AGENTS.md`, and `docs/design-notes/failure-modes.md`.
 - Deployment shapes: a container image (`Dockerfile`), example Compose, systemd and Kubernetes files under `deploy/`, AWS Lambda and Azure Functions wrappers for webhook ingest, a container health check, and `docs/deployment.md`. The commands the manifests run are not implemented yet.
 - Configuration (`src/config`): a strict schema for `hail.config.yaml` covering several forges and repositories with per-repository overrides, consent modes, CLI and direct agents with subscription or API-key authentication, budgets and the exhaustion policy, workspace and cleanup, the security gate, checks and merge settings; loading from a file or entirely from the environment (`HAIL_CONFIG`, inline or base64). Nothing consumes it yet.
 - Configuration reference (`docs/configuration.md`), example configurations (`examples/minimal.yaml`, `examples/full.yaml`) and a JSON Schema for editors (`schema/hail.config.schema.json`).
 - Configuration, second part: a `secrets` section with `${secret:NAME}` references accepted wherever a secret reference is, `observability` (log sinks, a metrics exporter, traces), `policy.plugins`, `markers`, `merge.allow_emulated_head_guard`, a per-repository `mode` (`live`, `shadow`, `off`), `routing.owned_repos`, `supervisor`, and the `retry` and `approve` command words. Changed before any release: `forges.<id>.automation_logins` is now `foreign_bots`, and `commands.marker_namespace` and `commands.read_namespaces` are now `markers.prefix` and `markers.read_prefixes`.
+- Configuration: a per-repository `authz` section (roles from explicit logins, forge teams and the forge's permission levels; a permission matrix with safe defaults; fork policy; command rate limits). `trust.maintainers` and `trust.command_authors` remain as shorthand and are folded into the roles. A repository now needs at least one source of maintainers, which no longer has to be `trust.maintainers`. **Accounts are stable ids:** `trust.maintainers`, `trust.command_authors`, `authz.roles.<role>.users`, `authz.blocked` and `forges.<id>.foreign_bots` take the forge's account id, or `{ id, login }` with the login for display only; a bare login is refused. `forges.<id>.bot_id` names the bot account. Also `budgets.unpriced_reservation_usd`.
 
 ### Changed
 

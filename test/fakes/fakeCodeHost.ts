@@ -191,6 +191,8 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(author),
       body,
       createdAt: this.world.now(),
+      // Known unedited: a comment whose edit state is unknown is never a command.
+      edited: false,
       ...(this.capabilities.editHistory ? { lastEditor: null } : {}),
     };
     this.world.commentsOf(target).push(comment);
@@ -214,7 +216,7 @@ export class FakeCodeHost implements CodeHost {
     const edited = change.body !== undefined;
     const next: Comment = {
       ...current,
-      ...(edited ? { body: change.body, updatedAt: this.world.now() } : {}),
+      ...(edited ? { body: change.body, updatedAt: this.world.now(), edited: true } : {}),
       ...(edited && this.capabilities.editHistory
         ? { lastEditor: asActor(change.editor ?? current.author) }
         : {}),

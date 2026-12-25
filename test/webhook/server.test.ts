@@ -2,17 +2,20 @@ import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import { describe, it } from "node:test";
 
+import type { Clock } from "../../src/core/types.js";
 import { createWebhookHandler } from "../../src/webhook/handler.js";
 import type { DatabaseState, HealthMonitor } from "../../src/webhook/health.js";
 import { createWebhookServer } from "../../src/webhook/server.js";
 import type { WebhookServer } from "../../src/webhook/server.js";
 import type { HandleWebhook, WebhookRequest } from "../../src/webhook/types.js";
+import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import {
   FAKE_SIGNATURE_HEADER,
   FakeIngestStore,
   FakeWebhookSource,
   bodyOf,
+  flush,
   realClock,
 } from "./support.js";
 
@@ -78,10 +81,14 @@ interface Running {
   readonly log: MemoryLogger;
 }
 
-async function start(handle: HandleWebhook, maxBodyBytes = 1024): Promise<Running> {
+async function start(
+  handle: HandleWebhook,
+  maxBodyBytes = 1024,
+  clock: Clock = realClock,
+): Promise<Running> {
   const health = new StubHealth();
   const log = new MemoryLogger();
-  const server = createWebhookServer({ handle, health, log, clock: realClock, maxBodyBytes });
+  const server = createWebhookServer({ handle, health, log, clock, maxBodyBytes });
   const { port } = await server.listen({ port: 0, host: HOST });
   return { server, port, health, log };
 }
@@ -244,16 +251,47 @@ describe("createWebhookServer", () => {
   });
 
   it("cuts connections that outlive the grace period", async () => {
-    const { server, port, log } = await start(() => new Promise(() => undefined));
-    const pending = send(port, "/webhook/github", { method: "POST", body: BODY });
-    const outcome = pending.then(
+    // Nothing here waits on wall time: the request is known to be in flight
+    // because the handler said so, and the grace period ends when the test
+    // moves the clock. A fixed sleep before `close` let a loaded machine close
+    // the server before the request arrived, which is a different path (an
+    // idle connection is dropped at once, with no drain timeout).
+    const clock = new FakeClock();
+    let entered: (() => void) | undefined;
+    const inHandler = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const { server, port, log } = await start(
+      () => {
+        entered?.();
+        return new Promise(() => undefined);
+      },
+      1024,
+      clock,
+    );
+    const outcome = send(port, "/webhook/github", { method: "POST", body: BODY }).then(
       () => "answered",
       () => "cut",
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await server.close(50);
+    await inHandler;
+    let closed = false;
+    const closing = server.close(50).then(() => {
+      closed = true;
+    });
+    clock.advance(49);
+    await flush();
+    assert.equal(closed, false, "the request keeps the server open until the grace period ends");
+    assert.ok(!log.names().includes("server.drain_timeout"));
+    clock.advance(1);
+    await closing;
     assert.equal(await outcome, "cut");
-    assert.ok(log.names().includes("server.drain_timeout"));
+    assert.deepEqual(log.names(), [
+      "server.listening",
+      "server.draining",
+      "server.drain_timeout",
+      "server.closed",
+    ]);
+    assert.equal(clock.pendingTimers, 0);
   });
 
   it("rejects listen when the port is taken", async () => {
