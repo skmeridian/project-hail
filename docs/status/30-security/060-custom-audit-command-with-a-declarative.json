@@ -1,0 +1,12 @@
+{
+  "item": "Custom audit command with a declarative mapping",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/security/vuln.test.ts",
+    "test/security/fromConfig.test.ts",
+    "test/cli/compose/scans.test.ts"
+  ],
+  "limits": "Started as a real process with an invented tool in tests."
+}

@@ -152,6 +152,32 @@ export function scannable(body: string): string {
   return body.slice(0, MAX_SCANNED_CHARS).replace(/\r\n?/gu, "\n");
 }
 
+/**
+ * The text without what it quotes: a line that starts with `>` and a fenced
+ * code block, each replaced by a lone `>`. Pure. Takes {@link scannable} text.
+ *
+ * Invariant: whoever writes the pull request can make a reviewer quote a line
+ * of their choice, so a quoted line never speaks for the reviewer. A fence
+ * that is never closed runs to the end of the text.
+ */
+export function unquoted(text: string): string {
+  let fence: string | null = null;
+  const own = text.split("\n").map((line) => {
+    const mark = /^\s*(`{3,}|~{3,})(.*)$/u.exec(line);
+    const run = mark?.[1] ?? "";
+    if (fence !== null) {
+      if (run.startsWith(fence) && mark?.[2]?.trim() === "") fence = null;
+      return ">";
+    }
+    if (run !== "") {
+      fence = run;
+      return ">";
+    }
+    return /^\s*>/u.test(line) ? ">" : line;
+  });
+  return own.join("\n");
+}
+
 /** Milliseconds of an ISO time, or null when it does not parse. A time that cannot be read orders nothing. */
 export function timeOf(iso: string | null | undefined): number | null {
   if (iso === null || iso === undefined) return null;
