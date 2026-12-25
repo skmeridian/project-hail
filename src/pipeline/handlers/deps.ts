@@ -246,6 +246,8 @@ export interface RepoSettings {
    * fixer, as quoted data. It gives them no role and no command.
    */
   readonly externalReviewerIds: readonly string[];
+  /** Whether a trusted person's request for changes starts the fixer (`fix.on_change_request`). */
+  readonly fixOnChangeRequest: boolean;
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;

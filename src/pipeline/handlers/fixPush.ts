@@ -128,6 +128,8 @@ export interface FixScene {
    * computed them and the fixer was told. Null when no limit gave a number.
    */
   readonly lineAllowance: number | null;
+  /** Asked after each run and last before a push: the ending when what started the round is gone, or null. */
+  readonly stopBeforePush?: () => Promise<OutcomeWithFollowUps | null>;
 }
 
 /** A round whose agent has answered. */
@@ -279,6 +281,12 @@ export async function finishInCheckout(
     const grant = await ownership(deps.kit, scope.repo);
     if (!grant.allowed || grant.epoch !== scope.epoch) throw ownershipLost();
   };
+  /** The outcome when the request that started the round no longer stands, else null. */
+  const requestGone = async (): Promise<OutcomeWithFollowUps | null> => {
+    const gone = (await scene.stopBeforePush?.()) ?? null;
+    if (gone !== null) ctx.log.event("fix.request-gone", { head: pull.headSha });
+    return gone;
+  };
   /** The outcome that ends the job here, or null while the push is still wanted. */
   const noLongerWanted = async (): Promise<OutcomeWithFollowUps | null> => {
     const consent = await readConsentOrRetry(deps.kit, pr);
@@ -288,7 +296,7 @@ export async function finishInCheckout(
     if (fresh.state !== "open") return replan(null);
     // Read after the run: a commit of shadow mode is never sent, also not once the repository is live.
     if (unpushed && !stillUnpushed(scene, fresh, pull.headSha)) return leftBehind(scene, fresh);
-    return fresh.headSha === pull.headSha ? null : replan(fresh.headSha);
+    return fresh.headSha === pull.headSha ? requestGone() : replan(fresh.headSha);
   };
   const unwanted = await noLongerWanted();
   if (unwanted !== null) return unwanted;
@@ -333,6 +341,8 @@ export async function finishInCheckout(
   // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
   const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
   if (held !== null) return held;
+  const gone = await requestGone();
+  if (gone !== null) return gone;
   // Read here too, so a repository that changed hands ends the job by name and not as a refused write.
   await stillOwned();
 

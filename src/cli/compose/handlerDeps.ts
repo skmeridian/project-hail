@@ -121,6 +121,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       ...(byRole === undefined ? {} : { optInByRole: byRole }),
       authz: authz.command,
       externalReviewerIds: externalReviewerIds(config, settings),
+      fixOnChangeRequest: settings.fix.enabled && settings.fix.on_change_request,
       rateLimits: authz.rateLimits,
       denialNotice: authz.denialNotice,
       tags: {

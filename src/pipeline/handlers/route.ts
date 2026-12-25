@@ -26,6 +26,7 @@ import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { forgetHead, noteHead } from "./commandTime.js";
 import { descriptionHold } from "./holds.js";
+import { requestsThatStart } from "./requestStart.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import {
   firstStage,
@@ -339,6 +340,13 @@ async function routeConsented(
   // A hold written or a review given while the pull request sits in the merge queue: look now, whatever else follows.
   if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarker).length > 0) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
+  }
+  if (ctx.job.kind === "review" && followUps.length === 0) {
+    // A request may start the fixer. The gate decides that, unless a job of the thread leads there anyway.
+    const idle = (await otherLiveJobs(deps, ctx.job)).length === 0;
+    if (idle && (await requestsThatStart(deps, scope, threadKey, pr)).length > 0) {
+      followUps = [stepJob("run.merge", threadKey, head)];
+    }
   }
   const state = await covered(followUps);
   if (state === "uncovered") {

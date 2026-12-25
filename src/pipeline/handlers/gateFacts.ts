@@ -22,6 +22,7 @@ import { readChangeRequests } from "./changeRequests.js";
 import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
+import { requestsThatStart } from "./requestStart.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
@@ -344,7 +345,11 @@ export async function readGateFacts(
   const [approval, standing, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
-      attempt(() => readChangeRequests(deps, scope, threadKey)),
+      attempt(async () => {
+        const requests = await readChangeRequests(deps, scope, threadKey);
+        const starting = await requestsThatStart(deps, scope, threadKey, pull);
+        return { requests, startsFixer: starting.length > 0 };
+      }),
       attempt(() => host.prs.mergeability(ref)),
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
       attempt(() => host.threads.list(ref)),
@@ -366,7 +371,13 @@ export async function readGateFacts(
       attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
   const { clearReview: clearTag, fix: fixTag } = scope.settings.tags;
-  const changeRequests = standing.ok ? readable({ ...standing.value, clearTag, fixTag }) : standing;
+  const changeRequests = standing.ok
+    ? readable({
+        ...standing.value.requests,
+        startsFixer: standing.value.startsFixer,
+        ...{ clearTag, fixTag },
+      })
+    : standing;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");
