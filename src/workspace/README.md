@@ -39,12 +39,15 @@
 | `hostGit.ts`     | `GitHost`: adopting agent commits, base merge, merge prediction, conflict resolution, lockfile regeneration, committing leftovers, pending diff, push dry run, guarded push |
 | `conflict.ts`    | `holdsMarkers` and `countMarkerLines`: recognising git's conflict markers (pure)                                                                                            |
 | `policy.ts`      | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                                                        |
+| `history.ts`     | `readHistory`: what each commit of a range adds, commit by commit, as text                                                                                                  |
 | `inspect.ts`     | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                                                         |
-| `changeFacts.ts` | `readChangeFacts`: lines, file lengths, base attributes and manifests of a change, for the size limits                                                                      |
+| `ownChange.ts`   | What a push is compared with (less what a merge of the base brought in), and what it does to the tests                                                                      |
+| `testChanges.ts` | Pure: tells new tests from changes to existing ones, and finds the files tests rely on                                                                                      |
 | `capture.ts`     | `captureWork` and `applyPreservedWork`: saving and restoring interrupted work                                                                                               |
 | `glob.ts`        | Path patterns for policy rules                                                                                                                                              |
 | `carry.ts`       | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                                                                                         |
 | `store.ts`       | `DependencyStore`: bounded shared directories for package-manager stores                                                                                                    |
+| `changeFacts.ts` | `readChangeFacts`: lines, file lengths, base attributes and manifests of a change, for the size limits                                                                      |
 
 Layout under the work root:
 

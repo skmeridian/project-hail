@@ -22,6 +22,8 @@ import {
 import { countMarkerLines, holdsMarkers } from "./conflict.js";
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
+import { pathMatcher } from "./glob.js";
+import { readHistory } from "./history.js";
 import { readPushFacts } from "./inspect.js";
 import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
@@ -575,12 +577,18 @@ export class GitHost implements HostGit {
 
   async pendingDiff(workspace: Workspace, signal?: AbortSignal): Promise<string> {
     const head = await this.head(workspace, signal);
-    const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text"];
-    const diff = await this.options.git.run(
-      ["diff", ...flags, "--src-prefix=a/", "--dst-prefix=b/", workspace.headSha, head],
-      at(workspace, signal),
-    );
-    return diff.stdout;
+    return readHistory(this.options.git, at(workspace, signal), workspace.headSha, head);
+  }
+
+  async baseTip(
+    workspace: Workspace,
+    baseBranch: string,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    assertSafeBranchName(baseBranch, "the base branch");
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    return this.fetchVerified(workspace, `refs/heads/${baseBranch}`, auth, signal);
   }
 
   async contains(
@@ -632,6 +640,7 @@ export class GitHost implements HostGit {
     const { signal } = check;
     const ready = await this.inspectPush(workspace, {
       ...{ host: check.host, remoteUrl: check.remoteUrl },
+      ...(check.baseTip === undefined ? {} : { baseTip: check.baseTip }),
       expected: check.expectedRemoteHead ?? workspace.headSha,
       ...(check.mergedBase === undefined ? {} : { mergedBase: check.mergedBase }),
       ...(check.regenerated === undefined ? {} : { regenerated: check.regenerated }),
@@ -650,6 +659,7 @@ export class GitHost implements HostGit {
       readonly expected: string;
       readonly mergedBase?: string;
       readonly regenerated?: readonly string[];
+      readonly baseTip?: () => Promise<string>;
       readonly signal?: AbortSignal;
     },
   ): Promise<PushFacts | PushOutcome> {
@@ -701,8 +711,8 @@ export class GitHost implements HostGit {
         },
       ]);
     }
-    let comparedWith: string | undefined;
     const markerLines = new Map<string, number>();
+    let { baseTip } = request;
     if (request.mergedBase !== undefined && agent.sha !== expected) {
       const parents = await git.text(["rev-list", "--parents", "-n", "1", agent.sha], local);
       if (parents !== [agent.sha, expected, request.mergedBase].join(" ")) {
@@ -714,9 +724,10 @@ export class GitHost implements HostGit {
           },
         ]);
       }
-      const merged = await this.autoMerge(workspace, expected, request.mergedBase, request.signal);
-      comparedWith = merged.tree;
-      const pair = { ours: expected, theirs: request.mergedBase };
+      const { mergedBase } = request;
+      baseTip = () => Promise.resolve(mergedBase);
+      const merged = await this.autoMerge(workspace, expected, mergedBase, request.signal);
+      const pair = { ours: expected, theirs: mergedBase };
       for (const file of merged.conflictedPaths ?? []) {
         const text = await this.textAt(workspace, merged.tree, file, request.signal);
         markerLines.set(file, countMarkerLines(text ?? "", pair));
@@ -729,7 +740,9 @@ export class GitHost implements HostGit {
       startHead: workspace.headSha,
       remoteHead: expected,
       newHead: agent.sha,
-      ...(comparedWith === undefined ? {} : { comparedWith, markerLines }),
+      isTest: pathMatcher(pushPolicy.testPaths),
+      ...(baseTip === undefined ? {} : { baseTip }),
+      markerLines,
       ...(request.regenerated === undefined ? {} : { regenerated: request.regenerated }),
     });
     if (facts.newHead === expected) return { kind: "nothing-to-push", head: expected };
@@ -762,6 +775,7 @@ export class GitHost implements HostGit {
       ...{ host, expected, remoteUrl: request.auth.url },
       ...(request.mergedBase === undefined ? {} : { mergedBase: request.mergedBase }),
       ...(request.regenerated === undefined ? {} : { regenerated: request.regenerated }),
+      ...(request.baseTip === undefined ? {} : { baseTip: request.baseTip }),
       ...(signal === undefined ? {} : { signal }),
     });
     if ("kind" in facts) return facts;

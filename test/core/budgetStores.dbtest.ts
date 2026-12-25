@@ -129,7 +129,7 @@ budgetLedgerContract("postgres", async (clock) => {
   return createBudgetLedger({
     rules: CONTRACT_RULES,
     ledger: createUsageLedger(db()),
-    exclusive: exclusiveLedger(transactional()),
+    exclusive: exclusiveLedger(transactional(), { fence }),
     now: () => clock.now,
     reservationTtlMs: CONTRACT_TTL_MS,
     unpricedCostUsd: null,
@@ -158,9 +158,9 @@ describe("budget store migrations and SQL details", () => {
 
   it("rolls back a reservation when its exclusive block fails", async () => {
     await empty();
-    const exclusive = exclusiveLedger(transactional());
+    const exclusive = exclusiveLedger(transactional(), { fence });
     await assert.rejects(
-      exclusive(async (ledger) => {
+      exclusive("octo-org/widgets#7", async (ledger) => {
         await ledger.reserve({
           runId: "doomed",
           threadKey: "octo-org/widgets#7",
