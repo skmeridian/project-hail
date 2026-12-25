@@ -259,7 +259,10 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       const [work, host] = [path.join(root.dir, "work"), path.join(root.dir, "host")];
       await mkdir(work);
       await mkdir(host);
-      const settings = { ...config, workspace: { ...config.workspace, root: work, host_root: host } };
+      const settings = {
+        ...config,
+        workspace: { ...config.workspace, root: work, host_root: host },
+      };
       const ended = await once(offered, settings);
       assert.deepEqual(ended, { claimed: 1, failed: 1 }, "it reports its failed job");
     } finally {
