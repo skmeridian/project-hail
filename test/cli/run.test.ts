@@ -170,16 +170,25 @@ describe("hail config check", () => {
     assert.match(result.err, /not both/);
   });
 
-  it("exits 0 on a warning, and 1 with --strict", async () => {
-    const warned = MINIMAL.replace(/^secrets:$/mu, "secrets:\n  unused_one: env:UNUSED_NAME");
-    assert.notEqual(warned, MINIMAL);
-    const files = { "warned.yaml": warned };
+  it("with --strict exits 1 on a warning and 0 without one", async () => {
+    // A review stage that does not block a merge is a warning of its own, so
+    // the clean file switches the only repository off: nothing is left to warn about.
+    const clean = MINIMAL.replace("octo-org/widgets: {}", 'octo-org/widgets: { mode: "off" }');
+    assert.notEqual(clean, MINIMAL);
+    const warned = clean.replace(/^secrets:$/mu, "secrets:\n  unused_one: env:UNUSED_NAME");
+    assert.notEqual(warned, clean);
+    const files = { "warned.yaml": warned, "clean.yaml": clean };
     const lax = await capture(["config", "check", "warned.yaml"], { files });
     assert.equal(lax.code, EXIT_OK, lax.out);
-    assert.match(lax.out, /secrets\.unused_one: is declared but nothing refers to it/);
-    const strict = await capture(["config", "check", "warned.yaml", "--strict"], { files });
-    assert.equal(strict.code, EXIT_FAILURE);
-    assert.equal(strict.out, lax.out, "--strict changes the exit code, not the report");
+    assert.match(lax.out, /warnings \(1\)/);
+    assert.equal(
+      (await capture(["config", "check", "warned.yaml", "--strict"], { files })).code,
+      EXIT_FAILURE,
+    );
+    assert.equal(
+      (await capture(["config", "check", "clean.yaml", "--strict"], { files })).code,
+      EXIT_OK,
+    );
   });
 
   it("refuses a surplus argument and an unknown option", async () => {

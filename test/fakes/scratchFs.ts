@@ -47,8 +47,21 @@ export class MemoryScratchFs implements ScratchFs {
     this.files.set(file, (this.files.get(file) ?? "") + text);
   }
 
+  /** Paths the host took write permission off. */
+  readonly readOnly: string[] = [];
+
+  makeReadOnly(target: string): void {
+    this.readOnly.push(target);
+  }
+
   remove(target: string): void {
     this.removed.push(target);
-    this.files.delete(target);
+    // A tree: the target and everything under it.
+    for (const file of [...this.files.keys()]) {
+      const rest = file.slice(target.length);
+      if (file === target || (file.startsWith(target) && /^[\\/]/u.test(rest))) {
+        this.files.delete(file);
+      }
+    }
   }
 }

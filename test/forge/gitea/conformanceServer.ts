@@ -41,6 +41,12 @@ const STATUSES: Readonly<Record<number, ConformanceFailure>> = {
   403: "forbidden",
 };
 const time = (n: number): string => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
+/** Invented accounts: every user object the instance serves carries the account's numeric id. */
+const ACCOUNT_IDS: Readonly<Record<string, number>> = { alice: 11, bob: 12, [BOT]: 13 };
+export const account = (login: string): { id: number; login: string } => ({
+  id: ACCOUNT_IDS[login] ?? 99,
+  login,
+});
 
 /**
  * A small in-memory stand-in for a Gitea or Forgejo instance, speaking the
@@ -163,7 +169,7 @@ export class GiteaStubServer implements HttpTransport {
       draft: /^\s*(WIP:|\[WIP\])/iu.test(pull.title),
       title: pull.title,
       body: pull.body,
-      user: { login: pull.login },
+      user: account(pull.login),
       head: { ref: pull.headBranch, sha: pull.headSha, repo_id: 11 },
       base: { ref: CONFORMANCE.defaultBranch, sha: CONFORMANCE.baseSha, repo_id: 11 },
       labels: open ? [...this.prLabels].map((id) => ({ id, name: this.labels.get(id) })) : [],
@@ -182,9 +188,10 @@ export class GiteaStubServer implements HttpTransport {
   private commentWire(comment: StubComment): unknown {
     return {
       id: comment.id,
-      user: { login: comment.login },
+      user: account(comment.login),
       body: comment.body,
       created_at: time(comment.id),
+      updated_at: time(comment.id),
     };
   }
 
@@ -197,7 +204,7 @@ export class GiteaStubServer implements HttpTransport {
     const url = new URL(request.path ?? "", "https://forge.example");
     const query = url.searchParams;
     const body = (request.body ?? {}) as Readonly<Record<string, unknown>>;
-    if (url.pathname === "/api/v1/user") return this.ok({ login: BOT, is_bot: true });
+    if (url.pathname === "/api/v1/user") return this.ok({ ...account(BOT), is_bot: true });
     if (!url.pathname.startsWith(this.prefix)) this.fail(404, "no such repository");
     const route = `${request.method} ${decodeURIComponent(url.pathname.slice(this.prefix.length))}`;
     let m: RegExpExecArray | null;
@@ -254,7 +261,7 @@ export class GiteaStubServer implements HttpTransport {
       this.pull(m[1]);
       const reviews = this.reviews.map((review) => ({
         id: review.id,
-        user: { login: review.login },
+        user: account(review.login),
         state: review.state,
         body: "",
         commit_id: review.commit,
@@ -274,13 +281,13 @@ export class GiteaStubServer implements HttpTransport {
         .filter((comment) => comment.reviewId === reviewId)
         .map((comment) => ({
           id: comment.id,
-          user: { login: comment.login },
+          user: account(comment.login),
           body: comment.body,
           path: comment.path,
           position: comment.line,
           pull_request_review_id: comment.reviewId,
           created_at: time(comment.id),
-          resolver: comment.resolver === null ? null : { login: comment.resolver },
+          resolver: comment.resolver === null ? null : account(comment.resolver),
         }));
       return this.ok(comments);
     }
@@ -313,6 +320,19 @@ export class GiteaStubServer implements HttpTransport {
     if ((m = /^GET \/issues\/comments\/(\d+)$/u.exec(route)) !== null) {
       const found = this.comments.find((comment) => String(comment.id) === m?.[1]);
       return found === undefined ? this.fail(404, "no comment") : this.ok(this.commentWire(found));
+    }
+    if ((m = /^GET \/issues\/(\d+)\/timeline$/u.exec(route)) !== null) {
+      this.pull(m[1]);
+      // The seeded label was added once, by the account the conformance world names.
+      const entries = [...this.labels].slice(0, 1).map(([id, name]) => ({
+        id: 500 + id,
+        type: "label",
+        body: "1",
+        user: account(CONFORMANCE.open.labelAppliedBy),
+        label: { id, name },
+        created_at: time(0),
+      }));
+      return this.page(entries, query);
     }
     if ((m = /^GET \/issues\/(\d+)\/labels$/u.exec(route)) !== null) {
       this.pull(m[1]);

@@ -1,0 +1,1 @@
+Fixed: `hail config check` no longer warns that the external review "is off" for a repository that simply has no external reviewer configured. It still warns about a stage set to `advisory` or `off` explicitly, so `--strict` passes again on a plain configuration.
