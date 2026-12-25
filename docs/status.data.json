@@ -732,6 +732,17 @@
           "limits": "`composeAgentStep` stores the commit of a shadow fix, tested with Postgres and real git. The internal review and a further fix start from it, tested the same way. No command runs the retention that removes old ones."
         },
         {
+          "item": "Record of what shadow mode would have done (`shadow_decision`)",
+          "level": "integration",
+          "wired": "no",
+          "date": "2026-12-25",
+          "evidence": [
+            "test/core/shadowDecisions.dbtest.ts",
+            "test/pipeline/handlers/shadowDecision.test.ts"
+          ],
+          "limits": "The table is tested on Postgres; what the gate and the merge write to it is tested over in-memory fakes, for the head on the code host. `hail worker` composes it, which no test covers. A stored fix that was not pushed gets no decision yet. No command lists the rows."
+        },
+        {
           "item": "Ingest deduplication by object version (processed events)",
           "level": "integration",
           "wired": "no",

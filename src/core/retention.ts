@@ -78,6 +78,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       keepDays: days.job,
     },
     { table: "effect", timeColumn: "created_at", keepDays: days.effect },
+    { table: "shadow_decision", timeColumn: "decided_at", keepDays: days.effect },
     { table: "shadow_commit", timeColumn: "created_at", keepDays: days.shadowCommit },
     // As long as effects: an open pull request must not lose the time it has used.
     { table: "work_log", timeColumn: "ended_at", keepDays: days.effect },

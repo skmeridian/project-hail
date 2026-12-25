@@ -26,6 +26,7 @@ export type HandlerStores = Pick<
   | "audit"
   | "commandSpend"
   | "commandConsent"
+  | "shadowDecisions"
 >;
 
 /** What {@link composeHandlerDeps} needs besides the stores. */

@@ -69,9 +69,27 @@ export function ended(
   return { kind: "done", reason, summary, followUps };
 }
 
+/** A notice in the words of the repository's notice templates. */
+export function noticeOf(run: MergeRun, notice: Notice): Notice {
+  return run.setup.notice?.(notice) ?? notice;
+}
+
 /** The one notice job of a built notice, through the repository's notice templates. */
 export function tellNotice(run: MergeRun, notice: Notice): NewJob {
-  return stopJob(run.setup.notice?.(notice) ?? notice);
+  return stopJob(noticeOf(run, notice));
+}
+
+/** The notice of a stop, in host wording. */
+export function stopNotice(
+  run: MergeRun,
+  reason: string,
+  why: string,
+  actions: readonly string[],
+): Notice {
+  const { threadKey, head } = run;
+  const what = "The pull request was not merged by Hail.";
+  const about = { threadKey, head, reason, what, why, actions: [...actions] };
+  return buildNotice({ kind: "gate-blocked", ...about });
 }
 
 /** The one notice job of a stop, in host wording. */
@@ -81,20 +99,7 @@ export function tell(
   why: string,
   actions: readonly string[],
 ): NewJob {
-  const { threadKey, head } = run;
-  const what = "The pull request was not merged by Hail.";
-  return tellNotice(
-    run,
-    buildNotice({
-      kind: "gate-blocked",
-      threadKey,
-      head,
-      reason,
-      what,
-      why,
-      actions: [...actions],
-    }),
-  );
+  return tellNotice(run, stopNotice(run, reason, why, actions));
 }
 
 /** Hands `head` back to the gate, which decides again on fresh facts. */

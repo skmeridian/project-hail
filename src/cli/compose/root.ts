@@ -234,6 +234,7 @@ export async function composeWorker(
       optIns: state.optIns,
       limitGrants: state.limitGrants,
       commandConsent: state.commandConsent,
+      shadowDecisions: state.shadowDecisions,
     },
     ownership,
     identities,
