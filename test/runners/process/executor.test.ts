@@ -136,7 +136,7 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(spec.cwd, path.join("work", "job-1"));
     assert.equal(spec.limits?.wallClockMs, 600_000);
     assert.equal(spec.limits.idleMs, 90_000);
-    assert.ok((spec.limits.postFinalMs ?? 0) > 0);
+    assert.equal(spec.limits.postFinalMs, 120_000, "its own limit, whatever idle_timeout says");
     assert.ok((spec.limits.maxStdoutBytes ?? 0) > 0);
 
     assert.equal(spec.env["WIDGET_API_KEY"], "widget-key-value");
