@@ -9,9 +9,8 @@
  */
 import type { Logger, RepoOwnership, RepoOwnershipStore } from "./types.js";
 
-/** The parts of a repository reference the lease key is built from. Fits the forge `RepoRef`. */
+/** The part of a repository reference the lease key is built from. Fits the forge `RepoRef`. */
 export interface OwnedRepo {
-  readonly slug: string;
   /** The forge's immutable repository id, where it reports one. */
   readonly id?: string;
 }
@@ -19,14 +18,18 @@ export interface OwnedRepo {
 /**
  * The lease key of a repository. It starts from the forge's base URL, not the
  * forge's name in a configuration file, because two instances may name the
- * same forge differently and must still contend for the same lease. The
- * immutable repository id is used when the forge reports one (it survives a
- * rename); otherwise the slug, with letter case folded.
+ * same forge differently and must still contend for the same lease.
+ *
+ * Null when the immutable repository id is not known: such a repository
+ * cannot be owned, and {@link mayActOn} refuses it. The slug is no substitute.
+ * It changes on a rename and can be given to another repository, and an
+ * instance that knows the id and one that does not would hold two leases on
+ * one repository.
  */
-export function repoOwnershipId(forgeInstance: string, repo: OwnedRepo): string {
+export function repoOwnershipId(forgeInstance: string, repo: OwnedRepo): string | null {
   const origin = forgeInstance.trim().toLowerCase().replace(/\/+$/u, "");
-  const name = repo.id === undefined ? `slug:${repo.slug.toLowerCase()}` : `id:${repo.id}`;
-  return `${origin}#${name}`;
+  const id = repo.id?.trim() ?? "";
+  return id === "" ? null : `${origin}#id:${id}`;
 }
 
 /** What a read of the ownership table said. `readable: false` when the read failed for any reason. */
@@ -49,13 +52,18 @@ export type OwnershipRefusal =
   | "not-listed"
   | "not-routed-here"
   | "off"
+  | "no-stable-id"
   | "ownership-unreadable"
   | "unclaimed"
   | "owned-by-another-instance";
 
-/** The answer of {@link mayActOn}. `mode` is passed on to the forge write guard. */
+/**
+ * The answer of {@link mayActOn}. `mode` is passed on to the forge write
+ * guard; `epoch` is the lease the answer was read under, which every write
+ * decided on it must still find in force.
+ */
 export type OwnershipDecision =
-  | { readonly allowed: true; readonly mode: "live" | "shadow" }
+  | { readonly allowed: true; readonly mode: "live" | "shadow"; readonly epoch: number }
   | { readonly allowed: false; readonly reason: OwnershipRefusal };
 
 /**
@@ -69,7 +77,7 @@ export type OwnershipDecision =
  * question is asked again before every side effect, like consent.
  */
 export function mayActOn(
-  repoId: string,
+  repoId: string | null,
   ownership: OwnershipReading,
   config: OwnershipConfig,
 ): OwnershipDecision {
@@ -77,6 +85,7 @@ export function mayActOn(
   if (repo === undefined) return { allowed: false, reason: "not-listed" };
   if (!repo.owned) return { allowed: false, reason: "not-routed-here" };
   if (repo.mode !== "live" && repo.mode !== "shadow") return { allowed: false, reason: "off" };
+  if (repoId === null) return { allowed: false, reason: "no-stable-id" };
   if (!ownership.readable) return { allowed: false, reason: "ownership-unreadable" };
   const owner = ownership.owner;
   if (owner === null) return { allowed: false, reason: "unclaimed" };
@@ -87,14 +96,19 @@ export function mayActOn(
   ) {
     return { allowed: false, reason: "owned-by-another-instance" };
   }
-  return { allowed: true, mode: repo.mode };
+  return { allowed: true, mode: repo.mode, epoch: owner.epoch };
 }
 
-/** Reads the current holder. Never throws: a failed read is `readable: false`, which {@link mayActOn} refuses. */
+/**
+ * Reads the current holder. Never throws: a failed read is `readable: false`,
+ * which {@link mayActOn} refuses. A repository without a stable id has no
+ * lease to read and reads as unowned.
+ */
 export async function readOwnership(
   store: Pick<RepoOwnershipStore, "owner">,
-  repoId: string,
+  repoId: string | null,
 ): Promise<OwnershipReading> {
+  if (repoId === null) return { readable: true, owner: null };
   try {
     return { readable: true, owner: await store.owner(repoId) };
   } catch {
