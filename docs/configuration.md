@@ -558,14 +558,16 @@ Any combination is allowed. The gate decides which verdicts it needs from these 
 
 The fixer commits in its workspace; Hail checks the commits and pushes them itself.
 
-| Key                 | Default | Meaning                                                                                                 |
-| ------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `enabled`           | `true`  | Run the fixer on findings.                                                                              |
-| `auto_retry`        | `1`     | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.              |
-| `verify_checks`     | `true`  | Run `checks.commands` before pushing, and refuse the push when they fail.                               |
-| `protected_paths`   | `[]`    | Globs a fixer commit may never touch. A commit that does is not pushed.                                 |
-| `test_paths`        | `[]`    | Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides.           |
-| `max_changed_lines` | none    | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. |
+| Key                 | Default        | Meaning                                                                                                                                                                                           |
+| ------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`           | `true`         | Run the fixer on findings.                                                                                                                                                                        |
+| `auto_retry`        | `1`            | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.                                                                                                        |
+| `verify_checks`     | `true`         | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                         |
+| `protected_paths`   | `[]`           | Globs a fixer commit may never touch. A commit that does is not pushed.                                                                                                                           |
+| `test_paths`        | common layouts | Where tests live. A fixer commit that deletes a matching file, switches a test off or removes lines from one is not pushed; a human decides.                                                      |
+| `harness_paths`     | common files   | What decides which tests run and how: `package.json`, runner configuration, task files. A fixer commit that touches one is not pushed; a human decides.                                           |
+| `allow`             | `[]`           | Lift one of these for the fixer: `harness-changes` (anything in `harness_paths`) or `test-changes` (removing lines from an existing test). Deleting or switching off a test always needs a human. |
+| `max_changed_lines` | none           | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                           |
 
 ### `limits`
 

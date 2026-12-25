@@ -287,6 +287,18 @@ test("every push outcome is answered", async (t) => {
   });
 });
 
+test("a fix that touches the tests that judge it hands the findings to a person", async () => {
+  const notice = async (rule: string): Promise<string> => {
+    const w = await ready();
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ rule, action: "needs-human" }] };
+    w.agents.script(fixed());
+    return JSON.stringify((await run(w)).followUps);
+  };
+  assert.match(await notice("harness-changed"), /harness-changed.*yours to settle/u);
+  assert.match(await notice("test-expectation-changed"), /yours to settle/u);
+  assert.doesNotMatch(await notice("protected-path"), /yours to settle/u);
+});
+
 test("after a push that did arrive, the next job finds no verdict at the new head and routes on", async () => {
   const w = await ready();
   w.agents.script(fixed());

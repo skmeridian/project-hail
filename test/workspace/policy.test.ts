@@ -9,6 +9,7 @@ import { evaluatePushPolicy } from "../../src/workspace/policy.js";
 const POLICY: PushPolicy = {
   protectedPaths: [".github/**", "hail.config.yaml", "prompts/**", "scripts/guard-*.sh"],
   testPaths: ["test/**", "*.test.ts"],
+  harnessPaths: ["**/vitest.config.*"],
   lockfiles: [{ lockfile: "pnpm-lock.yaml", manifests: ["package.json"] }],
   maxFiles: 5,
   maxFileBytes: 1000,
@@ -50,6 +51,23 @@ describe("evaluatePushPolicy", () => {
     assert.deepEqual(
       rules(facts({ files: [file("test/a.test.ts", { addedLines: 3, deletedLines: 0 })] })),
       [],
+    );
+  });
+
+  it("needs a human for a change to what runs the tests or to what they expect", () => {
+    const harness = facts({ files: [file("packages/a/vitest.config.ts", { status: "added" })] });
+    assert.deepEqual(rules(harness), ["harness-changed:needs-human"]);
+    assert.deepEqual(evaluatePushPolicy(harness, { ...POLICY, harnessPaths: [] }), []);
+
+    const open = { ...POLICY, mayChangeTests: true };
+    const edited = facts({ files: [file("test/a.test.ts", { deletedLines: 2 })] });
+    assert.deepEqual(rules(edited), ["test-expectation-changed:needs-human"]);
+    assert.deepEqual(evaluatePushPolicy(edited, open), []);
+    const gone = facts({ files: [file("test/a.test.ts", { status: "deleted" })] });
+    assert.deepEqual(
+      evaluatePushPolicy(gone, open).map((violation) => violation.rule),
+      ["test-deleted"],
+      "allowing test changes does not allow removing a test",
     );
   });
 
