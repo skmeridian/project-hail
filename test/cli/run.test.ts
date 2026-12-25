@@ -222,7 +222,7 @@ describe("hail migrate", () => {
     { name: "002_b.sql", sql: "CREATE TABLE b ()" },
     { name: "001_a.sql", sql: "CREATE TABLE a ()" },
   ];
-  const env = { HAIL_DATABASE_URL: "postgres://user:hunter2-value@db.invalid/hail" };
+  const env = { HAIL_DATABASE_URL: "postgres://db.invalid/hail?application_name=hunter2-value" };
 
   it("applies pending migrations in order, reports them, and is a no-op the second time", async () => {
     const recorded = new Set<string>();
