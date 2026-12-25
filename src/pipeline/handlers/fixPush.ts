@@ -21,7 +21,6 @@ import { effect, markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
-import { FIX_RUN_STEP } from "./review.js";
 import type { StoredFinding } from "./reviewPrompt.js";
 import { nextStageKind, ownershipLost, stopNotice, stopWith, withoutConsent } from "./shared.js";
 import { stepJob } from "./stages.js";
@@ -120,9 +119,6 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   shadow mode the same checks run as a dry run, `effect.would` is logged
  *   and the step goes on against the local head, so what follows a push is
  *   exercised as held-back effects too.
- * - A fix round is counted after the push (a dry run that passed counts the
- *   same), or when the fixer validly answered every finding without a change.
- *   A run that pushed nothing else is not a round.
  * - A run with a rejected decline is never "answered".
  * - Every push outcome is answered; none is treated as success by default.
  *
@@ -165,8 +161,6 @@ export async function finishInCheckout(
   const result = parsed.value;
   const judge = (): Promise<JudgedClaim[]> => judgeClaims(checkout, result, scene.specLines, fix);
   const pushed = async (head: string, files: number): Promise<void> => {
-    // Counted only now: a run that pushed nothing is not a fix round.
-    await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
     const done = { threadKey, kind: FIX_PUSH_EFFECT, key: head, head };
     await markDone(deps.kit, scope, done, { startHead: headSha, files });
   };
@@ -240,7 +234,6 @@ export async function finishInCheckout(
       const rejected = judged.filter((claim) => claim.judgement === "rejected").length;
       if (answered && rejected === 0) {
         // Every finding was declined on good ground or deferred: a finished round, not a failure.
-        await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
         return { newHead: headSha, result, judged, mode: "answered" };
       }
       if (rejected > 0) {

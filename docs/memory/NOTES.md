@@ -16,13 +16,13 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ### Current state
 
-- Opt-ins, limit grants, command consent, the verdict log and step budgets have Postgres stores and migrations (block `150`). `createStateStores` in `src/pipeline/stores` builds them for the composition root.
+- Opt-ins, limit grants, command consent, the verdict log and step budgets have Postgres stores and migrations (block `150`), and so do agent runs (`011`). Token usage per pull request stays in `usage_ledger`, under the same run id. `createStateStores` in `src/pipeline/stores` builds them for the composition root.
 - Rows are kept apart by write mode. Consequence for `command` consent: an opt-in given while a repository was in shadow mode does not carry over; after going live a new consent refresh is needed.
 
 ### Next steps
 
 - Compose the stores into the worker and plug the ownership fence into `StateStoreOptions.fence`.
-- An agent-run store on Postgres is still missing. `PgLimitGrantStore.use` records what a grant was spent on; the loop governor does not call it yet.
+- `PgLimitGrantStore.use` records what a grant was spent on; the loop governor does not call it yet.
 
 ---
 
@@ -237,4 +237,4 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - `src/pipeline/handlers` holds `createReviewHandler` (`run.internal-review`) and `createFixHandler` (`run.fixer`), both registered in `HANDLER_FACTORIES`. The handler bundle has an `agentStep` member (`ports.ts`) with what an agent step needs: runners, breakers, budget ledger, verdict log, step counters, checkout ports and per-repository agent settings.
 - Both are tested against in-memory fakes only (`test/pipeline/handlers/agentFakes.ts`, built into the harness).
 - Open: no composition code builds `agentStep`. Missing adapters: workspace manager to `CheckoutPort` and `FixCheckoutPort` (host commit of leftovers, pending diff, dry-run and real push, preserve, claim observation), executor to `AgentPort`, security module to `FixSettings.scanPush`, a durable `StepLedger`, `instructionsFor`, `onExhaustion`.
-- Open: the fixer is fed only by the internal verdict at the current head. External findings and failing checks do not reach it yet. Findings are posted as one comment, not as review threads.
+- The fixer is fed by the internal verdict and by the external reviewers' verdicts at the current head (`fixWork.ts`). Open: failing checks reach it only through a status-check reviewer. Findings are posted as one comment, not as review threads.
