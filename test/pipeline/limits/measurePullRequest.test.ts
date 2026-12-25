@@ -38,6 +38,7 @@ const stat = (path: string, addedLines: number, linesAfter: number) => ({
   linesAfter,
 });
 const FACTS: CheckoutFacts = {
+  baseSha: "base1",
   files: [stat("src/a.ts", 10, 12), stat("yarn.lock", 900, 1200)],
   tree: { ...TREE, manifestPaths: ["package.json"], baseManifestPaths: ["package.json"] },
 };
@@ -103,6 +104,17 @@ describe("measurePullRequest", () => {
     const files = () => Promise.resolve(changed("src/a.ts", "src/hidden.ts"));
     const differs = await measure({ files }).reading;
     assert.deepEqual(differs, { unmeasured: "sources-disagree", totals: NO_TOTALS });
+  });
+
+  it("a rename the checkout pairs and the forge lists as two files is measured", async () => {
+    const files = () => Promise.resolve(changed("src/a.ts", "src/old.ts", "src/new.ts"));
+    const facts = {
+      ...FACTS,
+      files: [...FACTS.files, { ...stat("src/new.ts", 1, 1), oldPath: "src/old.ts" }],
+    };
+    const reading = await measure({ files, checkout: () => Promise.resolve(facts) }).reading;
+    assert.ok("pr" in reading);
+    assert.equal(reading.pr.files, 2);
   });
 
   it("gives no figures about another commit", async () => {

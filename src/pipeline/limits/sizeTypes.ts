@@ -122,6 +122,8 @@ export const DEFAULT_SIZE_LIMITS: SizeLimitsConfig = {
 export interface DiffStatFile {
   /** Repository path after the change. Untrusted text: compared and reported, never interpreted. */
   readonly path: string;
+  /** Where a renamed file was before, when the source pairs renames. */
+  readonly oldPath?: string;
   /** Lines added and removed; null for binary content. */
   readonly addedLines: number | null;
   readonly deletedLines: number | null;
@@ -175,9 +177,27 @@ export interface SizeFacts {
  */
 export interface UnmeasuredSize {
   readonly unmeasured:
-    "file-list-truncated" | "file-list-unreadable" | "checkout-unreadable" | "sources-disagree";
+    | "file-list-truncated"
+    | "file-list-unreadable"
+    | "checkout-unreadable"
+    | "sources-disagree"
+    /** Nobody has measured it, and the asker only plans: the job that runs the step will. */
+    | "not-measured-yet";
   /** The forge's own totals, nothing left out. Null: not known. */
   readonly totals: { readonly changedLines: number | null; readonly files: number | null };
+}
+
+/** The answer to a planning question about a change nobody has measured yet. */
+export const NOT_MEASURED_YET: UnmeasuredSize = {
+  unmeasured: "not-measured-yet",
+  totals: { changedLines: null, files: null },
+};
+
+/** A measured pull request, with the state of the base branch it was compared with. */
+export interface MeasuredPull {
+  readonly baseBranch: string;
+  readonly baseSha: string;
+  readonly pr: ChangeMeasure;
 }
 
 /** The measured change, or why there is no measurement. */

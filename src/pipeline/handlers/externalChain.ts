@@ -23,8 +23,6 @@ export const SUMMON_COMMENT_EFFECT = "external-summon-comment";
 /** Effect kind noting that a read-back did not find that comment: same key, detail `{ at }` (null: forgotten). */
 export const SUMMON_ABSENT_EFFECT = "external-summon-absent";
 
-/** The step whose count per head bounds unanswered requests, and the effect kind that counts each summon once. */
-export const UNANSWERED_STEP = "external-unanswered";
 /** Effect kind of one more round of asking, granted by a trusted `retry`: key `<head>:<n>`, bound to the head. */
 export const EXTERNAL_RETRY_EFFECT = "external-retry";
 

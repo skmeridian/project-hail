@@ -1,7 +1,9 @@
+import type { Account } from "../../authz/types.js";
+import { TransientError } from "../../core/types.js";
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
 import { RunnersPausedError } from "../../core/types.js";
 import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
-import type { CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
+import type { Actor, CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
 import type { NoticeKind } from "../types.js";
 
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "./deps.js";
@@ -121,6 +123,13 @@ export function isOutcome(value: Scope | Outcome): value is Outcome {
   return "kind" in value && "summary" in value;
 }
 
+/** The commit the base branch of a pull request points at now. A base branch that is gone throws. */
+export async function baseTipOf(scope: Scope, pr: PullRequest): Promise<string> {
+  const tip = await scope.host.repo.branchHead(scope.repo, pr.baseBranch);
+  if (tip === null) throw new TransientError("the base branch of the pull request does not exist");
+  return tip;
+}
+
 /** Reads the pull request fresh, or null when the forge says it does not exist. Other errors propagate. */
 export async function readPr(scope: Scope): Promise<PullRequest | null> {
   try {
@@ -172,4 +181,13 @@ export const TERMINAL_NOTICE_EFFECT = "notice.terminal";
 export async function otherLiveJobs(deps: HandlerDeps, self: Job): Promise<Job[]> {
   const jobs = await deps.jobs.list({ threadKey: self.threadKey, states: ["queued", "claimed"] });
   return jobs.filter((job) => job.id !== self.id);
+}
+
+/** A forge actor as the authorization module names it. An actor without an id gets the empty one, which matches nothing. */
+export function accountOf(actor: Actor): Account {
+  return {
+    id: actor.id ?? "",
+    login: actor.login,
+    ...(actor.isBot === undefined ? {} : { isBot: actor.isBot }),
+  };
 }

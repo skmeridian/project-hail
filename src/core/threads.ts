@@ -325,7 +325,14 @@ export function forgeOf(threadKey: string): string {
 }
 
 /** Tables that carry a thread's state under its key, re-keyed with it. `job` and the pipeline's state rows are handled apart. */
-const KEYED_TABLES = ["thread_wait", "hold", "effect", "retry_budget", "preserved_work"] as const;
+const KEYED_TABLES = [
+  "thread_wait",
+  "work_log",
+  "hold",
+  "effect",
+  "retry_budget",
+  "preserved_work",
+] as const;
 
 /**
  * Takes a thread off a key that another repository has now: its own was

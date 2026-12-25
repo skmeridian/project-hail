@@ -4,7 +4,7 @@ import { HostError } from "../../forge/types.js";
 import type { LoopQuestion } from "../handlers/deps.js";
 import type { ChangeSource, CheckoutFacts } from "./changeSource.js";
 import { measureChange } from "./measure.js";
-import type { SizeExclusions, SizeReading, UnmeasuredSize } from "./sizeTypes.js";
+import type { MeasuredPull, SizeExclusions, UnmeasuredSize } from "./sizeTypes.js";
 
 /** Failures that are not about this change: the worker must see them as they are. */
 const PASS_ON: readonly RetryClass[] = [
@@ -46,7 +46,7 @@ export async function measurePullRequest(
   question: LoopQuestion,
   exclusions: SizeExclusions,
   log: Pick<Logger, "event">,
-): Promise<SizeReading> {
+): Promise<MeasuredPull | UnmeasuredSize> {
   const { threadKey, headSha } = question;
   const unmeasured = (
     reason: UnmeasuredSize["unmeasured"],
@@ -90,7 +90,9 @@ export async function measurePullRequest(
     rethrowUnlessUnreadable(error);
     return unmeasured("checkout-unreadable");
   }
-  const inCheckout = new Set(facts.files.map((file) => file.path));
+  // One side may pair a rename that the other lists as a removed and an added file.
+  const inCheckout = new Set(facts.files.flatMap((file) => [file.path, file.oldPath ?? file.path]));
   if (listed.some((file) => !inCheckout.has(file.path))) return unmeasured("sources-disagree");
-  return { pr: measureChange(facts.files, exclusions, facts.tree) };
+  const pr = measureChange(facts.files, exclusions, facts.tree);
+  return { baseBranch: pull.baseBranch, baseSha: facts.baseSha, pr };
 }

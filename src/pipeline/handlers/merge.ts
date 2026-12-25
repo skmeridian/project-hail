@@ -321,9 +321,13 @@ function refused(run: MergeRun, refusal: MergeRefusal, byGate: boolean): StageOu
         ])
       : tellNotice(run, notice);
   if (stop === "wait" && retryAt !== undefined) {
-    // Merging opens again at a known time: say so once and come back then.
+    // Say so once and come back then. The job says what it waits for, so that what ends the wait early can find it.
     const wait = Math.max(RECHECK_MS, retryAt.getTime() - run.deps.clock.now().getTime());
-    return ended(reason, "waiting for a known time", [said, later(run, wait)]);
+    const next = later(run, wait);
+    return ended(reason, "waiting for a known time", [
+      said,
+      { ...next, payload: { ...next.payload, waitsFor: reason } },
+    ]);
   }
   return ended(reason, "refused", [said]);
 }

@@ -8,7 +8,7 @@ import { threadKeyFor } from "../../forge/types.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
-import { ownAccountIds, toAuthzOptions } from "./access.js";
+import { ownAccountIds, externalReviewerIds, toAuthzOptions } from "./access.js";
 import { toConsentPolicy } from "./loop.js";
 import type { RepoIdentities } from "./repoIdentity.js";
 import { toReviewStages } from "./review.js";
@@ -116,6 +116,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         mayOptIn: (actor) => trusted.has(actor.id),
       },
       authz: authz.command,
+      externalReviewerIds: externalReviewerIds(config, settings),
       rateLimits: authz.rateLimits,
       denialNotice: authz.denialNotice,
       tags: {
@@ -126,6 +127,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         approve: settings.commands.approve,
       },
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
+      mentions: settings.mentions,
     };
   };
 
