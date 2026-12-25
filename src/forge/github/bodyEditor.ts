@@ -1,10 +1,11 @@
 import { hasInstructionLine } from "../../util/tags.js";
-import type { Actor } from "../types.js";
+import { isHostError } from "../types.js";
+import type { Actor, PullRequest } from "../types.js";
 import type { GitHubApi } from "./api.js";
 import { at, optString, reqArray, reqInt, reqString } from "./json.js";
 import type { JsonRecord } from "./json.js";
 import { ACTOR_FIELDS, graphqlActor } from "./map.js";
-import type { GitHubPullRequest } from "./types.js";
+import { pullNode, pullVariables } from "./pulls.js";
 
 const WHAT = "GitHub response";
 
@@ -31,11 +32,12 @@ function sameText(a: string, b: string): boolean {
  *
  * Invariant: fails closed. The answer belongs to exactly the text in
  * `pull.body`; a node that holds another text was read after an edit and says
- * nothing about this one. Accounts are compared by id only. An edit by
- * anything but a user account, by an account that is gone or hidden, or one
- * on which GitHub's own fields disagree, is undefined.
+ * nothing about this one. Accounts are compared by id only. An edit by an
+ * account that is gone or hidden, by anything but a user or an app, or one on
+ * which GitHub's own fields disagree, is undefined. An app is reported as the
+ * bot it is; whether it is Hail or a stranger is for the caller's trust rules.
  */
-export function bodyEditorOf(node: JsonRecord, pull: GitHubPullRequest): Actor | null | undefined {
+export function bodyEditorOf(node: JsonRecord, pull: PullRequest): Actor | null | undefined {
   if (!sameText(reqString(node, "body", WHAT), pull.body)) return undefined;
   const editedAt = optString(node, "lastEditedAt", WHAT);
   const editor = graphqlActor(at(node, "editor"));
@@ -47,7 +49,7 @@ export function bodyEditorOf(node: JsonRecord, pull: GitHubPullRequest): Actor |
     return id !== undefined && id === pull.author.id ? null : undefined;
   }
   if (editedAt === undefined || editor?.id === undefined || newest === undefined) return undefined;
-  if (at(node, "editor.__typename") !== "User") return undefined;
+  if (!["User", "Bot"].includes(String(at(node, "editor.__typename")))) return undefined;
   const sameEdit =
     optString(newest, "editedAt", WHAT) === editedAt &&
     graphqlActor(at(newest, "editor"))?.id === editor.id;
@@ -55,25 +57,26 @@ export function bodyEditorOf(node: JsonRecord, pull: GitHubPullRequest): Actor |
 }
 
 /**
- * Adds `bodyLastEditor` to a pull request that REST returned. It costs one
- * GraphQL request, so it asks only when the body has a line that could
- * instruct; for any other body the field stays absent.
+ * Reads who last edited the body of `pull`; the implementation of
+ * `EditHistory.bodyEditor`. It costs one GraphQL request, and none when the
+ * body has no line that could instruct.
  *
- * Invariant: never throws. A read that fails or comes back in part leaves
- * the field absent, and the body is then not trusted.
+ * Invariant: an answer that is refused, missing or incomplete is undefined.
+ * A transient failure and a rate limit are thrown: the job then runs again
+ * later, instead of going on without the instructions.
  */
-export async function withBodyEditor(
+export async function readBodyEditor(
   api: GitHubApi,
-  pull: GitHubPullRequest,
-  variables: Readonly<Record<string, unknown>>,
-  nodeOf: (data: JsonRecord) => JsonRecord,
-): Promise<GitHubPullRequest> {
-  if (!hasInstructionLine(pull.body)) return pull;
+  pull: PullRequest,
+): Promise<Actor | null | undefined> {
+  if (!hasInstructionLine(pull.body)) return undefined;
   try {
-    const data = await api.graphql(BODY_EDITOR_QUERY, variables, { repo: pull.ref.repo });
-    const editor = bodyEditorOf(nodeOf(data), pull);
-    return editor === undefined ? pull : { ...pull, bodyLastEditor: editor };
-  } catch {
-    return pull;
+    const data = await api.graphql(BODY_EDITOR_QUERY, pullVariables(pull.ref), {
+      repo: pull.ref.repo,
+    });
+    return bodyEditorOf(pullNode(data), pull);
+  } catch (error) {
+    if (isHostError(error) && error.retryClass === "fatal") return undefined;
+    throw error;
   }
 }

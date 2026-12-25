@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { GitHubApi } from "../../../src/forge/github/api.js";
+import { createEditHistory } from "../../../src/forge/github/editHistory.js";
 import { createPullRequestReads } from "../../../src/forge/github/pulls.js";
-import { HostError } from "../../../src/forge/types.js";
+import { HostError, RateLimited, isHostError } from "../../../src/forge/types.js";
 import type { Actor } from "../../../src/forge/types.js";
 import { assessBody } from "../../../src/pipeline/trust.js";
-import { R, pr, pullJson, repo } from "./restFixtures.js";
+import { R, pr, pullJson } from "./restFixtures.js";
 import { API, StubTransport, data } from "./stubTransport.js";
 import type { StubReply } from "./stubTransport.js";
 
@@ -37,7 +38,7 @@ function editedBy(editor: unknown, overrides: Record<string, unknown> = {}): unk
 }
 
 interface Read {
-  /** `"unknown"` when the field is absent. */
+  /** `"unknown"` when the adapter says undefined. */
   readonly editor: Actor | null | "unknown";
   /** The `Spec:` lines a policy that trusts only accounts 101 and 102 takes from the body. */
   readonly specLines: readonly string[];
@@ -49,13 +50,15 @@ async function read(reply: StubReply | HostError, body = BODY): Promise<Read> {
   const user = { login: "alice", id: 101, type: "User" };
   transport.on("GET", `${R}/pulls/7`, { json: pullJson({ body, user }) });
   transport.on("POST", /graphql/u, reply);
-  const pull = await createPullRequestReads(new GitHubApi({ transport, apiUrl: API })).get(pr);
-  const known = "bodyLastEditor" in pull;
+  const api = new GitHubApi({ transport, apiUrl: API });
+  const pull = await createPullRequestReads(api).get(pr);
+  assert.equal(transport.requests.length, 1, "reading the pull request itself never asks");
+  const editor = await createEditHistory(api).bodyEditor(pull);
   const { specLines } = assessBody(
     {
       ...{ body: pull.body, author: pull.author, stored: null },
-      lastEditor: pull.bodyLastEditor ?? null,
-      editHistoryKnown: pull.bodyLastEditor !== undefined,
+      lastEditor: editor ?? null,
+      editHistoryKnown: editor !== undefined,
     },
     {
       trustedAuthors: [
@@ -66,7 +69,7 @@ async function read(reply: StubReply | HostError, body = BODY): Promise<Read> {
     },
   );
   return {
-    editor: known ? (pull.bodyLastEditor ?? null) : "unknown",
+    editor: editor === undefined ? "unknown" : editor,
     specLines,
     graphqlCalls: transport.requests.filter((request) => request.method === "POST").length,
   };
@@ -98,10 +101,23 @@ describe("GitHub pull requests: who last edited the body", () => {
     assert.equal(result.editor, null);
   });
 
+  it("reports an app as the bot it is, which instructs nobody", async () => {
+    const result = await read(node(editedBy(account("helper", 102, "Bot"))));
+    assert.deepEqual(result.editor, { login: "helper[bot]", id: "102", isBot: true });
+    assert.deepEqual(result.specLines, []);
+  });
+
+  it("throws when asking again later can help", async () => {
+    await assert.rejects(read(new HostError("transient", "invented")), (error) =>
+      isHostError(error, "transient"),
+    );
+    const limited = new RateLimited("invented", "primary", new Date(0));
+    await assert.rejects(read(limited), (error) => error === limited);
+  });
+
   const unknown: Record<string, StubReply | HostError> = {
     "an editor whose account is gone or hidden": node(editedBy(null)),
     "an editor without an account id": node(editedBy(account("bob"))),
-    "an edit by an app": node(editedBy(account("helper", 102, "Bot"))),
     "an edit by an organisation": node(editedBy(account("octo-org", 102, "Organization"))),
     "a body that was edited after it was read": node(
       editedBy(bob, { body: "Spec: docs/other.md\r\n" }),
@@ -135,7 +151,7 @@ describe("GitHub pull requests: who last edited the body", () => {
       },
     },
     "no such pull request": node(null),
-    "a failed read": new HostError("transient", "invented"),
+    "a read that is refused": new HostError("forbidden", "invented"),
   };
   for (const [name, reply] of Object.entries(unknown)) {
     it(`says nothing, and trusts nothing, for ${name}`, async () => {
@@ -158,15 +174,5 @@ describe("GitHub pull requests: who last edited the body", () => {
       assert.deepEqual([result.graphqlCalls, result.editor], [0, "unknown"], body);
     }
     assert.equal((await read(node(untouched()))).graphqlCalls, 1);
-  });
-
-  it("asks nothing for a list", async () => {
-    const transport = new StubTransport();
-    transport.on("GET", /\/pulls\?/u, { json: [pullJson({ body: BODY })] });
-    const [pull] = await createPullRequestReads(new GitHubApi({ transport, apiUrl: API })).list(
-      repo,
-    );
-    assert.equal(pull !== undefined && "bodyLastEditor" in pull, false);
-    assert.equal(transport.requests.length, 1);
   });
 });

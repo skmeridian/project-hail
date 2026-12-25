@@ -2,7 +2,6 @@ import { HostError, isHostError } from "../types.js";
 import type { ChangedFile, PrFilter, PrRef, PrSize, PullRequests, RepoRef } from "../types.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { withBodyEditor } from "./bodyEditor.js";
 import { at, isRecord, optString, reqBool, reqInt, reqSha, reqString } from "./json.js";
 import type { JsonRecord } from "./json.js";
 import { mapChangedFile, mapPullRequest } from "./map.js";
@@ -107,19 +106,16 @@ export function mapMergeability(node: unknown): GitHubMergeability {
 /**
  * Builds the pull request reads.
  *
- * - `get` reports who last edited a body that holds an instruction line, when
- *   that is certain. `list` never does.
  * - `list` returns every match or throws `truncated`.
  * - `files` throws `truncated` when GitHub's own cap hides files.
  * - `diff` throws `truncated` when GitHub refuses the diff as too large.
  */
 export function createPullRequestReads(api: GitHubApi): GitHubPullRequestReads {
   async function get(pr: PrRef): Promise<GitHubPullRequest> {
-    const pull = mapPullRequest(
+    return mapPullRequest(
       await api.json({ method: "GET", path: pullPath(pr), repo: pr.repo }),
       pr.repo,
     );
-    return withBodyEditor(api, pull, pullVariables(pr), pullNode);
   }
 
   async function size(pr: PrRef): Promise<PrSize> {

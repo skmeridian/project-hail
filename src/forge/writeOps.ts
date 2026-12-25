@@ -90,7 +90,12 @@ export const FORGE_METHOD_ACCESS = {
   ci: { list: "read", failedLog: "read" },
   ciReruns: { rerun: "write" },
   mergeQueue: { enabledFor: "read", entry: "read", enqueue: "write", dequeue: "write" },
-  editHistory: { lastEditors: "read", labelAddedAt: "read", labelAppliedBy: "read" },
+  editHistory: {
+    lastEditors: "read",
+    bodyEditor: "read",
+    labelAddedAt: "read",
+    labelAppliedBy: "read",
+  },
 } as const satisfies AccessShape;
 
 type AccessTable = typeof FORGE_METHOD_ACCESS;
