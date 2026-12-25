@@ -1,6 +1,6 @@
 import { commandAuthors } from "../forge/types.js";
 import type { Actor, Comment } from "../forge/types.js";
-import { mentionsTag, scanProse } from "../util/tags.js";
+import { INSTRUCTION_PREFIX, mentionsTag, scanProse } from "../util/tags.js";
 
 import type { BodyTrust } from "./types.js";
 
@@ -108,7 +108,7 @@ export interface BodyMarkers {
 export const DEFAULT_BODY_MARKERS: BodyMarkers = {
   hold: "bot:hold-merge",
   requireEvidence: "bot:require-evidence",
-  specPrefix: "Spec:",
+  specPrefix: INSTRUCTION_PREFIX,
 };
 
 /** Most `Spec:` lines, holds or evidence requirements read from one body. */

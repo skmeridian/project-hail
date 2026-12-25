@@ -1,0 +1,1 @@
+Fixed: `Spec:` lines in a pull request description on GitHub can now be trusted, when the description's last editor is a trusted account. The adapter always reported that editor as unknown, so no such line was ever trusted. It now reads the editor together with the description, and reports nothing when it is not certain.
