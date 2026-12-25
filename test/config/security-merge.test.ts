@@ -223,7 +223,7 @@ describe("checks and merge", () => {
 
   it("checks the external reviewer chain against the configured reviewers", () => {
     const reviewers = {
-      second: { type: "native-review", logins: ["bob"] },
+      second: { type: "native-review", accounts: [{ id: "77", login: "bob" }] },
       ci: { type: "status-check", check: "example/review", summon_identity: "operator" },
     };
     const chain = (external_review: Raw): Raw => ({

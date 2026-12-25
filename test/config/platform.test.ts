@@ -153,27 +153,27 @@ describe("authz", () => {
 
   it("denies by default: only trust.maintainers hold a role, with the safe matrix", () => {
     const { authz, trust } = widgets(minimal());
-    assert.deepEqual(authz.roles.maintainer.users, ["alice"]);
+    assert.deepEqual(authz.roles.maintainer.users, [{ id: "1001", login: "alice" }]);
     assert.deepEqual(authz.roles.contributor.users, []);
     assert.deepEqual(authz.permissions, DEFAULT_PERMISSIONS);
     assert.equal(authz.fork_policy, "ignore");
     assert.equal(authz.forge_permission.enabled, false);
     assert.deepEqual(authz.rate_limits.per_actor, { max: 10, window: "1h" });
-    assert.deepEqual(trust.command_authors, ["alice"]);
+    assert.deepEqual(trust.command_authors, [{ id: "1001", login: "alice" }]);
     assert.deepEqual(buildPermissionMatrix(authz.permissions).problems, []);
   });
 
   it("maps trust.command_authors onto contributors who may only review and fix", () => {
     const { authz } = widgets(
-      withDefaults({ trust: { maintainers: ["alice"], command_authors: ["bob"] } }),
+      withDefaults({ trust: { maintainers: ["1001"], command_authors: ["1002"] } }),
     );
-    assert.deepEqual(authz.roles.contributor.users, ["bob"]);
+    assert.deepEqual(authz.roles.contributor.users, [{ id: "1002" }]);
     assert.equal(authz.permissions["command.fix"], "contributor");
     assert.equal(authz.permissions["command.review"], "contributor");
     assert.equal(authz.permissions["opt-in"], "maintainer");
     assertIssue(
       withDefaults({
-        trust: { maintainers: ["alice"], command_authors: ["bob"] },
+        trust: { maintainers: ["1001"], command_authors: ["1002"] },
         authz: { forge_permission: { enabled: true } },
       }),
       "defaults.trust.command_authors",
@@ -183,14 +183,69 @@ describe("authz", () => {
 
   it("merges explicit roles with the shorthand and accepts a team as the only maintainer source", () => {
     const merged = widgets(
-      withDefaults({ authz: { roles: { maintainer: { users: ["carol"] } } } }),
+      withDefaults({
+        authz: { roles: { maintainer: { users: ["1003", { id: "1001", login: "renamed" }] } } },
+      }),
     );
-    assert.deepEqual(merged.authz.roles.maintainer.users, ["alice", "carol"]);
+    assert.deepEqual(merged.authz.roles.maintainer.users, [
+      { id: "1001", login: "alice" },
+      { id: "1003" },
+    ]);
     const teamOnly = widgets(
       withDefaults({ trust: {}, authz: { roles: { maintainer: { teams: ["widget-owners"] } } } }),
     );
     assert.deepEqual(teamOnly.trust.maintainers, []);
     assertIssue(withDefaults({ trust: {} }), "defaults.trust.maintainers", /required/u);
+  });
+
+  it("takes stable account ids and refuses a bare login, saying how to find the id", () => {
+    for (const [section, path] of [
+      [{ trust: { maintainers: ["alice"] } }, "defaults.trust.maintainers[0]"],
+      [
+        { authz: { roles: { operator: { users: ["alice"] } } } },
+        "defaults.authz.roles.operator.users[0]",
+      ],
+      [{ authz: { blocked: [{ login: "mallory" }] } }, "defaults.authz.blocked[0].id"],
+      [{ authz: { blocked: [1005] } }, "defaults.authz.blocked[0]"],
+    ] as const) {
+      assertIssue(
+        withDefaults(section),
+        path,
+        /stable id .* not a login.*docs\/authorization\.md/u,
+      );
+    }
+    const { authz } = widgets(
+      withDefaults({
+        authz: {
+          blocked: [
+            "{0f8fad5b-d9cb-469f-a165-70867728950e}",
+            "0f8fad5b-d9cb-469f-a165-70867728950e",
+          ],
+        },
+      }),
+    );
+    assert.equal(authz.blocked.length, 2, "ids compare exactly; nothing is normalised");
+    const base = minimal();
+    const forges = base["forges"] as Record<string, Raw>;
+    assertIssue(
+      { ...base, forges: { main: { ...forges["main"], foreign_bots: ["deps-bot[bot]"] } } },
+      "forges.main.foreign_bots[0]",
+      /not a login/u,
+    );
+    assertIssue(
+      { ...base, forges: { main: { ...forges["main"], bot_id: "hail-bot" } } },
+      "forges.main.bot_id",
+      /not a login/u,
+    );
+  });
+
+  it("reserves a configured ceiling for a run without a price estimate", () => {
+    assert.equal(parseConfig(minimal()).budgets.unpriced_reservation_usd, 5);
+    assertIssue(
+      minimal({ budgets: { unpriced_reservation_usd: 0 } }),
+      "budgets.unpriced_reservation_usd",
+      /./u,
+    );
   });
 
   it("never lets configuration lower a guarded action below maintainer", () => {
@@ -255,11 +310,17 @@ describe("modes, routing and coexistence", () => {
         markers: { prefix: "octobot", read_prefixes: ["oldbot"] },
         commands: { retry: "octo:again" },
       }),
-      forges: { main: { ...forges["main"], foreign_bots: ["deps-bot[bot]"] } },
+      forges: {
+        main: {
+          ...forges["main"],
+          foreign_bots: [{ id: "4242", login: "deps-bot[bot]" }],
+          bot_id: "4000",
+        },
+      },
     };
     const config = parseConfig(raw);
     const repo = widgets(raw);
-    assert.deepEqual(config.forges["main"]?.foreign_bots, ["deps-bot[bot]"]);
+    assert.deepEqual(config.forges["main"]?.foreign_bots, [{ id: "4242", login: "deps-bot[bot]" }]);
     assert.deepEqual(repo.markers, { prefix: "octobot", read_prefixes: ["oldbot"] });
     assert.equal(repo.commands.retry, "octo:again");
     assert.equal(repo.commands.approve, "bot:approve");

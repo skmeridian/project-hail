@@ -110,7 +110,7 @@ export function checkRepo(
   if (named === 0 && !fromForge) {
     report(
       ["trust", "maintainers"],
-      "is required and has no default: list the logins whose pull requests Hail may act on",
+      "is required and has no default: list the accounts whose pull requests Hail may act on",
     );
   }
   const contributorSource =

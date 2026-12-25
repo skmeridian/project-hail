@@ -37,10 +37,12 @@ forges:
       app_id: ${env:HAIL_APP_ID}
       private_key: ${secret:app_key}
     bot_login: hail-bot[bot]
+    bot_id: "4000"
     # A human account, used only where a reviewer ignores bot accounts.
     operator_token: ${secret:operator_token}
     # Other bots on this forge: their writes never start work and are never trusted.
-    foreign_bots: ["deps-bot[bot]"]
+    foreign_bots:
+      - { id: "4242", login: "deps-bot[bot]" }
     webhook:
       secret: ${secret:webhook_secret}
   internal:
@@ -83,7 +85,9 @@ agents:
 reviewers:
   second-opinion:
     type: comment-pattern
-    logins: [review-service]
+    # The reviewer is trusted by account id; the login is for readers.
+    accounts:
+      - { id: "5150", login: review-service }
     approve_pattern: "^No issues found at [0-9a-f]{40}"
     changes_pattern: "^Found [0-9]+ issues?"
     summon_comment: "Please review {head}."
@@ -167,17 +171,19 @@ routing:
 
 defaults:
   trust:
-    # Shorthand for authz.roles.maintainer.users.
-    maintainers: [alice, bob]
+    # Shorthand for authz.roles.maintainer.users. Accounts are stable ids; the login is for readers.
+    maintainers:
+      - { id: "1001", login: alice }
+      - { id: "1002", login: bob }
     body_trust: last-editor
 
   # Who may make Hail do work. Deny by default.
   authz:
     roles:
       maintainer: { teams: [widget-maintainers] }
-      contributor: { users: [carol] }
-      operator: { users: [alice] }
-    blocked: [mallory]
+      contributor: { users: [{ id: "1003", login: carol }] }
+      operator: { users: ["1001"] }
+    blocked: [{ id: "1666", login: mallory }]
     permissions:
       # Contributors may ask for a review; everything else keeps its default.
       command.review: contributor

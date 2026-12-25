@@ -36,7 +36,9 @@ agents:
 defaults:
   trust:
     # Required, and there is no default: whose pull requests Hail may act on.
-    maintainers: [alice, bob]
+    maintainers:
+      - { id: "1001", login: alice }
+      - { id: "1002", login: bob }
   roles:
     review: { agents: [helper] }
     fix: { agents: [helper] }

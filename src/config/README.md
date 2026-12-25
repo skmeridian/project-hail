@@ -23,6 +23,7 @@
 - **A report never echoes a secret-like value.** `checkConfig` shows a setting with a secret-like name (`secret`, `token`, `private_key`, anything under `headers`) only as present.
 - **Errors never echo values.** A `ConfigError` names settings, positions and environment variable names only, so it is always safe to log.
 - **No default for the maintainer allowlist.** A repository with no source of maintainers (`trust.maintainers`, `authz.roles.maintainer`, or a forge permission level mapped to maintainer) fails to load. `trust` is shorthand that resolution folds into `authz`.
+- **Trusted accounts are stable ids.** An entry is the forge's account id, or `{ id, login }` where the login is display only. A bare login is refused, and nothing here resolves a login to an id: that would bring back trust in a name that can be renamed or re-registered.
 - **Deny by default.** The permission matrix starts from the safe defaults, and the actions that release or widen what Hail does cannot be set below maintainer.
 - **Configuration can only make safety rules stricter.** Role profiles are fixed, gate predicates cannot be removed, an unreadable gate input cannot be set to pass, and the secret scan of the bot's own pushes has no off switch.
 - **Repositories are an explicit list.** `configFor` returns `undefined` for anything not listed, and callers treat that as "ignore". `routeRepo` answers what to do with an event: `live`, `shadow` (decide and log, write nothing) or `drop` (not listed, not owned by this instance, or off).

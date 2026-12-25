@@ -16,7 +16,7 @@ describe("config schema", () => {
     assert.equal(repo.merge.strategy, "squash");
     assert.equal(repo.merge.mode, "direct");
     assert.equal(repo.checks.allow_no_checks, false);
-    assert.deepEqual(repo.trust.command_authors, ["alice"]);
+    assert.deepEqual(repo.trust.command_authors, [{ id: "1001", login: "alice" }]);
   });
 
   it("rejects unknown keys with their path, at every level", () => {

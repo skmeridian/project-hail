@@ -36,11 +36,29 @@ describe("checkConfig", () => {
     assert.equal(valueOf(gadgets, "merge.strategy"), '"squash"', "inherited from defaults");
     assert.equal(valueOf(gears, "mode"), '"shadow"');
     assert.equal(valueOf(widgets, "review.max_rounds"), "6");
-    assert.equal(valueOf(widgets, "trust.maintainers"), '["alice", "bob"]');
+    assert.equal(valueOf(widgets, "trust.maintainers[1].id"), '"1002"');
+    assert.equal(valueOf(widgets, "trust.maintainers[1].login"), '"bob"');
     assert.equal(valueOf(widgets, 'authz.permissions["command.review"]'), '"contributor"');
     assert.equal(valueOf(widgets, "external_review.reviewers"), '["second-opinion"]');
     assert.equal(valueOf(gears, "external_review.reviewers"), "[]");
     assert.equal(valueOf(check.installation, "jobs.concurrency"), "3");
+  });
+
+  it("refuses a reviewer named by login: a verdict is trusted by account id", () => {
+    const reviewer = (accounts: unknown) =>
+      checkConfig(minimal({ reviewers: { second: { type: "native-review", accounts } } }));
+    assert.equal(reviewer(["5150", { id: "5151", login: "review-service" }]).ok, true);
+    const refused = reviewer(["review-service"]);
+    assert.deepEqual(
+      refused.problems.map((problem) => problem.path),
+      ["reviewers.second.accounts[0]"],
+    );
+    assert.match(refused.problems[0]?.message ?? "", /stable id .* not a login/u);
+    assert.equal(
+      checkConfig(minimal({ reviewers: { second: { type: "native-review", logins: ["5150"] } } }))
+        .ok,
+      false,
+    );
   });
 
   it("refuses unknown keys and reports every problem without throwing", () => {

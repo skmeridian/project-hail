@@ -56,9 +56,9 @@ describe("per-repository resolution", () => {
   });
 
   it("lets a repository carry its own allowlist and falls back to it for command authors", () => {
-    const repo = widgets(layered({}, { trust: { maintainers: ["bob"] } }));
-    assert.deepEqual(repo.trust.maintainers, ["bob"]);
-    assert.deepEqual(repo.trust.command_authors, ["bob"]);
+    const repo = widgets(layered({}, { trust: { maintainers: ["1002"] } }));
+    assert.deepEqual(repo.trust.maintainers, [{ id: "1002" }]);
+    assert.deepEqual(repo.trust.command_authors, [{ id: "1002" }]);
   });
 
   it("says whether a problem came from the repository entry or from defaults", () => {
