@@ -7,8 +7,15 @@ const MARK_CLASS = /\[(?:\\s|\\[*_#~`:"-]|[ *_#~`:"])+\]/u.source;
 const REPEAT = /(?:[*+?]|\{\d+(?:,\d*)?\})?/u.source;
 const LEADING_MARKS = new RegExp(`^\\^(?:(?:${MARK}|${MARK_CLASS})${REPEAT})*`, "u");
 
-/** Two letters that have to be there: none of them is optional or repeated. */
-const LITERAL_WORD = /^\p{L}{2}(?![*?{])/u;
+/**
+ * What ends a word in a pattern: a literal character that is no letter or digit, white space, `\b`
+ * or the end. It is not optional, because `^Re\s*.*` would leave the word open.
+ */
+const WORD_END = /(?:$|\\(?:[bsW]|[^\p{L}\p{N}])|[^\p{L}\p{N}\\[\](){}.*+?|^])(?![*?{])/u.source;
+/** A whole word, letter for letter: nothing in it is optional, repeated or left open. */
+const WHOLE_WORD = new RegExp(`^\\p{L}{2,}${WORD_END}`, "u");
+const ENDS_WORD = new RegExp(`^${WORD_END}`, "u");
+const LETTERS = /^\p{L}{2,}$/u;
 
 /** The alternatives of a valid pattern outside every group, and where the first unopened `)` stands (or the end). */
 function alternativesOf(source: string): { readonly parts: string[]; readonly end: number } {
@@ -39,17 +46,23 @@ function alternativesOf(source: string): { readonly parts: string[]; readonly en
  * only a line that begins with certain words. Pure.
  *
  * Invariant: true only for `^`, then white space or formatting marks if any,
- * then literal letters. A choice of words stands in one group,
- * `^(?:Reviewed|Checked) commit`, and each choice begins with letters.
- * Everything else is refused, so nothing between `^` and the words can match
- * arbitrary text and undo the anchor.
+ * then at least one whole word: `^Re.*` names none. A choice of words stands
+ * in one group, `^(?:Reviewed|Checked) commit`, and each choice begins with
+ * a whole word. Everything else is refused, so nothing between `^` and the
+ * words can match arbitrary text and undo the anchor. What comes after the
+ * words is not judged: it can reach later lines, so whoever uses the pattern
+ * matches one line at a time.
  */
 export function isLineAnchored(source: string): boolean {
   const marks = LEADING_MARKS.exec(source)?.[0];
   if (marks === undefined || alternativesOf(source).parts.length > 1) return false;
   const rest = source.slice(marks.length);
-  if (!rest.startsWith("(?:")) return LITERAL_WORD.test(rest);
+  if (!rest.startsWith("(?:")) return WHOLE_WORD.test(rest);
   const group = rest.slice(3);
   const { parts, end } = alternativesOf(group);
-  return parts.every((part) => LITERAL_WORD.test(part)) && !/^[*?{]/u.test(group.slice(end + 1));
+  const after = group.slice(end + 1);
+  if (/^[*?{]/u.test(after)) return false;
+  return parts.every((part) =>
+    LETTERS.test(part) ? ENDS_WORD.test(after) : WHOLE_WORD.test(part),
+  );
 }

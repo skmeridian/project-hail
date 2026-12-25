@@ -65,5 +65,11 @@ export type AssignmentDecision =
       readonly effort?: string;
       readonly failoverFrom?: string;
     }
-  | { readonly kind: "paused"; readonly retryAt?: Date; readonly reason: string }
+  | {
+      readonly kind: "paused";
+      readonly retryAt?: Date;
+      readonly reason: string;
+      /** The breakers that pause the role; absent when they could not be read. */
+      readonly held?: readonly Breaker[];
+    }
   | { readonly kind: "halt"; readonly reason: string };
