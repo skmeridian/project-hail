@@ -10,6 +10,8 @@ import { DecisionFence } from "../../core/decisionFence.js";
 import { createHandlerRegistry } from "../../core/handlers.js";
 import { defaultFailureNotice, JOB_FAILED_NOTICE } from "../../core/jobEndings.js";
 import { createLogger } from "../../core/log.js";
+import { createMemoryGate } from "../../core/memoryGate.js";
+import { systemMemoryProbe } from "../../core/memoryProbe.js";
 import { holdOwnership } from "../../core/ownership.js";
 import { createRepoOwnershipStore } from "../../core/ownershipPg.js";
 import { PgJobStore } from "../../core/queue.js";
@@ -31,7 +33,7 @@ import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeForges } from "./forges.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
-import { toRetryPolicy } from "./host.js";
+import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
@@ -319,6 +321,7 @@ export async function composeWorker(
             retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig: new PgRuntimeConfigStore(db),
+            holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide: (repo) =>
@@ -342,7 +345,7 @@ export async function composeWorker(
             mode: options.mode,
             capabilities: options.capabilities,
             retryPolicy: toRetryPolicy(config),
-            caps: { total: config.jobs.short_concurrency, long: config.jobs.concurrency },
+            caps: toWorkerCaps(config),
             staleSeconds: Math.ceil(parseDuration(config.jobs.lease) / 1000),
             heartbeatMs: parseDuration(config.jobs.heartbeat),
             ...(options.shutdownGraceMs === undefined
