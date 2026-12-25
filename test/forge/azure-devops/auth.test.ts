@@ -130,6 +130,15 @@ describe("azure devops identity", () => {
     assert.equal(identity.isBotAccount({ login: "alice" }), false);
   });
 
+  it("decides a bot account by its id, not its sign-in name, when it carries one", () => {
+    // Another account under the bot's sign-in name is not the bot; the bot renamed still is.
+    assert.equal(
+      identity.isBotAccount({ login: "hail-bot", id: "0ther000-0000-4000-8000-000000000009" }),
+      false,
+    );
+    assert.equal(identity.isBotAccount({ login: "renamed", id: BOT.id.toUpperCase() }), true);
+  });
+
   it("hands git a non-empty user name and reports no budget before any response", async () => {
     assert.deepEqual(await identity.gitCredentials(REPO), {
       username: "hail",

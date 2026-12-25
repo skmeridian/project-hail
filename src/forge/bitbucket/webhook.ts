@@ -197,7 +197,19 @@ function commentHints(body: Wire): { pr: number; id: string; payload: Normalised
   const comment = needRecord(body["comment"], "comment");
   const id = String(needId(comment["id"], "comment.id"));
   const text = digString(comment, "content", "raw");
-  return { pr, id, payload: { ...hints, commentId: id, ...(text === null ? {} : { body: text }) } };
+  // The comment's update time (its creation time when never edited): the same
+  // field the comments API reports, so a polled copy has the same version.
+  const editVersion = digString(comment, "updated_on") ?? digString(comment, "created_on");
+  return {
+    pr,
+    id,
+    payload: {
+      ...hints,
+      commentId: id,
+      ...(editVersion === null ? {} : { editVersion }),
+      ...(text === null ? {} : { body: text }),
+    },
+  };
 }
 
 function commentDraft(action: string, body: Wire): Draft {

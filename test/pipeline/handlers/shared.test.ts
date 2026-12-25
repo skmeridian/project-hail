@@ -166,7 +166,7 @@ test("a stop is one notice job, built by the kit, carrying codes and the host's 
     {
       kind: "run.notice",
       threadKey: THREAD,
-      dedupeKey: `${THREAD}:run.notice:fix-failed:max-rounds`,
+      dedupeKey: `${THREAD}:run.notice:fix-failed:max-rounds:${"a".repeat(40)}`,
       payload: {
         notice: "fix-failed",
         reason: "max-rounds",

@@ -1,5 +1,5 @@
 import { mergePayloadDroppingHeadBound } from "./types.js";
-import type { ClaimedJob, JobKind, JsonObject, JsonValue, NewJob, Outcome } from "./types.js";
+import type { ClaimedJob, Job, JobKind, JsonObject, JsonValue, NewJob, Outcome } from "./types.js";
 
 /**
  * What the host knows about a thread's head at the moment a stale plan is
@@ -87,8 +87,10 @@ export const JOB_FAILED_NOTICE = "job-failed";
  * job's thread.
  *
  * Invariants:
- * - The dedupe key names the failed kind and the failure reason, so a step
- *   that fails again while its notice is still queued yields one notice.
+ * - The dedupe key names the failed kind, the failure reason and the head
+ *   commit the failed job was about, so a step that fails again while its
+ *   notice is still queued yields one notice, and a failure at a new head
+ *   is a new notice. The head travels in the payload as `headSha`.
  * - The payload carries identifiers and stable codes only, never error text:
  *   the notice handler reads the failed row and guards what it posts.
  * - A failed notice job gets no notice of its own, so notices cannot loop.
@@ -96,18 +98,31 @@ export const JOB_FAILED_NOTICE = "job-failed";
 export const defaultFailureNotice: FailureNoticeOf = ({ job }, outcome) => {
   if (job.kind === "run.notice") return null;
   const reason = outcome.reason ?? "failed";
+  const head = headOf(job);
   return {
     kind: "run.notice",
     threadKey: job.threadKey,
-    dedupeKey: `${job.threadKey}:run.notice:${JOB_FAILED_NOTICE}:${job.kind}:${reason}`,
+    dedupeKey: `${job.threadKey}:run.notice:${JOB_FAILED_NOTICE}:${job.kind}:${reason}${headSuffix(head)}`,
     payload: {
       notice: JOB_FAILED_NOTICE,
       failedJobId: job.id,
       failedKind: job.kind,
       reason,
+      ...(head === null ? {} : { headSha: head }),
     },
   };
 };
+
+/** The head commit a job says it is about: a hexadecimal `headSha` in its payload, else null. */
+function headOf(job: Job): string | null {
+  const head = job.payload["headSha"];
+  return typeof head === "string" && /^[0-9a-f]{7,64}$/i.test(head) ? head : null;
+}
+
+/** The part of a notice dedupe key that names the head; empty when the job names none. */
+function headSuffix(head: string | null): string {
+  return head === null ? "" : `:${head}`;
+}
 
 /** The reason code of the notice stored when the notice builder itself threw. */
 export const NOTICE_BUILD_FAILED = "internal-error";
@@ -138,11 +153,13 @@ function errorClassOf(err: unknown): string {
  */
 export function fallbackFailureNotice({ job }: ClaimedJob, builderError: unknown): NewJob | null {
   if (job.kind === "run.notice") return null;
+  const head = headOf(job);
   return {
     kind: "run.notice",
     threadKey: job.threadKey,
-    dedupeKey: `${job.threadKey}:run.notice:${JOB_FAILED_NOTICE}:${job.kind}:${NOTICE_BUILD_FAILED}`,
+    dedupeKey: `${job.threadKey}:run.notice:${JOB_FAILED_NOTICE}:${job.kind}:${NOTICE_BUILD_FAILED}${headSuffix(head)}`,
     payload: {
+      ...(head === null ? {} : { headSha: head }),
       notice: JOB_FAILED_NOTICE,
       failedJobId: job.id,
       failedKind: job.kind,
