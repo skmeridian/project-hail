@@ -158,3 +158,10 @@ export function notices(outcome: OutcomeWithFollowUps): Job["payload"][] {
     .filter((job) => job.kind === "run.notice")
     .map((job) => job.payload);
 }
+
+/** Lists an account as an external reviewer of the repository, by its id. */
+export function listReviewer(w: World, id: string): void {
+  const { settings } = w.harness;
+  if (settings === null) throw new Error("the repository has no settings");
+  w.harness.settings = { ...settings, externalReviewerIds: [id] };
+}
