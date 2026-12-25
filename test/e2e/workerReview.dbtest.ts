@@ -135,7 +135,9 @@ describe("hail worker with an agent, in shadow mode", () => {
     );
   });
   beforeEach(async () => {
-    await scratch.db.query("TRUNCATE job, delivery, processed_event, poll_cursor, thread CASCADE");
+    await scratch.db.query(
+      "TRUNCATE job, delivery, processed_event, poll_cursor, thread, verdict, step_budget, effect CASCADE",
+    );
     await writeFile(record, "");
     github.seen.splice(0);
   });
@@ -166,6 +168,25 @@ describe("hail worker with an agent, in shadow mode", () => {
       context,
     );
     return { code, text: out() + err() };
+  };
+  /** Drains the queue with a governor that lets every round start: the one replaced part besides the outside world. */
+  const drainWithGovernor = async (): Promise<string> => {
+    const { context, out, err } = contextOf();
+    const { config } = await loadConfig({
+      env: context.env,
+      files: context.files,
+      path: configFile,
+    });
+    const worker = await composeWorker(config, runtimeOf(context), {
+      mode: "drain",
+      capabilities: new Set(["workspace", "agent"]),
+      schema: scratch.schema,
+      configDir: root.dir,
+      warn: () => undefined,
+      loopGovernor: () => Promise.resolve({ action: "continue" }),
+    });
+    await worker.run();
+    return out() + err();
   };
   const jobs = async (): Promise<unknown[]> =>
     (
@@ -225,22 +246,7 @@ describe("hail worker with an agent, in shadow mode", () => {
   it("with a governor that lets the round start, a review runs once and posts nothing", async () => {
     // The one replaced part besides the outside world, until the real governor is composed.
     assert.equal((await hail("poll", "--once")).code, 0);
-    const { context, out, err } = contextOf();
-    const { config } = await loadConfig({
-      env: context.env,
-      files: context.files,
-      path: configFile,
-    });
-    const worker = await composeWorker(config, runtimeOf(context), {
-      mode: "drain",
-      capabilities: new Set(["workspace", "agent"]),
-      schema: scratch.schema,
-      configDir: root.dir,
-      warn: () => undefined,
-      loopGovernor: () => Promise.resolve({ action: "continue" }),
-    });
-    await worker.run();
-    const text = out() + err();
+    const text = await drainWithGovernor();
     // Each job ends once and the step it planned runs: the fence reaches the ending of a job.
     const [opened, review] = await jobs();
     assert.deepEqual(
@@ -261,5 +267,57 @@ describe("hail worker with an agent, in shadow mode", () => {
     assert.deepEqual(held.rows, []);
     assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
     assertNothingWritten(text);
+  });
+
+  it("with the fixer on, a fix that edits the test script is refused, and nothing leaves", async () => {
+    const good = await readFile(configFile, "utf8");
+    try {
+      const adapter = await readFile(path.join(root.dir, "helper.json"), "utf8");
+      const writes = { "workspace-write": { enforcement: "sandboxed" } };
+      await writeFile(
+        path.join(root.dir, "mender.json"),
+        JSON.stringify({
+          ...(JSON.parse(adapter) as object),
+          args: [[AGENT, "fix-script", record]],
+          profiles: writes,
+        }),
+      );
+      const plain = JSON.parse(good) as {
+        agents: Record<string, object>;
+        defaults: { roles: object };
+      };
+      await writeFile(
+        configFile,
+        JSON.stringify({
+          ...plain,
+          agents: {
+            ...plain.agents,
+            mender: { ...plain.agents["helper"], adapter: "mender.json" },
+          },
+          defaults: {
+            ...plain.defaults,
+            roles: { ...plain.defaults.roles, fix: { agents: ["mender"] } },
+            fix: { enabled: true },
+          },
+        }),
+      );
+      assert.equal((await hail("poll", "--once")).code, 0);
+      const text = await drainWithGovernor();
+      const all = (await jobs()) as { kind: string; reason: string }[];
+      assert.ok(
+        all.some((job) => job.kind === "run.fixer" && job.reason === "push-refused"),
+        text,
+      );
+      assert.match(text, /harness-changed/u);
+      assert.deepEqual(
+        (await agentRuns()).map((run) => run["mode"]),
+        ["review", "fix-script"],
+        "the refused fix is not tried again",
+      );
+      assertNothingWritten(text);
+      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
+    } finally {
+      await writeFile(configFile, good);
+    }
   });
 });

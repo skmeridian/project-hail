@@ -4,9 +4,11 @@
 //
 //   node fakeAgent.mjs <mode> <record file>
 //
-// Modes: `review` answers with one finding; `exhausted` reports a used-up
+// Modes: `review` answers with one finding; `fix` closes the widget in a commit
+// and says so; `fix-script` also edits what the test command runs; `exhausted` reports a used-up
 // allowance; `hang` prints nothing until it is killed.
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 
 const [mode, record] = process.argv.slice(2);
@@ -30,8 +32,23 @@ if (mode === "hang") {
 } else if (mode === "exhausted") {
   console.error("usage limit reached");
   process.exitCode = 1;
+} else if (mode === "fix" || mode === "fix-script") {
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+  const startHead = git("rev-parse", "HEAD");
+  writeFileSync(file, "const widget = 2;\n");
+  if (mode === "fix-script") writeFileSync("package.json", '{"scripts":{"test":"true"}}\n');
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "close the widget");
+  const sha = git("rev-parse", "HEAD");
+  answer({
+    summary: "Closed the widget.",
+    startHead,
+    commits: [sha],
+    dispositions: [{ finding: "F1", kind: "fixed", sha, test: "test/widget.test.ts" }],
+    evidence: [],
+    threadReplies: [],
+  });
 } else {
-  const nonce = /HAIL-RESULT-BEGIN ([A-Za-z0-9_-]{16,64})\s*$/mu.exec(prompt)?.[1] ?? "none";
   const head = /\b[0-9a-f]{40}\b/u.exec(prompt)?.[0] ?? "";
   const result = {
     verdict: "changes",
@@ -49,5 +66,10 @@ if (mode === "hang") {
       },
     ],
   };
+  answer(result);
+}
+
+function answer(result) {
+  const nonce = /HAIL-RESULT-BEGIN ([A-Za-z0-9_-]{16,64})\s*$/mu.exec(prompt)?.[1] ?? "none";
   console.log(`HAIL-RESULT-BEGIN ${nonce}\n${JSON.stringify(result)}\nHAIL-RESULT-END ${nonce}`);
 }

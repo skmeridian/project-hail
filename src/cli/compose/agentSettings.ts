@@ -1,8 +1,13 @@
 import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
 import { estimateTokensFromChars } from "../../core/usage.js";
+import type { FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentRepoSettings, RoleSettings } from "../../pipeline/handlers/ports.js";
 import type { CapabilityProfile, RoleAssignment } from "../../runners/types.js";
+import { securitySettingsFromConfig } from "../../security/fromConfig.js";
+import { decidePush } from "../../security/gate.js";
+import { scanDiff } from "../../security/scan.js";
 import { parseDuration } from "../../util/duration.js";
+import { ownAccountIds } from "./access.js";
 import { bytes } from "./host.js";
 
 /** Output tokens held for a run before it starts, on top of the largest prompt it may get. */
@@ -81,5 +86,39 @@ export function toAgentRepoSettings(
     advisoryFindings: "fix",
     fixSeverities: repo.review.blocking_severities,
     maxAutoRetries: repo.review.max_unusable_results,
+  };
+}
+
+/**
+ * The fix settings of a repository, or null when it wants no fixer.
+ *
+ * Invariants:
+ * - The secret scan runs with the allow-list of the installation's own
+ *   configuration, never with anything from the pull request.
+ * - Only a thread the bot's own account opened may be resolved. A person's
+ *   thread and an external reviewer's are theirs to close.
+ *
+ * @throws {Error} when the security section cannot be honoured.
+ */
+export function toFixSettings(
+  config: HailConfig,
+  repo: RepoConfig,
+  fixerTemplate: string,
+): FixSettings | null {
+  const role = repo.roles.fix;
+  if (!repo.fix.enabled || role === undefined) return null;
+  const { secrets } = securitySettingsFromConfig(repo.security);
+  const own = ownAccountIds(config.forges[repo.forge]);
+  return {
+    fix: toRoleSettings(
+      config,
+      toRoleAssignment("fix", "workspace-write", role),
+      fixerTemplate,
+      bytes(repo.review.max_diff_size),
+    ),
+    scanPush: (diff) => decidePush(scanDiff(diff, secrets)),
+    // The configuration has no key for either. Nothing runs a claimed test yet, so no claim is verified.
+    claimPolicy: { requireTest: false, requireFailFirst: false },
+    mayResolveThread: ({ author }) => author?.id !== undefined && own.includes(author.id),
   };
 }
