@@ -7,7 +7,7 @@ import type {
   PrSnapshot,
   StopKind,
 } from "../types.js";
-import { DEFAULT_GATE_CONFIG } from "./inputs.js";
+import { DEFAULT_GATE_CONFIG, DEFAULT_PARK_EXPIRY_MS, DEFAULT_WAIT_EXPIRY_MS } from "./inputs.js";
 import type { GateContext, GateInputs } from "./inputs.js";
 import { UNIVERSAL_PREDICATES } from "./predicates.js";
 
@@ -66,6 +66,38 @@ function unreadableBlocker(
 }
 
 /**
+ * Bounds a quiet stop. A `park` or `wait` blocker gets the time at which it
+ * stops being quiet: the configured limit after the wait on record for the
+ * same reason began, or after this snapshot when none is on record. A
+ * blocker evaluated at or past that time is returned as a `refuse` with the
+ * reason `<reason>-expired`, which posts one notice (once per reason and
+ * head). Other stops are returned unchanged.
+ *
+ * Invariant: no `park` or `wait` leaves the gate without an expiry, so
+ * nothing waits unbounded and in silence.
+ */
+export function boundStop(blocker: Blocker, snapshot: PrSnapshot, context: GateContext): Blocker {
+  if (blocker.stop !== "park" && blocker.stop !== "wait") return blocker;
+  const limit =
+    blocker.stop === "park"
+      ? (context.config.parkExpiryMs ?? DEFAULT_PARK_EXPIRY_MS)
+      : (context.config.waitExpiryMs ?? DEFAULT_WAIT_EXPIRY_MS);
+  const waiting = context.inputs.waitingSince;
+  const taken = snapshot.takenAt.getTime();
+  const recorded = waiting?.reason === blocker.reason ? waiting.since.getTime() : Number.NaN;
+  // A start that is missing, unusable or in the future counts from now.
+  const since = Number.isNaN(recorded) || recorded > taken ? taken : recorded;
+  const expiresAt = new Date(since + Math.max(0, limit));
+  if (taken < expiresAt.getTime()) return { ...blocker, expiresAt };
+  return {
+    predicate: blocker.predicate,
+    reason: `${blocker.reason}-expired`,
+    message: `${blocker.message} That has lasted longer than the configured limit.`,
+    stop: "refuse",
+  };
+}
+
+/**
  * Evaluates predicates in order over one snapshot.
  *
  * Invariants:
@@ -78,6 +110,8 @@ function unreadableBlocker(
  * - Blockers are returned in predicate order; the first one decides what
  *   happens (see {@link decideStop}). Evaluation ends at the first `skip`,
  *   because nothing after it can matter and nothing after it should be said.
+ * - Every `park` and `wait` blocker carries an expiry and becomes a refusal
+ *   past it (see {@link boundStop}).
  */
 export function evaluateGate(
   predicates: readonly AnyPredicate[],
@@ -88,14 +122,14 @@ export function evaluateGate(
   for (const predicate of predicates) {
     const unreadable = unreadableBlocker(predicate, snapshot, context);
     if (unreadable !== null) {
-      blockers.push(unreadable);
+      blockers.push(boundStop(unreadable, snapshot, context));
       continue;
     }
     // A predicate whose unreadable inputs are allowed to pass is not run on them.
     if (predicate.inputs.some((field) => !snapshot[field].ok)) continue;
     const result = predicate.check(snapshot, context);
     if (result === "pass") continue;
-    blockers.push(result);
+    blockers.push(boundStop(result, snapshot, context));
     if (result.stop === "skip") break;
   }
   if (blockers.length > 0) return { kind: "blocked", blockers };
@@ -103,12 +137,16 @@ export function evaluateGate(
     return {
       kind: "blocked",
       blockers: [
-        {
-          predicate: "head",
-          reason: snapshot.pr.why === "rate-limited" ? "rate-limited" : "unreadable",
-          message: "Could not read the pull request head.",
-          stop: "wait",
-        },
+        boundStop(
+          {
+            predicate: "head",
+            reason: snapshot.pr.why === "rate-limited" ? "rate-limited" : "unreadable",
+            message: "Could not read the pull request head.",
+            stop: "wait",
+          },
+          snapshot,
+          context,
+        ),
       ],
     };
   }
@@ -136,24 +174,25 @@ export function universalGate(
   return (snapshot) => evaluateGate(predicates, snapshot, { config, inputs });
 }
 
-/** The predicates evaluated again at the merge point. */
-export function recheckSubset<P extends AnyPredicate>(predicates: readonly P[]): readonly P[] {
-  return predicates.filter((predicate) => predicate.recheckAtMerge === true);
-}
-
 /**
  * The check made on a new snapshot immediately before the merge is written.
  *
- * Invariant: a merge is written only when the re-check predicates pass on
- * facts read after the gate passed AND the head is still the head the gate
- * passed for. A moved head ends the attempt quietly: the push that moved it
- * starts its own review.
+ * Invariants:
+ * - A merge is written only when the predicates pass on facts read after the
+ *   gate passed AND the head is still the head the gate passed for. A moved
+ *   head ends the attempt quietly: the push that moved it starts its own
+ *   review.
+ * - The predicates are the SAME list the gate evaluated, all of them. A
+ *   predicate a policy added is checked here exactly as it was at the gate;
+ *   callers pass the list they gave {@link universalGate}, or use
+ *   {@link createGate}, which binds one list to both.
  */
 export function recheckAtMerge(
   snapshot: PrSnapshot,
   inputs: GateInputs,
   expectedHead: string,
   config: GateContext["config"] = DEFAULT_GATE_CONFIG,
+  predicates: readonly AnyPredicate[] = UNIVERSAL_PREDICATES,
 ): GateResult {
   if (snapshot.pr.ok && snapshot.pr.value.headSha !== expectedHead) {
     return {
@@ -168,7 +207,30 @@ export function recheckAtMerge(
       ],
     };
   }
-  return evaluateGate(recheckSubset(UNIVERSAL_PREDICATES), snapshot, { config, inputs });
+  return evaluateGate(predicates, snapshot, { config, inputs });
+}
+
+/** One predicate list and one configuration, bound to both evaluations of a merge decision. */
+export interface Gate {
+  /** The gate's decision on a snapshot. */
+  evaluate(snapshot: PrSnapshot, inputs: GateInputs): GateResult;
+  /** The same predicates on a new snapshot and freshly read inputs, for the head the gate passed for. */
+  recheck(snapshot: PrSnapshot, inputs: GateInputs, expectedHead: string): GateResult;
+}
+
+/**
+ * Binds a predicate list and a configuration once, so the gate and the check
+ * at the merge point cannot be given different lists.
+ */
+export function createGate(
+  config: GateContext["config"] = DEFAULT_GATE_CONFIG,
+  predicates: readonly AnyPredicate[] = UNIVERSAL_PREDICATES,
+): Gate {
+  return {
+    evaluate: (snapshot, inputs) => evaluateGate(predicates, snapshot, { config, inputs }),
+    recheck: (snapshot, inputs, expectedHead) =>
+      recheckAtMerge(snapshot, inputs, expectedHead, config, predicates),
+  };
 }
 
 /**

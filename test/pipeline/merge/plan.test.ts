@@ -299,8 +299,8 @@ describe("planMerge: refusals", () => {
       { security: ok({ headSha: OTHER_HEAD, secretsClean: true, vulnsWithinPolicy: true }) },
       "secrets-clean",
       "secrets-clean-unreadable",
-      "refuse",
-      true,
+      "wait",
+      false,
     ],
     [
       "a secret in the change",
@@ -359,11 +359,15 @@ describe("planMerge: every unreadable precondition is a refusal, never a plan", 
     it(`${field} unreadable`, () => {
       const r = refused(plan({ [field]: UNREADABLE }));
       assert.equal(r.predicate, predicate);
-      if (field === "killSwitch" || field === "security") {
-        // The merge's own fact, and a scan that did not complete: a person is told.
-        assert.equal(r.reason, `${predicate}-unreadable`);
+      if (field === "killSwitch") {
+        // The merge's own fact: a person is told.
+        assert.equal(r.reason, "kill-switch-unreadable");
         assert.equal(r.stop, "refuse");
         assert.ok(r.notice);
+      } else if (field === "security") {
+        // A scan that did not complete is a bounded wait, never a pass.
+        assert.equal(r.reason, "secrets-clean-unreadable");
+        assert.equal(r.stop, "wait");
       } else {
         assert.equal(r.reason, "unreadable");
         assert.equal(r.stop, "wait");
@@ -379,7 +383,7 @@ describe("planMerge: every unreadable precondition is a refusal, never a plan", 
         assert.equal(r.reason, "kill-switch-rate-limited");
         assert.equal(r.notice, null);
       } else if (field === "security") {
-        assert.equal(r.stop, "refuse");
+        assert.equal(r.stop, "wait");
       } else {
         assert.equal(r.stop, "wait");
         assert.equal(r.reason, "rate-limited");

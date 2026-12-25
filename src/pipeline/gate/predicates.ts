@@ -160,15 +160,37 @@ export const reviewAtHead: Predicate = {
 
 /**
  * The external reviewer chain, when one is configured, approved exactly this
- * head. No chain passes; an approval of another commit asks again.
+ * head. Whether one is configured is read from the gate's configuration and
+ * from nowhere else: a missing verdict never means "not required", so a
+ * facts gatherer that returns nothing cannot open the gate on the internal
+ * review alone. With a chain configured, no verdict asks for the review and
+ * an approval of another commit asks again.
  */
 export const externalReview: Predicate = {
   id: "external-review",
-  inputs: ["pr", "externalVerdict"],
-  check: (snapshot) => {
+  // The verdict is read inside `check`: it is not an input when no chain is configured.
+  inputs: ["pr"],
+  check: (snapshot, context) => {
+    if (context.config.externalReviewRequired !== true) return "pass";
     const head = need(snapshot.pr).headSha;
-    const verdict = need(snapshot.externalVerdict);
-    if (verdict === null) return "pass";
+    const read = snapshot.externalVerdict;
+    if (!read.ok) {
+      return block(
+        "external-review",
+        read.why === "rate-limited" ? "rate-limited" : "unreadable",
+        "Could not read the external reviewers' answer.",
+        "wait",
+      );
+    }
+    const verdict = read.value;
+    if (verdict === null) {
+      return route(
+        "external-review",
+        "external-missing",
+        "No external review is recorded for the current commit.",
+        "run.external-review",
+      );
+    }
     switch (verdict.kind) {
       case "approved":
         return verdict.at === head
@@ -207,18 +229,39 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
-/** Every review thread is resolved. An unreadable thread list counts as unresolved. */
+/**
+ * Every review thread is resolved, and every current thread was answered. A
+ * thread is answered by a qualifying reply: one that is published (visible
+ * to everyone, not pending) and has a known author. A thread somebody
+ * clicked "resolve" on without a word is not answered. A thread the forge
+ * marks as outdated (its code has since changed) needs no reply, only to be
+ * resolved. An unreadable thread list counts as unresolved.
+ */
 export const threadsResolved: Predicate = {
   id: "threads-resolved",
   inputs: ["threads"],
   check: (snapshot) => {
-    const open = need(snapshot.threads).filter((thread) => !thread.resolved).length;
-    return open === 0
+    const threads = need(snapshot.threads);
+    const open = threads.filter((thread) => !thread.resolved).length;
+    if (open > 0) {
+      return block(
+        "threads-resolved",
+        "threads-unresolved",
+        `${String(open)} review thread(s) are unresolved.`,
+        "refuse",
+      );
+    }
+    const silent = threads.filter(
+      (thread) =>
+        thread.outdated !== true &&
+        !thread.replies.some((reply) => reply.published && reply.author !== null),
+    ).length;
+    return silent === 0
       ? "pass"
       : block(
           "threads-resolved",
-          "threads-unresolved",
-          `${String(open)} review thread(s) are unresolved.`,
+          "threads-unanswered",
+          `${String(silent)} review thread(s) were resolved without a published reply.`,
           "refuse",
         );
   },
@@ -307,22 +350,23 @@ function scanPredicate(
     check: (snapshot, context) => {
       const scan = pick(context);
       if (scan.head !== need(snapshot.pr).headSha || scan.outcome === "unreadable") {
+        // Not a verdict on the change: wait for the scan. The wait has an expiry and then tells a person.
         return block(
           id,
           `${id}-unreadable`,
           "A security scan of the current commit did not complete.",
-          "refuse",
+          "wait",
         );
       }
       return scan.outcome === "clean" ? "pass" : block(id, blockedReason, blockedMessage, "refuse");
     },
-    onUnreadable: "refuse",
+    onUnreadable: "wait",
     onFail: "refuse",
     recheckAtMerge: true,
   };
 }
 
-/** The secret scan of exactly this head is clean. A failed or stale scan blocks. */
+/** The secret scan of exactly this head is clean. A failed or stale scan is a bounded wait, never a pass. */
 export const secretsClean: Predicate = scanPredicate(
   "secrets-clean",
   (context) => context.inputs.secrets,
@@ -330,7 +374,7 @@ export const secretsClean: Predicate = scanPredicate(
   "The secret scan found a credential in the pull request.",
 );
 
-/** The vulnerability check of exactly this head is within policy. A failed or stale check blocks. */
+/** The vulnerability check of exactly this head is within policy. A failed or stale check is a bounded wait, never a pass. */
 export const vulnsWithinPolicy: Predicate = scanPredicate(
   "vulns-within-policy",
   (context) => context.inputs.vulnerabilities,
@@ -429,9 +473,11 @@ export const budgetAvailable: Predicate = {
  * allows it, what the reviews say, then the mechanical conditions. Every
  * predicate is evaluated again on a fresh snapshot at the merge point.
  *
- * A `park` here is not a resting place by itself: the handler that acts on
- * it registers a wait WITH an expiry, so a check that never reports or a
- * reviewer that never answers ends in a notice, not in silence.
+ * A `park` or a `wait` here is not a resting place by itself: the evaluator
+ * gives each one an `expiresAt`, the handler registers its wait with that
+ * expiry, and past it the same blocker comes back as a refusal. A check that
+ * never reports or a reviewer that never answers ends in a notice, not in
+ * silence.
  */
 export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   trustedAuthor,

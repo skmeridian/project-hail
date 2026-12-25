@@ -1,4 +1,4 @@
-import { universalGate } from "../../../src/pipeline/gate/index.js";
+import { DEFAULT_GATE_CONFIG, universalGate } from "../../../src/pipeline/gate/index.js";
 import type { ChecksInput } from "../../../src/pipeline/gate/index.js";
 import { gateConfigForMerge } from "../../../src/pipeline/merge/index.js";
 import type {
@@ -128,7 +128,7 @@ export function gateResult(s: Scenario, config: MergeConfig): GateResult {
         author: { login: "bob" },
         body: "Please look at this.",
         createdAt: null,
-        replies: [],
+        replies: [{ author: { login: "alice" }, body: "Done.", published: true }],
       })),
     ),
     mergeability: s.mergeability,
@@ -139,7 +139,10 @@ export function gateResult(s: Scenario, config: MergeConfig): GateResult {
     vulnerabilities: scan((v) => v.vulnsWithinPolicy),
     budget: s.budget,
   });
-  return universalGate(inputs, gateConfigForMerge(config))(snapshot);
+  // A scenario that says something about the external verdict has a reviewer chain configured.
+  const chain = !(s.external.ok && s.external.value === null);
+  const gateConfig = { ...DEFAULT_GATE_CONFIG, externalReviewRequired: chain };
+  return universalGate(inputs, gateConfigForMerge(config, gateConfig))(snapshot);
 }
 
 /** The facts `planMerge` receives for a scenario: the merge-specific ones and the gate's result. */

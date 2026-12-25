@@ -19,24 +19,28 @@ A plan exists only when the gate passed for exactly the expected head. A blocked
 
 The first one that does not pass decides.
 
-| #   | Predicate             | Passes when                                                         | Otherwise                                                                    |
-| --- | --------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| 1   | `trusted-author`      | The author is on the allowlist.                                     | Stop silently.                                                               |
-| 2   | `consent`             | The pull request is opted in.                                       | Stop silently. Unreadable consent waits and never counts as consent.         |
-| 3   | `open`                | It is open and not a draft.                                         | Stop silently (closed, merged); park (draft).                                |
-| 4   | `hold`                | No hold marker is in force.                                         | Refuse.                                                                      |
-| 5   | `human-review`        | No person has requested changes.                                    | Refuse.                                                                      |
-| 6   | `budget`              | No budget stop is in force.                                         | Refuse.                                                                      |
-| 7   | `approval-at-head`    | A passing review is recorded for exactly this head.                 | Route to a review (none, or another head) or to the fixer (changes).         |
-| 8   | `pending-instruction` | No trusted instruction is newer than the review.                    | Route to the fixer.                                                          |
-| 9   | `external-review`     | No reviewer chain is configured, or it approved exactly this head.  | Park (pending), route (another head, changes), refuse (stalled).             |
-| 10  | `threads-resolved`    | No review thread is unresolved.                                     | Refuse.                                                                      |
-| 11  | `secrets-clean`       | The secret scan of this head is clean.                              | Refuse, also when the scan is for another head or did not complete.          |
-| 12  | `vulns-within-policy` | The vulnerability check of this head is within policy.              | Refuse, likewise.                                                            |
-| 13  | `checks-green`        | The [checks verdict](checks.md) is `green` and is for this head.    | Park (pending, missing), route to the fixer or refuse (red), wait (unknown). |
-| 14  | `mergeable`           | No conflict, and the head contains the base where that is required. | Route to conflict resolution or a branch update, wait (unknown), or refuse.  |
+| #   | Predicate             | Passes when                                                                                   | Otherwise                                                                                                         |
+| --- | --------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 1   | `trusted-author`      | The author is on the allowlist.                                                               | Stop silently.                                                                                                    |
+| 2   | `consent`             | The pull request is opted in.                                                                 | Stop silently. Unreadable consent waits and never counts as consent.                                              |
+| 3   | `open`                | It is open and not a draft.                                                                   | Stop silently (closed, merged); park (draft).                                                                     |
+| 4   | `hold`                | No hold marker is in force.                                                                   | Refuse.                                                                                                           |
+| 5   | `human-review`        | No person has requested changes.                                                              | Refuse.                                                                                                           |
+| 6   | `budget`              | No budget stop is in force.                                                                   | Refuse.                                                                                                           |
+| 7   | `approval-at-head`    | A passing review is recorded for exactly this head.                                           | Route to a review (none, or another head) or to the fixer (changes).                                              |
+| 8   | `pending-instruction` | No trusted instruction is newer than the review.                                              | Route to the fixer.                                                                                               |
+| 9   | `external-review`     | The repository has no reviewer chain configured, or the chain approved exactly this head.     | Route to the external review (no verdict, another head) or the fixer (changes), park (pending), refuse (stalled). |
+| 10  | `threads-resolved`    | Every review thread is resolved, and every thread that is not outdated has a published reply. | Refuse.                                                                                                           |
+| 11  | `secrets-clean`       | The secret scan of this head is clean.                                                        | Refuse (a finding); wait when the scan is for another head or did not complete.                                   |
+| 12  | `vulns-within-policy` | The vulnerability check of this head is within policy.                                        | Refuse, likewise.                                                                                                 |
+| 13  | `checks-green`        | The [checks verdict](checks.md) is `green` and is for this head.                              | Park (pending, missing), route to the fixer or refuse (red), wait (unknown).                                      |
+| 14  | `mergeable`           | No conflict, and the head contains the base where that is required.                           | Route to conflict resolution or a branch update, wait (unknown), or refuse.                                       |
 
-An input the gate could not read is a wait (a refusal for the security scans), never a pass.
+An input the gate could not read is a wait, never a pass. Whether an external review is needed is read from configuration (`externalReviewRequired`), never from the absence of a verdict.
+
+**No quiet stop is unbounded.** Every `park` and `wait` blocker carries an `expiresAt`: the configured limit (`parkExpiryMs`, default one day; `waitExpiryMs`, default one hour) after the wait on record for that reason began. The handler registers its wait with that expiry. Evaluated at or past it, the same blocker comes back as a `refuse` with the reason `<reason>-expired`, which posts one notice. A check that never reports, a reviewer that never answers and a scan that never completes all end that way.
+
+**The merge point re-checks the same list.** `recheckAtMerge` evaluates every predicate the gate evaluated, including ones a policy added, on a new snapshot and freshly read inputs. `createGate(config, predicates)` binds one list to both evaluations.
 
 ### The merge's own conditions, in order
 

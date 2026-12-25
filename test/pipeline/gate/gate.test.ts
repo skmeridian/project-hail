@@ -6,15 +6,19 @@ import {
   decideStop,
   evaluateGate,
   universalGate,
+  boundStop,
+  createGate,
   recheckAtMerge,
-  recheckSubset,
 } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate, GateContext, GateInputs } from "../../../src/pipeline/gate/index.js";
 import { readable, unreadable } from "../../../src/pipeline/types.js";
 import type { GateResult, PrSnapshot, SnapshotField } from "../../../src/pipeline/types.js";
 import { HEAD, OTHER, context, passingInputs, passingSnapshot } from "./fixtures.js";
 
-const thread = (resolved: boolean) => ({
+const reply = (published = true) => ({ author: { login: "alice" }, body: "Done.", published });
+
+/** A review thread; resolved ones carry a published reply unless told otherwise. */
+const thread = (resolved: boolean, replies: readonly ReturnType<typeof reply>[] = [reply()]) => ({
   id: "T1",
   resolved,
   path: "src/widgets/list.ts",
@@ -22,7 +26,7 @@ const thread = (resolved: boolean) => ({
   author: { login: "bob" },
   body: "Is this right?",
   createdAt: null,
-  replies: [],
+  replies,
 });
 
 /** `<stop>:<reason>` of the deciding blocker, `route:<kind>:<reason>` for routes, or `merge`. */
@@ -38,7 +42,9 @@ function gate(
   inputs: Partial<GateInputs> = {},
   config: Partial<GateContext["config"]> = {},
 ): string {
-  const ctx = context(inputs, config);
+  // A test that says something about the external verdict is about a repository with a reviewer chain.
+  const chain = "externalVerdict" in snapshot ? { externalReviewRequired: true } : {};
+  const ctx = context(inputs, { ...chain, ...config });
   return outcome(universalGate(ctx.inputs, ctx.config)(passingSnapshot(snapshot)));
 }
 
@@ -179,13 +185,13 @@ describe("universalGate", () => {
       "a failed secret scan",
       {},
       { secrets: { head: HEAD, outcome: "unreadable" } },
-      "refuse:secrets-clean-unreadable",
+      "wait:secrets-clean-unreadable",
     ],
     [
       "a secret scan of another commit",
       {},
       { secrets: { head: OTHER, outcome: "clean" } },
-      "refuse:secrets-clean-unreadable",
+      "wait:secrets-clean-unreadable",
     ],
     [
       "a blocked vulnerability check",
@@ -197,7 +203,7 @@ describe("universalGate", () => {
       "a stale vulnerability check",
       {},
       { vulnerabilities: { head: OTHER, outcome: "clean" } },
-      "refuse:vulns-within-policy-unreadable",
+      "wait:vulns-within-policy-unreadable",
     ],
     ["pending checks", {}, { checks: { head: HEAD, verdict: "pending" } }, "park:checks-pending"],
     [
@@ -284,6 +290,115 @@ describe("universalGate", () => {
     const unknown = { mergeability: readable({ conflicts: "none" } as const) };
     assert.equal(gate(unknown), "merge");
     assert.equal(gate(unknown, {}, { requireUpToDate: true }), "refuse:base-drift-unknown");
+  });
+});
+
+describe("external review is required by configuration, never by the verdict's absence", () => {
+  const chain = { externalReviewRequired: true };
+
+  it("asks for the review when a chain is configured and no verdict exists", () => {
+    assert.equal(gate({}, {}, chain), "route:run.external-review:external-missing");
+    assert.equal(
+      gate({ externalVerdict: readable(null) }),
+      "route:run.external-review:external-missing",
+    );
+  });
+
+  it("waits when a chain is configured and the verdict cannot be read", () => {
+    assert.equal(gate({ externalVerdict: unreadable() }, {}, chain), "wait:unreadable");
+  });
+
+  it("ignores the verdict, readable or not, when no chain is configured", () => {
+    const off = { externalReviewRequired: false };
+    assert.equal(gate({ externalVerdict: unreadable() }, {}, off), "merge");
+    const stalled = readable({ kind: "stalled", reason: "silent" } as const);
+    assert.equal(gate({ externalVerdict: stalled }, {}, off), "merge");
+  });
+});
+
+describe("review threads need an answer, not only a click", () => {
+  it("refuses a thread resolved without any reply", () => {
+    assert.equal(gate({ threads: readable([thread(true, [])]) }), "refuse:threads-unanswered");
+  });
+
+  it("does not count an unpublished reply or one with no known author", () => {
+    const pending = thread(true, [reply(false)]);
+    const anonymous = thread(true, [{ ...reply(), author: null } as never]);
+    assert.equal(gate({ threads: readable([pending]) }), "refuse:threads-unanswered");
+    assert.equal(gate({ threads: readable([anonymous]) }), "refuse:threads-unanswered");
+  });
+
+  it("needs no reply on an outdated thread, but still needs it resolved", () => {
+    const outdated = { ...thread(true, []), outdated: true };
+    assert.equal(gate({ threads: readable([outdated, thread(true)]) }), "merge");
+    const open = { ...thread(false, []), outdated: true };
+    assert.equal(gate({ threads: readable([open]) }), "refuse:threads-unresolved");
+  });
+});
+
+describe("quiet stops are bounded", () => {
+  const T = (ms: number): Date => new Date(ms);
+  const pending = { checks: { head: HEAD, verdict: "pending" } } as const;
+  const at = (
+    takenAt: Date,
+    inputs: Partial<GateInputs>,
+    config: Partial<GateContext["config"]> = {},
+  ): GateResult => {
+    const ctx = context(inputs, config);
+    return universalGate(ctx.inputs, ctx.config)(passingSnapshot({ takenAt }));
+  };
+
+  it("gives every park and wait blocker an expiry, and no other blocker one", () => {
+    const park = at(T(1000), pending, { parkExpiryMs: 500 });
+    assert.ok(park.kind === "blocked");
+    assert.deepEqual(park.blockers[0]?.expiresAt, T(1500));
+    const wait = at(T(1000), { secrets: { head: HEAD, outcome: "unreadable" } });
+    assert.ok(wait.kind === "blocked");
+    assert.equal(wait.blockers[0]?.stop, "wait");
+    assert.ok(wait.blockers[0].expiresAt instanceof Date);
+    const refuse = at(T(1000), { budget: { stopped: true } });
+    assert.ok(refuse.kind === "blocked");
+    assert.equal(refuse.blockers[0]?.expiresAt, undefined);
+  });
+
+  it("measures from the wait on record and refuses with a notice once it is over", () => {
+    const waitingSince = { reason: "checks-pending", since: T(1000) };
+    const config = { parkExpiryMs: 500 };
+    assert.equal(outcome(at(T(1499), { ...pending, waitingSince }, config)), "park:checks-pending");
+    const late = at(T(1500), { ...pending, waitingSince }, config);
+    assert.equal(outcome(late), "refuse:checks-pending-expired");
+    const stop = decideStop(late);
+    assert.ok(stop.kind === "refuse" && stop.notice);
+  });
+
+  it("does not let a wait on record for another reason, or a start in the future, shorten or stretch it", () => {
+    const other = { reason: "external-pending", since: T(0) };
+    assert.equal(
+      outcome(at(T(5000), { ...pending, waitingSince: other }, { parkExpiryMs: 500 })),
+      "park:checks-pending",
+    );
+    const future = { reason: "checks-pending", since: T(9000) };
+    const result = at(T(5000), { ...pending, waitingSince: future }, { parkExpiryMs: 500 });
+    assert.ok(result.kind === "blocked");
+    assert.deepEqual(result.blockers[0]?.expiresAt, T(5500));
+  });
+
+  it("bounds an unreadable or stale security scan as a wait, then refuses", () => {
+    const stale = { secrets: { head: OTHER, outcome: "clean" } } as const;
+    assert.equal(outcome(at(T(1000), stale)), "wait:secrets-clean-unreadable");
+    const waitingSince = { reason: "secrets-clean-unreadable", since: T(0) };
+    assert.equal(
+      outcome(at(T(1000), { ...stale, waitingSince }, { waitExpiryMs: 1000 })),
+      "refuse:secrets-clean-unreadable-expired",
+    );
+  });
+
+  it("leaves skip, refuse and route blockers as they are", () => {
+    const ctx = context();
+    for (const stop of ["skip", "refuse", "retry"] as const) {
+      const blocker = { predicate: "p", reason: "r", message: "m", stop };
+      assert.equal(boundStop(blocker, passingSnapshot(), ctx), blocker);
+    }
   });
 });
 
@@ -411,7 +526,11 @@ describe("evaluation order", () => {
     const hostile = "zq-untrusted-text";
     const base = passingSnapshot().pr;
     assert.ok(base.ok);
-    const result = mergeEligibility(
+    const chain = context({}, { externalReviewRequired: true });
+    const result = universalGate(
+      chain.inputs,
+      chain.config,
+    )(
       passingSnapshot({
         pr: readable({
           ...base.value,
@@ -430,7 +549,6 @@ describe("evaluation order", () => {
         threads: readable([{ ...thread(false), body: hostile }]),
         externalVerdict: readable({ kind: "stalled", reason: hostile }),
       }),
-      passingInputs(),
     );
     assert.ok(result.kind === "blocked" && result.blockers.length >= 4);
     assert.ok(!JSON.stringify(result).includes(hostile));
@@ -466,7 +584,6 @@ describe("decideStop", () => {
 
 describe("recheckAtMerge", () => {
   it("re-evaluates every universal predicate on the new snapshot", () => {
-    assert.deepEqual(recheckSubset(UNIVERSAL_PREDICATES), UNIVERSAL_PREDICATES);
     assert.deepEqual(recheckAtMerge(passingSnapshot(), passingInputs(), HEAD), {
       kind: "pass",
       head: HEAD,
@@ -497,15 +614,38 @@ describe("recheckAtMerge", () => {
     assert.equal(decideStop(result).kind, "wait");
   });
 
-  it("keeps only predicates marked for the merge point", () => {
-    const once: AnyPredicate = {
-      id: "once",
+  it("checks the same predicate list the gate evaluated, added predicates included", () => {
+    // A policy predicate that is not marked for the merge point and changes its mind.
+    let allowed = true;
+    const added: AnyPredicate = {
+      id: "policy-freeze",
       inputs: [],
-      check: () => "pass",
-      onUnreadable: "wait",
-      onFail: "skip",
+      check: () =>
+        allowed
+          ? "pass"
+          : { predicate: "policy-freeze", reason: "frozen", message: "Frozen.", stop: "refuse" },
+      onUnreadable: "refuse",
+      onFail: "refuse",
     };
-    const again: AnyPredicate = { ...once, id: "again", recheckAtMerge: true };
-    assert.deepEqual(recheckSubset([once, again]), [again]);
+    const gateWithPolicy = createGate(undefined, [...UNIVERSAL_PREDICATES, added]);
+    assert.equal(outcome(gateWithPolicy.evaluate(passingSnapshot(), passingInputs())), "merge");
+    allowed = false;
+    assert.equal(
+      outcome(gateWithPolicy.recheck(passingSnapshot(), passingInputs(), HEAD)),
+      "refuse:frozen",
+    );
+    assert.equal(
+      outcome(
+        recheckAtMerge(passingSnapshot(), passingInputs(), HEAD, undefined, [
+          ...UNIVERSAL_PREDICATES,
+          added,
+        ]),
+      ),
+      "refuse:frozen",
+    );
+    assert.equal(
+      outcome(gateWithPolicy.recheck(passingSnapshot(), passingInputs(), OTHER)),
+      "skip:head-moved",
+    );
   });
 });

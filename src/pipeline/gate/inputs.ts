@@ -43,6 +43,13 @@ export interface GateInputs {
    * Merging then would skip work a human asked for.
    */
   readonly pendingInstruction: Readable<boolean>;
+  /**
+   * The wait already on record for this thread and head, from the wait
+   * store: which blocker reason it is waiting on and since when. Null or
+   * absent: nothing is waiting yet, and a wait that starts now is measured
+   * from the snapshot.
+   */
+  readonly waitingSince?: { readonly reason: string; readonly since: Date } | null;
 }
 
 /** Gate settings. Every option can only make the gate stricter than its default. */
@@ -62,7 +69,22 @@ export interface GateConfig {
    * default, by predicate id. A value looser than the default is ignored.
    */
   readonly unreadable?: Readonly<Record<string, "refuse" | "wait">>;
+  /**
+   * True when an external reviewer chain is configured for the repository.
+   * This, and never the absence of a verdict, decides whether an external
+   * approval is needed. Default false.
+   */
+  readonly externalReviewRequired?: boolean;
+  /** How long a `park` may last before it becomes a refusal with a notice. Default {@link DEFAULT_PARK_EXPIRY_MS}. */
+  readonly parkExpiryMs?: number;
+  /** How long a `wait` may be repeated before it becomes a refusal with a notice. Default {@link DEFAULT_WAIT_EXPIRY_MS}. */
+  readonly waitExpiryMs?: number;
 }
+
+/** Default limit of a `park`: one day. */
+export const DEFAULT_PARK_EXPIRY_MS = 24 * 60 * 60_000;
+/** Default limit of a repeated `wait`: one hour. */
+export const DEFAULT_WAIT_EXPIRY_MS = 60 * 60_000;
 
 /** Default gate settings. */
 export const DEFAULT_GATE_CONFIG: GateConfig = { requireUpToDate: false, fixOnRedChecks: true };

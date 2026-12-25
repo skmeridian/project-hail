@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Gate: an external review is required when configuration says a reviewer chain exists (`externalReviewRequired`), never because a verdict is absent; with a chain configured, no verdict routes to the external review instead of passing.
+- Gate: a review thread counts as answered only with a published reply from a known author; a thread resolved without one blocks (`threads-unanswered`). Outdated threads need no reply.
+- Gate: every `park` and `wait` blocker carries `expiresAt` and becomes a refusal with one notice (`<reason>-expired`) past it, so a check that never reports or a reviewer that never answers no longer waits in silence.
+- Gate: the check at the merge point evaluates the same predicate list the gate evaluated, policy predicates included (`createGate`, or the new `predicates` argument of `recheckAtMerge`); `recheckSubset` is removed.
+- Gate: a security scan that did not complete, or is for another commit, is a bounded wait instead of an immediate refusal.
 - Command tags: a tag inside text that renders as code is no longer read as a command. A closing code fence indented four or more columns does not close the block, an indented line is never a command, and tags inside list-item fences, multi-line inline code, continued quotes and HTML comments are ignored. **Behaviour change:** a tag indented four or more columns (or by a tab) used to count and no longer does.
 - Container health check: the time limit is now a total deadline for the whole probe, so a peer that keeps sending bytes cannot hold the check open.
 - Azure Functions ingest wrapper: a body sent without a declared length is read in chunks and cut off at the size cap instead of being buffered whole first.
