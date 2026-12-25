@@ -177,6 +177,14 @@ A mode in which the CLI reads configuration or environment files from the reposi
 
 Each mode may add `args`, extra `inherit` names and fixed `set` values. `token_env` names the one variable that holds the CLI's own sign-in token. A name that looks like a credential is refused in `inherit` and in the agent's `env_passthrough`; only `token_env` lets it through, to this adapter's own agent process and to nothing else. The commands that check a fix never see it, its value is redacted from logs and transcripts, and a code-host credential is refused here too. A fixed value may use `{scratch}` or `{scratch:<path>}` to point the CLI at a per-run directory. The plan lists only adapter-specific variables; the process host adds its base allowlist and nothing else. Values of variables never appear in a spec, a plan or a log, only their names. `sign_in: { command, token_command }` names the command with which a person signs the CLI in again. Hail shows it in the notice of a paused agent and never runs it.
 
+### Runs that share a sign-in
+
+Some CLIs renew their sign-in in a file: they trade an old token for a new one and write it back. Two runs that do so at the same moment can leave a sign-in that no longer works. An adapter says so with `renews_sign_in: true` in its `subscription` mode, and Hail then lets the runs of that sign-in go one at a time. `codex` and the Grok example are marked, from the vendor's documentation for Codex and as an assumption for Grok; a spoiled sign-in was not provoked. Claude Code is not marked, because its documentation describes a lock of its own for sessions on one machine.
+
+The limit, and what happens when it is reached, is set under [`accounts`](configuration.md#accounts). A run whose host died keeps its place until Hail marks the run as lost.
+
+Hail cannot count sessions that you start yourself. Sign the CLI in a second time in a directory that only Hail uses, and point the worker's `CODEX_HOME` or `GROK_HOME` there, instead of sharing or copying your own.
+
 ### Output
 
 `format: jsonl` reads one JSON event per stdout line; `format: text` treats every stdout line as text.
@@ -314,7 +322,7 @@ Tried on 2026-12-25 on Linux, in the write profile, with an invented file outsid
 | Claude Code | refused       | refused, also through a link in the checkout | `git commit -F <file>` copies the file's text into the new commit's message |
 | Grok        | refused       | **read it**                                  | not needed                                                                  |
 
-The home directory that Hail gives an agent is an empty one of its own, so a tool that looks for a sign-in in `$HOME` finds nothing, and no code-host token is in its environment. The files of the worker's user are still at their usual path. Two of the three tools can open them there, a `gh` sign-in or the private key of a GitHub App included, and Claude Code can copy one into a commit message. Hail looks for secrets in what a commit changes, not in its message (see [security-gate.md](security-gate.md)). So run the worker as a user of its own, keep other sign-ins out of that user's reach, and give the App's key to Hail in a way that the agent's user cannot read, where your system offers one.
+The home directory that Hail gives an agent is an empty one of its own, so a tool that looks for a sign-in in `$HOME` finds nothing, and no code-host token is in its environment. The files of the worker's user are still at their usual path. Two of the three tools can open them there, a `gh` sign-in or the private key of a GitHub App included, and Claude Code can copy one into a commit message. Before a push Hail looks for secrets in the whole commit, its message and its names included, and refuses the push when it finds one (see [security-gate.md](security-gate.md)). It knows secrets by their shape, so any other text of such a file, or a secret that is written in another form, is not recognised. So run the worker as a user of its own, keep other sign-ins out of that user's reach, and give the App's key to Hail in a way that the agent's user cannot read, where your system offers one.
 
 ### Auth modes per adapter
 
@@ -394,10 +402,11 @@ Tried on 2026-12-25 with version 1.0.116 on Linux, signed in with a subscription
 3. **Exclusion.** The caller can exclude runners, as first choice and as failover. The review step excludes every runner that worked on the change when Hail's own fixer pushed the head (`review.distinct_from_fixer`). When only excluded runners could serve the role, the outcome is `halt`.
 4. **Repository trust.** A runner that reads configuration from the repository checkout in its configured auth mode (`requiresTrustedRepoConfig`; `trustedRepoConfigTable` builds the table) is never used unless the caller states that the pull request's content is trusted: not a fork, and an author on the allowlist. Leaving that out counts as untrusted. If no other runner can serve the role, the outcome is `halt`.
 5. **Pauses.** If the chosen runner has an open breaker, the role's failover list is tried in order. A breaker on a wider scope (the pull request, the repository, or everything) pauses every runner.
-6. **Outcome.** `run` with a runner; `paused` when every candidate is paused, with the earliest time one may resume, so the job is re-queued without spending an attempt; or `halt` when no configured runner can ever serve the role, which stops with one notice.
+6. **Busy sign-ins.** An agent whose sign-in has no free place does not run (see [Runs that share a sign-in](#runs-that-share-a-sign-in)). By default the job waits; with `when_busy: failover` the failover list is tried. An agent that wrote the change never reviews it for this reason.
+7. **Outcome.** `run` with a runner; `paused` when every candidate is paused, with the earliest time one may resume, so the job is re-queued without spending an attempt; or `halt` when no configured runner can ever serve the role, which stops with one notice.
 
 When another runner stands in, the role's model override is dropped, since a model id belongs to one runner, and the effort tier is kept. A `downgrade` chosen by the exhaustion policy is applied on top with `applyDowngrade`: same runner, cheaper settings.
 
 Breakers are read fresh from the store before every decision (`assignFromStore`). If they cannot be read, the answer is `paused`: running on a runner that may be exhausted is worse than waiting. A local runner never produces a usage breaker, and `capacity` failures never pause a runner; they are retried.
 
-Log events: `assignment.failover`, `assignment.paused`, `assignment.halt`. See [budgets.md](budgets.md) for the exhaustion policy that opens and closes breakers.
+Log events: `assignment.failover`, `assignment.paused`, `assignment.halt`, `assignment.account-busy`. See [budgets.md](budgets.md) for the exhaustion policy that opens and closes breakers.

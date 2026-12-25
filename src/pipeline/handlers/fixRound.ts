@@ -38,7 +38,7 @@ export function fixTurn(
     ...{ role: fix.fix.assignment.role, profile: "workspace-write", settings: fix.fix },
     round: Object.values(spentByHead).reduce((sum, runs) => sum + runs, 1),
     repoConfigTrusted: authorTrusted,
-    ...{ now: ctx.clock.now(), log: ctx.log },
+    ...{ now: ctx.clock.now(), queuedAt: ctx.job.createdAt, log: ctx.log },
   };
 }
 

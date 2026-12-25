@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -44,9 +44,11 @@ import { claimSettingsFor } from "./claimTests.js";
 import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
+import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { failingChecksAt } from "./requiredChecks.js";
+import { runLogPath } from "./runLogs.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
 
 const HOUR_MS = 3_600_000;
@@ -84,8 +86,8 @@ export interface AgentStepInput {
   readonly env: ConfigEnv;
   /** Registers a credential for redaction; see `composeSecrets`. */
   readonly protect: (value: string) => void;
-  /** The registry `protect` writes to: finds known credentials in text an agent is about to get. */
-  readonly registry: Pick<SecretValueRegistry, "spans">;
+  /** The registry `protect` writes to: finds known credentials in text an agent is about to get, and removes them from its log. */
+  readonly registry: Pick<SecretValueRegistry, "spans" | "scrub">;
   /** Where agents work. Must exist. */
   readonly workRoot: string;
   /** Where only the host writes; outside `workRoot`. Must exist. */
@@ -300,6 +302,9 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     ...{ host, ledger: tracker, runs: stores.runs, hostName: hostname, clock, log },
     ...{ hostEnv: env, fs: nodeScratchFs, gitVersion, agentGitIdentity: identity },
     hostScratchRoot: layout.hostRuns,
+    transcriptRoot: layout.transcripts,
+    scrub: (text) => input.registry.scrub(text),
+    limits: { transcriptMaxBytes: bytes(config.cleanup.transcripts.max_file_size) },
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
   });
   /** How the operator's commands are run, for the checks and for claims. */
@@ -350,6 +355,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     breakers,
     runners: runners.registry,
     runnerAuth: (id) => runners.authOf(id),
+    accountOf: (id) => runners.accountOf(id),
     onExhaustion: createOnExhaustion({
       ...{ breakers, clock, log, candidates },
       policy: toExhaustionConfig(config),
@@ -378,6 +384,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     },
     fixCheckouts,
     hostName: hostname,
+    transcriptFor: (run) => runLogPath(layout.transcripts, run, clock.now(), randomUUID()),
     newNonce: () => randomBytes(24).toString("base64url"),
   };
 }
