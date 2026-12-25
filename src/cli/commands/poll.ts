@@ -1,7 +1,7 @@
 import { loadConfig } from "../../config/load.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
-import { runPollOnce } from "../compose/scheduled.js";
+import { allDone, runPollOnce } from "../compose/scheduled.js";
 import { reportFailure, runtimeOf } from "./worker.js";
 
 /**
@@ -52,8 +52,7 @@ export const pollCommand: Command = {
         runtimeOf(context),
         typeof schema === "string" ? { schema } : {},
       );
-      const failed = report.tasks.some((task) => (task.counts?.["failed"] ?? 0) > 0);
-      return report.ok && !failed ? EXIT_OK : EXIT_FAILURE;
+      return allDone(report) ? EXIT_OK : EXIT_FAILURE;
     } catch (error) {
       return reportFailure(context, "poll", error);
     }

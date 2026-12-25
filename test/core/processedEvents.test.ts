@@ -125,9 +125,15 @@ describe("processedEventKeyOf", () => {
 
 describe("ingestOnce", () => {
   it("takes the same comment version in once, whatever the delivery id", async () => {
-    const { jobs, ingest } = rig();
-    const viaWebhook = await ingest(commentJob("0f8c1d1e-0000-4000-8000-000000000001"));
+    const { jobs, processed, ingest } = rig();
+    const job = commentJob("0f8c1d1e-0000-4000-8000-000000000001");
+    const viaWebhook = await ingest(job);
     assert.equal(viaWebhook.duplicate, false);
+    // Retention keeps the record for as long as this pull request is open.
+    assert.deepEqual(
+      [...processed.rows.values()].map((row) => row.threadKey),
+      [job.threadKey],
+    );
     // The poll sees the same comment later, under its own delivery id and time spelling.
     const viaPoll = await ingest(
       commentJob("poll:comment:9001", { editVersion: "2026-03-01T10:31:00.000+00:00" }),

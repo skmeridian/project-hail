@@ -18,6 +18,7 @@ describe("retention rules", () => {
     assert.deepEqual(processed, {
       table: "processed_event",
       timeColumn: "recorded_at",
+      pullRequest: "not-open",
       keepDays: DEFAULT_RETENTION_DAYS.processedEvent,
     });
     assert.ok(
