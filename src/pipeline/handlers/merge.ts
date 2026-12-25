@@ -108,6 +108,9 @@ export function mergeHandler(deps: GateDeps): Handler {
     }
 
     // In shadow mode too: until the answer is in, nobody knows that the call was not a real one.
+    // A row found `reserved` is taken over. This relies on the order below: `markAttempted` always
+    // comes before the call, so `reserved` means that nothing was sent. Two jobs may both get past
+    // this point, but only the one whose lease holds can mark the attempt.
     const held = await deps.effects.reserve(threadKey, MERGE_EFFECT, rowKey, head);
     if (!held.reserved && held.existing.state !== "reserved") {
       throw new TransientError("the merge of this head is being settled by another job");
@@ -302,7 +305,12 @@ async function refused(
   const { reason, stop, notice, retryAt } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
   if (stop === "skip") {
-    // Somebody armed or queued it already, so the code host carries this head.
+    // Somebody else queued it. Hail has no entry of its own to follow, so it looks again: the queue
+    // may drop the pull request without telling anybody.
+    if (reason === "already-queued") {
+      return ended(reason, "somebody else queued it", [later(run, QUEUE_POLL_MS)]);
+    }
+    // Somebody armed it, so the code host carries this head.
     if (refusal.predicate === "already-requested") {
       await markFinished(run.deps, run.scope, run, "requested");
     }

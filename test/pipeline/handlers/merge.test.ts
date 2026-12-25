@@ -515,6 +515,24 @@ describe("run.merge handler: the merge executor", () => {
       assert.equal(merges(next).length, 1);
     });
 
+    it("keeps looking at an entry somebody else made, and queues the head itself once it is gone", async () => {
+      const s = queued();
+      await s.h.host.need("mergeQueue").enqueue(s.pr.ref, s.pr.headSha);
+      for (let look = 0; look < 2; look += 1) {
+        const { job, queued: next } = await s.merge();
+        assert.equal(job.outcome?.reason, "already-queued");
+        assert.deepEqual(notices(next), []);
+        const [again, ...more] = merges(next);
+        assert.equal(more.length, 0);
+        assert.equal(again?.payload["headSha"], s.pr.headSha);
+        assert.ok(again.availableAt > s.h.clock.now(), "a look later, not a loop");
+      }
+      assert.equal(s.sent("mergeQueue.enqueue"), 1, "only the other one's");
+      s.h.host.setQueueState(s.pr.ref, null);
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-enqueued");
+      assert.equal(s.sent("mergeQueue.enqueue"), 2);
+    });
+
     it("needs two looks to call a missing entry an eviction, then tells once and does not enqueue again", async () => {
       const s = queued();
       await s.merge();

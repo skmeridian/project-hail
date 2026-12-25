@@ -1,0 +1,1 @@
+Fixed: a pull request that somebody else put into the merge queue is looked at again every five minutes (library code), so it no longer stays open unnoticed when the queue drops it. The job that carries out a merge is now told apart by commit, so a queued one for an older commit cannot stand in for a new pass.

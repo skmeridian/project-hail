@@ -167,7 +167,7 @@ After a confirmed merge the waits of the pull request are dropped and the branch
 
 ## The merge queue
 
-In `queue` mode Hail tracks the entry it created (`nextQueueStep`):
+In `queue` mode Hail tracks the entry it created (`nextQueueStep`). An entry that somebody else made is not tracked and never removed: Hail only looks every five minutes whether it is still there, and decides again once it is gone. For its own entry:
 
 | Observation                                          | Step                                                           |
 | ---------------------------------------------------- | -------------------------------------------------------------- |
