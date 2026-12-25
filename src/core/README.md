@@ -27,7 +27,7 @@ Status: the interfaces are in `types.ts` (see [docs/architecture.md](../../docs/
 
 The worker refuses to start on a job store that does not declare `transactionalFollowUps`. The worker is tested against the in-memory fake; the fake and the Postgres job store (`queue.ts`) pass the same conformance suite in `test/core/jobStoreConformance.ts`.
 
-Also implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, thread coverage checks and logging. Not in the tree yet: the Postgres job, thread, effect, wait and verdict stores, their migrations, and the migration runner. Nothing composes the worker into a `hail` command. Typed configuration lives in `src/config`, not here.
+Also implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, thread coverage checks and logging. Not in the tree yet: the Postgres thread, effect, wait and verdict stores and their migrations. Nothing composes the worker into a `hail` command. Typed configuration lives in `src/config`, not here.
 
 The core store on Postgres, so far:
 
