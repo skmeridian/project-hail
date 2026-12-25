@@ -222,7 +222,7 @@ describe("hail poll --once, end to end", () => {
           waits.push(ms);
           // The first pass fails; the later ones find the code host well again.
           status = 200;
-          if (waits.length === 3) stop();
+          if (listings("widgets") === 2) stop();
           return systemClock.sleep(ms, signal);
         },
       },
@@ -238,8 +238,7 @@ describe("hail poll --once, end to end", () => {
       waits.every((ms) => ms <= 50),
       waits.join(),
     );
-    assert.equal(waits.length, 3, "a stop request ends the wait and starts no further pass");
-    assert.ok(listings("widgets") >= 2, String(listings("widgets")));
+    assert.equal(listings("widgets"), 2, "a stop request ends the wait and starts no further pass");
     assert.ok(listings("gadgets") <= 1, "the slow forge is asked once");
   });
 

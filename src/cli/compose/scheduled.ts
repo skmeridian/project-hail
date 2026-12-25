@@ -175,17 +175,20 @@ export async function runPollLoop(
     while (!signal.aborted) {
       const now = clock.now().getTime();
       const due = new Set([...nextAt].filter(([, at]) => at <= now).map(([forgeId]) => forgeId));
-      const poll = pollTaskOf(config, base, (forgeId) => due.has(forgeId));
-      await runTick([poll, ...queueTasksOf(config, base)], {
-        ...{ capabilities: new Set(), clock, log: base.log, signal },
-      });
-      const ended = clock.now().getTime();
-      for (const forgeId of due) {
-        const interval = config.forges[forgeId]?.polling.interval;
-        if (interval !== undefined) nextAt.set(forgeId, ended + parseDuration(interval));
+      // A timer may fire a moment early; then nothing is due yet and the rest is waited out.
+      if (due.size > 0) {
+        const poll = pollTaskOf(config, base, (forgeId) => due.has(forgeId));
+        await runTick([poll, ...queueTasksOf(config, base)], {
+          ...{ capabilities: new Set(), clock, log: base.log, signal },
+        });
+        const ended = clock.now().getTime();
+        for (const forgeId of due) {
+          const interval = config.forges[forgeId]?.polling.interval;
+          if (interval !== undefined) nextAt.set(forgeId, ended + parseDuration(interval));
+        }
       }
       // Only a stop request ends the wait early, and the loop looks at that itself.
-      const wait = Math.max(0, Math.min(...nextAt.values()) - ended);
+      const wait = Math.max(0, Math.min(...nextAt.values()) - clock.now().getTime());
       await clock.sleep(wait, signal).catch(() => undefined);
     }
   });
