@@ -56,7 +56,7 @@ The bounds are settings under `limits`; [limits.md](limits.md) has every default
 | `limits.fix.max_changed_lines_per_round`                          | Keep the default. A fix of several hundred lines is a new change.                                                        |
 | `limits.fix.max_rounds_per_pr`, `limits.review.max_rounds_per_pr` | Keep the defaults to start. Lower them for small, simple changes.                                                        |
 | `limits.no_progress`                                              | Keep it strict, with the action `park`. A loop that is not converging is a question for a person.                        |
-| `limits.max_elapsed`                                              | Allow for nights and weekends if people take part. It counts all time, not only working time.                            |
+| `limits.max_elapsed`                                              | Keep the default to start. It counts only the time in which jobs run, so nights, weekends and queues do not use it up.   |
 | `review.blocking_severities`                                      | Leave `MINOR` out, as the default does. Minor findings can keep a loop going for ever.                                   |
 | `agents.<id>.idle_timeout`, `timeout`                             | Raise the idle limit to about 20 minutes for an agent that is quiet while it thinks. Keep the overall limit as well.     |
 | `checks.wait_timeout`                                             | Set it a little above your slowest normal CI run.                                                                        |

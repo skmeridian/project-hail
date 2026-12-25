@@ -3,7 +3,13 @@ import type { RepoConfig } from "./types.js";
 
 /** One stage of a repository's process, and in plain words what it does there. */
 export interface StageLine {
-  readonly stage: "internal review" | "external review" | "fixer" | "merge";
+  readonly stage:
+    | "internal review"
+    | "external review"
+    | "fixer"
+    | "secret scan"
+    | "vulnerability scan"
+    | "merge";
   /** Host-written text built from fixed wording only. It never repeats a configured string. */
   readonly does: string;
 }
@@ -44,12 +50,26 @@ function fixerLine(repo: RepoConfig): string {
     : "off: never runs, so review findings go to a person";
 }
 
+function secretScanLine({ security }: RepoConfig): string {
+  return security.secret_scan.scan_pull_requests
+    ? "on: a merge needs a clean scan of every commit"
+    : "off: pull requests are not scanned; what Hail pushes always is";
+}
+
+function vulnerabilityScanLine({ security }: RepoConfig): string {
+  const { sources, required } = security.vulnerabilities;
+  if (sources.length === 0) return "off: no source is configured, so nothing is scanned";
+  return required
+    ? "on: a merge needs a scan within policy"
+    : "on: a hit blocks a merge, but a scan that fails does not";
+}
+
 /**
  * Which stages run for a repository and who merges, for `hail config check`.
  * Pure.
  *
  * Invariant: this is a reading of the settings that decide
- * (`reviewStagesOf`, `fix.enabled`, `merge.mode`), never a setting of its
+ * (`reviewStagesOf`, `fix.enabled`, `security`, `merge.mode`), never a setting of its
  * own, so what it says cannot differ from what the handlers are given.
  */
 export function stagesOf(repo: RepoConfig): StageSummary {
@@ -65,6 +85,8 @@ export function stagesOf(repo: RepoConfig): StageSummary {
       { stage: "internal review", does: REVIEW[review.internal] },
       { stage: "external review", does: REVIEW[review.external] },
       { stage: "fixer", does: fixerLine(repo) },
+      { stage: "secret scan", does: secretScanLine(repo) },
+      { stage: "vulnerability scan", does: vulnerabilityScanLine(repo) },
       { stage: "merge", does: `${MERGE[repo.merge.mode]}${unreviewed}` },
     ],
   };

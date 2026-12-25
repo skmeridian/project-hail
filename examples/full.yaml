@@ -219,6 +219,11 @@ defaults:
   markers:
     prefix: hail
 
+  # Who is mentioned when Hail stops and needs an answer. Leave it out to mention nobody.
+  mentions:
+    people: [alice]
+    teams: [octo-org/widget-team]
+
   consent:
     mode: label
     label: bot

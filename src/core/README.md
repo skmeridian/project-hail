@@ -67,10 +67,13 @@ Queue rules worth knowing before changing the SQL:
 | `holds.ts`            | `PgHoldStore`: merge holds that live in the database, not in the pull request text                                                                                                                            |
 | `effects.ts`          | `PgEffectLedger` and `runOnce`: an outward write happens at most once; an attempted effect is settled by its probe, never re-sent blindly                                                                     |
 | `waits.ts`            | `PgWaitStore`: every wait expires; resume and expiry enqueue the follow-up job in the same transaction; stale-head waits are dropped                                                                          |
+| `workLog.ts`          | `PgWorkLog`: when the jobs of a thread were running; a database trigger records every claim that ends                                                                                                         |
 | `breakerClear.ts`     | Ends a pause by hand and queues the work it held up, in one transaction.                                                                                                                                      |
+| `killSwitch.ts`       | The operator's stop for all merging: read from the runtime configuration at every check; anything but unset or `false` is a stop. Lifting it wakes the waiting merges in the same transaction                 |
 | `runtimeConfig.ts`    | `PgRuntimeConfigStore`: operator settings with an audit trail                                                                                                                                                 |
 | `retryBudgetStore.ts` | `PgRetryBudgetStore`: counters per thread, head and step                                                                                                                                                      |
 | `verdictsPg.ts`       | `PgVerdictLog`: the append-only verdict log; a verdict recorded in shadow mode is never returned once the repository is live                                                                                  |
+| `scanResultsPg.ts`    | `PgScanResultStore`: remembered security scans, one per pull request and kind; found only for the same head, base and settings, and within a maximum age                                                      |
 | `stateRows.ts`        | What the verdict log and the stores in `src/pipeline/stores` share: rows kept apart by mode, one writer per thread at a time, the place an ownership fence plugs in, and the move to a new key after a rename |
 
 ### The ownership fence
@@ -102,7 +105,7 @@ The job queue is shared by all instances, so its fence is decided method by meth
 
 **`DecisionFence` binds writes to the lease a decision was made under**, not to the leases the instance holds at the moment of the write. `run` spans one piece of work: a claimed job from its preflight to its ending and its retry spend, or one run of a tick task. The code that reads the lease calls `bind` with it, and one `check` serves every store. An instance that lost a repository and took it back is refused for what it decided before the loss.
 
-The preserved-work store fences `save` and `take` but not `prune`, which deletes by age alone.
+The preserved-work store fences `save` and `take` but not `prune`, which deletes by age alone. `save` is the one write that a run may still make under the key from before a rename: the patch is stored under the key the pull request has now, and only when that thread is the leased repository's.
 
 The other stores were judged by one question: what could a stale owner's write do? A write is fenced when it permits or decides something. It is not when it records something that happened, which must stay possible after the repository is lost.
 
