@@ -36,11 +36,7 @@ function reasonOf(rest: string): string {
 function plainReason(line: string, tag: string): string | null {
   const lead = LEAD.exec(line)?.[0] ?? "";
   const rest = behindTag(line.slice(lead.length), tag);
-  if (rest === null) return null;
-  if (!lead.includes("`")) return reasonOf(rest);
-  // In backticks only when they hold all of the line: otherwise the line talks about the tag.
-  const [inside = "", ...after] = rest.split(/`+/u);
-  return after.join("").replace(JOINT, "") === "" ? reasonOf(inside) : null;
+  return rest === null ? null : reasonOf(rest);
 }
 
 /** The reasons of the hidden markers on a line. A comment that does not end on the line counts too. */
@@ -65,9 +61,9 @@ function hiddenReasons(line: string, tag: string): string[] {
  * Every place where `text` asks for a hold with `tag`. Pure. Two forms count:
  * a line that starts with the tag, whatever follows it, and a hidden marker
  * anywhere on a line (`<!-- tag reason="..." -->`). What follows the tag is the
- * reason. Case does not matter, nor do spaces, list markers, task boxes and
- * emphasis before the tag. A line that is nothing but the tag in backticks
- * counts, because that is how it is copied from the documentation.
+ * reason. Case does not matter, nor do spaces, list markers, task boxes,
+ * emphasis and backticks before the tag: it is copied from the documentation
+ * with its backticks.
  *
  * Invariants:
  * - Reading is generous, because a hold only stops, and one that a person wrote

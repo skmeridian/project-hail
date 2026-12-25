@@ -525,9 +525,8 @@ bot:hold-merge waiting for the release
 <!-- bot:hold-merge reason="release freeze" -->
 ```
 
-- Case does not matter, nor do spaces, list markers, task boxes, headings and emphasis before the tag. The hidden form may stand anywhere on a line.
+- Case does not matter, nor do spaces, list markers, task boxes, headings, emphasis and backticks before the tag. The hidden form may stand anywhere on a line.
 - **A sentence that begins with the tag holds,** even if it only explains the tag. Hail reads a hold generously, because one it missed would let the pull request merge.
-- The tag in backticks holds when nothing else is on the line.
 - **Not a hold:** the tag in a fenced code block or a `>` quote, in the middle of a sentence, or as the beginning of a longer word (`bot:hold-merge-later`). An indented line does count, because it may be a nested list item.
 - In the description a hold counts whoever wrote it, because it only stops. Remove the line to lift it.
 - In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it.

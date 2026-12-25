@@ -36,6 +36,8 @@ for (const tag of ["bot:hold-merge", "wait+now(please)"]) {
       `- \`${tag}\`.`,
       `\`${tag} reason="x"\``,
       `**\`${tag}\`**`,
+      `\`${tag}\` until Friday`,
+      `- \`${tag}\`: holds the merge`,
       `<!-- ${tag} -->`,
       `<!--${other}-->`,
       `Text <!-- ${tag} reason="x" --> more`,
@@ -58,10 +60,9 @@ for (const tag of ["bot:hold-merge", "wait+now(please)"]) {
       `\`\`\`\n\`${tag}\`\n\`\`\``,
       `Write ${tag} to hold.`,
       `Write \`${tag}\` to hold.`,
-      `\`${tag}\` is the tag to use`,
-      `- \`${tag}\`: holds the merge`,
       `${tag}-later`,
       `**${tag}-later**`,
+      `\`${tag}-later\``,
       `${tag}_later`,
       `${tag}2 wait`,
       `<!-- ${tag}-later -->`,
@@ -89,30 +90,43 @@ test("a longer tag with the same beginning is another tag", () => {
   assert.deepEqual(lines("bot:hold-merge\nbot:hold now", "bot:hold-merge"), [1]);
 });
 
-test("hostile input is read in time that grows with its length", () => {
+/** Processor time of one reading, the best of three, so that a busy machine does not count. */
+function cost(text: string, tag: string): number {
+  const runs = [1, 2, 3].map(() => {
+    const before = process.cpuUsage();
+    holdMarks(text, tag);
+    const { user, system } = process.cpuUsage(before);
+    return (user + system) / 1_000;
+  });
+  return Math.min(...runs);
+}
+
+test("hostile input is read in time that grows with its length, not with its square", () => {
   const tag = "bot:hold-merge";
-  const n = 40_000;
-  const hostile = [
-    " ".repeat(n),
-    "- ".repeat(n),
-    "1. ".repeat(n),
-    "*_~`".repeat(n),
-    "[ ] ".repeat(n),
-    "` `` ".repeat(n),
-    "a `b`\n".repeat(n),
-    "`a` <!-- --> ".repeat(n),
-    "<!--".repeat(n),
-    `<!-- ${tag} `.repeat(n / 10),
-    `${tag}${"-".repeat(n)}later`,
-    `${tag} ${"`".repeat(n)}`,
-    `\`${tag}${" `".repeat(n)}x`,
-    `${tag} reason=${" ".repeat(n)}`,
-    `<!-- ${" ".repeat(n)}`,
-  ];
-  for (const line of hostile) {
-    const start = process.hrtime.bigint();
-    holdMarks(line, tag);
-    const ms = Number(process.hrtime.bigint() - start) / 1e6;
-    assert.ok(ms < 2_000, `${JSON.stringify(line.slice(0, 20))} took ${ms.toFixed(0)} ms`);
+  const n = 10_000;
+  const hostile: Readonly<Record<string, (n: number) => string>> = {
+    spaces: (n) => " ".repeat(n),
+    "list markers": (n) => "- ".repeat(n),
+    numbers: (n) => "1. ".repeat(n),
+    "all emphasis": (n) => "*_~`".repeat(n),
+    "task boxes": (n) => "[ ] ".repeat(n),
+    "uneven backticks": (n) => "` `` ".repeat(n),
+    "code on every line": (n) => "a `b`\n".repeat(n),
+    "code and comments": (n) => "`a` <!-- --> ".repeat(n),
+    "open comments": (n) => "<!--".repeat(n),
+    "open markers": (n) => `<!-- ${tag} `.repeat(n),
+    "a long word": (n) => `${tag}${"-".repeat(n)}later`,
+    "tag, then backticks": (n) => `\`${tag}${" `".repeat(n)}x`,
+    "a reason of spaces": (n) => `${tag} reason=${" ".repeat(n)}`,
+    "a marker of spaces": (n) => `<!-- ${" ".repeat(n)}`,
+  };
+  for (const [what, make] of Object.entries(hostile)) {
+    const once = cost(make(n), tag);
+    const fourTimes = cost(make(4 * n), tag);
+    // Linear work costs 4 times as much, quadratic work 16 times. The constant covers what is too short to measure.
+    assert.ok(
+      fourTimes < 9 * once + 60,
+      `${what}: ${once.toFixed(1)} ms, then ${fourTimes.toFixed(1)} ms`,
+    );
   }
 });
