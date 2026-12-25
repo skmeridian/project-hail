@@ -32,7 +32,7 @@
     "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and one end-to-end test takes an invented webhook through it. Every job handler except the ones that route events, run commands, post notices, run the internal review and run the fixer is a placeholder that ends a job as unhandled, and the worker composes no agent to run a review with, so no pull request has ever been reviewed, fixed or merged by Hail.",
     "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
-    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
+    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail poll --once` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
     "**Nothing has been deployed anywhere:** no VM, cluster, cloud account or Windows service. CI builds the container image and runs `hail --version` in it.",
     "**What is solid:** the Postgres job queue, migration runner, effect ledger, thread and wait stores, resource ledger, ownership lease and several other stores are tested against a real Postgres in CI; the process host, the agent executor, the workspace git code and the supervisor are tested with real child processes and real `git` on Linux and Windows.",
     "**macOS is not covered by CI at all.**"
@@ -343,15 +343,18 @@
         },
         {
           "item": "Polling ingest (every forge)",
-          "level": "unit",
-          "wired": "no",
+          "level": "integration",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "src/pipeline/poll/README.md",
             "test/pipeline/poll/task.test.ts",
-            "test/pipeline/poll/diff.test.ts"
+            "test/pipeline/poll/diff.test.ts",
+            "test/pipeline/poll/requests.test.ts",
+            "test/pipeline/poll/pgCursorStore.dbtest.ts",
+            "test/e2e/pollOnce.dbtest.ts"
           ],
-          "limits": "Tested against the in-memory fake code host only, never against an adapter. There is no Postgres store for the poll cursor and no `hail tick` command to run it. Push and check events are not synthesised. A comment that does not move the pull request's update time is found by an hourly re-read."
+          "limits": "`hail poll --once` runs it through the GitHub adapter over an in-memory network, with the cursor and the queue in Postgres. No other adapter was run under it, and it was never run against a real code host. Push and check events are not synthesised. A comment that does not move the pull request's update time is found by an hourly re-read, for opted-in pull requests only."
         },
         {
           "item": "Shared HTTP layer (transport, pagination, rate budget, conditional requests, write throttle)",
@@ -454,6 +457,18 @@
           ],
           "limits": "Experimental. Flags from the documentation only. Plain-text output: failures are read from stderr only. `subscription` mode is refused for untrusted pull requests. Enforcement is prompt-only.",
           "covers": ["adapter:aider"]
+        },
+        {
+          "item": "Example adapter file for the Grok command line (not bundled)",
+          "level": "docs",
+          "wired": "no",
+          "date": "2026-12-25",
+          "evidence": [
+            "docs/runners.md",
+            "examples/adapters/grok.yaml",
+            "test/runners/adapters/examples.test.ts"
+          ],
+          "limits": "Flags were read from the installed CLI's `--help` (version 1.0.116) and Grok's documentation; no session was started. Enforcement is prompt-only. The wording of a used-up allowance is not documented, so it is not recognised."
         },
         {
           "item": "Declarative adapter interpreter (spec schema, launch plan, output parsing, failure classification)",
@@ -731,15 +746,16 @@
           "item": "Thread, wait, hold, runtime-setting and retry-budget stores",
           "level": "integration",
           "wired": "yes",
-          "date": "2026-12-24",
+          "date": "2026-12-25",
           "evidence": [
             "test/core/stateStores.dbtest.ts",
+            "test/core/storeFence.dbtest.ts",
             "test/core/suites/stateStores.suite.ts",
             "test/core/suites/waitStore.suite.ts",
             "test/core/suites/holdStore.suite.ts",
             "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "Composed into `hail worker`. Only holds and effects are asserted through it."
+          "limits": "Composed into `hail worker`. Only holds and effects are asserted through it. A renamed or transferred repository keeps its pull requests, pauses and jobs only when the code host reports an immutable repository id. Threads are not given that id yet, so the rename handling has no effect outside tests."
         },
         {
           "item": "Verdict log, opt-in, limit-grant, command-consent and step-budget stores",
@@ -815,7 +831,7 @@
             "test/core/ownership.test.ts",
             "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "The worker takes and renews the lease, checks it before each job and each write, and puts a job back when another instance holds the repository. The lease epoch fences every store the worker composes. Only the GitHub adapter reads the immutable repository id a lease needs."
+          "limits": "The worker takes and renews the lease, checks it before each job and each write, and puts a job back when another instance holds the repository. The lease epoch fences every store the worker composes. Every adapter reads the immutable repository id a lease needs; outside GitHub that is tested against stubs only."
         },
         {
           "item": "Webhook ingest function and the `node:http` server",
@@ -892,9 +908,10 @@
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/handlers/review.test.ts",
+            "test/pipeline/handlers/distinctReviewer.test.ts",
             "test/cli/compose/agentStep.dbtest.ts"
           ],
-          "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. No command calls it, and no model has ever produced a review for it.",
+          "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. No command calls it, and no model has ever produced a review for it. `review.distinct_from_fixer` is enforced here, but the fixer that records who wrote a head is not composed yet.",
           "covers": ["job:run.internal-review"]
         },
         {
@@ -1114,7 +1131,7 @@
             "test/security/allowList.test.ts",
             "test/security/scanCommand.test.ts"
           ],
-          "limits": "Also run by CI over this repository's tree and each pull request's added lines (the `secret-scan` job). Not run on any other repository."
+          "limits": "Also run by CI over this repository's tree and each pull request's added lines (the `secret-scan` job). Not run on any other repository. A history is scanned commit by commit; that was tested on temporary repositories on Linux and in CI only."
         },
         {
           "item": "Vulnerability audit format `pnpm-audit`",
@@ -1419,8 +1436,12 @@
           "level": "unit",
           "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/cli/run.test.ts", "test/config/check.test.ts"],
-          "limits": "Works: validates a configuration file and prints the effective settings. It does not contact a code host, resolve a secret or check that an account id exists.",
+          "evidence": [
+            "test/cli/run.test.ts",
+            "test/config/check.test.ts",
+            "test/config/stages.test.ts"
+          ],
+          "limits": "Works: validates a configuration file and prints the stages of each repository and the effective settings. It does not contact a code host, resolve a secret or check that an account id exists.",
           "covers": ["command:config check"]
         },
         {
@@ -1452,6 +1473,15 @@
           "evidence": ["src/cli/README.md"],
           "limits": "Would start webhook ingest. The ingest function and server exist as libraries.",
           "covers": ["planned-command:serve"]
+        },
+        {
+          "item": "`hail poll --once`",
+          "level": "integration",
+          "wired": "yes",
+          "date": "2026-12-24",
+          "evidence": ["test/e2e/pollOnce.dbtest.ts", "test/cli/poll.test.ts"],
+          "limits": "One polling pass over served GitHub repositories, for an external timer; there is no loop. Tested against Postgres 17 with an in-memory network; never run against github.com.",
+          "covers": ["command:poll"]
         },
         {
           "item": "`hail worker`",
