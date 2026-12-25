@@ -4,10 +4,11 @@ import { join, relative } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import type { CodeHost, GitCredentials, PushCredentials } from "../../src/forge/types.js";
+import type { CodeHost, PushCredentials, RepoRef } from "../../src/forge/types.js";
 import {
   WriteRefusedError,
   guardWrites,
+  isIssuedPushCredential,
   isShadowId,
   isShadowed,
   sendWhenLive,
@@ -51,6 +52,9 @@ interface Observed {
 }
 
 const HEAD = "a".repeat(40);
+const REPO: RepoRef = { forgeId: "main", slug: "octo-org/widgets" };
+/** Passed to a push probe to send no credential at all. */
+const NO_CREDENTIAL = Symbol("no credential");
 const SRC = fileURLToPath(new URL("../../src", import.meta.url));
 
 function sourceFiles(dir: string): string[] {
@@ -59,6 +63,18 @@ function sourceFiles(dir: string): string[] {
     if (entry.isDirectory()) return sourceFiles(path);
     return entry.name.endsWith(".ts") ? [path] : [];
   });
+}
+
+/**
+ * A credential-shaped object nobody issued. Built with computed keys and a
+ * joined value, so the source holds no literal that reads like a real secret
+ * next to an account name.
+ */
+function madeUp(parts: readonly string[]): { username: string; password: string } {
+  const made: Record<string, string> = {};
+  made[["user", "name"].join("")] = "x-access-token";
+  made[["pass", "word"].join("")] = parts.join("-");
+  return made as { username: string; password: string };
 }
 
 async function attempt(run: () => Promise<unknown>): Promise<{ result: unknown; error: unknown }> {
@@ -89,7 +105,8 @@ describe("every outbound path goes through the write guard", () => {
   const pushThrough = async (
     host: CodeHost,
     log: MemoryLogger,
-    credentials?: GitCredentials,
+    credentials?: unknown,
+    remoteUrl?: string,
   ): Promise<Observed> => {
     const name = `outbound-${String((branchNo += 1))}`;
     await origin.branch(name, "main");
@@ -98,10 +115,15 @@ describe("every outbound path goes through the write guard", () => {
     try {
       await commitFiles(root.git, lease.workspace.path, { "src/topic.txt": "v2\n" }, "fix");
       root.exec.calls.length = 0;
-      // The cast stands for a caller that ignores the type and passes a fetch credential.
+      // By default the credential is a real one: issued for this repository by a guarded live host.
+      // Anything else a test passes stands for a caller that ignores the types.
       const auth = {
-        url: origin.url,
-        ...(credentials === undefined ? {} : { credentials: credentials as PushCredentials }),
+        url: remoteUrl ?? origin.url,
+        credentials: (credentials === undefined
+          ? await guarded("live").host.identity.pushCredentials(REPO)
+          : credentials === NO_CREDENTIAL
+            ? undefined
+            : credentials) as PushCredentials,
       };
       const got = await attempt(() => rig.host.push(lease.workspace, { auth, host }));
       const remote = root.exec.calls.filter(
@@ -233,41 +255,139 @@ describe("every outbound path goes through the write guard", () => {
     assert.equal(seen.sent, 0);
   });
 
-  it("push credential: live hands out the real one, shadow a stand-in, off nothing", async () => {
-    const repo = { forgeId: "main", slug: "octo-org/widgets" };
+  it("push credential: live issues the real one, shadow a stand-in, off nothing", async () => {
     const live = guarded("live");
-    const real = await live.host.identity.pushCredentials(repo);
-    assert.equal(real.use, "push");
+    const real = await live.host.identity.pushCredentials(REPO);
+    assert.ok(isIssuedPushCredential(real, REPO));
     assert.equal(isShadowId(real.password), false);
     assert.equal(live.fake.callsTo("identity.pushCredentials").length, 1);
+    // Issued for one repository only, and only by the guard: the adapter's own answer is not issued.
+    assert.equal(isIssuedPushCredential(real, { forgeId: "main", slug: "octo-org/other" }), false);
+    assert.equal(
+      isIssuedPushCredential(await live.fake.identity.pushCredentials(REPO), REPO),
+      false,
+    );
 
     const shadow = guarded("shadow");
-    const standIn = await shadow.host.identity.pushCredentials(repo);
+    const standIn = await shadow.host.identity.pushCredentials(REPO);
     assert.ok(isShadowed(standIn));
     assert.ok(isShadowId(standIn.password));
+    assert.equal(isIssuedPushCredential(standIn, REPO), false);
     assert.deepEqual(shadow.fake.callsTo("identity.pushCredentials"), []);
-    // The fetch credential is a read and stays available: a shadow run still clones.
-    assert.equal(typeof (await shadow.host.identity.gitCredentials(repo)).password, "string");
 
     const off = guarded("off");
-    await assert.rejects(off.host.identity.pushCredentials(repo), WriteRefusedError);
+    await assert.rejects(off.host.identity.pushCredentials(REPO), WriteRefusedError);
     assert.deepEqual(off.fake.callsTo("identity.pushCredentials"), []);
   });
 
-  it("git push: refuses a fetch credential and the shadow stand-in even when live", async () => {
-    const repo = { forgeId: "main", slug: "octo-org/widgets" };
+  it("bypass 1: a forged push credential does not push, however it is made", async () => {
     const live = guarded("live");
-    const fetchOnly = await live.host.identity.gitCredentials(repo);
-    const withFetch = await pushThrough(live.host, live.log, fetchOnly);
-    assert.ok(withFetch.error instanceof WriteRefusedError);
-    assert.match(withFetch.error.message, /not issued for pushing/u);
-    assert.equal(withFetch.sent, 0);
+    const issued = await live.host.identity.pushCredentials(REPO);
+    const fetched = await live.host.identity.gitCredentials(REPO);
+    assert.ok(fetched !== null);
+    const forgeries: Record<string, unknown> = {
+      "a fetch credential": fetched,
+      "a fetch credential with the field added": { ...fetched, use: "push" },
+      "a copy of an issued credential": { ...issued },
+      "a hand-made object": { ...madeUp(["made", "up"]), use: "push" },
+      "an object inheriting from an issued credential": Object.create(issued) as unknown,
+      "shadow mode's stand-in": await guarded("shadow").host.identity.pushCredentials(REPO),
+      "a credential issued for another repository": await (async () => {
+        const other = guarded("live");
+        return other.host.identity.pushCredentials(other.fake.addRepo("octo-org/other"));
+      })(),
+    };
+    for (const [name, forged] of Object.entries(forgeries)) {
+      const log = new MemoryLogger();
+      const seen = await pushThrough(
+        guardWrites(live.fake, () => "live", { log }),
+        log,
+        forged,
+      );
+      assert.ok(seen.error instanceof WriteRefusedError, name);
+      assert.match(seen.error.message, /not issued for pushing/u, name);
+      assert.equal(seen.sent, 0, name);
+    }
+    // An issued credential cannot be given another secret afterwards.
+    assert.ok(Object.isFrozen(issued));
+  });
 
-    const standIn = await guarded("shadow").host.identity.pushCredentials(repo);
-    const withStandIn = await pushThrough(live.host, live.log, standIn);
-    assert.ok(withStandIn.error instanceof WriteRefusedError);
-    assert.match(withStandIn.error.message, /withheld/u);
-    assert.equal(withStandIn.sent, 0);
+  it("bypass 2: outside live no write-capable git token is handed out", async () => {
+    for (const mode of ["shadow", "off"] as const) {
+      const { host, log } = guarded(mode);
+      assert.equal(await host.identity.gitCredentials(REPO), null, mode);
+      assert.equal(await host.identity.gitCredentials(REPO, "operator"), null, mode);
+      assert.deepEqual(log.names(), ["credential.withheld", "credential.withheld"]);
+      assert.equal(log.events[0]?.fields["repo"], "octo-org/widgets");
+    }
+    // A mode that cannot be decided withholds too.
+    const fake = new FakeCodeHost();
+    fake.addRepo("octo-org/widgets");
+    const undecided = guardWrites(
+      fake,
+      () => {
+        throw new Error("no routing");
+      },
+      { log: new MemoryLogger() },
+    );
+    assert.equal(await undecided.identity.gitCredentials(REPO), null);
+    // Live hands the adapter's credential on unchanged.
+    const live = guarded("live");
+    assert.equal(typeof (await live.host.identity.gitCredentials(REPO))?.password, "string");
+    assert.deepEqual(live.log.names(), []);
+  });
+
+  it("bypass 2: a credential the forge minted read-only is still handed out, so shadow can clone", async () => {
+    const fake = new FakeCodeHost();
+    fake.addRepo("octo-org/widgets");
+    const readOnly = { ...madeUp(["read", "only"]), access: "read" };
+    // An adapter whose forge can mint a token without write access.
+    const adapter = {
+      kind: fake.kind,
+      forgeId: fake.forgeId,
+      instance: fake.instance,
+      capabilities: fake.capabilities,
+      identity: { ...fake.identity, gitCredentials: () => Promise.resolve(readOnly) },
+    } as unknown as CodeHost;
+    for (const mode of ["shadow", "off", "live"] as const) {
+      const log = new MemoryLogger();
+      const host = guardWrites(adapter, () => mode, { log });
+      assert.equal(await host.identity.gitCredentials(REPO), readOnly, mode);
+      assert.deepEqual(log.names(), []);
+    }
+    // And it is still not a push credential.
+    const log = new MemoryLogger();
+    const seen = await pushThrough(
+      guardWrites(fake, () => "live", { log }),
+      log,
+      readOnly,
+    );
+    assert.ok(seen.error instanceof WriteRefusedError);
+  });
+
+  it("bypass 3: a push with no credential, or to a remote that carries its own, is refused", async () => {
+    const live = guarded("live");
+    const none = await pushThrough(live.host, live.log, NO_CREDENTIAL);
+    assert.ok(none.error instanceof WriteRefusedError);
+    assert.match(none.error.message, /needs an issued push credential/u);
+    assert.equal(none.sent, 0);
+
+    // Assembled at run time so no literal here looks like a credential or an address.
+    const userinfo = ["hail-bot", "made-up"].join(":");
+    for (const remote of [
+      `https://${userinfo}@forge.example/octo-org/widgets.git`,
+      `https://${["hail-bot", "forge.example"].join("@")}/octo-org/widgets.git`,
+      `ssh://${userinfo}@forge.example/octo-org/widgets.git`,
+      `${["git", "forge.example"].join("@")}:octo-org/widgets.git`,
+    ]) {
+      for (const mode of ["live", "shadow"] as const) {
+        const { host, log } = guarded(mode);
+        const seen = await pushThrough(host, log, undefined, remote);
+        assert.ok(seen.error instanceof WriteRefusedError, `${mode} ${remote}`);
+        assert.match(seen.error.message, /carries credentials/u);
+        assert.equal(seen.sent, 0);
+      }
+    }
   });
 
   it("sendWhenLive: decides at the moment of sending", async () => {

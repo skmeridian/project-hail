@@ -1,5 +1,5 @@
 import { DEFAULT_WAIT_EXPIRY_SECONDS, byExpiryThenAge } from "../../src/core/waits.js";
-import { expiryNoticeJob, followUpJob } from "../../src/core/waits.js";
+import { expiryNoticeJob, followUpJob, waitRefusal } from "../../src/core/waits.js";
 import type { WaitStoreOptions } from "../../src/core/waits.js";
 import type {
   Clock,
@@ -38,6 +38,8 @@ export class MemoryWaitStore implements WaitStore {
     expiresAt?: Date,
     options: WaitOptions = {},
   ): Promise<void> {
+    const refusal = waitRefusal(reason, options);
+    if (refusal !== null) return Promise.reject(refusal);
     const now = this.clock.now();
     const existing = this.waits.find((wait) => same(wait, threadKey, head, reason));
     const record: WaitRecord = {
@@ -77,7 +79,7 @@ export class MemoryWaitStore implements WaitStore {
       .slice(0, Math.max(0, Math.floor(limit)));
     return this.take(
       (wait) => due.includes(wait),
-      (wait) => (wait.onExpiry === "notice" ? expiryNoticeJob(wait) : followUpJob(wait)),
+      (wait) => (wait.onExpiry === "notice" ? null : followUpJob(wait)) ?? expiryNoticeJob(wait),
     );
   }
 
