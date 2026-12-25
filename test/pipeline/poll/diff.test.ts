@@ -134,7 +134,7 @@ describe("diffRepo: comments and reviews", () => {
           "comment",
           "created",
           "octo-org/widgets#7:comment:c1",
-          { pr: 7, commentId: "c1", author: "bob", body: "bot:review" },
+          { pr: 7, commentId: "c1", editVersion: at(21), author: "bob", body: "bot:review" },
         ],
       ],
     );
@@ -148,6 +148,30 @@ describe("diffRepo: comments and reviews", () => {
       ["octo-org/widgets#7:comment:c2"],
     );
     assert.deepEqual(two.cursor.prs["7"]?.comments, { at: at(21), ids: ["c1", "c2"] });
+  });
+
+  it("carries the version of a comment and of a review, as the webhook does", () => {
+    const opened = pull(9, { updatedAt: at(45) });
+    const result = diff(
+      base(),
+      observe(
+        [
+          seen(opened, {
+            comments: [comment("c5", at(40)), comment("c6", at(41), { updatedAt: at(45) })],
+            reviews: [review("r5", at(42))],
+          }),
+        ],
+        46,
+      ),
+    );
+    const versions = result.events
+      .filter((event) => event.kind === "comment" || event.kind === "review")
+      .map((event) => [event.kind, event.action, event.payload.editVersion]);
+    assert.deepEqual(versions, [
+      ["comment", "created", at(40)],
+      ["comment", "edited", at(45)],
+      ["review", "submitted", at(42)],
+    ]);
   });
 
   it("carries the author's stable account id on comments, reviews and the opening", () => {

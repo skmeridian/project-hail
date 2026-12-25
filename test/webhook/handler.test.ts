@@ -6,6 +6,7 @@ import { createWebhookHandler, forgeIdOf } from "../../src/webhook/handler.js";
 import type { HandleWebhook } from "../../src/webhook/types.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
+import { MemoryProcessedEventStore } from "../fakes/processedEventStore.js";
 import {
   FAKE_SIGNATURE_HEADER,
   FakeIngestStore,
@@ -31,6 +32,7 @@ function rig(forgeIds: readonly string[] = ["github"], maxBodyBytes = 1024): Rig
   const handle = createWebhookHandler({
     sourceFor: (forgeId) => sources.get(forgeId),
     store,
+    processedEvents: new MemoryProcessedEventStore(),
     log,
     clock: new FakeClock(),
     maxBodyBytes,
@@ -230,6 +232,7 @@ describe("createWebhookHandler", () => {
     const second = createWebhookHandler({
       sourceFor: (forgeId) => first.sources.get(forgeId),
       store: first.store,
+      processedEvents: new MemoryProcessedEventStore(),
       log: first.log,
       clock: new FakeClock(),
       maxBodyBytes: 1024,

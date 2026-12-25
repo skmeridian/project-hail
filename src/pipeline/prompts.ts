@@ -93,8 +93,9 @@ export interface PromptRequest {
  * Where an overlay's text was read from.
  *
  * - `config`: the operator's configuration file.
- * - `base-branch`: a file in the repository, read at commit `sha` of the
- *   pull request's BASE branch.
+ * - `base-branch`: a file in the repository, read at commit `sha`, which
+ *   must be the tip of the pull request's BASE branch: the full commit id,
+ *   equal to the run parameter `base` the host computed from a fresh read.
  *
  * There is deliberately no way to name the pull request's head: a file a
  * pull request can change is untrusted and belongs in a data block.
@@ -108,16 +109,26 @@ export interface PromptOverlay {
   readonly source: OverlaySource;
 }
 
-const COMMIT_ID = /^[0-9a-f]{7,64}$/u;
+/** A full commit id: 40 hex digits (SHA-1) or 64 (SHA-256). An abbreviation names no single commit. */
+const FULL_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+
+/** The run parameter that carries the base branch tip a base-branch overlay must have been read at. */
+export const RUN_BASE_KEY = "base";
 
 /**
  * Checks an overlay's provenance and returns its text.
  *
  * Invariant: text reaches the instruction section only from configuration or
- * from the base branch. Anything else is refused: an unknown source, a
- * base-branch source without a commit id, and a "base" commit that is the
- * commit under review (`run.head`), because that is the pull request's own
- * content under another name.
+ * from the tip of the base branch. Anything else is refused:
+ * - an unknown source;
+ * - a base-branch source whose commit is not a FULL id (an abbreviation or a
+ *   ref name can be made to name a commit of the pull request);
+ * - a commit that is not the base branch tip the host states in `run.base`
+ *   (an older base commit, or any commit reachable some other way), or a run
+ *   that states no full `run.base` at all;
+ * - a commit that is the commit under review (`run.head`), compared as
+ *   commit ids, not as text: case does not matter and an abbreviated head
+ *   that the commit begins with counts as the same commit.
  */
 function overlayText(overlay: PromptOverlay | undefined, run: PromptRequest["run"]): string {
   if (overlay === undefined) return "";
@@ -128,10 +139,23 @@ function overlayText(overlay: PromptOverlay | undefined, run: PromptRequest["run
   if (source?.kind !== "base-branch") {
     throw new TypeError("a prompt overlay must come from configuration or the base branch");
   }
-  if (typeof source.sha !== "string" || !COMMIT_ID.test(source.sha)) {
-    throw new TypeError("a base-branch prompt overlay must name the base commit it was read at");
+  const sha = typeof source.sha === "string" ? source.sha.toLowerCase() : "";
+  if (!FULL_COMMIT_ID.test(sha)) {
+    throw new TypeError("a base-branch prompt overlay must name the full commit id it was read at");
   }
-  if (source.sha === run["head"]) {
+  const stated = (key: string): string => {
+    const value: unknown = run[key];
+    return typeof value === "string" ? value.toLowerCase() : "";
+  };
+  const base = stated(RUN_BASE_KEY);
+  if (!FULL_COMMIT_ID.test(base)) {
+    throw new TypeError("a base-branch prompt overlay needs the base branch tip as run.base");
+  }
+  if (sha !== base) {
+    throw new TypeError("a prompt overlay must be read at the tip of the base branch");
+  }
+  const head = stated("head");
+  if (head !== "" && (sha === head || sha.startsWith(head))) {
     throw new TypeError("a prompt overlay must not be read at the pull request's head");
   }
   return overlay.text;

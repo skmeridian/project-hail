@@ -87,14 +87,10 @@ export class FakeCodeHost implements CodeHost {
         capabilities: this.capabilities,
         bot: {
           login: options.botLogin ?? "hail-bot[bot]",
-          ...(options.botId === undefined ? {} : { id: options.botId }),
           isBot: true,
+          ...(options.botId === undefined ? {} : { id: options.botId }),
         },
-        operator: {
-          login: options.operatorLogin ?? "olivia-operator",
-          ...(options.operatorId === undefined ? {} : { id: options.operatorId }),
-          isBot: false,
-        },
+        operator: { login: options.operatorLogin ?? "olivia-operator", isBot: false },
         webhookSecret: options.webhookSecret ?? "fake-webhook-secret",
       },
       options.now,

@@ -25,10 +25,9 @@ export interface FakeCodeHostOptions {
   /** Overrides on top of {@link FULL_CAPABILITIES}. Optional services appear exactly when their capability is on. */
   readonly capabilities?: Partial<ForgeCapabilities>;
   readonly botLogin?: string;
-  readonly operatorLogin?: string;
-  /** Stable account ids of the bot and the operator. Without them the accounts carry none, as before. */
+  /** Stable account id of the bot, for code that proves a comment is the bot's own by id. */
   readonly botId?: string;
-  readonly operatorId?: string;
+  readonly operatorLogin?: string;
   readonly webhookSecret?: string;
   /** Source of timestamps. Without it each stamped event is one second after the previous one. */
   readonly now?: () => Date;

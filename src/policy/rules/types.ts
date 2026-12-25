@@ -1,0 +1,81 @@
+/**
+ * Contracts of the optional rules catalogue. A rule is a pure function over
+ * facts the host has already read: no model call, no IO, no clock.
+ */
+import type { z } from "zod";
+import type { ApprovalSummary, ChangedFile, PullRequest } from "../../forge/types.js";
+import type { RuleId, RuleParams } from "./params.js";
+
+/** The facts a rule can ask for. A rule is evaluated only when every one it declares was read. */
+export type RuleNeed = "pr" | "labels" | "approval" | "files" | "commits";
+
+/** One commit of the pull request. `message` is untrusted text. */
+export interface RuleCommit {
+  readonly sha: string;
+  readonly message: string;
+  /** Number of parent commits; two or more is a merge. */
+  readonly parents: number;
+}
+
+/**
+ * What a rule is evaluated over. Only the facts the rule declares in `needs`
+ * are present; reading any other throws, so a rule cannot quietly judge data
+ * that was never read. Every text field is untrusted data.
+ */
+export interface RuleContext {
+  readonly pr: PullRequest;
+  readonly labels: readonly string[];
+  readonly approval: ApprovalSummary;
+  readonly files: readonly ChangedFile[];
+  readonly commits: readonly RuleCommit[];
+  /** Logins of Hail's own accounts, for forges that do not flag bots. Always present. */
+  readonly botLogins: readonly string[];
+}
+
+/** One way a pull request does not meet a rule. */
+export interface RuleFinding {
+  /** One plain sentence built from fixed wording, counts and configured values only: never text from the pull request. */
+  readonly message: string;
+  /** Changed paths that are the evidence. Untrusted: quote and bound them before posting. */
+  readonly paths?: readonly string[];
+}
+
+/** Who can waive a rule for one pull request at one head. `nobody`: the rule cannot be waived. */
+export type RuleWaivableBy = "maintainer" | "operator" | "nobody";
+
+/** The stop a rule yields, as the three parts every notice has. Fixed wording; no pull request text. */
+export interface RuleNoticeText {
+  readonly what: string;
+  readonly why: string;
+  /** What a human can do. Never empty. */
+  readonly actions: readonly [string, ...string[]];
+}
+
+/**
+ * One rule of the catalogue.
+ *
+ * Invariants: `check` is pure and total over a context holding its declared
+ * `needs`; it returns an empty list exactly when the pull request meets the
+ * rule; and every rule is `off` until a repository switches it on.
+ */
+export interface RuleDefinition<Id extends RuleId = RuleId> {
+  readonly id: Id;
+  readonly title: string;
+  /** Every catalogue rule is off by default. */
+  readonly defaultMode: "off";
+  /** The strict schema of the rule's parameters. */
+  readonly params: z.ZodType<RuleParams<Id>>;
+  /** One line per parameter for the reference page: `name` and what it means. */
+  readonly paramHelp: Readonly<Record<keyof RuleParams<Id> & string, string>>;
+  readonly needs: readonly RuleNeed[];
+  /** True when the fixer could address a finding by changing files. A rule about the title, labels, approvals or history is never fixable: agents do not touch those. */
+  readonly fixable: boolean;
+  readonly waivableBy: RuleWaivableBy;
+  readonly notice: RuleNoticeText;
+  check(context: RuleContext, params: RuleParams<Id>): readonly RuleFinding[];
+}
+
+/** Builds a rule with its id checked against its parameter type. */
+export function defineRule<Id extends RuleId>(rule: RuleDefinition<Id>): RuleDefinition<Id> {
+  return Object.freeze(rule);
+}
