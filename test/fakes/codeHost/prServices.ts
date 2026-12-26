@@ -196,7 +196,7 @@ export function fakePullRequests(world: World): PullRequests {
       if (record.pr.draft) throw new HostError("not_mergeable", "pull request is a draft", 405);
       if (record.mergeBlock !== null) throw new HostError("not_mergeable", record.mergeBlock, 405);
       if (record.mergeability.conflicts === "conflicting") {
-        throw new HostError("not_mergeable", "pull request has conflicts", 405);
+        throw new HostError("conflict", "pull request has conflicts", 405);
       }
       const repo = world.repo(ref.repo);
       const mergeCommit = world.nextSha();
