@@ -13,11 +13,11 @@ import type {
   MergeMethod,
   Mergeability,
   PrRef,
-  PrCommit,
   PrSize,
   PrState,
 } from "./domain.js";
 import type {
+  PullCommit,
   PullRequest,
   RateBudget,
   RepoRef,
@@ -77,14 +77,15 @@ export interface PullRequests {
    * absent where the forge does not say.
    */
   unsignedCommits?(pull: PullRequest): Promise<readonly Sha[]>;
+  /**
+   * Every commit of the pull request, oldest first, up to exactly this head.
+   * An incomplete list throws. Optional: absent where the adapter does not
+   * read them. Messages are untrusted text.
+   */
+  commits?(pull: PullRequest): Promise<readonly PullCommit[]>;
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;
-  /**
-   * Every commit between the merge base and the head, oldest first, or
-   * `truncated`. Absent where the adapter cannot read them.
-   */
-  commits?(pr: PrRef): Promise<PrCommit[]>;
   /** The unified diff of the pull request. */
   diff(pr: PrRef): Promise<string>;
   create(

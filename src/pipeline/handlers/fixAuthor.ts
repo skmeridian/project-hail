@@ -2,6 +2,7 @@
  * Which agents wrote a head that Hail's fixer pushed. Recorded by the fix
  * step, read by the review step, and never inferred from anything else.
  */
+import type { EffectLedger } from "../../core/types.js";
 import type { AgentStepDeps } from "./ports.js";
 import type { Scope } from "./common.js";
 import { markDone } from "./effect.js";
@@ -55,4 +56,16 @@ export async function authorsOf(
   const ids = Array.isArray(runners) ? runners.filter((id) => typeof id === "string") : [];
   if (ids.length === 0) throw new Error("the record of who wrote the head names no agent");
   return ids;
+}
+
+/** The commit at which the fix that pushed `head` began; null when Hail's fixer did not push it. */
+export async function startOfOwnPush(
+  effects: Pick<EffectLedger, "get">,
+  threadKey: string,
+  head: string,
+): Promise<string | null> {
+  const row = await effects.get(threadKey, FIX_AUTHOR_EFFECT, head);
+  // Unconfirmed: the job died before it pushed.
+  const from = row?.state === "confirmed" ? row.detail?.["startHead"] : undefined;
+  return typeof from === "string" ? from : null;
 }

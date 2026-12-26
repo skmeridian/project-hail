@@ -394,7 +394,23 @@ describe("run.external-agent handler", () => {
     s.only(ran, "run.external-review");
     assert.equal(await s.h.effects.get(s.key, AGENT_REVIEW_EFFECT, `second:${s.head()}:1`), null);
     assert.deepEqual(s.comments(), []);
-    assert.equal((await s.ask()).job.outcome?.reason, "external-agent-approved");
+    // The thread starts over there, and the reviewer is asked once more.
+    assert.equal((await s.external()).job.outcome?.reason, "base-changed");
+    const again = s.only(await s.external(), "run.external-agent");
+    assert.equal((await s.h.run(again)).job.outcome?.reason, "external-agent-approved");
+  });
+
+  it("notices by the diff that the base went to another branch and back during the run", async () => {
+    const s = scene();
+    s.h.agent.agents.script(async (runner, request) => {
+      s.h.clock.advance(1000);
+      s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+      s.h.host.editPr(s.pr.ref, { baseBranch: "main" });
+      s.h.host.setFiles(s.pr.ref, [], { diff: "another diff" });
+      return reviewed("pass")(runner, request);
+    });
+    assert.equal((await s.ask()).job.outcome?.reason, "base-changed");
+    assert.deepEqual(s.comments(), []);
   });
 
   it("an agent whose sign-in is in use makes the job wait and is no result", async () => {

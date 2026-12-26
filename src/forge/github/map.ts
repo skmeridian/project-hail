@@ -1,6 +1,6 @@
 import { HostError } from "../types.js";
 import type { Actor, ChangedFile, CheckConclusion, CheckStatus, Comment } from "../types.js";
-import type { CheckAnnotation, MergeMethod, PrCommit, PrRef, RepoRef } from "../types.js";
+import type { CheckAnnotation, MergeMethod, PrRef, RepoRef } from "../types.js";
 import type { Review, ReviewDismissal } from "../types.js";
 import { at, isRecord, optBool, optInt, optSha, optString } from "./json.js";
 import { reqArray, reqInt, reqSha, reqString, withoutUndefined } from "./json.js";
@@ -219,18 +219,14 @@ export function mapReview(json: unknown): Review {
   });
 }
 
-/** A commit of a pull request. An account GitHub cannot match to the commit is left out. */
-export function mapPrCommit(json: unknown): PrCommit {
+/** The accounts GitHub matches to a commit's author and committer. One it cannot match is left out. */
+export function commitAccounts(json: unknown): string[] {
   const ids = ["author", "committer"].flatMap((role) => {
     const user = at(json, role);
     const id = isRecord(user) ? optInt(user, "id", WHAT) : undefined;
     return id === undefined ? [] : [String(id)];
   });
-  return {
-    sha: reqSha(json, "sha", WHAT),
-    parents: reqArray(json, "parents", WHAT).map((parent) => reqSha(parent, "sha", WHAT)),
-    accountIds: [...new Set(ids)],
-  };
+  return [...new Set(ids)];
 }
 
 /**

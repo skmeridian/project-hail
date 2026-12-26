@@ -325,7 +325,7 @@ export function storeGovernor(
         ? {}
         : { push: { ...push, fixes: withRound(totals, push.changedLines) } }),
       work,
-      loopStartedAt: new Date(optIn.at),
+      loopStartedAt: new Date(optIn.since),
       now,
     };
     const { decision, uses } = decideWithGrants(state, limits, grants);

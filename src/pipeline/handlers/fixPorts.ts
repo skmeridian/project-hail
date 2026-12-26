@@ -171,12 +171,28 @@ export interface FixMeasure {
 }
 
 /**
+ * What the operator's setup made of a checkout. `failed` names the command
+ * that did not succeed; the checkout is as good as without a setup. An
+ * `unusable` one could not be put back to its commit.
+ */
+export type PreparedCheckout =
+  | { readonly kind: "ready" }
+  | { readonly kind: "failed"; readonly command: string }
+  | { readonly kind: "unusable" };
+
+/**
  * A checkout for a write-profile run. The agent only commits locally (or
  * leaves changes in the tree); every operation here is performed by the
  * host, in the host's own git directory, with credentials the agent never
  * sees.
  */
 export interface FixCheckout extends Checkout {
+  /**
+   * Runs the operator's setup (`checks.setup`) here, once, before an agent
+   * works in the checkout. Nothing it does becomes part of the fix: only
+   * ignored files stay. Can take minutes. `signal` ends the commands.
+   */
+  prepare(signal: AbortSignal): Promise<PreparedCheckout>;
   /** Commits changes the agent left uncommitted, as the host. Resolves true when a commit was made. */
   commitLeftovers(): Promise<boolean>;
   /**

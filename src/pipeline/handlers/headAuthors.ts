@@ -6,7 +6,7 @@
  */
 import type { EffectRecord } from "../../core/types.js";
 import { isHostError } from "../../forge/types.js";
-import type { PrCommit } from "../../forge/types.js";
+import type { PullCommit, PullRequest } from "../../forge/types.js";
 import type { Scope } from "./common.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { FIX_AUTHOR_EFFECT, FIX_PUSH_OUTCOME_EFFECT } from "./fixAuthor.js";
@@ -29,7 +29,7 @@ export type HeadAuthors =
 export interface HeadAuthorFacts {
   readonly head: string;
   /** Every commit between the merge base and the head; null when the list could not be had whole. */
-  readonly commits: readonly PrCommit[] | null;
+  readonly commits: readonly PullCommit[] | null;
   /** Whether Hail has this pull request on record under its present name. */
   readonly threadKnown: boolean;
   /** The author records of this pull request, and of these commits in any other. */
@@ -41,7 +41,7 @@ export interface HeadAuthorFacts {
 }
 
 /** Adds the commits of one recorded push: from its head back to where the round began. */
-function cover(row: EffectRecord, commits: readonly PrCommit[], covered: Set<string>): void {
+function cover(row: EffectRecord, commits: readonly PullCommit[], covered: Set<string>): void {
   const start = row.detail?.["startHead"];
   const next = [row.key];
   for (let sha = next.pop(); sha !== undefined; sha = next.pop()) {
@@ -96,9 +96,9 @@ export function decideHeadAuthors(facts: HeadAuthorFacts): HeadAuthors {
   if (!facts.threadKnown) why ??= "thread-not-recorded";
   if (commits === null) why ??= "commits-unreadable";
   else if (!listed.has(head)) why ??= "commits-of-another-head";
-  const own = (commit: PrCommit): boolean =>
+  const own = (commit: PullCommit): boolean =>
     commit.accountIds.some((id) => id !== "" && selfIds.includes(id));
-  const stray = (commit: PrCommit): boolean =>
+  const stray = (commit: PullCommit): boolean =>
     own(commit) && commit.parents.length < 2 && !covered.has(commit.sha);
   // A rebase gives recorded commits new ids; their agents are authors already.
   if (!rewritten && (commits ?? []).some(stray)) {
@@ -116,14 +116,14 @@ export function decideHeadAuthors(facts: HeadAuthorFacts): HeadAuthors {
  */
 export async function headAuthors(
   deps: AgentStepDeps,
-  scope: Pick<Scope, "host" | "pr" | "repo">,
+  scope: Pick<Scope, "host" | "repo">,
   threadKey: string,
-  head: string,
+  pull: PullRequest,
 ): Promise<HeadAuthors> {
   const { effects, threads } = deps.kit;
-  let commits: readonly PrCommit[] | null = null;
+  let commits: readonly PullCommit[] | null = null;
   try {
-    commits = (await scope.host.prs.commits?.(scope.pr)) ?? null;
+    commits = (await scope.host.prs.commits?.(pull)) ?? null;
   } catch (error) {
     if (!isHostError(error)) throw error;
     if (error.kind === "transient" || error.kind === "rate_limited") throw error;
@@ -145,7 +145,7 @@ export async function headAuthors(
   }
   for (const row of standing(pushed)) settled.set(row.key, true);
   return decideHeadAuthors({
-    ...{ head, commits, settled },
+    ...{ head: pull.headSha, commits, settled },
     threadKnown: thread !== null,
     authored: standing([...here, ...elsewhere]),
     selfIds: deps.kit.self(scope.repo.forgeId).accountIds,

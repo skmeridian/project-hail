@@ -209,6 +209,20 @@ export interface PrSize {
   readonly deletions: number | null;
 }
 
+/** One commit of a pull request, as the forge lists it. `message` is untrusted text. */
+export interface PullCommit {
+  readonly sha: Sha;
+  readonly message: string;
+  /** The parent commits, first parent first; two or more is a merge. */
+  readonly parents: readonly Sha[];
+  /**
+   * The accounts the forge matches to the commit's author and committer.
+   * Weak: whoever makes a commit chooses the names in it. Good enough to
+   * become suspicious, never to trust.
+   */
+  readonly accountIds: readonly string[];
+}
+
 /** One file changed by a pull request. */
 export interface ChangedFile {
   readonly path: string;
@@ -319,18 +333,6 @@ export interface Review {
   /** The head the review was submitted against, when the forge records it. */
   readonly commit?: Sha;
   readonly submittedAt: IsoTime;
-}
-
-/** A commit of a pull request. */
-export interface PrCommit {
-  readonly sha: Sha;
-  readonly parents: readonly Sha[];
-  /**
-   * The accounts the forge matches to the commit's author and committer.
-   * Weak: whoever makes a commit chooses the names in it. Good enough to
-   * become suspicious, never to trust.
-   */
-  readonly accountIds: readonly string[];
 }
 
 /** One dismissal of a submitted review. */

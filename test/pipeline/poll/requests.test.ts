@@ -109,10 +109,12 @@ describe("requests of an hour of polling", () => {
       processedEvents: new MemoryProcessedEventStore(),
       defaultForgeId: "github",
       optIns: {
-        get: (key) =>
-          Promise.resolve(
-            Number(key.split("#")[1]) <= 40 ? { at: "2026-03-01T09:00:00Z", stated: true } : null,
-          ),
+        get: (key) => {
+          const at = "2026-03-01T09:00:00Z";
+          return Promise.resolve(
+            Number(key.split("#")[1]) <= 40 ? { at, stated: true, since: at } : null,
+          );
+        },
       },
     };
     const first = await pollRepo(deps, repo, clock.now());

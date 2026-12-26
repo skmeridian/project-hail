@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { EffectRecord, JsonObject } from "../../../src/core/types.js";
-import type { PrCommit } from "../../../src/forge/types.js";
+import type { PullCommit } from "../../../src/forge/types.js";
 import { FIX_AUTHOR_EFFECT } from "../../../src/pipeline/handlers/fixAuthor.js";
 import { FIX_PUSH_EFFECT } from "../../../src/pipeline/handlers/fixPush.js";
 import { decideHeadAuthors, headAuthors } from "../../../src/pipeline/handlers/headAuthors.js";
@@ -12,8 +12,8 @@ import { BOT } from "./harness.js";
 import { THREAD, world } from "./support.js";
 
 const HAIL = "u-bot";
-const commit = (sha: string, parents: string[], ...accountIds: string[]): PrCommit => ({
-  ...{ sha, parents, accountIds },
+const commit = (sha: string, parents: string[], ...accountIds: string[]): PullCommit => ({
+  ...{ sha, message: "Change", parents, accountIds },
 });
 const row = (key: string, detail: JsonObject): EffectRecord => ({
   ...{ threadKey: THREAD, kind: FIX_AUTHOR_EFFECT, key, state: "confirmed", head: key, detail },
@@ -100,7 +100,7 @@ test("the records are read from the store, for a commit in any pull request", as
         agentStepDeps(w.deps),
         { host: w.host, pr: w.pr, repo: w.pr.repo },
         THREAD,
-        w.head(),
+        w.host.peekPr(w.pr),
       );
     return { w, ask };
   };
@@ -108,7 +108,7 @@ test("the records are read from the store, for a commit in any pull request", as
   await t.test("a pull request Hail has not on record", async () => {
     const w = world();
     const scope = { host: w.host, pr: w.pr, repo: w.pr.repo };
-    const answer = await headAuthors(agentStepDeps(w.deps), scope, THREAD, w.head());
+    const answer = await headAuthors(agentStepDeps(w.deps), scope, THREAD, w.host.peekPr(w.pr));
     assert.equal(answer.kind, "unknown");
   });
   await t.test("another pull request's push", async () => {

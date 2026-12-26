@@ -238,10 +238,8 @@ export async function verifyGitHubReads(
       "prs.commits",
       "GET /repos/{owner}/{repo}/pulls/{n}/commits",
       async () => {
-        const commits = await host.prs.commits(pr);
-        if (!commits.some((commit) => commit.sha === headSha)) {
-          throw new Error("the commit list does not hold the head");
-        }
+        // Throws when the list is cut or does not end at the head.
+        const commits = await host.prs.commits(await host.prs.get(pr));
         return count(commits, "commits");
       },
     ],
