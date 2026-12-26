@@ -73,14 +73,16 @@ function helperText(
   const file = shownPath(first.path);
   const by = shownPath(first.importedBy ?? "");
   const why = {
-    "only-tests": `The test ${by} imports ${file} and no other code does, so it looks like a helper of the tests.`,
+    "only-tests": `${by} imports ${file} and no product code uses it, so it looks like a helper of the tests.`,
     unclear: `An import in ${by} could not be resolved and may mean ${file}, so it may be a helper of the tests.`,
     limit: `Whether ${file} is a helper of the tests could not be determined: the repository is too large to read every import.`,
   }[first.basis];
   const more = helpers.length > 1 ? ` The rule holds back ${String(helpers.length - 1)} more.` : "";
+  const setting = helpers.some(({ data }) => data) ? "harness-changes" : "test-helpers";
+  const held = first.data ? " It may hold what a test expects." : "";
   return (
-    ` ${why}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
-    " (`test-helper-changed`) with `fix.allow: [harness-changes]`."
+    ` ${why}${held}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
+    ` (\`test-helper-changed\`) with \`fix.allow: [${setting}]\`.`
   );
 }
 

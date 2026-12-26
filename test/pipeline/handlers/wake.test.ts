@@ -6,7 +6,7 @@ import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { PARK_LOOK_MS } from "../../../src/pipeline/handlers/gate.js";
 import { COMMENT_LOOK_MS } from "../../../src/pipeline/handlers/wake.js";
-import { BOB, BOT, createHarness } from "./harness.js";
+import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 
@@ -56,6 +56,49 @@ async function runQueued(h: Harness, key: string): Promise<RunReport> {
   const { kind, threadKey, dedupeKey, payload } = job;
   return h.run({ kind, threadKey, dedupeKey, payload });
 }
+
+/** A pull request whose loop began with `bot:on`, before the router saw it, and is parked like {@link parked}. */
+async function parkedByCommand(
+  resumeOn: readonly WaitTrigger[],
+): Promise<{ readonly h: Harness; readonly pr: PullRequest; readonly key: string }> {
+  const h = createHarness({
+    settings: { consent: { mode: "command", on: "bot:on", off: "bot:off" } },
+  });
+  const pr = h.host.addPr({ author: { login: "alice", id: "u-alice" } });
+  const key = h.threadKey(pr.ref);
+  const { id } = h.host.addComment({ kind: "pr", ...pr.ref }, MONA, "bot:on");
+  const on = await h.run(h.jobFor("comment", pr.ref, { commentId: id }));
+  assert.deepEqual(brief(on.queued), [`${key} run.internal-review`]);
+  await h.store.supersedeQueued(key, "test");
+  const until = new Date(h.clock.now().getTime() + 24 * HOUR);
+  await h.waits.wait(key, pr.headSha, "test-stop", resumeOn, until, {
+    followUp: { kind: "run.merge", payload: { headSha: pr.headSha } },
+  });
+  return { h, pr, key };
+}
+
+describe("the first event after bot:on began the loop", () => {
+  it("finds the pull request when checks report, and wakes its gate only", async () => {
+    const { h, pr, key } = await parkedByCommand(["checks"]);
+    const event = await checkEvent(h, pr.headSha);
+    assert.deepEqual(brief(event.queued), [`${key} check_suite`]);
+    await runQueued(h, key);
+    assert.deepEqual(brief(await h.store.list({ states: ["queued"] })), [`${key} run.merge`]);
+  });
+
+  it("plans no second review when it goes through the router", async () => {
+    const { h, pr, key } = await parkedByCommand(["checks"]);
+    assert.deepEqual(brief((await h.run(h.jobFor("pr.edited", pr.ref))).queued), []);
+    assert.equal((await h.waits.list(key)).length, 1);
+  });
+
+  it("starts the loop at a commit that came after the bot:on", async () => {
+    const { h, pr, key } = await parkedByCommand(["checks"]);
+    h.host.pushHead(pr.ref);
+    const { queued } = await h.run(h.jobFor("pr.synchronize", pr.ref));
+    assert.deepEqual(brief(queued), [`${key} run.internal-review`]);
+  });
+});
 
 describe("a check event at a commit", () => {
   it("reaches every pull request parked at that commit, and wakes its gate", async () => {
