@@ -94,7 +94,7 @@ describe("the repositories an instance leaves in the queue", () => {
   it("leaves one whose name is held, because it has no lease key then", () => {
     const leases = ["1", "2"].map((id) => ({ repoId: `${HOST}#id:${id}`, instanceId: "one" }));
     const leaseKeyOf = ({ slug }: { readonly slug: string }): string | null =>
-      slug === "octo-org/widgets" ? `${HOST}#id:1` : null;
+      slug === "octo-org/Widgets" ? `${HOST}#id:1` : null;
     assert.deepEqual(foreignRepos({ config, instanceId: "one", leaseKeyOf }, leases, []), [
       "octo-org/elsewhere",
       "octo-org/tools",
