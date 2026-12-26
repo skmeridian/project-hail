@@ -229,7 +229,7 @@ Then one command is the whole installation. Run it in the same terminal, in `~/h
 hail worker --mode loop --capabilities agent | tee -ia hail.log
 ```
 
-Keep the `-i`: without it, Ctrl+C ends Hail at once and leaves the agent running.
+Keep the `-i`: without it, Ctrl+C ends `tee` as well, and Hail then interrupts the agent instead of waiting for it.
 
 It writes one line for everything it does. Good signs in the first minute are `ownership.claimed` (it found your repository) and `poll.repo.done` (it read the pull requests).
 
