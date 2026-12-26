@@ -65,7 +65,8 @@ export type PushScan =
  * - `passed`: every command passed, or what failed in it fails without the
  *   fix too, test by test, and the test of the fix passed (`old`). `unstable`
  *   names the commands that failed first and passed when they ran again on
- *   the same commit.
+ *   the same commit, and `unreliable` single tests that did the same and did
+ *   not fail without the fix.
  * - `failed`: a command ran to its end and reported a failure, twice, and it
  *   passes on the commit the round started from: the fix broke it. `output`
  *   is the end of what it printed, which is untrusted text. `notItsFault`
@@ -96,7 +97,7 @@ export type CheckRun =
   | {
       readonly kind: "held";
       readonly why: "wait" | "unproven";
-      readonly old: readonly OldFailures[];
+      readonly old: readonly CommandTests[];
     }
   | {
       readonly kind: "undecided";
@@ -117,8 +118,8 @@ export interface TestNames {
   readonly count: number;
 }
 
-/** What failed in a command without the fix as well. */
-export interface OldFailures extends TestNames {
+/** Tests of one command. */
+export interface CommandTests extends TestNames {
   /** The operator's name for the command. */
   readonly command: string;
 }
@@ -126,7 +127,10 @@ export interface OldFailures extends TestNames {
 /** What a person should know about checks that did not hold the fix back. */
 export interface CheckNotes {
   readonly unstable?: readonly string[];
-  readonly old?: readonly OldFailures[];
+  /** What failed without the fix as well. */
+  readonly old?: readonly CommandTests[];
+  /** What failed in one of two runs with the fix and did not fail without it. Only a report can tell. */
+  readonly unreliable?: readonly CommandTests[];
 }
 
 /**

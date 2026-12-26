@@ -902,6 +902,7 @@ Let the command print its failures as well: the fixer gets the output and not th
 
 - **A test fails with the fix and not without it:** the fix's fault, however many old failures there are. The fixer gets the output, and its brief names the tests that are not its own. The same holds when the report names no test at all with the fix and some without it.
 - **Every test that fails also fails without the fix:** Hail runs the commands that are left and then pushes. For that, the test of every finding the fixer calls fixed has to be in a report, and to have passed. Hail looks for the file by its path from the top of the repository. Where the report gives only a part of the path or only a class, the name has to belong to exactly one test in all reports. The summary of the fix names the old failures. With `known_failures: wait` Hail stops here with one notice and keeps the work.
+- **A test fails in one of the two runs with the fix and passes in the other:** it holds nothing back. When it did not fail without the fix, the summary names it on a line of its own, because the fix may have made it unreliable.
 - **In doubt Hail does not push.** It stops with one notice and keeps the work when:
   - a report is missing, cannot be read or names no failed test;
   - something failed that is no test: an error of a whole suite or file, or an exit code that is not the same with and without the fix;
