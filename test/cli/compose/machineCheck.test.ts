@@ -95,6 +95,17 @@ describe("what hail config check --here says about this machine", () => {
     assert.deepEqual((await look(agents, { programs: ["/opt/agent"] })).problems, []);
   });
 
+  it("warns by its name about a program for lockfiles that is not there", async () => {
+    const rule = (path: string, program: string): Raw => ({ path, regenerate: [program, "lock"] });
+    const lockfiles = [rule("a.lock", "claude"), rule("b.lock", "widget-tool")];
+    const repos = { "octo-org/widgets": { mode: "shadow", sync: { lockfiles } } };
+    const { problems, warnings } = await look({ helper: claude() }, {}, { repos });
+    assert.deepEqual(problems, []);
+    const said = warnings.filter(({ path: at }) => at.endsWith("sync.lockfiles"));
+    assert.equal(said.length, 1);
+    assert.match(texts(said), /the program "widget-tool" was not found here, .*to a person/u);
+  });
+
   it("asks nothing about an agent that no role names", async () => {
     const spare = claude({ command: "nowhere" });
     assert.deepEqual((await look({ helper: claude(), spare })).problems, []);

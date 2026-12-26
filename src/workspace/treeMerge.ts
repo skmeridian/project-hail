@@ -137,6 +137,25 @@ export async function takeFiles(
   return git.text(["write-tree"], at);
 }
 
+/** The tree `tree` with the content of one of its files replaced by `blob`. The file keeps its mode. */
+export async function putBlob(
+  git: GitRunner,
+  local: Local,
+  tree: string,
+  put: { readonly file: string; readonly blob: string; readonly index: string },
+): Promise<string> {
+  const at = { ...local, env: { GIT_INDEX_FILE: put.index, GIT_LITERAL_PATHSPECS: "1" } };
+  const listed = await git.run(["ls-tree", "-z", "--full-tree", tree, "--", put.file], at);
+  const mode = /^(100\d+) blob /u.exec(listed.stdout)?.[1];
+  if (mode === undefined) throw new Error("the tree has no such plain file");
+  await git.run(["read-tree", tree], at);
+  await git.run(["update-index", "-z", "--index-info"], {
+    ...at,
+    stdin: `${mode} blob ${put.blob}\t${put.file}\0`,
+  });
+  return git.text(["write-tree"], at);
+}
+
 /**
  * Brings the working tree and the index from one tree to another. Files that
  * do not differ between the two keep what is not committed in them; a file

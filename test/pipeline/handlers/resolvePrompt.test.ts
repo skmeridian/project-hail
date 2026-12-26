@@ -42,6 +42,7 @@ test("names, both sides and git's words are data, and the run's values are the h
     conflict: {
       files: [{ path: "src/PATH-MARK.ts", text: conflict("OURS-MARK", "THEIRS-MARK").join("\n") }],
       lockfiles: ["LOCK-MARK.lock"],
+      withoutCommand: [],
       account: ["CONFLICT (modify/delete): GIT-MARK"],
     },
     instructions: { specLines: [] },
@@ -60,7 +61,12 @@ test("says of a file that is not text that it is not shown", () => {
   const rendered = renderResolvePrompt({
     pull: new FakeCodeHost().addPr(),
     ...{ headSha: HEAD, baseSha: BASE, nonce: "n1-0123456789abcdef" },
-    conflict: { files: [{ path: "logo.bin", text: null }], lockfiles: [], account: [] },
+    conflict: {
+      files: [{ path: "logo.bin", text: null }],
+      lockfiles: [],
+      withoutCommand: [],
+      account: [],
+    },
     instructions: { specLines: [] },
     settings: { template: "# Role: conflict resolver", maxDataChars: 100_000 },
   });

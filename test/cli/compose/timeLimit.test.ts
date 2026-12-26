@@ -84,6 +84,16 @@ describe("the longest a job may take", () => {
     assert.equal(minutes({ fix: { enabled: false }, roles }), 20 + 9 + 2 * 8);
   });
 
+  it("counts the commands that rebuild lockfiles, for an update and for a conflict", () => {
+    const lockfiles = ["a.lock", "b.lock"].map((path) => ({
+      ...{ path, regenerate: ["example-tool"], timeout: "7m" },
+    }));
+    const fix = { enabled: true };
+    assert.equal(bound("run.update-branch", { sync: { lockfiles } }), 14);
+    assert.equal(bound("run.update-branch", { sync: { lockfiles, policy: "never" } }), 0);
+    assert.equal(bound("run.resolve-conflict", { fix, sync: { lockfiles } }), 100 + 14);
+  });
+
   it("is two runs of the slowest agent of the slowest external reviewer that is one", () => {
     const local = (...agents: string[]): Raw => ({ type: "agent", agents });
     const config = (external: string) =>

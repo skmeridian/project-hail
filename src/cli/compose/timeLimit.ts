@@ -61,6 +61,8 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
       const prepared = repo.fix.verify_checks ? total(setup) : 0;
       return agentTime(config, repo.roles.fix) + prepared + checks + claimed;
     }
+    case "run.update-branch":
+      return repo.sync.policy === "merge-base" ? total(repo.sync.lockfiles) : 0;
     case "run.resolve-conflict": {
       const settles = conflictRole(repo);
       if (settles === null) return 0;
@@ -68,7 +70,8 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
       const checked = repo.fix.verify_checks && commands.length > 0;
       // As for a fix, a failed command runs again, and then on the base branch.
       const checks = checked ? total(setup) + total(commands) + 2 * parseDuration(again) : 0;
-      return agentTime(config, settles) + checks;
+      // The lockfiles are rebuilt once: by the merge, or after the agent.
+      return total(repo.sync.lockfiles) + agentTime(config, settles) + checks;
     }
     case "run.external-agent":
       // One job is one review by one of them.
@@ -102,9 +105,9 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
  * fits ({@link ClaimWindow.fits}).
  *
  * Not counted: a second agent that takes over because the first one's
- * allowance ran out, a second command that fails in the same round, and
- * claimed tests after the first. A job that takes
- * longer for such a reason and is cut off by the host loses what its agent did:
+ * allowance ran out, a second command that fails in the same round, claimed
+ * tests after the first, and a second lockfile that one entry of
+ * `sync.lockfiles` names. A job that takes longer for such a reason and is cut off by the host loses what its agent did:
  * its lease runs out, another worker starts it again, and the claim counts
  * towards the limit of claims that nobody gave back.
  */

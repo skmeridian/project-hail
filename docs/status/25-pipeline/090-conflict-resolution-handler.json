@@ -8,6 +8,6 @@
     "test/pipeline/handlers/resolveConflict.test.ts",
     "test/cli/compose/agentStep.dbtest.ts"
   ],
-  "limits": "Shadow mode only: nothing is pushed. Lockfiles are not made again yet, so a conflict in one goes to a person. The role does not rotate its agents.",
+  "limits": "Shadow mode only: nothing is pushed. A lockfile is rebuilt by a command of the operator; without one, a conflict in it goes to a person. The role does not rotate its agents.",
   "covers": ["job:run.resolve-conflict"]
 }

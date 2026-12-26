@@ -10,6 +10,7 @@ import { parseResult } from "../protocol/parse.js";
 import type { ResolveResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput, TurnOutcome, TurnRun } from "./agentTurn.js";
+import { nameFiles, otherSideText } from "./conflictNames.js";
 import { beyondAnAgent, judgeSettled, UNDECIDED } from "./conflictJudgement.js";
 import type { Unsettled } from "./conflictJudgement.js";
 import type { ConflictTry, HandlerDeps } from "./deps.js";
@@ -23,7 +24,7 @@ import { readConsentOrRetry } from "./post.js";
 import { logRepoInstructions } from "./repoInstructions.js";
 import { renderResolvePrompt } from "./resolvePrompt.js";
 import { repairPrompt } from "./reviewPrompt.js";
-import { watchRuns } from "./runWatch.js";
+import { runWatched, watchRuns } from "./runWatch.js";
 import { governRound, refusalStop, stopNotice, stopWith, withoutConsent } from "./shared.js";
 import type { ConflictCheckout, LaidOutConflict, ResolvePorts, SyncSettings } from "./syncPorts.js";
 import {
@@ -124,12 +125,13 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
     const checkout = await ports.acquire({
       ...{ pull, headSha, threadKey },
       ...{ jobId: ctx.job.id, signal: ctx.signal },
+      onActivity: () => ctx.activity(),
     });
     if ("movedTo" in checkout) return headChanged(update, headSha, checkout.movedTo);
     const keep: { processLeft?: true } = {};
     try {
       await ctx.heartbeat();
-      const merged = await checkout.mergeBase();
+      const merged = await runWatched(kit, ctx, (signal) => checkout.mergeBase(signal));
       if (merged.kind === "up-to-date") return await idle(update, settings, "contains-base");
       const { baseSha } = merged;
       const question = { threadKey, headSha, step: "update", baseSha } as const;
@@ -153,12 +155,17 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
         });
       }
       const conflict = await checkout.openConflict();
+      const conflictFiles = await nameFiles(update, conflict);
+      const other = otherSideText(conflictFiles);
+      /** The reason, with who is on the other side: a person has to talk to somebody. */
+      const named = (left: Unsettled) => ({
+        reason: left.reason,
+        why: other === null ? left.why : `${left.why} ${other}`,
+      });
       const impossible = beyondAnAgent(conflict, {
-        regenerates: checkout.regenerates,
         isProtected: (path) => resolver.isProtected(path),
       });
-      if (impossible !== null) return unsettled(update, impossible);
-      const conflictFiles = conflict.files.map(({ path }) => ({ path }));
+      if (impossible !== null) return unsettled(update, named(impossible));
       const asking = { ...question, conflict: true, conflictFiles };
       const governed = await governRound(deps, asking, ctx.log);
       if (governed.stopped !== null) return governed.stopped;
@@ -177,7 +184,8 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
         },
       });
       if ("outcome" in answer) return answer.outcome;
-      const left = answer.result === null ? NO_RESULT : await conclude(checkout, answer.result);
+      const left =
+        answer.result === null ? NO_RESULT : await conclude(update, checkout, answer.result);
       const done = "head" in left ? await check(update, settings, checkout, left.head) : left;
       if ("outcome" in done) return done.outcome;
       if ("head" in done) {
@@ -186,7 +194,7 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
       }
       ctx.log.event("resolve.failed", { head: headSha, base: baseSha, reason: done.reason });
       const again = repeatedConflictText(repeated);
-      const failure = { ...done, why: again === null ? done.why : `${done.why} ${again}` };
+      const failure = named({ ...done, why: again === null ? done.why : `${done.why} ${again}` });
       await markDone(kit, target, ended, failure);
       return unsettled(update, failure);
     } finally {
@@ -202,10 +210,12 @@ const NO_RESULT: Unsettled = {
 
 /** The host's judgement of the files: the merge commit it made, or why there is none to push. */
 async function conclude(
+  { kit, ctx }: Update,
   checkout: ConflictCheckout,
   result: ResolveResult,
 ): Promise<{ readonly head: string } | Unsettled> {
-  return result.resolved ? judgeSettled(result, await checkout.conclude()) : UNDECIDED;
+  if (!result.resolved) return UNDECIDED;
+  return judgeSettled(result, await runWatched(kit, ctx, (signal) => checkout.conclude(signal)));
 }
 
 /**
@@ -222,9 +232,7 @@ async function check(
   const outcome = await noLongerWanted(update, settings);
   if (outcome !== null) return { outcome };
   // The commands may take minutes, so a stop ends them.
-  const ran = await watchRuns(kit, ctx)((signal) => checkout.runChecks(head, signal));
-  if (ran.stopped !== null) throw ran.stopped;
-  const checks = ran.value;
+  const checks = await runWatched(kit, ctx, (signal) => checkout.runChecks(head, signal));
   if (checks.kind !== "none") {
     ctx.log.event("resolve.checks", {
       ...{ outcome: checks.kind, head: headSha },
