@@ -372,7 +372,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
         history: (threadKey) => stores.verdicts.history(threadKey),
         defaultForgeId: forges.defaultForgeId,
       });
-      return { ...given, ...(await readRepoInstructions(repo.instructions, pull, from)) };
+      return { ...given, ...(await readRepoInstructions(repo, pull, from)) };
     },
     steps: stores.steps,
     verdicts: stores.verdicts,

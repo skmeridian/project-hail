@@ -1003,10 +1003,10 @@ What to do when the base branch has moved. An update is always a merge of the ba
 
 The repository's own rules for changes, given to the agents that review and fix. Off unless `file` is set.
 
-| Key        | Default | Meaning                                                                                                                                                                                  |
-| ---------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `file`     | none    | One text file of the repository, such as `AGENTS.md`, as a path from its root with `/`. Hail reads it from the base branch of the pull request, never from its head. GitHub only so far. |
-| `max_size` | `32KB`  | The largest file that is used; at most `256KB`. A larger one is not used at all, and never cut.                                                                                          |
+| Key        | Default | Meaning                                                                                                                                                                                                                                                    |
+| ---------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `file`     | none    | One text file of the repository, such as `AGENTS.md`, as a path from its root with `/`. Hail reads it from the base branch of the pull request if it merges into that one, otherwise from the default branch, and never from the head. GitHub only so far. |
+| `max_size` | `32KB`  | The largest file that is used; at most `256KB`. A larger one is not used at all, and never cut.                                                                                                                                                            |
 
 ```yaml
 repos:
@@ -1017,12 +1017,14 @@ repos:
 
 **Why it is needed.** Hail does not let an agent program load such a file from the checkout by itself where the program can be told so, because the pull request may have changed it.
 
-**What the rules can do.** They guide how an agent judges and writes code. The prompt quotes them and says that they change no verdict rule, limit or permission. Nothing that Hail decides by itself reads them: consent, blocking severities, paths, budgets and the merge gate come from this configuration only. An agent can still be misled by a bad text, so whoever can merge into the base branch has some influence on what an agent finds. Protect the file as you protect your code.
+**What the rules can do.** They guide how an agent judges and writes code. The prompt quotes them and says that they change no verdict rule, limit or permission. Nothing that Hail decides by itself reads them: consent, blocking severities, paths, budgets and the merge gate come from this configuration only. An agent can still be misled by a bad text, so whoever can merge into the branch that is read has some influence on what an agent finds. Protect the file as you protect your code.
 
-**When they are not used.** A file that is missing, empty, larger than `max_size` or no text does not stop the review: it goes on without the rules, and its summary says so. When the code host fails to answer, the job tries again. The log event `instructions.file` names the state, the size and the base commit of every run.
+**When they are not used.** A file that is missing, empty, larger than `max_size` or no text does not stop the review: it goes on without the rules, and its summary says so. When the code host fails to answer, the job tries again. The log event `instructions.file` names the state, the size, the branch and the commit of every run.
 
-**A pull request that changes the file** is reviewed under the version on its base branch, and the summary says so. The new rules count for runs after the merge. They do not repeat a review that exists for a commit.
+**A pull request that changes the file** is reviewed under the version on the branch that was read, and the summary says so. The new rules count for runs after the merge. They do not repeat a review that exists for a commit.
 
 **Cost.** The text is sent with every run of the review and the fix. 32 KB are roughly 8,000 tokens each time, so keep the file short. The budget check before a run counts `max_size`, not the real size.
 
-`hail config check --online` says whether the file is on the default branch. A pull request against another branch gets the file of that branch. The file named here is one file: Hail does not follow references in it to others.
+`hail config check --online` says whether the file is on the default branch. A pull request against a branch that Hail does not merge into (neither the default branch nor in `merge.base_branches`) gets the file of the default branch, because its author may be the only one who writes to that other branch; the summary says so.
+
+The file named here is one file. Hail does not follow references in it, such as a line `@OTHER.md`. A `CLAUDE.md` that holds only such a line gives the agents that line and nothing else: name the other file here instead.

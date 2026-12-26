@@ -212,7 +212,7 @@ describe("renderPrompt", () => {
   it("accepts an overlay only from configuration or the base branch tip", () => {
     const text = "Pay attention to migrations.";
     const base = "b".repeat(40);
-    const run = { head, base };
+    const run = { head, "instructions-commit": base };
     const at = (sha: unknown, runOver: Record<string, string> = run): PromptRequest =>
       request({
         run: runOver,
@@ -221,7 +221,7 @@ describe("renderPrompt", () => {
     assert.ok(renderPrompt(at(base)).text.includes(`\n\n\`\`\`text\n${text}\n`));
     // A SHA-256 repository, and a commit id written in upper case.
     const long = "c".repeat(64);
-    assert.ok(renderPrompt(at(long, { head, base: long })).text.includes(text));
+    assert.ok(renderPrompt(at(long, { head, "instructions-commit": long })).text.includes(text));
     assert.ok(renderPrompt(at(base.toUpperCase())).text.includes(text));
 
     const refused: unknown[] = [
@@ -252,15 +252,18 @@ describe("renderPrompt", () => {
     // No stated base tip, or one that is not a full commit id: nothing to compare with.
     assert.throws(() => renderPrompt(at(base, { head })), TypeError);
     assert.throws(
-      () => renderPrompt(at(base.slice(0, 7), { head, base: base.slice(0, 7) })),
+      () => renderPrompt(at(base.slice(0, 7), { head, "instructions-commit": base.slice(0, 7) })),
       TypeError,
     );
     // The head under another spelling: upper case, or abbreviated in the run parameters.
     assert.throws(
-      () => renderPrompt(at(head, { head: head.toUpperCase(), base: head })),
+      () => renderPrompt(at(head, { head: head.toUpperCase(), "instructions-commit": head })),
       TypeError,
     );
-    assert.throws(() => renderPrompt(at(head, { head: head.slice(0, 12), base: head })), TypeError);
+    assert.throws(
+      () => renderPrompt(at(head, { head: head.slice(0, 12), "instructions-commit": head })),
+      TypeError,
+    );
     // A bare string, as before this rule, is refused too.
     assert.throws(
       () => renderPrompt(request({ overlay: text as unknown as PromptOverlay })),

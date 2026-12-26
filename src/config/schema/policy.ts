@@ -76,7 +76,7 @@ const MAX_INSTRUCTIONS_BYTES = 256 * 1024;
  */
 export const instructions = z
   .strictObject({
-    /** A text file of the repository, such as `AGENTS.md`, always read from the base branch. Omitted: none. */
+    /** A text file of the repository, such as `AGENTS.md`, read from a branch Hail merges into, never from the head. Omitted: none. */
     file: text
       .refine(isRepoFilePath, "must be the path of a file inside the repository, with /")
       .optional(),
