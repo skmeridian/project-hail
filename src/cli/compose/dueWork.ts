@@ -7,6 +7,8 @@ import { dueTasksOf, scheduleOf } from "./scheduled.js";
 
 /** The longest a run-once or drain worker spends on due work after its last job. */
 export const ENDING_LIMIT_MS = 60_000;
+/** What a worker with a time limit keeps to give its leases back and close, after the due work. */
+export const CLOSING_MS = 10_000;
 
 /** What {@link workerDueWork} stands on. */
 export interface WorkerDueWorkInput extends Pick<ProcessBase, "db" | "forges"> {
@@ -16,6 +18,15 @@ export interface WorkerDueWorkInput extends Pick<ProcessBase, "db" | "forges"> {
   readonly mode: WorkerMode;
   readonly capabilities: ReadonlySet<JobNeed>;
   readonly host: string;
+  /** When the host ends this process. Default: never. */
+  readonly endsAt?: Date;
+}
+
+/** How long the due work after the last job may take: 0 when nothing may begin any more. Pure. */
+export function endingLimitMs(now: Date, endsAt: Date | undefined): number {
+  if (endsAt === undefined) return ENDING_LIMIT_MS;
+  const left = endsAt.getTime() - now.getTime() - CLOSING_MS;
+  return Math.min(ENDING_LIMIT_MS, Math.max(0, left));
 }
 
 type Round = (signal: AbortSignal) => Promise<void>;
@@ -41,7 +52,7 @@ function hostRound(input: WorkerDueWorkInput): Round {
  *
  * @returns a function to call once after the last job, before the database is
  *   closed. In the other modes it does what is due then, unless a stop was
- *   requested, and ends at the next step after {@link ENDING_LIMIT_MS}: what
+ *   requested, and ends at the next step after {@link endingLimitMs}: what
  *   is left waits for the next worker.
  */
 export function workerDueWork(input: WorkerDueWorkInput): (stopped: boolean) => Promise<void> {
@@ -58,11 +69,12 @@ export function workerDueWork(input: WorkerDueWorkInput): (stopped: boolean) => 
       await Promise.all(beside.map((work) => work.stop()));
       return;
     }
-    if (stopped) return;
+    const limitMs = endingLimitMs(clock.now(), input.endsAt);
+    if (stopped || limitMs === 0) return;
     const limit = new AbortController();
     const timer = clock.setTimer(() => {
       limit.abort();
-    }, ENDING_LIMIT_MS);
+    }, limitMs);
     try {
       await Promise.all(rounds.map((round) => round(limit.signal)));
     } finally {
