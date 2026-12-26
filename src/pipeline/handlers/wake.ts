@@ -110,7 +110,7 @@ export async function startUncarried(
   { threadKey, reopened }: { readonly threadKey: string; readonly reopened: boolean },
   planned: readonly NewJob[],
 ): Promise<readonly NewJob[]> {
-  if (planned.some(carries)) return [];
+  if (planned.some((job) => job.threadKey === threadKey && carries(job))) return [];
   const optedIn = !reopened && (await deps.optIns.get(threadKey)) !== null;
   const head = (await deps.threads.get(threadKey))?.headSha ?? null;
   if (optedIn && head !== null) {

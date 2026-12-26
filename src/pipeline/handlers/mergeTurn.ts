@@ -9,7 +9,6 @@ import type { MergeOrder } from "../ordering/turn.js";
 import type { Blocker, Readable } from "../types.js";
 
 import type { Scope } from "./common.js";
-import type { HandlerDeps } from "./deps.js";
 import { attempt } from "./gateFacts.js";
 import type { GateAdvisory, GateDeps, GateSetup } from "./gateFacts.js";
 import { stepJob } from "./stages.js";
@@ -54,13 +53,19 @@ export async function wakeBehind(line: MergeLineStore, threadKey: string): Promi
  * Takes a pull request out of the line and wakes those behind it. Called
  * wherever one stops being on its way to the merge: merged, closed, switched
  * off, on hold, or stopped with a notice.
+ *
+ * The place is gone at once, the jobs are stored with the caller's ending. So
+ * they are named also when the place was gone already: a job that ended in
+ * between comes back, and nobody else would wake them. They are jobs of other
+ * pull requests and never carry this one.
  */
 export async function leaveLine(
-  deps: Pick<HandlerDeps, "mergeStep">,
+  { mergeStep: { mergeLine: line } }: { readonly mergeStep: Pick<GateDeps, "mergeLine"> },
   threadKey: string,
 ): Promise<NewJob[]> {
-  const line = deps.mergeStep.mergeLine;
-  return line !== undefined && (await line.leave(threadKey)) ? wakeBehind(line, threadKey) : [];
+  if (line === undefined) return [];
+  await line.leave(threadKey);
+  return wakeBehind(line, threadKey);
 }
 
 const unreadable = (log: Logger, error: unknown): void => {
@@ -123,7 +128,7 @@ export async function inTurn(
   if (move === "keep") return { decision, wake };
   try {
     if (move === "leave") {
-      if (await line.leave(threadKey)) wake.push(...(await wakeBehind(line, threadKey)));
+      wake.push(...(await leaveLine({ mergeStep: deps }, threadKey)));
       return { decision, wake };
     }
     let paths = occupiedPaths(request.files);
