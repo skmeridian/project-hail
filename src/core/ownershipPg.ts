@@ -13,7 +13,7 @@
  * calling host's.
  */
 import { assertLeaseTtl } from "./ownership.js";
-import type { OwnershipClaim, RepoOwnership, RepoOwnershipStore } from "./types.js";
+import type { OwnershipClaim, RepoOwnership, RepoOwnershipStore, ShareOptions } from "./types.js";
 import type { Queryable } from "./usageStore.js";
 
 const COLUMNS = "repo_id, instance_id, epoch, claimed_at, expires_at";
@@ -57,6 +57,16 @@ const liveShares = (holders: string, at: string): string =>
   `(SELECT entry.key, entry.value FROM jsonb_each(${holders}) AS entry
      WHERE (entry.value ->> 'until')::timestamptz > ${at})`;
 
+/**
+ * SQL: whether, for this lease in force, another worker of the instance than
+ * `process` (a SQL expression) looks after the repository. One that only ends
+ * what is left there counts while `process` has no live share itself: two that
+ * both end it do not wait for each other.
+ */
+export const sharedWithOther = (process: string): string =>
+  `EXISTS (SELECT 1 FROM ${liveShares("holders", "now()")} AS live WHERE live.key <> ${process}
+     AND (NOT live.value ? 'ending' OR (${until("holders", process)} > now()) IS NOT TRUE))`;
+
 /** The caller's instance holds the lease now, seen from the claim's `ON CONFLICT`. */
 const OURS = "held.instance_id = EXCLUDED.instance_id AND held.expires_at > EXCLUDED.claimed_at";
 
@@ -83,7 +93,12 @@ export function createRepoOwnershipStore(db: Queryable, process: string): RepoOw
   return {
     owner,
 
-    async claim(repoId: string, instanceId: string, ttlMs: number): Promise<OwnershipClaim> {
+    async claim(
+      repoId: string,
+      instanceId: string,
+      ttlMs: number,
+      share: ShareOptions = {},
+    ): Promise<OwnershipClaim> {
       assertIds(repoId, instanceId);
       assertLeaseTtl(ttlMs);
       // A share that is still live keeps its `since`; one that ran out gets a new one.
@@ -93,7 +108,8 @@ export function createRepoOwnershipStore(db: Queryable, process: string): RepoOw
              FROM (SELECT clock_timestamp() AS at) AS clock)
          INSERT INTO repo_ownership AS held (${COLUMNS}, holders)
          SELECT $1::text, $2::text, 1, t.at, t.until,
-                jsonb_build_object($4::text, jsonb_build_object('since', t.at, 'until', t.until))
+                jsonb_build_object($4::text, jsonb_build_object('since', t.at, 'until', t.until)
+                  || CASE WHEN $5::boolean THEN '{"ending": true}'::jsonb ELSE '{}'::jsonb END)
            FROM t
          ON CONFLICT (repo_id) DO UPDATE
            SET instance_id = EXCLUDED.instance_id,
@@ -111,7 +127,7 @@ export function createRepoOwnershipStore(db: Queryable, process: string): RepoOw
            WHERE held.instance_id = EXCLUDED.instance_id OR held.expires_at <= EXCLUDED.claimed_at
          RETURNING ${COLUMNS}, claimed_at = (SELECT at FROM t) AS taken,
                    holders #>> ARRAY[$4::text, 'since'] AS since`,
-        [repoId, instanceId, ttlMs, process],
+        [repoId, instanceId, ttlMs, process, share.ending === true],
       );
       const row = result.rows[0];
       if (row === undefined) return { held: false, owner: await owner(repoId) };
