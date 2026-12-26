@@ -30,6 +30,7 @@ import {
   refusals,
 } from "./safety.js";
 import type { Inventory, Request } from "./safety.js";
+import { describeSetup } from "./setups.js";
 import type { RunContext } from "./steps.js";
 
 /** The tool's ways to the outside. */
@@ -202,6 +203,11 @@ export async function runLiveCheck(io: LiveCheckIo): Promise<number> {
   const named = found.items.filter(({ appId }) => appId !== null).length;
   const opened = `${String(named)} of ${String(found.items.length)}`;
   io.write(`Pull requests on which it names the App that opened them: ${opened}`);
+
+  if (request.mode !== "clean") {
+    const lines = await describeSetup(live.api, live.host, live.repo, found.selfId);
+    for (const line of lines) io.write(line);
+  }
 
   const ended = (good: boolean): number => {
     for (const line of gate.refused) io.write(`refused before it was sent: ${line}`);
