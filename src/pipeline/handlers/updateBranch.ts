@@ -1,6 +1,7 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext } from "../../core/types.js";
 import { decideBaseDrift } from "../merge/drift.js";
+import { readMergeability } from "./baseDrift.js";
 import { isOutcome } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { agentStepDeps } from "./ports.js";
@@ -101,8 +102,12 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
         summary: "shadow mode already ran the update of this head",
       };
     }
+    // The gate's own read: what sent the job here is seen here too.
+    const { behindBase, baseHasQueue = false } = await readMergeability(
+      ...([host, pull, settings.requireUpToDate] as const),
+    );
     const drift = decideBaseDrift({
-      behindBase: (await host.prs.mergeability(target.pr)).behindBase,
+      ...{ behindBase, baseHasQueue },
       policy: settings.policy,
       requireUpToDate: settings.requireUpToDate,
       strategy: "merge",
