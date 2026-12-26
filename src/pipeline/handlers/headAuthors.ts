@@ -9,7 +9,7 @@ import { isHostError } from "../../forge/types.js";
 import type { PullCommit, PullRequest } from "../../forge/types.js";
 import type { Scope } from "./common.js";
 import { SHADOW_FLAG } from "./effect.js";
-import { FIX_AUTHOR_EFFECT, FIX_PUSH_OUTCOME_EFFECT } from "./fixAuthor.js";
+import { FIX_AUTHOR_EFFECT, FIX_PUSH_OUTCOME_EFFECT, UPDATE_PUSH_EFFECT } from "./fixAuthor.js";
 import { FIX_PUSH_EFFECT } from "./fixPush.js";
 import type { AgentStepDeps } from "./ports.js";
 
@@ -36,6 +36,8 @@ export interface HeadAuthorFacts {
   readonly authored: readonly EffectRecord[];
   /** The commits whose push has a recorded outcome, and whether it arrived. */
   readonly settled: ReadonlyMap<string, boolean>;
+  /** The merge commits Hail made to bring this pull request up to date with its base. */
+  readonly updates: ReadonlySet<string>;
   /** Hail's own account ids. */
   readonly selfIds: readonly string[];
 }
@@ -69,6 +71,8 @@ function cover(row: EffectRecord, commits: readonly PullCommit[], covered: Set<s
  * - A merge commit by Hail's account is a branch update. It has no author;
  *   what it brought in is judged by its own commits. An agent that resolves a
  *   conflict has to be recorded like a fixer.
+ * - The author record of an update repeats who wrote the head before it. Where
+ *   the update did not arrive it says nothing new, so it makes nothing unknown.
  */
 export function decideHeadAuthors(facts: HeadAuthorFacts): HeadAuthors {
   const { head, commits, settled, selfIds } = facts;
@@ -79,6 +83,7 @@ export function decideHeadAuthors(facts: HeadAuthorFacts): HeadAuthors {
   let rewritten = false;
   let why: string | null = null;
   for (const row of facts.authored) {
+    if (facts.updates.has(row.key) && !listed.has(row.key)) continue;
     const arrived = listed.has(row.key) || settled.get(row.key);
     if (arrived === false) continue;
     if (arrived === undefined) why ??= "push-outcome-unknown";
@@ -131,11 +136,12 @@ export async function headAuthors(
   const standing = (rows: readonly EffectRecord[]): EffectRecord[] =>
     rows.filter((row) => row.state === "confirmed" && row.detail?.[SHADOW_FLAG] !== true);
   const keys = (commits ?? []).map((commit) => commit.sha);
-  const [here, elsewhere, pushed, outcomes, thread] = await Promise.all([
+  const [here, elsewhere, pushed, outcomes, updates, thread] = await Promise.all([
     effects.list(FIX_AUTHOR_EFFECT, { threadKey }),
     effects.list(FIX_AUTHOR_EFFECT, { keys }),
     effects.list(FIX_PUSH_EFFECT, { threadKey }),
     effects.list(FIX_PUSH_OUTCOME_EFFECT, { threadKey }),
+    effects.list(UPDATE_PUSH_EFFECT, { threadKey }),
     threads.get(threadKey),
   ]);
   const settled = new Map<string, boolean>();
@@ -147,6 +153,7 @@ export async function headAuthors(
   return decideHeadAuthors({
     ...{ head: pull.headSha, commits, settled },
     threadKnown: thread !== null,
+    updates: new Set(updates.map((row) => row.key)),
     authored: standing([...here, ...elsewhere]),
     selfIds: deps.kit.self(scope.repo.forgeId).accountIds,
   });

@@ -350,6 +350,14 @@ test("every push outcome is answered", async (t) => {
       assert.deepEqual(followUpKinds(outcome), item.next);
       assert.equal(w.fixCheckouts.calls.includes("preserve"), item.preserved);
       assert.deepEqual(w.posted(), [], "nothing is posted for a fix that was not pushed");
+      if (item.push.kind === "remote-refused") {
+        // Only "pushed" makes an agent an author: this one is recorded as what it was.
+        const ended = w.effects.all().filter((row) => row.kind === "fix-push-outcome");
+        assert.deepEqual(
+          ended.map((row) => row.detail?.["outcome"]),
+          ["remote-refused"],
+        );
+      }
       assert.equal(w.fixCheckouts.released, 1);
     });
   }
