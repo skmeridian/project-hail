@@ -42,11 +42,13 @@ const ALL_KINDS: NoticeKind[] = [
   "limit-reached",
   "limit-parked",
   "runner-unavailable",
+  "runner-paused",
   "config-invalid",
   "job-failed",
   "wait-expired",
   "merged",
   "resumed",
+  "step-waiting",
 ];
 
 describe("buildNotice", () => {
@@ -134,7 +136,8 @@ describe("renderNotice", () => {
     for (const notice of notices) {
       const text = render(notice);
       for (const tag of commandTags) assert.equal(mentionsTag(text, tag), false);
-      assert.ok(text.includes("`bot:retry`"));
+      // At a limit a plain retry would only reach the limit again.
+      assert.equal(text.includes("`bot:retry`"), notice.kind !== "limit-reached");
     }
     const hostile = buildNotice({
       kind: "job-failed",
@@ -231,6 +234,15 @@ describe("builders", () => {
     assert.equal(notice.reason, "no-consent");
     assert.equal(notice.kind, "gate-blocked");
     assert.throws(() => gateBlockedNotice(context, []), TypeError);
+  });
+
+  it("says once what two conditions say in the same words, and counts what differs", () => {
+    const same = blocker("required-unread", "Not all rules could be read.");
+    const twice = [same, { ...same, predicate: "host-rules" }];
+    assert.equal(gateBlockedNotice(context, twice).why, same.message);
+    const held = blocker("hold", "Held.");
+    const { why } = gateBlockedNotice(context, [...twice, held, blocker("hold", "Held twice.")]);
+    assert.equal(why, `${same.message} (2 more: hold, hold)`);
   });
 
   it("writes tag hints in backticks", () => {

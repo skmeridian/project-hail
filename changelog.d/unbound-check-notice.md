@@ -1,0 +1,1 @@
+Added: when a required check names no app, the notice on the pull request lists the ids that reported the check at that commit, for a person to look at. `hail config check` and the start of `hail worker` also warn when the `source` of a required check is a name and not an id.

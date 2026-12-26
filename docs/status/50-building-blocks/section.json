@@ -1,4 +1,4 @@
 {
   "title": "Other building blocks",
-  "intro": "Libraries that the handlers will use. None is called by a command."
+  "intro": "Libraries that the handlers use. The third column says which of them a command reaches today."
 }

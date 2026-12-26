@@ -7,10 +7,11 @@ import type { DiskSpace, EntryType } from "../util/diskSpace.js";
 import type { HostRecord, ResourceKind, ResourceRecord } from "./resources.js";
 
 /**
- * A marker file with this name must exist directly inside a directory before
- * the janitor will delete untracked things from it. It is what makes a
- * mistyped root (a home directory, a source checkout) harmless: without the
- * marker, the janitor removes only what the ledger names.
+ * A marker file with this name must exist directly inside a directory, and
+ * name this installation, before the janitor will delete untracked things
+ * from it. It is what makes a mistyped root (a home directory, a source
+ * checkout) harmless: without the marker, the janitor removes only what the
+ * ledger names, and under another installation's marker nothing at all.
  */
 export const ROOT_MARKER = ".hail-root";
 
@@ -72,6 +73,20 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
+/** Twice as long as the workers of a host wait between two cleaning passes: how much later than its last known sign of life a host may still have lived. */
+const SIGN_SLACK_MS = 30 * MINUTE;
+
+/**
+ * How long a host must have been silent before a person may give it up.
+ *
+ * Invariant: longer than the orphan grace period, counted from its last sign
+ * of life. What it left is an ordinary leftover as soon as it is given up, so
+ * a host that is only cut off gets the time any leftover gets.
+ */
+export function hostSilentMs(policy: { readonly orphanGraceMs: number }): number {
+  return policy.orphanGraceMs + SIGN_SLACK_MS;
+}
+
 /** Conservative defaults: nothing young is touched, nothing lives for ever. */
 export const DEFAULT_JANITOR_POLICY: JanitorPolicy = {
   ownerGoneGraceMs: 2 * MINUTE,
@@ -79,7 +94,7 @@ export const DEFAULT_JANITOR_POLICY: JanitorPolicy = {
   orphanGraceMs: HOUR,
   releaseRetryMs: 5 * MINUTE,
   hostGoneAfterMs: 7 * DAY,
-  transcripts: { maxAgeMs: 14 * DAY, maxTotalBytes: 2 * 1024 ** 3, maxFileBytes: 256 * 1024 ** 2 },
+  transcripts: { maxAgeMs: 3 * DAY, maxTotalBytes: 2 * 1024 ** 3, maxFileBytes: 256 * 1024 ** 2 },
   logs: { maxAgeMs: 14 * DAY, maxTotalBytes: 1024 ** 3, maxFileBytes: null, keepNewest: 1 },
   cache: { maxIdleMs: 30 * DAY, maxTotalBytes: 20 * 1024 ** 3 },
   depStore: { maxIdleMs: 14 * DAY, maxTotalBytes: 10 * 1024 ** 3 },
@@ -125,8 +140,10 @@ export interface RootListing {
   readonly path: string;
   /** False when the root could not be listed; nothing is swept from it. */
   readonly readable: boolean;
-  /** True when the root carries {@link ROOT_MARKER}. */
+  /** True when the root carries {@link ROOT_MARKER} with this installation's id. */
   readonly managed: boolean;
+  /** True when the marker names another installation. The root is then not looked into. */
+  readonly foreign?: boolean;
   /** Size of everything under the root, for the disk budget. */
   readonly totalBytes: number;
   /**
@@ -145,6 +162,11 @@ export interface JanitorInput {
   /** Every non-released ledger row, from every host. */
   readonly resources: readonly ResourceRecord[];
   readonly owners: OwnerLiveness;
+  /**
+   * The pull request of each run that belongs to an open one, by run id. Null
+   * when it could not be read: then no log goes for its age.
+   */
+  readonly openRuns: ReadonlyMap<string, string> | null;
   readonly hosts: readonly HostRecord[];
   /** Measurements of this host's path resources, by resource id. */
   readonly measured: ReadonlyMap<string, PathFacts>;
@@ -210,11 +232,14 @@ export interface JanitorWarning {
     | "owners-unreadable"
     | "root-unreadable"
     | "root-unmanaged"
+    | "root-foreign"
+    | "tracked-by-other-host"
     | "expired-in-use"
     | "needed-by-live"
     | "writer-alive"
     | "disk-unreadable"
-    | "over-budget";
+    | "over-budget"
+    | "silent-host";
   readonly detail: string;
   readonly resourceId?: string;
 }
@@ -223,7 +248,7 @@ export interface JanitorWarning {
 export interface DiskVerdict {
   readonly acceptAgentJobs: boolean;
   /** Null when accepting. */
-  readonly reason: "min-free-disk" | "max-disk" | null;
+  readonly reason: "min-free-disk" | "max-disk" | "disk-unreadable" | null;
   readonly freeBytes: number | null;
   readonly usedBytes: number | null;
 }

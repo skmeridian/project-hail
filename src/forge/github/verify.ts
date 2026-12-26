@@ -270,6 +270,16 @@ export async function verifyGitHubReads(
       async () => count(await host.reviews.list(pr), "reviews"),
     ],
     [
+      "reviews.texts",
+      "GraphQL query pullRequest { reviews { body lastEditedAt editor } }",
+      async () => count((await host.reviews.texts?.(pr)) ?? [], "review texts"),
+    ],
+    [
+      "reviews.dismissals",
+      "GET /repos/{owner}/{repo}/issues/{n}/events",
+      async () => count((await host.reviews.dismissals?.(pr)) ?? [], "dismissals"),
+    ],
+    [
       "reviews.approvals",
       "GraphQL query pullRequest { reviewDecision latestOpinionatedReviews }",
       async () => {
@@ -316,6 +326,15 @@ export async function verifyGitHubReads(
       async () => ((await host.mergeQueue.entry(pr)) === null ? "not queued" : "queued"),
     ],
     [
+      "mergeQueue.lastRemoval",
+      "GraphQL query pullRequest { timelineItems(REMOVED_FROM_MERGE_QUEUE_EVENT) }",
+      async () => {
+        const removal = await host.mergeQueue.lastRemoval(pr);
+        if (removal === null) return "never removed";
+        return `${removal.reason}, batch commit ${removal.batchSha === undefined ? "unknown" : "known"}`;
+      },
+    ],
+    [
       "editHistory.lastEditors",
       "GraphQL query issueOrPullRequest { editor timelineItems }",
       async () => {
@@ -358,7 +377,8 @@ export async function verifyGitHubReads(
 
 /** Renders the report as a Markdown table. */
 export function formatVerifyTable(rows: readonly VerifyRow[]): string {
-  const cell = (text: string): string => text.replace(/\|/gu, "\\|").replace(/\r?\n/gu, " ");
+  const cell = (text: string): string =>
+    text.replace(/[\\|]/gu, (char) => `\\${char}`).replace(/\r?\n/gu, " ");
   return [
     "| Capability | Call | Result | Detail |",
     "| --- | --- | --- | --- |",

@@ -1,4 +1,4 @@
 {
   "title": "Deployment shapes",
-  "intro": "Every manifest starts a command that does not exist yet, so no shape can run today. To raise a row, deploy the shape on a real host, cluster or account and record in `docs/deployment.md` (or the shape's README under `deploy/`) what was deployed, on which platform version, the date and what was observed."
+  "intro": "No shape has ever been started. The serverless wrappers cover receiving webhooks only and need a worker elsewhere. To raise a row, deploy the shape on a real host, cluster or account and record in `docs/deployment.md` (or the shape's README under `deploy/`) what was deployed, on which platform version, the date and what was observed."
 }

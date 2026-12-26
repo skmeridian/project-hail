@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +25,25 @@ interface Ended {
 }
 type Row = Record<string, unknown>;
 
+/** A row of `shadow_decision`, with the fields of its JSON beside the columns. */
+export interface DecisionRow {
+  readonly head: string;
+  readonly commit: string;
+  readonly outcome: string;
+  readonly decisions: number;
+  readonly because: readonly { condition: string; reason: string }[];
+  readonly onlyIf: readonly { condition: string; reason: string; names?: readonly string[] }[];
+  readonly review: { source: string; commit: string; verdict: string } | null;
+  readonly external: { source: string; commit: string; verdict: string } | null;
+  readonly notice: { reason: string } | null;
+}
+
+/** One job that ran, and every decision on record when it had ended. */
+export interface Stage {
+  readonly job: string;
+  readonly decisions: readonly DecisionRow[];
+}
+
 /**
  * The whole loop as an operator gets it: `hail poll --once` and `hail worker`
  * as real processes, with the configuration's defaults and the real limits,
@@ -38,11 +58,12 @@ export class Loop {
   configFile = "";
   record = "";
 
-  static async start(mode: "live" | "shadow"): Promise<Loop> {
+  /** @param widget what the pull request sets the widget to; the fake reviewer calls 2 closed. */
+  static async start(mode: "live" | "shadow", widget = 1): Promise<Loop> {
     const loop = new Loop();
     loop.root = await makeTempRoot();
     loop.db = await openTestDb();
-    loop.host = await WidgetHost.open(await makeOrigin(loop.root));
+    loop.host = await WidgetHost.open(await makeOrigin(loop.root), widget);
     loop.github = await startFakeGitHub(loop.host);
     const { dir } = loop.root;
     loop.record = path.join(dir, "seen.jsonl");
@@ -83,10 +104,14 @@ export class Loop {
         },
       },
       agents: { checker: agent("judge"), writer: agent("fix") },
+      reviewers: {
+        "second-opinion": { type: "status-check", check: "second-opinion", source: "app:4343" },
+      },
       workspace: { ...workspace, accept_detection_only: true },
       defaults: {
         trust: { maintainers: [{ id: "101", login: "alice" }] },
         roles: { review: { agents: ["checker"] }, fix: { agents: ["writer"] } },
+        external_review: { reviewers: ["second-opinion"] },
         checks: { required: [{ name: "build", source: "app:4242" }] },
         security: {
           vulnerabilities: {
@@ -113,6 +138,11 @@ export class Loop {
 
   /** Runs one `hail` command in a process of its own. */
   hail(...argv: string[]): Promise<Ended> {
+    return this.start(...argv).ended;
+  }
+
+  /** Starts one `hail` command and leaves the process to the caller, who may kill it. */
+  start(...argv: string[]): { readonly child: ChildProcess; readonly ended: Promise<Ended> } {
     const args = ["--import", "tsx", MAIN, ...argv, "--schema", this.db.schema];
     const child = spawn(process.execPath, args, {
       cwd: REPO,
@@ -126,13 +156,14 @@ export class Loop {
     let text = "";
     child.stdout.on("data", (chunk: Buffer) => (text += chunk.toString()));
     child.stderr.on("data", (chunk: Buffer) => (text += chunk.toString()));
-    return new Promise((resolve, reject) => {
+    const ended = new Promise<Ended>((resolve, reject) => {
       child.on("error", reject);
       child.on("close", (code) => {
         assert.ok(!text.includes(CREDENTIAL));
         resolve({ code, text });
       });
     });
+    return { child, ended };
   }
 
   async poll(): Promise<void> {
@@ -140,8 +171,59 @@ export class Loop {
     assert.equal(code, 0, text);
   }
 
-  drain(): Promise<Ended> {
-    return this.hail("worker", "--mode", "drain", "--capabilities", "agent");
+  /**
+   * Runs what is due, one job per process, and reads the record of decisions
+   * after each.
+   */
+  async stages(): Promise<{ readonly stages: readonly Stage[]; readonly text: string }> {
+    const stages: Stage[] = [];
+    let text = "";
+    // More jobs than any story here has: a loop that never ends must fail, not hang.
+    for (let count = 0; count < 20 && (await this.due()); count += 1) {
+      const before = await this.ended();
+      const once = await this.hail("worker", "--mode", "once", "--capabilities", "agent");
+      text += once.text;
+      assert.equal(once.code, 0, await this.trace(text));
+      const ran = (await this.ended()).filter(({ id }) => !before.some((job) => job.id === id));
+      const job = ran.map(({ step }) => step).join(", ");
+      stages.push({ job, decisions: await this.decisions() });
+    }
+    assert.ok(!(await this.due()), await this.trace(text));
+    return { stages, text };
+  }
+
+  /** Lets the time limit of every wait pass, as an operator's clock would. */
+  async endWaits(): Promise<void> {
+    await this.db.db.query("UPDATE thread_wait SET expires_at = now()");
+  }
+
+  private async due(): Promise<boolean> {
+    const { rows } = await this.db.db.query(
+      `SELECT 1 FROM job WHERE state = 'queued' AND available_at <= now()
+       UNION ALL SELECT 1 FROM thread_wait WHERE expires_at <= now()`,
+    );
+    return rows.length > 0;
+  }
+
+  private async ended(): Promise<{ id: string; step: string }[]> {
+    const { rows } = await this.db.db.query(
+      "SELECT id, kind, state, outcome->>'reason' AS reason FROM job WHERE state NOT IN ('queued', 'claimed')",
+    );
+    return (rows as Row[]).map(({ id, kind, state, reason }) => ({
+      id: String(id),
+      step: `${String(kind)} ${String(state === "failed" ? state : reason)}`,
+    }));
+  }
+
+  async decisions(): Promise<DecisionRow[]> {
+    const { rows } = await this.db.db.query(
+      "SELECT head_sha, commit_sha, outcome, decisions, detail FROM shadow_decision ORDER BY first_at",
+    );
+    return (rows as Row[]).map(({ head_sha, commit_sha, outcome, decisions, detail }) => ({
+      ...(detail as Omit<DecisionRow, "head" | "commit" | "outcome" | "decisions">),
+      ...{ head: String(head_sha), commit: String(commit_sha), outcome: String(outcome) },
+      decisions: Number(decisions),
+    }));
   }
 
   /** What happened, as `kind reason`, in the order it was queued. */

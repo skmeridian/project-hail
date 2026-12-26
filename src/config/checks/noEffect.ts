@@ -1,5 +1,6 @@
 import { formatPath, type ConfigIssue } from "../errors.js";
-import type { HailConfig } from "../types.js";
+import type { HailConfig, RepoConfig } from "../types.js";
+import { hasForeignBots } from "./sharedWords.js";
 
 /** A setting the loader accepts and nothing acts on yet. */
 export interface SettingWithoutEffect {
@@ -26,28 +27,11 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "repos.*.gate.on_unreadable", normal: {}, blocks: true },
   { path: "forges.*.auth.installation_id" },
   { path: "forges.*.polling.lookback", normal: "1h" },
-  { path: "forges.*.pacing.write_spacing", normal: "1s" },
-  { path: "forges.*.pacing.min_remaining", normal: 100 },
   { path: "agents.*.structured_output", normal: false },
   { path: "exhaustion.preserve_work", normal: true },
   { path: "exhaustion.notify.pr_notice", normal: true },
   { path: "exhaustion.notify.webhook" },
-  { path: "workspace.max_disk", normal: "20GB" },
-  { path: "workspace.min_free_disk", normal: "2GB" },
-  { path: "workspace.cache.max_size", normal: "5GB" },
-  { path: "cleanup.on_worker_start", normal: true },
-  { path: "cleanup.orphan_grace", normal: "1h" },
-  { path: "cleanup.transcripts.max_file_size", normal: "20MB" },
-  { path: "cleanup.transcripts.max_age", normal: "14d" },
-  { path: "cleanup.transcripts.max_total_size", normal: "1GB" },
   { path: "cleanup.delete_merged_branches", normal: false },
-  { path: "cleanup.batch_size", normal: 500 },
-  { path: "retention.deliveries", normal: "14d" },
-  { path: "retention.jobs", normal: "30d" },
-  { path: "retention.agent_runs", normal: "30d" },
-  { path: "retention.effects", normal: "90d" },
-  { path: "retention.audit", normal: "365d" },
-  { path: "retention.shadow_commits", normal: "7d" },
   { path: "retention.usage", normal: "400d" },
   { path: "reconcile.enabled", normal: true },
   { path: "reconcile.lookback", normal: "24h" },
@@ -57,7 +41,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "notices.post_attempts", normal: 3 },
   { path: "observability.logs.level", normal: "info" },
   { path: "observability.logs.sinks", normal: [{ type: "stdout" }] },
-  { path: "observability.metrics.exporter", normal: "none" },
   { path: "observability.traces.enabled", normal: false },
   { path: "observability.traces.endpoint" },
   { path: "observability.traces.headers", normal: {} },
@@ -114,6 +97,74 @@ const served = (config: HailConfig): HailConfig => ({
   repos: Object.fromEntries(Object.entries(config.repos).filter(([, { mode }]) => mode !== "off")),
 });
 
+/** A setting in one repository, by its name and its place there. */
+type Setting = { readonly name: string; readonly at: readonly string[] };
+
+/** What {@link uncheckedRules} warns about: which settings, and what becomes of them. */
+const UNCHECKED: readonly {
+  readonly of: (repo: RepoConfig, config: HailConfig) => readonly Setting[];
+  readonly says: string;
+}[] = [
+  {
+    of: (repo) => [...rulesIn(repo, "required"), ...riskyChanges(repo, "require-approval")],
+    says: "this version does not check it, so `hail worker` refuses every merge",
+  },
+  {
+    of: (repo) => rulesIn(repo, "advisory"),
+    says: "it has no effect yet: `hail worker` does not check it and reports nothing",
+  },
+  {
+    of: (repo) => riskyChanges(repo, "finding"),
+    says: "it has no effect yet: `hail worker` raises no finding for it",
+  },
+  {
+    of: ({ authz, forge }, { forges }) =>
+      forges[forge]?.kind !== "github"
+        ? []
+        : Object.entries(authz.roles)
+            .filter(([, role]) => role.teams.length > 0)
+            .map(([name]) => ({ name: `teams of ${name}`, at: ["authz", "roles", name, "teams"] })),
+    says: "it has no effect on GitHub: Hail does not read teams there. List the accounts by id",
+  },
+];
+
+function rulesIn({ rules }: RepoConfig, mode: "required" | "advisory"): Setting[] {
+  return Object.entries(rules)
+    .filter(([, rule]) => (typeof rule === "string" ? rule : rule?.mode) === mode)
+    .map(([name]) => ({ name, at: ["rules", name] }));
+}
+
+function riskyChanges({ security }: RepoConfig, action: "require-approval" | "finding"): Setting[] {
+  return security.risky_changes
+    .filter((rule) => rule.action === action)
+    .map(({ id }) => ({ name: id, at: ["security", "risky_changes", id] }));
+}
+
+/**
+ * Warnings for conditions that `hail worker` does not evaluate yet, where the
+ * value decides what happens: one that must hold refuses every merge
+ * (`uncomposedConditions`), and one that only reports stays silent, which
+ * nobody would notice. One warning for each outcome: it names the first place
+ * and every other setting it holds for, because repositories inherit them.
+ * Whoever composes such a condition removes it here.
+ */
+function uncheckedRules(config: HailConfig): ConfigIssue[] {
+  return UNCHECKED.flatMap(({ of, says }) => {
+    const found = Object.values(config.repos).flatMap((repo) =>
+      of(repo, config).map(({ name, at }) => ({ name, at: ["repos", repo.slug, ...at] })),
+    );
+    const [first] = found;
+    if (first === undefined) return [];
+    const others = [...new Set(found.map(({ name }) => name))].filter(
+      (name) => name !== first.name,
+    );
+    const repos = new Set(found.map(({ at }) => at[1])).size;
+    const also = others.length === 0 ? "" : `. The same holds for ${others.join(", ")}`;
+    const places = repos === 1 ? "" : `. Set in ${String(repos)} repositories`;
+    return [{ path: formatPath(first.at), message: `is set, but ${says}${also}${places}` }];
+  });
+}
+
 /** Whether a blocking setting asks for more than Hail does: `wait` is what an unreadable input gets anyway. */
 export function unreadableRefusals(rules: Readonly<Record<string, string | undefined>>): string[] {
   return Object.keys(rules).filter((condition) => rules[condition] === "refuse");
@@ -122,11 +173,15 @@ export function unreadableRefusals(rules: Readonly<Record<string, string | undef
 /**
  * One warning per setting that somebody changed and nothing acts on, naming
  * the first place and how many more there are, and one per secret store,
- * because none is part of this build.
+ * because none is part of this build. Command words are left out beside
+ * another bot: there they should be renamed before they do anything.
  */
 export function noEffectWarnings(config: HailConfig): ConfigIssue[] {
   const seen = served(config);
+  // The words mostly stand under `defaults`, which the repositories of every code host share.
+  const renamed = Object.values(seen.repos).some((repo) => hasForeignBots(seen, repo));
   const unread = SETTINGS_WITHOUT_EFFECT.flatMap(({ path, normal, blocks }) => {
+    if (renamed && path.startsWith("repos.*.commands.")) return [];
     const usual = JSON.stringify(normal);
     const [first, ...others] = valuesAt(seen, path.split(".")).filter(
       ({ value }) => JSON.stringify(value) !== usual,
@@ -154,5 +209,5 @@ export function noEffectWarnings(config: HailConfig): ConfigIssue[] {
     message:
       "has no effect yet: no secret store is part of this build, and a secret from one fails when it is first read. Use env, file or exec",
   }));
-  return [...unread, ...editor, ...stores];
+  return [...unread, ...uncheckedRules(seen), ...editor, ...stores];
 }

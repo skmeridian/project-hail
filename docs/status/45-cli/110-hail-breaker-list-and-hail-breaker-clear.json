@@ -4,6 +4,6 @@
   "wired": "yes",
   "date": "2026-12-25",
   "evidence": ["test/cli/breaker.dbtest.ts", "test/cli/breaker.test.ts"],
-  "limits": "Works against Postgres 17 in tests: lists open pauses, ends one with an audit row naming who did it, and queues the waiting pull requests again. No worker command exists yet that would open a pause or run those jobs.",
+  "limits": "Works against Postgres 17 in tests: lists open pauses, ends one with an audit row naming who did it, and queues the waiting pull requests again. `hail worker --capabilities agent` opens a pause when an agent reports that its allowance is used up, and runs those jobs; no test takes a pause from there through this command.",
   "covers": ["command:breaker list", "command:breaker clear"]
 }

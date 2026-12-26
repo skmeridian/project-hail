@@ -11,7 +11,7 @@ import { isNamedAfter } from "./testSubject.js";
  * Why a changed file is held back as a helper of the tests:
  * - `only-tests`: a test imports it and no other code does;
  * - `unclear`: an import that cannot be resolved may decide it;
- * - `limit`: the repository was too large to find out.
+ * - `limit`: the repository was too large, or a file too deeply nested, to find out.
  */
 export type HelperBasis = "only-tests" | "unclear" | "limit";
 
@@ -154,10 +154,18 @@ export async function findTestHelpers(
       all.filter(({ path: file }) => SETTINGS.test(file) && !file.includes("node_modules/")),
       (file, text) => settings.set(file, text).size > 0,
     );
-    const resolver = createResolver(
+    const inTime = (): void => {
+      if (performance.now() >= deadline) throw new LimitReached();
+    };
+    const found = createResolver(
       all.map(({ path: file }) => file),
       settings,
     );
+    const resolver: Resolver = {
+      match: (...link) => (inTime(), found.match(...link)),
+      mayMatch: (...link) => (inTime(), found.mayMatch(...link)),
+      isEntry: (file) => (inTime(), found.isEntry(file)),
+    };
     for (const file of open) if (resolver.isEntry(file)) open.delete(file);
 
     const sources = all.filter(
@@ -166,8 +174,13 @@ export async function findTestHelpers(
     const product = sources.filter(
       ({ path: file, size }) => !isTest(file) && size <= MAX_PRODUCT_FILE,
     );
+    const readWhole = (text: string): FileImports => {
+      const imports = readImports(text);
+      if (!imports.complete) throw new LimitReached();
+      return imports;
+    };
     const visitProduct = (from: string, text: string): boolean => {
-      const imports = from.endsWith(".html") ? readPageScripts(text) : readImports(text);
+      const imports = from.endsWith(".html") ? readPageScripts(text) : readWhole(text);
       for (const file of open) {
         if (file === from) continue;
         const match = matchOf(resolver, from, imports, file);
@@ -187,7 +200,7 @@ export async function findTestHelpers(
     await read(
       tests.filter(({ path: file }) => !file.includes("node_modules/")),
       (from, text) => {
-        const imports = readImports(text);
+        const imports = readWhole(text);
         for (const file of open) {
           const seen = isNamedAfter(from, file) ? inOwnTests : inTests;
           if (seen.get(file)?.match === "sure") continue;

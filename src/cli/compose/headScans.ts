@@ -9,7 +9,7 @@ import {
   vulnScanDigest,
 } from "../../security/outcome.js";
 import type { JudgedScan, ScanOutcome } from "../../security/outcome.js";
-import { safePath } from "../../security/gate.js";
+import { listFindings, safePath } from "../../security/gate.js";
 import { scanDiff } from "../../security/scan.js";
 import { evaluateVulnPolicy } from "../../security/vuln/policy.js";
 import type { SourceReport } from "../../security/vuln/policy.js";
@@ -26,6 +26,8 @@ export interface ScanAnswer {
   readonly head: string;
   /** `pending`: there is no result, and this call makes none. */
   readonly outcome: ScanOutcome | "pending";
+  /** The findings of a secret scan that blocks, as lines for a notice. */
+  readonly found?: readonly string[];
 }
 
 /** Both scans of a head. */
@@ -75,14 +77,45 @@ export interface HeadScanDeps {
   readonly log: Logger;
 }
 
+/** Logs a scan that ended, and its findings. */
+export function logScan(
+  log: Logger,
+  at: { readonly thread: string; readonly head: string; readonly kind: ScanKind },
+  { outcome, findings }: JudgedScan,
+): void {
+  log.event("scan.done", { ...at, outcome, findings: findings.length });
+  for (const finding of findings.slice(0, MAX_LOGGED)) {
+    const { path, ...rest } = finding;
+    const file = typeof path === "string" ? { path: safePath(path) } : {};
+    log.event("scan.finding", { thread: at.thread, kind: at.kind, ...rest, ...file });
+  }
+}
+
+/** The answer for a result, stored or new. A secret scan that blocks also says where. Pure. */
+function answerFor(
+  head: string,
+  kind: ScanKind,
+  { outcome, findings }: Pick<JudgedScan, "outcome" | "findings">,
+): ScanAnswer {
+  if (kind !== "secrets" || outcome !== "blocked") return { head, outcome };
+  const found = listFindings(
+    findings.map(({ rule, path, line, commit }) => ({
+      ...{ ruleId: String(rule), path: String(path), line: Number(line) },
+      ...(commit === undefined ? {} : { commit: String(commit) }),
+    })),
+  );
+  return { head, outcome, found };
+}
+
 /** Errors that say "not now" about the job, and nothing about the scan. */
-function endsJob(error: unknown, signal: AbortSignal): boolean {
+export function endsJob(error: unknown, signal: AbortSignal): boolean {
   if (signal.aborted) return true;
   const { retryClass } = classifyError(error);
   return retryClass === "rate-limited" || retryClass === "paused" || retryClass === "lease-lost";
 }
 
-const errorName = (error: unknown): string => (error instanceof Error ? error.name : "error");
+export const errorName = (error: unknown): string =>
+  error instanceof Error ? error.name : "error";
 
 async function scanSecrets(
   settings: SecuritySettings,
@@ -93,7 +126,7 @@ async function scanSecrets(
   return judgeSecretScan(scanDiff(history, settings.secrets));
 }
 
-async function scanVulnerabilities(
+export async function scanVulnerabilities(
   settings: SecuritySettings,
   checkout: ScanCheckout,
   head: string,
@@ -212,18 +245,13 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
     }
     signal.throwIfAborted();
     const { outcome, findings } = judged;
-    log.event("scan.done", { thread: threadKey, head, kind, outcome, findings: findings.length });
-    for (const finding of findings.slice(0, MAX_LOGGED)) {
-      const { path, ...rest } = finding;
-      const file = typeof path === "string" ? { path: safePath(path) } : {};
-      log.event("scan.finding", { thread: threadKey, kind, ...rest, ...file });
-    }
+    logScan(log, { thread: threadKey, head, kind }, judged);
     if (outcome === "clean" || outcome === "blocked") {
       const elapsedMs = clock.now().getTime() - startedAt;
       const result = { outcome, findings };
       await store.save(threadKey, subject(kind, checkout.base), result, elapsedMs);
     }
-    answers[kind] = { head, outcome };
+    answers[kind] = answerFor(head, kind, judged);
   };
 
   try {
@@ -239,7 +267,7 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
       if (!wanted[kind]) continue;
       const known = await store.find(subject(kind, base), maxAge(kind));
       if (known === null) missing.push(kind);
-      else answers[kind] = { head, outcome: known.outcome };
+      else answers[kind] = answerFor(head, kind, known);
     }
     if (missing.length === 0) return named();
     if (request.checkout === null) {

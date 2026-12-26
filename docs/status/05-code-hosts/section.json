@@ -1,4 +1,4 @@
 {
   "title": "Code hosts",
-  "intro": "One group of rows per adapter under `src/forge`. Only the read paths of the GitHub adapter have been run against a real instance, and only the GitHub adapter is composed into a command (`hail worker`, in shadow mode). To raise any row here to Live-verified, run the adapter against a real instance and record in the adapter's page under `docs/forges/` which instance and version, the date, the calls made and whether any of them wrote."
+  "intro": "One group of rows per adapter under `src/forge`. Only the read paths of the GitHub adapter have been run against a real instance, and only the GitHub adapter is composed into commands (`hail poll`, `hail serve` and, in shadow mode, `hail worker`). To raise any row here to Live-verified, run the adapter against a real instance and record in the adapter's page under `docs/forges/` which instance and version, the date, the calls made and whether any of them wrote."
 }

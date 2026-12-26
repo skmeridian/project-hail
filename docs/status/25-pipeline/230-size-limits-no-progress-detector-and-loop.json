@@ -12,9 +12,11 @@
     "test/pipeline/limits/progress.test.ts",
     "test/pipeline/limits/governor.test.ts",
     "test/pipeline/limits/storeGovernor.test.ts",
+    "test/pipeline/handlers/fixGrowth.test.ts",
+    "test/cli/compose/checkouts.test.ts",
     "test/cli/compose/governor.dbtest.ts",
     "test/core/workLog.dbtest.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "Tested on invented figures and in-memory stores, and as composed (`composeLoopGovernor`) over Postgres and real `git` with a fake code host. `hail worker` composes it; one end-to-end test ends a pull request above a size limit in one notice, before any agent starts. `measurePullRequest` was tested with real `git` against a local repository and a fake code host; no pull request on a real code host has been measured or stopped. Nothing feeds the two fixer limits (`fix.max_changed_lines_per_round`, `fix.max_growth`), so they cannot trip. A change that cannot be measured never lets a round start. The `limits` configuration section loads and maps onto them."
+  "limits": "Tested on invented figures and in-memory stores, and as composed (`composeLoopGovernor`) over Postgres and real `git` with a fake code host. `hail worker` composes it; one end-to-end test ends a pull request above a size limit in one notice, before any agent starts. `measurePullRequest` was tested with real `git` against a local repository and a fake code host; no pull request on a real code host has been measured or stopped. The two fixer limits (`fix.max_changed_lines_per_round`, `fix.max_growth`) and the limits on the whole pull request are judged before a push through the real fix handler, and the lines of a commit are counted with real `git`; no fix was pushed to a real code host. A change that cannot be measured never lets a round start. The `limits` configuration section loads and maps onto them."
 }
