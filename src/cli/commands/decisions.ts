@@ -68,7 +68,9 @@ function dueText(due: Due): string {
     case "overdue":
       return `WAIT IS OVER${due.until === null ? "" : ` since ${time(due.until)}`}: ${due.reason}`;
     case "ended":
-      return `left: ${due.reason}`;
+      return due.detail === "foreign-commit"
+        ? "left: a commit that is not the listed bot's ends the opt-in"
+        : `left: ${due.reason}`;
     case "nothing":
       return `NOTHING IS DUE (last job ${due.lastJob ?? "none"})`;
   }

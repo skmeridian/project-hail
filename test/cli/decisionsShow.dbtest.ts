@@ -423,6 +423,23 @@ describe("hail decisions show against Postgres and real files", () => {
       );
     await job("done", "no-consent");
     assert.match((await hail("10")).out, /not opted in.*opt-in label again/u);
+    const blockers = (detail: string) =>
+      scratch.db.query("UPDATE job SET outcome = jsonb_set(outcome, '{blockers}', $1::jsonb)", [
+        JSON.stringify([{ id: "consent", detail }]),
+      ]);
+    await blockers("not-opted-in");
+    assert.match((await hail("10")).out, /not opted in.*opt-in label again/u);
+    await blockers("foreign-commit");
+    const foreign = await hail("10");
+    assert.match(foreign.out, /by a listed bot/u);
+    assert.match(foreign.out, /Take that commit out, or go on without Hail/u);
+    assert.doesNotMatch(foreign.out, /opt-in label again/u);
+    const shown = JSON.parse((await hail("10", "--json")).out) as { due: unknown };
+    assert.deepEqual(shown.due, {
+      kind: "ended",
+      reason: "no-consent",
+      detail: "foreign-commit",
+    });
     await scratch.db.query("UPDATE job SET outcome = jsonb_build_object('reason', 'pr-closed')");
     assert.match((await hail("10")).out, /closed or merged before Hail had decided/u);
     await job("queued", null);

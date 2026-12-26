@@ -883,6 +883,11 @@
           "type": "array",
           "items": { "$ref": "#/$defs/__schema11" }
         },
+        "bot_authors": {
+          "default": [],
+          "type": "array",
+          "items": { "$ref": "#/$defs/__schema11" }
+        },
         "body_trust": {
           "default": "last-editor",
           "type": "string",

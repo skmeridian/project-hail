@@ -28,7 +28,7 @@ import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/ga
 import type { MergeLineStore } from "../../pipeline/ordering/line.js";
 import { gateForMerge, needsUpToDate } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
-import { listedBots, trustedPeople, trustedPeopleIds } from "./access.js";
+import { distrustedAccounts, listedBots, trustedPeople, trustedPeopleIds } from "./access.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
 import { parseDuration } from "../../util/duration.js";
 import { toCheckLogSettings } from "./agentSettings.js";
@@ -280,7 +280,10 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
 
   const bots = (repo: RepoRef): BotAccounts => {
     const forge = config.forges[repo.forgeId];
-    return forge === undefined ? { ids: [], logins: [] } : listedBots(forge);
+    if (forge === undefined) return { ids: [], logins: [] };
+    const found = configFor(config, repo.slug);
+    if (found === undefined || found.forge !== repo.forgeId) return listedBots(forge);
+    return distrustedAccounts(config, found);
   };
 
   const facts: GateFactSources = {

@@ -7,6 +7,7 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext } from "../../core/types.js";
 import { barsFor } from "../../runners/independence.js";
+import { repoContentTrusted } from "../consent/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { aiSkippedEvent, shouldReview } from "../aiSkip.js";
 import { reviewUnusableNotice } from "../notices.js";
@@ -273,7 +274,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       profile: "read-only",
       settings: review,
       turns: reviewTurns(internal),
-      repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
+      repoConfigTrusted: repoContentTrusted(consent, pull.headIsFork),
       bars: barsFor("review.distinct_from_fixer", settings.distinctFromFixer, authors),
       ...waitNotices(kit, ctx, scope, at),
       look: deps.readingLook(),

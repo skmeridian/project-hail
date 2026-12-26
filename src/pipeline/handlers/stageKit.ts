@@ -6,7 +6,7 @@ import type { WriteMode } from "../../forge/writeGuard.js";
 import type { AgentReviewRecord, ReviewerChain, ReviewerRegistry } from "../../reviewers/types.js";
 import { buildNotice, retryAction } from "../notices.js";
 
-import { ignore, isOutcome, readPr, scopeOf, stopJob } from "./common.js";
+import { consentBlockers, ignore, isOutcome, readPr, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
@@ -192,5 +192,8 @@ export async function consentStop(
 ): Promise<StageOutcome | null> {
   const decision = await readConsentOrRetry(deps, pr);
   if (decision.granted) return null;
-  return ignore(ctx, event, "no-consent", `consent is absent (${decision.reason})`);
+  return {
+    ...ignore(ctx, event, "no-consent", `consent is absent (${decision.reason})`),
+    blockers: consentBlockers(decision.reason),
+  };
 }

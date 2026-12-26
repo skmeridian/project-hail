@@ -220,7 +220,9 @@ test("reads consent, ownership and the head again before the push", async (t) =>
   await t.test("consent withdrawn before the job", async () => {
     const w = behind();
     w.revokeConsent();
-    assert.equal((await run(w)).reason, "no-consent");
+    const outcome = await run(w);
+    assert.equal(outcome.reason, "no-consent");
+    assert.deepEqual(outcome.blockers, [{ id: "consent", detail: "not-opted-in" }]);
     assert.deepEqual(w.sync.calls, []);
   });
   await t.test("consent withdrawn during the merge", async () => {

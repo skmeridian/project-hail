@@ -5,6 +5,7 @@
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext } from "../../core/types.js";
+import { repoContentTrusted } from "../consent/types.js";
 import { repeatedConflictText } from "../limits/conflictTries.js";
 import { parseResult } from "../protocol/parse.js";
 import type { ResolveResult } from "../types.js";
@@ -178,7 +179,7 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
 
       const answer = await resolve(deps, ports, update, {
         ...{ checkout, conflict, baseSha, conflictTry, resolver: resolver.role },
-        repoConfigTrusted: consent.authorTrusted,
+        repoConfigTrusted: repoContentTrusted(consent, pull.headIsFork),
         onProcessLeft: () => {
           keep.processLeft = true;
         },

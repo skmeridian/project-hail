@@ -36,7 +36,7 @@ Setting both `HAIL_CONFIG` and `HAIL_CONFIG_FILE` is an error; Hail does not gue
 
 ## Accounts
 
-Wherever the configuration names an account that holds trust (`trust.maintainers`, `trust.command_authors`, `authz.roles.<role>.users`, `authz.blocked`, `forges.<id>.foreign_bots`, `forges.<id>.bot_id`, `reviewers.<id>.accounts`), it takes the forge's **stable account id**, never a login. A login can be renamed, and a deleted login can be registered again by someone else; the id cannot. Write an entry in one of two ways:
+Wherever the configuration names an account that holds trust (`trust.maintainers`, `trust.command_authors`, `trust.bot_authors`, `authz.roles.<role>.users`, `authz.blocked`, `forges.<id>.foreign_bots`, `forges.<id>.bot_id`, `reviewers.<id>.accounts`), it takes the forge's **stable account id**, never a login. A login can be renamed, and a deleted login can be registered again by someone else; the id cannot. Write an entry in one of two ways:
 
 ```yaml
 maintainers:
@@ -563,13 +563,16 @@ Per-repository settings, applied to every repository unless its entry overrides 
 
 ### `trust`
 
-| Key               | Default       | Meaning                                                                                                                                                                                                                          |
-| ----------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maintainers`     | **none**      | Shorthand for `authz.roles.maintainer.users`: the accounts, by stable id, that hold the `maintainer` role. Each entry is an id, or a mapping with `id` and an optional `login` that is display only.                             |
-| `command_authors` | `maintainers` | Shorthand: accounts, by stable id, that hold the `contributor` role and may issue the review and fix commands.                                                                                                                   |
-| `body_trust`      | `last-editor` | Whose pull request description is trusted: `last-editor`, `author` or `none`. `author` is treated as `last-editor`, which trusts less. With `none` no `Spec:` line counts and a hold in the text cannot be lifted by editing it. |
+| Key               | Default       | Meaning                                                                                                                                                                                                                                   |
+| ----------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maintainers`     | **none**      | Shorthand for `authz.roles.maintainer.users`: the accounts, by stable id, that hold the `maintainer` role. Each entry is an id, or a mapping with `id` and an optional `login` that is display only.                                      |
+| `command_authors` | `maintainers` | Shorthand: accounts, by stable id, that hold the `contributor` role and may issue the review and fix commands.                                                                                                                            |
+| `bot_authors`     | none          | Other bots, by stable id, whose pull requests Hail may work on in shadow mode after a trusted person opts each one in. Empty: nothing changes. The account holds no role. See [consent](consent.md#pull-requests-opened-by-a-listed-bot). |
+| `body_trust`      | `last-editor` | Whose pull request description is trusted: `last-editor`, `author` or `none`. `author` is treated as `last-editor`, which trusts less. With `none` no `Spec:` line counts and a hold in the text cannot be lifted by editing it.          |
 
 There is deliberately no default allowlist. A repository that ends up without any source of maintainers (`trust.maintainers`, `authz.roles.maintainer`, or a forge permission level mapped to `maintainer`) is rejected.
+
+`bot_authors` is empty unless you set it. Hail's own account cannot be listed, and neither can an account that also holds a role. An id equal to a numeric `auth.app_id` is refused: that is the App, not the App's bot user. With `hail config check --online`, Hail reads each listed account and refuses one that is not a bot or whose login differs from the one written beside the id. A repository in `live` mode cannot have a non-empty list: this is for shadow mode until it was tried.
 
 `maintainers` and `command_authors` are the short way to write the common case; [`authz`](#authz) is the full model, and both spellings are merged. A maintainer may always do what a contributor may. Setting `command_authors` lowers the minimum role of `command.review` and `command.fix` to `contributor` for that repository and nothing else; it cannot be combined with another source of contributors, where `authz.permissions` must say what contributors may do.
 

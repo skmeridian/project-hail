@@ -1,6 +1,6 @@
 # Consent
 
-Project Hail (HAIL: Human AI Loop) acts on a pull request only when a human has opted that pull request in and its author is on the installation's trusted-author allowlist. This page describes how the opt-in is expressed on different code hosts and how Hail reads it.
+Project Hail (HAIL: Human AI Loop) acts on a pull request only when a human has opted that pull request in and its author is on the installation's trusted-author allowlist, or the author is a bot listed in `trust.bot_authors` and a trusted person has opted that pull request in. This page describes how the opt-in is expressed on different code hosts and how Hail reads it.
 
 **Status: pre-alpha.** The decision logic is in `src/pipeline/consent/`, and the handlers of `hail worker` ask it, in shadow mode only.
 
@@ -8,8 +8,8 @@ Project Hail (HAIL: Human AI Loop) acts on a pull request only when a human has 
 
 Every decision makes two checks, in this order:
 
-1. **The author is trusted.** The pull request's author must be on the allowlist. If the author is not trusted, or cannot be read, the decision ends there and no opt-in signal is examined.
-2. **The pull request is opted in** under the configured consent policy.
+1. **The author is one Hail may work for.** The author is on the allowlist, or is a bot listed in `trust.bot_authors`. If the author is neither, or cannot be read, the decision ends there and no opt-in signal is examined. A listed bot is not a trusted author for anything else.
+2. **The pull request is opted in** under the configured consent policy. A listed bot's pull request needs a trusted person in every mode, including `branch`.
 
 Both must hold. There is no global switch that opts every pull request in.
 
@@ -128,7 +128,18 @@ For example `hail/*` matches `hail/widget` but not `hail/a/b` or `feature/hail/w
 
 A pattern that is empty, contains whitespace, is longer than 200 characters or has more than eight wildcards is refused at startup. Branch names longer than 255 characters never match.
 
-This is the weakest policy: the opt-in is a naming convention, and on an open pull request only a comment with [`bot:off`](#botoff-works-everywhere) or closing it takes it back. The author allowlist still applies. Prefer one of the other policies where the code host allows it.
+This is the weakest policy: the opt-in is a naming convention, and on an open pull request only a comment with [`bot:off`](#botoff-works-everywhere) or closing it takes it back. The author allowlist still applies. Prefer one of the other policies where the code host allows it. A pull request by a listed bot is never opted in by a branch name: a branch name asks no person, and that pull request needs one.
+
+## Pull requests opened by a listed bot
+
+`trust.bot_authors` lists other bots by stable account id. An empty list changes nothing. A pull request opened by a listed bot may be worked on, in shadow mode, only when a trusted person opts that pull request in. The listing does nothing else.
+
+- The account holds no role. It cannot opt a pull request in, give a command, approve, hold or lift a hold, waive a rule, or have its title, body, commit messages or comments trusted. When a person edits the body, lines the bot brought in stay untrusted.
+- The opt-in is read from the code host with the id of who gave it: who added the label, who requested the bot as a reviewer, or who wrote the command. A label or request from a bot, from the listed bot itself, or from an account the host does not identify, is not an opt-in.
+- The head has to be in the same repository. A fork is not opted in.
+- The opt-in stays while the listed bot pushes more commits that the host links only to that bot. A commit linked to any other account, or to none, means the opt-in does not count (`foreign-commit`). That includes a commit linked to Hail or to a trusted person. A commit that is still on the pull request is not cleared by a later opt-in. Putting the opt-in label back does not start Hail while that commit is there.
+
+A commit's author and committer are what its maker wrote, so they can be forged. Hail does not read yet who pushed each change of the branch, which is one reason why this works in shadow mode only. It uses the accounts the host links to the author and the committer of each commit. A commit the host links only to the listed bot is not treated as foreign. A commit it cannot link is foreign. This does not catch a commit the host links to the listed bot even though somebody else pushed it. The commits are read when consent is read, and only when the author is a listed bot and an opt-in signal is present.
 
 ## Reading consent
 
@@ -141,15 +152,16 @@ This is the weakest policy: the opt-in is a naming convention, and on an open pu
 
 A decision carries a reason code:
 
-| Reason             | Meaning                                                                 |
-| ------------------ | ----------------------------------------------------------------------- |
-| `granted`          | The opt-in was observed and the author is trusted                       |
-| `author-untrusted` | The author is not on the allowlist                                      |
-| `not-opted-in`     | The policy's signal is absent                                           |
-| `opted-out`        | A comment says `bot:off`, and no later opt-in answered it               |
-| `unreadable`       | A needed fact could not be read                                         |
-| `rate-limited`     | A needed fact could not be read because of a rate limit                 |
-| `policy-invalid`   | The policy cannot be evaluated (empty label, bad pattern, unknown mode) |
+| Reason             | Meaning                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------- |
+| `granted`          | The opt-in was observed and Hail may work for this author                                                 |
+| `author-untrusted` | The author is not on the allowlist                                                                        |
+| `not-opted-in`     | The policy's signal is absent                                                                             |
+| `foreign-commit`   | A listed bot's pull request carries a commit of another account, or of none, so the opt-in does not count |
+| `opted-out`        | A comment says `bot:off`, and no later opt-in answered it                                                 |
+| `unreadable`       | A needed fact could not be read                                                                           |
+| `rate-limited`     | A needed fact could not be read because of a rate limit                                                   |
+| `policy-invalid`   | The policy cannot be evaluated (empty label, bad pattern, unknown mode)                                   |
 
 Only `granted` permits a side effect.
 

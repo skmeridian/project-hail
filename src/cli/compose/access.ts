@@ -62,6 +62,17 @@ export function listedBots(forge: ForgeConfig): BotAccounts {
 }
 
 /**
+ * Accounts that hold no role and are never a source of commands: Hail, the
+ * foreign bots, and `trust.bot_authors`. A listed bot author is matched by
+ * id only. The login beside one is for people reading the file.
+ */
+export function distrustedAccounts(config: HailConfig, repo: RepoConfig): BotAccounts {
+  const bots = listedBots(forgeOf(config, repo));
+  const extra = repo.trust.bot_authors.map((account) => account.id);
+  return { ids: [...new Set([...bots.ids, ...extra])], logins: bots.logins };
+}
+
+/**
  * Who is a trusted person of a repository: the maintainers the operator
  * lists, by account id, without any account that is also a listed bot. The
  * same people whose pull requests may be opted in, who may opt one in, and
@@ -69,13 +80,13 @@ export function listedBots(forge: ForgeConfig): BotAccounts {
  */
 export function trustedPeople(config: HailConfig, repo: RepoConfig): (actor: Actor) => boolean {
   const trusted = new Set(trustedPeopleIds(config, repo));
-  const bots = listedBots(forgeOf(config, repo));
+  const bots = distrustedAccounts(config, repo);
   return (actor) => trusted.has(actor.id ?? "") && !isListedBot(actor, bots);
 }
 
 /** The account ids behind {@link trustedPeople}. */
 export function trustedPeopleIds(config: HailConfig, repo: RepoConfig): string[] {
-  const bots = listedBots(forgeOf(config, repo));
+  const bots = distrustedAccounts(config, repo);
   return ids(repo.authz.roles.maintainer.users).filter((id) => !bots.ids.includes(id));
 }
 
@@ -138,7 +149,7 @@ export function toAuthzOptions(config: HailConfig, repo: RepoConfig): AuthzOptio
         none: "none",
       }
     : null;
-  const bots = listedBots(forgeOf(config, repo));
+  const bots = distrustedAccounts(config, repo);
   const sources: RoleSources = {
     users: {
       contributor: ids(authz.roles.contributor.users),
@@ -173,8 +184,11 @@ export function toAuthzOptions(config: HailConfig, repo: RepoConfig): AuthzOptio
  */
 export function toTrustPolicy(config: HailConfig, repo: RepoConfig): TrustPolicy {
   const ref = (account: AccountEntry) => ({ id: account.id, login: account.login ?? "" });
+  const bots = new Set(repo.trust.bot_authors.map((account) => account.id));
   return {
-    trustedAuthors: repo.authz.roles.maintainer.users.map(ref),
+    trustedAuthors: repo.authz.roles.maintainer.users
+      .filter((account) => !bots.has(account.id))
+      .map(ref),
     selfAccounts: botAccounts(forgeOf(config, repo)).map(ref),
   };
 }

@@ -230,6 +230,14 @@ export interface EditHistory {
    * it (see {@link ConsentGrant}); without it that mode grants nothing.
    */
   labelAppliedBy?(target: Target, label: string): Promise<ConsentGrant | null>;
+  /**
+   * Who last requested the account `accountId` as a reviewer, and when.
+   * Null when that request was never recorded or the account that made it
+   * is gone. Throws `HostError` when the record could not be read whole.
+   * Absent where the forge has no such record. Reviewer consent for a listed
+   * bot needs it; without it that opt-in grants nothing.
+   */
+  reviewRequestedBy?(target: Target, accountId: string): Promise<ConsentGrant | null>;
 }
 
 /**

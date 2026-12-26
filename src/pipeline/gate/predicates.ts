@@ -59,9 +59,11 @@ const holdsNobodyIf = (so: boolean | undefined, blocker: StrictBlocker): StrictB
   so === true ? { ...blocker, holdsNobody: true } : blocker;
 
 /**
- * The author is on the trusted-author allowlist. First in the list: nothing
- * else is worth evaluating for a pull request Hail may not act on. Not being
- * allowlisted is a quiet skip, never a notice on a stranger's pull request.
+ * The author is on the trusted-author allowlist, or a listed bot. First in
+ * the list: nothing else is worth evaluating for a pull request Hail may not
+ * act on. Not being allowlisted is a quiet skip, never a notice on a
+ * stranger's pull request. A listed bot passes here, so a missing opt-in is
+ * `no-consent`.
  */
 export const trustedAuthor: Predicate = {
   id: "trusted-author",
@@ -83,10 +85,12 @@ export const trustedAuthor: Predicate = {
 export const consent: Predicate = {
   id: "consent",
   inputs: ["consent"],
-  check: (snapshot) =>
-    need(snapshot.consent).granted
+  check: (snapshot) => {
+    const state = need(snapshot.consent);
+    return state.granted
       ? "pass"
-      : block("consent", "no-consent", "The pull request is not opted in.", "skip"),
+      : block("consent", "no-consent", state.note ?? "The pull request is not opted in.", "skip");
+  },
   onUnreadable: "wait",
   onFail: "skip",
   recheckAtMerge: true,

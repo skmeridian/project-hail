@@ -15,7 +15,7 @@ import type { NoticeContext } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import type { ReadingRefusal } from "./ports.js";
-import { isOutcome, scopeOf, stopJob } from "./common.js";
+import { consentBlockers, isOutcome, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 export { ownershipLost } from "./common.js";
 import type { ConflictTry, LoopQuestion, RepeatedConflict } from "./deps.js";
@@ -117,14 +117,17 @@ export function fixLiveNotice(at: { readonly threadKey: string; readonly head: s
 
 /**
  * The outcome for absent consent. Fail closed: nothing is posted, pushed or
- * queued. (An unreadable consent never gets here: `readConsentOrRetry`
- * throws for it, so the job comes back instead of being dropped.)
+ * queued. The consent reason is stored as the `consent` blocker detail; the
+ * job's own reason stays `no-consent`. (An unreadable consent never gets
+ * here: `readConsentOrRetry` throws for it, so the job comes back instead of
+ * being dropped.)
  */
 export function withoutConsent(decision: ConsentDecision): OutcomeWithFollowUps {
   return {
     kind: "ignored",
     reason: "no-consent",
     summary: `consent is absent (${decision.reason}); nothing was done`,
+    blockers: consentBlockers(decision.reason),
   };
 }
 

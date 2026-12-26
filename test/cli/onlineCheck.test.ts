@@ -271,6 +271,33 @@ describe("what the code host says about a trial", () => {
     assert.deepEqual(found, { problems: [], warnings: [], notes: [] });
     assert.deepEqual(host.calls, []);
   });
+
+  it("checks each listed bot author: missing, not a bot, a different login, or unreadable", async () => {
+    const authors = [{ id: "9001", login: "builder-bot[bot]" }];
+    const repo = { trust: { bot_authors: authors } };
+    const ready = goodHost();
+    ready.addAccount({ id: "9001", login: "builder-bot[bot]", isBot: true });
+    assert.deepEqual((await ask(ready, { repo })).problems, []);
+
+    const person = goodHost();
+    person.addAccount({ id: "9001", login: "bob", isBot: false });
+    assert.match(texts((await ask(person, { repo })).problems), /the account 9001 is not a bot/u);
+
+    const renamed = goodHost();
+    renamed.addAccount({ id: "9001", login: "other-bot[bot]", isBot: true });
+    const differ = await ask(renamed, { repo });
+    assert.match(texts(differ.problems), /another login/u);
+    assert.equal(differ.warnings.length, 0);
+
+    assert.match(texts((await ask(goodHost(), { repo })).problems), /no account with the id 9001/u);
+
+    const unread = goodHost();
+    unread.addAccount({ id: "9001", login: "builder-bot[bot]", isBot: true });
+    unread.fail("identity.account", new HostError("transient", "text of the host"));
+    const failed = await ask(unread, { repo });
+    assert.match(texts(failed.warnings), /could not look up the account 9001/u);
+    assert.equal(texts(failed.warnings).includes("text of the host"), false);
+  });
 });
 
 describe("hail config check --online", () => {

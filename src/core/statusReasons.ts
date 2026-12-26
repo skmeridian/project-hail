@@ -319,6 +319,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "no-result": "The AI agent ended without a usable answer.",
   "not-configured": "The configuration leaves conflicts to a person.",
   "not-opted-in": "The pull request is not opted in.",
+  "foreign-commit":
+    "The pull request is by a listed bot and has a commit of another account, so the opt-in does not count.",
   "not-text": "A file in conflict is not text, so a person has to choose.",
   "only-minor-findings": "Only small findings are left, and Hail stopped.",
   "opted-out": "Hail was switched off for this pull request.",

@@ -1,7 +1,7 @@
 import { TransientError } from "../../core/types.js";
 import type { Logger } from "../../core/types.js";
 import { RateLimited, isHostError } from "../../forge/types.js";
-import type { Actor, Comment, ConsentGrant, ConsentPolicy } from "../../forge/types.js";
+import type { Actor, Comment, ConsentGrant, ConsentPolicy, PullCommit } from "../../forge/types.js";
 import type { PrRef, PullRequest, Target } from "../../forge/types.js";
 import type { Readable } from "../types.js";
 import { readable, unreadable } from "../types.js";
@@ -12,7 +12,14 @@ import { isOutlived } from "./stops.js";
 import type { OffStop } from "./stops.js";
 import type { CommandConsentRecord, CommandConsentStore } from "./types.js";
 import type { ConsentContext, ConsentDecision, OptInByRole } from "./types.js";
-import { consentFactsFrom, isTrustedAccount, withOptInByRole } from "./types.js";
+import {
+  consentFactsFrom,
+  identified,
+  isSelfAccount,
+  isTrustedAccount,
+  withOptInByRole,
+} from "./types.js";
+import type { ListedBotFacts } from "./types.js";
 
 /** What the consent reader needs. Narrow on purpose: one forge read and, for `command`, one store read. */
 export interface ConsentReaderDeps extends ConsentContext {
@@ -29,6 +36,17 @@ export interface ConsentReaderDeps extends ConsentContext {
    * that mode reads as unreadable and grants nothing.
    */
   labelAppliedBy?(target: Target, label: string): Promise<ConsentGrant | null>;
+  /**
+   * Who last requested `accountId` as a reviewer (`EditHistory.reviewRequestedBy`).
+   * Required for `reviewer` consent on a listed bot; without it that opt-in is unreadable.
+   */
+  reviewRequestedBy?(target: Target, accountId: string): Promise<ConsentGrant | null>;
+  /**
+   * The commits of the pull request (`PullRequests.commits`). Read only when
+   * the author is a listed bot and an opt-in signal is present. Without it
+   * that opt-in is unreadable.
+   */
+  commitsOf?(pull: PullRequest): Promise<readonly PullCommit[]>;
   /** The stops by `off` in force on the pull request, in every mode. Throws when they cannot be read. */
   stopsOf(pr: PrRef): Promise<readonly OffStop[]>;
   /** See {@link OptInByRole}. Without it only the installation's own list may opt in. */
@@ -78,7 +96,9 @@ function after(decision: ConsentDecision, failure: Omit<Failure, "read">): Conse
  * - The author allowlist is applied before the command store is consulted
  *   and before the forge is asked who applied the label. It is applied to
  *   the author's stable account id; an author the forge reported without one
- *   is not trusted and no further read is made.
+ *   is not trusted and no further read is made. A listed bot is the
+ *   exception: the opt-in is read, and the commits are read only when that
+ *   signal is present. A person's pull request never asks for either.
  * - Under `label`, who applied the label is read from the forge on every
  *   call, and only when the label is present. It is never taken from an event.
  * - A stop by `off` ends consent in every mode, until an opt-in that is known
@@ -100,24 +120,37 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
       return after(evaluateConsent(policy, consentFactsFrom(failure.read), deps), failure);
     }
     const pullRead = readable(pull);
+    const author = identified(pull.author);
     const authorTrusted = isTrustedAccount(deps, pull.author);
-    if (policy.mode === "label" && authorTrusted) {
+    const listed =
+      author !== null &&
+      !authorTrusted &&
+      !isSelfAccount(deps, author) &&
+      deps.isListedBotAuthor?.(author) === true;
+    // A fork and a branch name ask nobody. Neither read is made.
+    if (listed && (pull.headIsFork || policy.mode === "branch")) {
+      return evaluateConsent(policy, consentFactsFrom(pullRead), deps);
+    }
+    if (policy.mode === "label" && (authorTrusted || listed)) {
       if (!pull.labels.includes(policy.label)) {
         return evaluateConsent(policy, consentFactsFrom(pullRead), deps);
       }
       const grant = await readLabelGrant(deps, pr, policy.label);
       const actor = grant.read.ok ? grant.read.value?.actor : null;
       const role = await readOptInRole(deps, pr, actor);
+      const commits = listed ? await readBotCommits(deps, pull) : undefined;
       const read = role.failure?.read ?? grant.read;
       const decision = evaluateConsent(
         policy,
-        consentFactsFrom(pullRead, undefined, read),
+        consentFactsFrom(pullRead, undefined, read, commitsOf(commits)),
         role.ctx,
       );
       const since = grant.read.ok ? (grant.read.value?.at ?? null) : null;
-      return after(await unlessStopped(deps, pr, decision, since), role.failure ?? grant);
+      const failed = commits !== undefined && !commits.read.ok ? commits : (role.failure ?? grant);
+      return after(await unlessStopped(deps, pr, decision, since), failed);
     }
-    if (policy.mode !== "command" || !authorTrusted) {
+    if (policy.mode === "reviewer" && listed) return readListedReviewer(deps, pr, pull);
+    if (policy.mode !== "command" || (!authorTrusted && !listed)) {
       const decision = evaluateConsent(policy, consentFactsFrom(pullRead), deps);
       return unlessStopped(deps, pr, decision, null);
     }
@@ -125,10 +158,50 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
     const record = command.ok && command.value?.state === "on" ? command.value : null;
     const actor = record === null ? null : { login: record.by, id: record.byId };
     const role = await readOptInRole(deps, pr, actor);
-    const facts = consentFactsFrom(pullRead, role.failure?.read ?? command);
-    const decision = after(evaluateConsent(policy, facts, role.ctx), role.failure ?? {});
+    // Commits are asked only while an `on` is on record. An absent command stays not opted in.
+    const commits = listed && record !== null ? await readBotCommits(deps, pull) : undefined;
+    const facts = consentFactsFrom(
+      pullRead,
+      role.failure?.read ?? command,
+      undefined,
+      commitsOf(commits),
+    );
+    const failed = commits !== undefined && !commits.read.ok ? commits : (role.failure ?? {});
+    const decision = after(evaluateConsent(policy, facts, role.ctx), failed);
     return unlessStopped(deps, pr, decision, record?.at ?? null);
   };
+}
+
+/** The extra facts a listed-bot read produced, or nothing when that read was not made. */
+function commitsOf(
+  read: Awaited<ReturnType<typeof readBotCommits>> | undefined,
+): ListedBotFacts | undefined {
+  return read === undefined ? undefined : { botCommits: read.read };
+}
+
+/** `reviewer` consent for a listed bot: who asked, then the commits, and only when the bot was requested. */
+async function readListedReviewer(
+  deps: ConsentReaderDeps,
+  pr: PrRef,
+  pull: PullRequest,
+): Promise<ConsentDecision> {
+  const policy = deps.policy;
+  const pullRead = readable(pull);
+  const hail = pull.requestedReviewers.find((actor) => isSelfAccount(deps, actor));
+  const hailId = identified(hail)?.id;
+  if (hailId === undefined) return evaluateConsent(policy, consentFactsFrom(pullRead), deps);
+  const review = await readReviewGrant(deps, pr, hailId);
+  const commits = await readBotCommits(deps, pull);
+  const actor = review.read.ok ? review.read.value?.actor : null;
+  const role = await readOptInRole(deps, pr, actor);
+  const facts = consentFactsFrom(pullRead, undefined, undefined, {
+    reviewGrant: role.failure?.read ?? review.read,
+    botCommits: commits.read,
+  });
+  const failed = !review.read.ok ? review : !commits.read.ok ? commits : (role.failure ?? {});
+  const since = review.read.ok ? (review.read.value?.at ?? null) : null;
+  const decision = evaluateConsent(policy, facts, role.ctx);
+  return after(await unlessStopped(deps, pr, decision, since), failed);
 }
 
 /** The decision, unless a stop by `off` stands against an opt-in given at `since`. Asked only when consent is granted. */
@@ -174,6 +247,43 @@ async function readLabelGrant(
     return { read: readable(await deps.labelAppliedBy({ kind: "pr", ...pr }, label)) };
   } catch (err) {
     return failureOf(err, "label grant");
+  }
+}
+
+async function readReviewGrant(
+  deps: ConsentReaderDeps,
+  pr: PrRef,
+  accountId: string,
+): Promise<Omit<Failure, "read"> & { readonly read: Readable<ConsentGrant | null> }> {
+  if (deps.reviewRequestedBy === undefined) {
+    return {
+      read: unreadable("unreadable", "review grant: the forge cannot say who requested it"),
+    };
+  }
+  try {
+    return { read: readable(await deps.reviewRequestedBy({ kind: "pr", ...pr }, accountId)) };
+  } catch (err) {
+    return failureOf(err, "review grant");
+  }
+}
+
+/** True when every commit is linked to the listed bot and to nobody else. A missing link is foreign. */
+async function readBotCommits(
+  deps: ConsentReaderDeps,
+  pull: PullRequest,
+): Promise<Omit<Failure, "read"> & { readonly read: Readable<boolean> }> {
+  if (deps.commitsOf === undefined) {
+    return { read: unreadable("unreadable", "commits: the forge cannot list them") };
+  }
+  try {
+    const botId = identified(pull.author)?.id ?? "";
+    const commits = await deps.commitsOf(pull);
+    const onlyBot = commits.every(
+      (commit) => commit.accountIds.length > 0 && commit.accountIds.every((id) => id === botId),
+    );
+    return { read: readable(onlyBot) };
+  } catch (err) {
+    return failureOf(err, "commits");
   }
 }
 

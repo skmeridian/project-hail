@@ -3,7 +3,7 @@ import type { Actor, ConsentGrant, EditHistory, Target } from "../types.js";
 import { ownerAndName } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { readBodyHistory } from "./bodyHistory.js";
-import { at, isRecord, optString, reqArray, reqString } from "./json.js";
+import { at, isRecord, optInt, optString, reqArray, reqString } from "./json.js";
 import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 
 const WHAT = "GitHub response";
@@ -36,6 +36,27 @@ const LABELED = `labels(first: 100) { pageInfo { hasNextPage } nodes { name } }
           pageInfo { hasNextPage endCursor }
           nodes { ... on LabeledEvent { createdAt actor { ${ACTOR_FIELDS} } label { name } } }
         }`;
+
+const REVIEW_REQUESTED = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(first: 100, after: $after, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          ... on ReviewRequestedEvent {
+            createdAt
+            actor { ${ACTOR_FIELDS} }
+            requestedReviewer {
+              ... on User { databaseId }
+              ... on Bot { databaseId }
+              ... on Mannequin { databaseId }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
 
 const LABELED_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -73,6 +94,9 @@ function subject(data: unknown): Record<string, unknown> {
  *   the label is absent, was never recorded, or was added by an account that
  *   no longer exists, and it throws when the history cannot be read whole or
  *   two accounts added the label at the same instant.
+ * - `reviewRequestedBy` is who last requested that account as a reviewer.
+ *   A team request does not match an account id. It throws when two accounts
+ *   requested it at the same instant.
  */
 export function createEditHistory(api: GitHubApi): Required<EditHistory> {
   return {
@@ -111,7 +135,61 @@ export function createEditHistory(api: GitHubApi): Required<EditHistory> {
       if (last.actor === null || id === undefined) return null;
       return { actor: { ...last.actor, id }, at: last.at };
     },
+
+    async reviewRequestedBy(target: Target, accountId: string): Promise<ConsentGrant | null> {
+      if (target.kind !== "pr") return null;
+      const last = await lastReviewRequest(api, target, accountId);
+      if (last === null) return null;
+      if (last.ambiguous) {
+        throw new HostError(
+          "validation",
+          "GitHub reports two accounts requesting the review at once",
+        );
+      }
+      const id = last.actor?.id;
+      if (last.actor === null || id === undefined) return null;
+      return { actor: { ...last.actor, id }, at: last.at };
+    },
   };
+}
+
+interface ReviewRequest {
+  readonly at: string;
+  readonly actor: Actor | null;
+  readonly ambiguous: boolean;
+}
+
+/** The latest request of `accountId` as a reviewer, read to the end or not at all. */
+async function lastReviewRequest(
+  api: GitHubApi,
+  target: Target & { readonly kind: "pr" },
+  accountId: string,
+): Promise<ReviewRequest | null> {
+  const events = await api.graphqlAll(
+    REVIEW_REQUESTED,
+    { ...ownerAndName(target.repo), number: target.number },
+    (data) => {
+      const node = at(data, "repository.pullRequest");
+      if (!isRecord(node)) throw new HostError("not_found", "GitHub has no such pull request");
+      return node["timelineItems"];
+    },
+    { repo: target.repo },
+  );
+  let latest: ReviewRequest | null = null;
+  for (const event of events) {
+    const reviewer = optInt(event, "requestedReviewer.databaseId", WHAT);
+    if (reviewer === undefined || String(reviewer) !== accountId) continue;
+    const when = reqString(event, "createdAt", WHAT);
+    const actor = graphqlActor(at(event, "actor"));
+    const order = latest === null ? 1 : Date.parse(when) - Date.parse(latest.at);
+    if (latest !== null && order === 0) {
+      const same: boolean = actor?.id !== undefined && actor.id === latest.actor?.id;
+      latest = { at: when, actor, ambiguous: latest.ambiguous || !same };
+    } else if (order > 0) {
+      latest = { at: when, actor, ambiguous: false };
+    }
+  }
+  return latest;
 }
 
 interface LabelApplication {

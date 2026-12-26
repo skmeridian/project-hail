@@ -18,9 +18,9 @@
 **Rules:**
 
 - Consent fails closed. An unreadable fact, a stale command entry, an unusable policy and an unknown mode all mean "no consent".
-- The author allowlist is applied before any opt-in signal is examined.
+- The author allowlist is applied before any opt-in signal is examined. A bot listed in `trust.bot_authors` is the exception: Hail may work on that pull request only after a trusted person opts it in, and the account itself is not a trusted author.
 - Every identity is decided on the code host's stable account id (`ConsentContext.isTrustedAuthor` takes an identified actor, the bot is `selfAccountIds`). No login is compared anywhere; an account without an id is trusted by nobody, and a missing bot account id means no consent wherever the bot has to be recognised.
-- Under `label`, the label alone is never consent: the forge is asked who applied it (`EditHistory.labelAppliedBy`), and that account must be allowed to opt in now. No adapter implements that read yet, so `label` consent currently grants nothing outside tests.
+- Under `label`, the label alone is never consent: the forge is asked who applied it (`EditHistory.labelAppliedBy`), and that account must be allowed to opt in now. The GitHub adapter implements that read. Where an adapter does not, `label` consent grants nothing.
 - A stop by `off` ends consent in every mode, until an opt-in that is known to be newer. Stops that cannot be read mean "no consent".
 - Nothing here caches. A decision is valid for the one side effect performed right after it.
 
