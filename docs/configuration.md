@@ -54,10 +54,24 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **`hail worker` does not start with it**: settings that load and that a worker refuses, all at once: no `routing.instance_id`, no `workspace.root` or `workspace.host_root`, agents that write without a sandbox while `workspace.accept_detection_only` is `false`, a repository that is live while this build runs shadow mode only, or no repository to serve. The worker asks the same function (`src/config/checks/workerStart.ts`), so the two cannot disagree. A worker without `--capabilities agent` needs no directories. What depends on the machine (whether a directory, a variable or a program exists) is not looked at; the worker says that when it starts.
-- **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
+- **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, a listed repository that `routing.owned_repos` leaves out, or an account with a role that is also in `foreign_bots`.
 - **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
 - **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
+
+With `--online` it then asks the code host of every served repository whether Hail could work there. It uses the configured credentials and sends reads only; whether a credential can write is never tried. Without the flag no secret is resolved and nothing is sent. It needs no database.
+
+| Question                                                                                                           | When the answer is no                                                                     |
+| ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| Does the code host show the repository to Hail?                                                                    | problem                                                                                   |
+| Can `git` read it with what a worker would use? (`git ls-remote`, run on this machine)                             | problem                                                                                   |
+| Is `auth.read_token` read-only? Asked as a worker does at its start; see [github.md](forges/github.md)             | problem, or a warning when it is not proven and `accept_unproven_read_token` accepts that |
+| Can the rules of the default branch be read, and do they let Hail merge at all?                                    | warning with the reason of the merge gate, which refuses every merge into that branch     |
+| Does the opt-in label exist, in the letter case of the configuration?                                              | problem                                                                                   |
+| Is every id of a maintainer, contributor, operator, external reviewer and `bot_id` an account?                     | problem; a login beside the id that is another one now is a warning                       |
+| Can any maintainer opt a pull request in? (not a bot, not in `authz.blocked`; teams and forge roles are not asked) | problem                                                                                   |
+
+A problem exits 1. What could not be asked, for example because the code host did not answer, is a warning. It does not look at directories, the database or the agent programs, and it cannot see which App permissions for writing are missing.
 
 The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
 

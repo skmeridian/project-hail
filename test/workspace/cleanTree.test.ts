@@ -6,7 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { sealGitDir } from "../../src/workspace/agentRepo.js";
 import { withCleanTree } from "../../src/workspace/cleanTree.js";
 import type { Workspace } from "../../src/workspace/types.js";
-import { MemoryTracker, commitFiles, makeTempRoot } from "./support/harness.js";
+import { MemoryTracker, commitFiles, makeTempRoot, systemClock } from "./support/harness.js";
 import type { TempRoot } from "./support/harness.js";
 
 describe("the files of a commit with another commit's version of some", () => {
@@ -38,7 +38,7 @@ describe("the files of a commit with another commit's version of some", () => {
       const workspace = { gitDir, gitDirSeal: await sealGitDir(gitDir), hostDir };
       const tracker = new MemoryTracker();
       const seen = await withCleanTree(
-        { git, tracker, layout: { root: dir, jobs }, hostname: "host-a" },
+        { git, tracker, clock: systemClock, layout: { root: dir, jobs }, hostname: "host-a" },
         {
           workspace: workspace as unknown as Workspace,
           ...{ commit, jobId: "1", signal: new AbortController().signal },
