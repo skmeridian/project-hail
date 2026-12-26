@@ -5,6 +5,7 @@
  * the stored result like any other reviewer's answer.
  */
 import type { Handler, JsonObject } from "../../core/types.js";
+import { AGENT_REASONS } from "../../reviewers/agent.js";
 import type { AgentReviewLauncher } from "../../reviewers/agent.js";
 import type { ReviewedAuthor } from "../../reviewers/types.js";
 import { decideVerdict } from "../verdict.js";
@@ -73,8 +74,7 @@ export function barredTiers(
 /** Stored when the author is not known and the reviewer has to differ from it. */
 const AUTHOR_UNKNOWN: StoredAgentReview["outcome"] = {
   kind: "unavailable",
-  reason:
-    "it is not known who wrote this commit, and this reviewer must not be an agent that wrote it",
+  reason: AGENT_REASONS.authorUnknown,
 };
 
 /**
@@ -103,8 +103,8 @@ const declined = (reason: string, retryable: boolean): StoredAgentReview["outcom
 /** Why no run could start, as a result: no review happened. */
 function refused(refusal: TicketRefusal): StoredAgentReview["outcome"] {
   return refusal.kind === "budget"
-    ? declined("a budget would be exceeded, so the review was not run", true)
-    : { kind: "unavailable", reason: "no agent that may do this review is configured" };
+    ? declined(AGENT_REASONS.budget, true)
+    : { kind: "unavailable", reason: AGENT_REASONS.none };
 }
 
 /**
@@ -127,7 +127,7 @@ async function runDistinct(
     ticket: Exclude<Awaited<ReturnType<typeof openTicket>>, TicketRefusal>,
   ) => Promise<ReviewRan | TicketRefusal>,
 ): Promise<ReviewRan | StoredAgentReview["outcome"]> {
-  let last: StoredAgentReview["outcome"] = declined("no agent could run", false);
+  let last: StoredAgentReview["outcome"] = declined(AGENT_REASONS.paused, false);
   for (const [index, exclude] of tiers.entries()) {
     if (index > 0) turn.log.event("external-agent.not-distinct", { role: turn.role });
     const input: TurnInput = { ...turn, exclude };
@@ -139,7 +139,7 @@ async function runDistinct(
       if (ran.kind === "budget") return last;
     } catch (error) {
       if (!(error instanceof NoAgentNowError)) throw error;
-      last = declined("every agent for this review is at a usage limit or paused", true);
+      last = declined(AGENT_REASONS.paused, true);
     }
   }
   return last;
@@ -288,7 +288,7 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         const unusable = decision.verdict === "unparseable";
         review = {
           outcome: unusable
-            ? declined("the agent's run gave no usable review", true)
+            ? declined(AGENT_REASONS.unusable, true)
             : { kind: decision.verdict === "pass" ? "approved" : "changes" },
           ...{ at, runner, author },
           summary:
