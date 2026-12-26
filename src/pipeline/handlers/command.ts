@@ -410,7 +410,7 @@ async function runComment(
 
   const actor = accountOf(comment.author);
   const { sources } = settings.authz;
-  const lookup = deps.permissions(scope.repo.forgeId);
+  const lookup = scope.permissions;
   const authorFacts = await readRoleFacts(lookup, sources, { actor, repo: scope.repo });
   const edit = editOf(comment);
   const editorFacts =

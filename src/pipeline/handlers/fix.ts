@@ -130,7 +130,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const fix = deps.fixSettingsFor(scope.repo);
     if (unpushed !== null) return runShadowFix(deps, scoped, entry, pull, unpushed, fix);
     const headSha = pull.headSha;
-    const at = { threadKey, head: headSha };
+    const at = { threadKey, head: headSha, retryTag: scope.settings.tags.retry };
     const skipped = (reason: string): void => {
       const event = aiSkippedEvent(FIX_STEP, threadKey, { run: false, reason });
       if (event !== null) log.event(event.name, event.fields);
@@ -284,7 +284,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       skipped("fork-head");
       return stopWith(
         fixRejectedNotice(
-          { ...at, retryTag: settings.retryTag },
+          at,
           "fork-head",
           "The head of this pull request is in a fork, and the host never pushes to a fork.",
         ),

@@ -4,6 +4,7 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, NewJob } from "../../core/types.js";
 import { formatMarker } from "../../util/markers.js";
+import type { NoticeContext } from "../notices.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Finding } from "../types.js";
 import type { Scope } from "./common.js";
@@ -166,7 +167,7 @@ export async function publish(
   const routed = afterVerdict(settings, verdict, findings);
   if (routed.next === "onward") return done(routed.reason, onward);
   if (routed.next === "fix") return done(routed.reason, stepJob("run.fixer", threadKey, headSha));
-  return sizeStop({ threadKey, head: headSha }, findings);
+  return sizeStop({ threadKey, head: headSha, retryTag: settings.retryTag }, findings);
 }
 /** Where a verdict sends the thread: past the review, to the fixer, or to a person because of the size. Pure. */
 export function afterVerdict(
@@ -188,10 +189,7 @@ export function afterVerdict(
 }
 
 /** The stop when nothing but the size of the change blocks. */
-export function sizeStop(
-  at: { readonly threadKey: string; readonly head: string },
-  findings: readonly Finding[],
-): OutcomeWithFollowUps {
+export function sizeStop(at: NoticeContext, findings: readonly Finding[]): OutcomeWithFollowUps {
   const blocking = findings.filter((finding) => finding.severity !== "MINOR");
   const notice = stopNotice(
     "gate-blocked",
