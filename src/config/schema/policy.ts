@@ -45,6 +45,9 @@ export const trust = z
   })
   .prefault({});
 
+/** The words that give and withdraw consent in a comment, where `consent` names no others. */
+export const DEFAULT_CONSENT_WORDS = { on: "bot:on", off: "bot:off" } as const;
+
 /**
  * How a human opts a pull request in. `auto` picks `label` where the forge
  * has pull request labels and `reviewer` elsewhere. Whatever the mode,
@@ -57,8 +60,8 @@ export const consent = z
     z.strictObject({ mode: z.literal("reviewer") }),
     z.strictObject({
       mode: z.literal("command"),
-      on: tag.default("bot:on"),
-      off: tag.default("bot:off"),
+      on: tag.default(DEFAULT_CONSENT_WORDS.on),
+      off: tag.default(DEFAULT_CONSENT_WORDS.off),
     }),
     z.strictObject({ mode: z.literal("branch"), pattern: glob }),
   ])
@@ -99,6 +102,8 @@ export const commands = z
     waive: tag.default("bot:waive"),
     /** Holds a merge, in the description or a comment. The default words hold as well after a rename. */
     hold: tag.default(DEFAULT_HOLD_WORD),
+    /** Whether `bot:hold` and `bot:hold-merge` hold beside a renamed `hold`. False only with a word of one's own. */
+    default_hold_words: z.boolean().default(true),
     /** Lifts a hold that a comment placed. Only this word does. */
     unhold: tag.default("bot:unhold"),
     /** Clears a review that requests changes: the tag, then the id of the review, or `account:` and an account id. */
