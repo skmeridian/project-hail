@@ -57,16 +57,4 @@ export class FakeArtifactStore implements ArtifactStore {
     this.entries.set(id, { ...entry, takenAt: at, takenBy: runId });
     return Promise.resolve(true);
   }
-
-  prune(before: Date, limit: number): Promise<number> {
-    const old = [...this.entries.values()]
-      .filter((entry) => entry.createdAt.getTime() < before.getTime())
-      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-      .slice(0, Math.max(0, Math.floor(limit)));
-    for (const entry of old) {
-      this.entries.delete(entry.id);
-      this.patches.delete(entry.id);
-    }
-    return Promise.resolve(old.length);
-  }
 }
