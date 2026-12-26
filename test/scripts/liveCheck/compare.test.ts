@@ -71,7 +71,7 @@ describe("live check: running and comparing", () => {
 
   it("does not try what an earlier step did not prepare", async () => {
     const answers = await runSteps(STEPS.slice(1), fakeRun());
-    assert.equal(answers[0]?.result, "validation", "no branches, so no pull request");
+    assert.equal(answers[0]?.result, "not tried", "no branches, so no pull request");
     assert.equal(answers[1]?.result, "not tried");
   });
 

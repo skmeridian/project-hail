@@ -5,6 +5,7 @@ import {
   at,
   isRecord,
   optInt,
+  optString,
   reqArray,
   reqBool,
   reqInt,
@@ -15,6 +16,14 @@ import { MARKER_PATH, RULES_BRANCH } from "./safety.js";
 import type { FoundItem, Inventory } from "./safety.js";
 
 const WHAT = "GitHub response";
+
+/** What the safety rules look at in an issue, a pull request or a comment. A comment has no title. */
+export const foundItem = (item: unknown): FoundItem => ({
+  title: optString(item, "title", WHAT) ?? "",
+  isPullRequest: isRecord(at(item, "pull_request")),
+  appId: optInt(item, "performed_via_github_app.id", WHAT) ?? null,
+  openerId: optInt(item, "user.id", WHAT) ?? null,
+});
 
 /**
  * Reads the inventory. `known` is told the id of the repository as soon as it
@@ -63,12 +72,7 @@ export async function readInventory(
 
   const all = { state: "all" } as const;
   // Pull requests are in this list too, each with the App that opened it.
-  const items = (await api.paginate({ ...get("/issues"), query: all })).map((item): FoundItem => ({
-    title: reqString(item, "title", WHAT),
-    isPullRequest: isRecord(at(item, "pull_request")),
-    appId: optInt(item, "performed_via_github_app.id", WHAT) ?? null,
-    openerId: optInt(item, "user.id", WHAT) ?? null,
-  }));
+  const items = (await api.paginate({ ...get("/issues"), query: all })).map(foundItem);
   // Not `identity.whoami`: it names no repository, and an App's token is always for one.
   const viewer = await api.graphql("query { viewer { databaseId } }", {}, { repo });
   return {

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 
 import { GateRefusedError, createFetchGate } from "../../../scripts/live-check/fetchGate.js";
+import { isListedMutation } from "../../../scripts/live-check/writeRules.js";
 import type { FetchFn } from "../../../src/forge/transport.js";
 
 const API = "https://api.github.com";
@@ -17,7 +19,8 @@ function setup(writes = false) {
       text: () => Promise.resolve(""),
     });
   };
-  const gate = createFetchGate(fetch, "octo-org/widgets-testbed", writes);
+  const gate = createFetchGate(fetch, "octo-org/widgets-testbed");
+  if (writes) gate.openWrites();
   const send = (method: string, url: string, body?: object) =>
     gate.fetch(url, {
       ...{ method, headers: {}, redirect: "follow" as const },
@@ -161,5 +164,19 @@ describe("live check: the writes the gate lets out", () => {
       await assert.rejects(send("POST", `${API}/graphql`, { query }), GateRefusedError);
     }
     assert.deepEqual(sent, []);
+  });
+});
+
+describe("live check: the mutations of the adapter", () => {
+  it("pass the gate, but for the merge queue's", async () => {
+    const passed: string[] = [];
+    for (const file of ["pullWrites", "threads", "mergeQueue"]) {
+      const source = await readFile(`src/forge/github/${file}.ts`, "utf8");
+      for (const [, query = ""] of source.matchAll(/`(mutation[^`]*)`/gu)) {
+        if (isListedMutation(query)) passed.push(/\{\s*(\w+)/u.exec(query)?.[1] ?? "");
+        else assert.equal(file, "mergeQueue", query);
+      }
+    }
+    assert.equal(passed.length, 6, passed.join(", "));
   });
 });

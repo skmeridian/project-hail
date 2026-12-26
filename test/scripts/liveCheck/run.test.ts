@@ -41,12 +41,12 @@ interface Setting {
   readonly key?: string;
   readonly shared?: boolean | null;
   readonly option?: string;
+  /** The user stops at once. */
+  readonly stop?: boolean;
 }
 
-async function run(
-  change: Readonly<Record<string, unknown>> = {},
-  { key = KEY.toString(), shared = false, option = "" }: Setting = {},
-) {
+async function run(change: Readonly<Record<string, unknown>> = {}, setting: Setting = {}) {
+  const { key = KEY.toString(), shared = false, option = "" } = setting;
   const answers: Readonly<Record<string, unknown>> = { ...ANSWERS, ...change };
   const sent: { method: string; path: string; body: string }[] = [];
   const fetch: FetchFn = (url, init) => {
@@ -74,6 +74,9 @@ async function run(
     },
     files: {
       readText: () => (key === "" ? Promise.reject(new Error("no")) : Promise.resolve(key)),
+    },
+    onStop: (stop) => {
+      if (setting.stop === true) stop();
     },
     sharedFile: () => Promise.resolve(shared),
     ...{ fetch, clock: new SteppingClock() },
@@ -141,12 +144,58 @@ describe("live check: a run", () => {
     assert.notEqual((await run({}, { shared: null })).code, EXIT.refused);
   });
 
-  it("does nothing when asked to write, which it cannot do yet", async () => {
-    for (const option of ["--write", "--clean"]) {
-      const { code, sent } = await run({}, { option });
-      assert.equal(code, EXIT.refused);
-      assert.deepEqual(sent, []);
-    }
+  const writes = (sent: readonly { method: string; path: string }[]) =>
+    sent
+      .filter(({ method, path }) => method !== "GET" && !/graphql|access_tokens/u.test(path))
+      .map(({ method, path }) => `${method} ${path.slice(base.length)}`);
+  const mine = { performed_via_github_app: { id: 1001 }, user: { id: 9001 } };
+  const LEFT = {
+    [`${base}/branches/main`]: { commit: { sha: TIP } },
+    [`${base}/issues/comments`]: [{ id: 31, ...mine }],
+    [`${base}/pulls/comments`]: [],
+    [`${base}/labels`]: [{ name: "live-check/r1" }, { name: "bug" }],
+  };
+
+  it("says without --write what it would write", async () => {
+    const { text } = await run();
+    assert.match(text, /With --write and HAIL_LIVE_CHECK_WRITE=yes it would try:/u);
+    assert.match(text, /- comments\.post: post a comment/u);
+  });
+
+  it("cleans up after steps that failed", async () => {
+    const { code, sent, text } = await run(LEFT, { option: "--write" });
+    assert.equal(code, EXIT.failed);
+    const all = writes(sent);
+    assert.equal(all[0], "POST /git/refs", "the first step was tried");
+    assert.ok(!all.includes("POST /pulls"), "a step whose set-up failed was not");
+    assert.deepEqual(all.slice(-2), [
+      "DELETE /issues/comments/31",
+      "DELETE /labels/live-check%2Fr1",
+    ]);
+    assert.match(text, /\| set-up: two branches \| \w+ \| ok: .* \| UNEXPECTED \|/u);
+    assert.doesNotMatch(text, /secret words|octo-org|1001|9001/u);
+  });
+
+  it("tries nothing more once the user stops it, and still cleans up", async () => {
+    const { sent, text } = await run(LEFT, { option: "--write", stop: true });
+    assert.deepEqual(writes(sent), [
+      "DELETE /issues/comments/31",
+      "DELETE /labels/live-check%2Fr1",
+    ]);
+    assert.match(text, /Stopping\./u);
+  });
+
+  it("only cleans up with --clean", async () => {
+    const { sent, text } = await run(LEFT, { option: "--clean" });
+    assert.equal(writes(sent).length, 2);
+    assert.doesNotMatch(text, /Our fake/u);
+  });
+
+  it("writes nothing with --write in a repository that holds something foreign", async () => {
+    const releases = { [`${base}/releases`]: [{ id: 1 }] };
+    const { code, sent } = await run({ ...LEFT, ...releases }, { option: "--write" });
+    assert.equal(code, EXIT.refused);
+    assert.deepEqual(writes(sent), []);
   });
 
   it("says which proof of its own pull requests the code host gives", async () => {

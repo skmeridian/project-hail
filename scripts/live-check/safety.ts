@@ -131,16 +131,22 @@ const lines = (text: string): string =>
     .trim();
 
 /**
- * Whether the tool's own App opened this pull request. Either proof is
- * enough: the code host names the App, or the opener is the account the App
- * writes as. Both are ids from the code host; no name counts.
+ * Whether the tool's own App wrote something. Either proof is enough: the
+ * code host names the App, or the writer is the account the App writes as.
+ * Both are ids from the code host; no name counts. An App that is named and
+ * is another one settles it.
  */
-export function isOwn(item: FoundItem, appId: number, selfId: number | null): boolean {
-  const byApp = item.appId === appId;
-  // An App that is named and is another one settles it.
-  const byAccount = item.appId === null && selfId !== null && item.openerId === selfId;
-  return item.isPullRequest && item.title.startsWith(OWN_TITLE) && (byApp || byAccount);
+export function isByApp(
+  { appId: named, openerId }: Pick<FoundItem, "appId" | "openerId">,
+  appId: number,
+  selfId: number | null,
+): boolean {
+  return named === null ? selfId !== null && openerId === selfId : named === appId;
 }
+
+/** Whether a pull request is the tool's own: its App opened it, under one of its titles. */
+export const isOwn = (item: FoundItem, appId: number, selfId: number | null): boolean =>
+  item.isPullRequest && item.title.startsWith(OWN_TITLE) && isByApp(item, appId, selfId);
 
 /**
  * Says why the repository may not be used; empty when it may.

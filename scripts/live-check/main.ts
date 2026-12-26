@@ -1,7 +1,7 @@
 // Checks the GitHub adapter against a real test repository. It is a tool for
 // developers: not part of `hail`, not run in CI, not in the package or the image.
 //
-//   pnpm exec tsx scripts/live-check/main.ts <owner>/<name>-testbed
+//   pnpm exec tsx scripts/live-check/main.ts <owner>/<name>-testbed [--write | --clean]
 //
 // This file is the thin shell; the rules are in safety.ts and fetchGate.ts.
 import { stat } from "node:fs/promises";
@@ -24,5 +24,9 @@ process.exitCode = await runLiveCheck({
   clock: systemClock,
   write: (line) => {
     console.log(line);
+  },
+  onStop: (stop) => {
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
   },
 });

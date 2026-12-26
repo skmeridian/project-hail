@@ -156,12 +156,13 @@ export const STEPS: readonly Step[] = [
     expected: "ok",
     run: async (context) => {
       const { host, repo, run, selfId } = context;
+      const head = need(context.headSha);
       const input = { title: TITLE, body: "A first text.", ...branchesOf(run), draft: true };
       context.pr = (await host.prs.create(repo, input)).ref;
       const pr = await host.prs.get(context.pr);
       return [
         pr.draft ? "a draft" : "no draft",
-        yes(pr.headSha === context.headSha, "at the head"),
+        yes(pr.headSha === head, "at the head"),
         yes(pr.author.id === selfId, "by Hail's account"),
       ].join(", ");
     },

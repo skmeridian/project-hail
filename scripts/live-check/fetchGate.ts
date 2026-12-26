@@ -13,6 +13,10 @@ export interface FetchGate {
   readonly fetch: FetchFn;
   /** Tells the gate the id of the repository: the code host's links to further pages use it. */
   pin(id: number): void;
+  /** Lets the listed writes out from now on. Called once the safety rules passed, never before. */
+  openWrites(): void;
+  /** Whether writes are let out. */
+  writing(): boolean;
   /** What was refused: the method and the reason, never an address or a body. */
   readonly refused: readonly string[];
 }
@@ -64,14 +68,15 @@ function tokenRefusal(body: unknown, slug: string): string | null {
  * Invariants:
  * - Only the address of the public API is contacted, and redirects are not
  *   followed: a renamed repository answers with one.
- * - Without `writes` nothing is written: a `POST` goes out only for a GraphQL
+ * - Until `openWrites` is called nothing is written: a `POST` goes out only for a GraphQL
  *   query, and for the App's own token, which must be asked for this
  *   repository alone. With it, only what `writeRules.ts` lists goes out too.
  * - A path that names a repository names this one.
  */
-export function createFetchGate(fetch: FetchFn, repository: string, writes = false): FetchGate {
+export function createFetchGate(fetch: FetchFn, repository: string): FetchGate {
   const slug = repository.toLowerCase();
   const refused: string[] = [];
+  let writes = false;
   let pinned: string | null = null;
 
   function refusal(url: URL, method: string, body: string | undefined): string | null {
@@ -97,6 +102,10 @@ export function createFetchGate(fetch: FetchFn, repository: string, writes = fal
 
   return {
     refused,
+    openWrites() {
+      writes = true;
+    },
+    writing: () => writes,
     pin(id) {
       pinned = String(id);
     },
