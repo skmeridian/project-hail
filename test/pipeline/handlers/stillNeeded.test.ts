@@ -98,6 +98,33 @@ test("the answer holds for later commits, until the base changes these files onc
   assert.deepEqual(asked, [false, false, true]);
 });
 
+test("the answer reaches the review of this branch, also after a newer one on another branch", async () => {
+  const w = await superseded();
+  w.host.editPr(w.pr, { baseBranch: "release" });
+  w.checkouts.baseChanges = null;
+  w.agents.script(review(), review());
+  assert.equal(
+    (await run(w)).reason,
+    "review-pass",
+    "what the other branch holds says nothing here",
+  );
+
+  w.host.editPr(w.pr, { baseBranch: "main" });
+  w.checkouts.baseChanges = at("1");
+  assert.deepEqual(followUpKinds(await run(w)), ["run.notice"]);
+  assert.equal(w.agents.calls.length, 2);
+
+  await say(w, MONA, "bot:review");
+  assert.equal((await run(w)).reason, "review-pass");
+  assert.equal(w.agents.calls.length, 3);
+  assert.doesNotMatch(w.agents.calls[2]?.request.prompt ?? "", QUESTION);
+  assert.equal(
+    w.posted().filter((body) => /eview of /u.test(body)).length,
+    3,
+    "each is posted once",
+  );
+});
+
 test("an account without the role cannot answer", async () => {
   const w = await superseded();
   await say(w, BOB, "bot:review");

@@ -9,6 +9,7 @@ import { NOTICE_EFFECT, type Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
+import { countsOnBase, presentBase } from "./reviewedBase.js";
 import { unpushedReviewJob } from "./shadowLoop.js";
 import { INTERNAL_SOURCE } from "./shared.js";
 import { supersededQuestion } from "./superseded.js";
@@ -49,6 +50,8 @@ export async function isAnswered(
  * - Only the caller's authorisation lets a person answer; nothing is read
  *   from the comment's text.
  * - The answer counts only for the head that was there when it was written.
+ * - Only a review that counts on the present base is answered, as the review
+ *   job reads it: a newer one on another branch does not hide it.
  * - It says nothing about any other finding and is no approval of a merge.
  *
  * @returns `"again"` for the pull request's head, or the job for a commit of
@@ -58,11 +61,17 @@ export async function takeStillNeeded(act: Act): Promise<"again" | readonly NewJ
   const { deps, ctx, scope, threadKey, pr, comment, sawHead } = act;
   if (!sawHead) return null;
   const head = pr.headSha;
-  const newest = (await deps.agentStep.verdicts.history(threadKey))
-    .filter(({ source, headSha, detail }) =>
-      source === INTERNAL_SOURCE
-        ? headSha === head
-        : source === UNPUSHED_SOURCE && detail["builtOn"] === head,
+  const history = await deps.agentStep.verdicts.history(threadKey);
+  const present = await presentBase(scope, pr, history);
+  // The diff of a commit of shadow mode is not on the code host, so only its branch can match.
+  const unpushedOn = { ...present, diff: null };
+  const newest = history
+    .filter((row) =>
+      row.source === INTERNAL_SOURCE
+        ? row.headSha === head && countsOnBase(row, present)
+        : row.source === UNPUSHED_SOURCE &&
+          row.detail["builtOn"] === head &&
+          countsOnBase(row, unpushedOn),
     )
     .at(-1);
   const question = newest === undefined ? null : supersededQuestion(newest);

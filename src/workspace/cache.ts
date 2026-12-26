@@ -5,6 +5,8 @@ import type { Clock, Logger, ResourceTracker } from "../core/types.js";
 import type { RepoRef } from "../forge/types.js";
 import type { GitAuth, GitRunner } from "./git.js";
 import type { KeyedLock } from "./lock.js";
+import { initBare, readObjectFormat } from "./objectFormat.js";
+import type { ObjectFormat } from "./objectFormat.js";
 import type { WorkRootLayout } from "./paths.js";
 import { safeDirName } from "./paths.js";
 import { clearStaleGitLocks, pathExists, removeTree } from "./remove.js";
@@ -42,7 +44,9 @@ export interface PrunedMirror {
  * corrupt a workspace. While a workspace is being made the mirror's lock is
  * held, which is the only time the mirror is referenced; fetching, pruning
  * and removal take the same lock, and automatic garbage collection is off
- * for every host git call. Every mirror is
+ * for every host git call. A mirror keeps the object format it was made with;
+ * one of another format than the repository has now is removed and made
+ * again, because git cannot fetch into it. Every mirror is
  * a ledger resource with a time-to-live that each use extends, and `prune`
  * bounds the count and the total size.
  */
@@ -71,6 +75,7 @@ export class MirrorCache {
     repo: RepoRef,
     auth: GitAuth,
     dest: string,
+    format: ObjectFormat,
     signal?: AbortSignal,
   ): Promise<boolean> {
     if (!this.options.policy.enabled) return false;
@@ -81,7 +86,7 @@ export class MirrorCache {
       mirror,
       async () => {
         try {
-          await this.ensureMirror(mirror);
+          await this.ensureMirror(mirror, format);
           if (await this.isStale(mirror)) {
             await git.run(
               ["fetch", "--prune", "--no-tags", "--", auth.url, "+refs/heads/*:refs/heads/*"],
@@ -116,13 +121,14 @@ export class MirrorCache {
     );
   }
 
-  /** Makes sure the mirror exists and is registered, and extends its time-to-live. */
-  private async ensureMirror(mirror: string): Promise<void> {
+  /** Makes sure the mirror exists in this format and is registered, and extends its time-to-live. */
+  private async ensureMirror(mirror: string, format: ObjectFormat): Promise<void> {
     const { git, tracker, clock, host, policy, layout } = this.options;
     const expiresAt = new Date(clock.now().getTime() + policy.ttlMs);
     const stamp = path.join(mirror, STAMP);
     const known = await readStamp(stamp);
-    if (known !== null && (await pathExists(path.join(mirror, "HEAD")))) {
+    const fits = (await readObjectFormat(mirror)) === format;
+    if (known !== null && fits && (await pathExists(path.join(mirror, "HEAD")))) {
       try {
         // The mirror's lock is held; old lock files of a killed git are dropped.
         await clearStaleGitLocks(mirror, clock.now());
@@ -134,6 +140,10 @@ export class MirrorCache {
       }
     }
     await removeTree(layout.hostRoot, mirror);
+    if (known !== null && !fits) {
+      await tracker.release(known);
+      this.options.log.event("workspace.cache.format-changed", { format });
+    }
     // Register before create: a crash from here on leaves a row the janitor can act on.
     const record = await tracker.register({
       kind: "cache",
@@ -143,7 +153,7 @@ export class MirrorCache {
       expiresAt,
     });
     await mkdir(layout.cache, { recursive: true });
-    await git.run(["init", "--bare", "--quiet", "--", mirror], { cwd: layout.cache });
+    await initBare(git, mirror, format, { cwd: layout.cache });
     await writeFile(stamp, JSON.stringify({ resourceId: record.id }), "utf8");
   }
 

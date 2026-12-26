@@ -49,6 +49,7 @@ export function runtimeOf(context: CliContext): HostRuntime {
       context.stdout(`${line}\n`);
     },
     onStop: context.onStop,
+    ...(context.logOutput === undefined ? {} : { logOutput: context.logOutput }),
   };
 }
 

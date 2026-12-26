@@ -281,6 +281,12 @@ export interface AgentStepPorts {
   readonly unpushedCheckouts: UnpushedCheckoutPort;
   /** Checkouts for write-profile runs, which the host commits in and pushes from. */
   readonly fixCheckouts: FixCheckoutPort;
+  /**
+   * Whether one more fix round can still end before this process has to.
+   * Asked before a correction inside a running job. Absent: the process has
+   * no time limit.
+   */
+  readonly anotherFixRoundFits?: () => boolean;
   /** This host's name, for the agent-run row. */
   readonly hostName: string;
   /**

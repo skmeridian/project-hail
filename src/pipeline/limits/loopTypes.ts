@@ -192,7 +192,7 @@ export interface LoopState {
   };
   /** When a job of the thread was running. Only that time counts towards `max_elapsed`. */
   readonly work: readonly WorkSpan[];
-  /** When the loop started: opt-in, or the last command that restarted it. */
+  /** When the loop started: the first opt-in of the pull request in this mode. No later one moves it. */
   readonly loopStartedAt: Date;
   readonly now: Date;
   readonly grants: readonly ExtendGrant[];

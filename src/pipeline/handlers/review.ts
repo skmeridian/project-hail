@@ -41,6 +41,7 @@ import {
   governRound,
   INTERNAL_SOURCE,
   internalAt,
+  isSuperseded,
   nextStageKind,
   refusalStop,
   stopWith,
@@ -60,7 +61,8 @@ import {
 } from "./superseded.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
-import { baseDetail, presentBase, readReviewedBase, reviewedBaseOf } from "./reviewedBase.js";
+import { baseDetail, baseLeft, presentBase } from "./reviewedBase.js";
+import { readReviewedBase, reviewedBaseOf } from "./reviewedBase.js";
 import { leftBehind, openSubject, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
 import { afterShadowReview, toShadowGate, unpushedReviewJob } from "./shadowLoop.js";
 import type { ReviewSubject } from "./reviewSubject.js";
@@ -435,7 +437,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     };
     const decision: VerdictDecision = decideVerdict(ran.parsed, headSha, context);
     // A review binds to its base as well: a result for another one is kept for that one only.
-    const rebased = fresh.baseBranch !== pull.baseBranch;
+    const retargeted = fresh.baseBranch !== pull.baseBranch;
     const baseChanged = (): OutcomeWithFollowUps => {
       log.event("review.retargeted", { head: headSha });
       return {
@@ -445,7 +447,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
         followUps: [again],
       };
     };
-    if (decision.verdict === "unparseable" && rebased) return baseChanged();
+    if (decision.verdict === "unparseable" && retargeted) return baseChanged();
     if (decision.verdict === "unparseable") {
       log.event("review.unusable", { reason: decision.reason, head: headSha });
       if (advisory) {
@@ -479,12 +481,16 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       files,
     );
     const findings = [...decision.blocking, ...decision.minor];
+    // The diff of a commit of shadow mode is made here, so only the branch can differ.
+    const rebased = unpushed ? retargeted : await baseLeft(scope, pull, fresh, base);
+    // That the base does the work already is true of this branch only, whatever the diff is elsewhere.
+    const madeOn = findings.some(isSuperseded) ? { ...base, branchOnly: true as const } : base;
     const detail = {
       ...verdictDetail(summary, findings, advisory),
       // After a change during the run it is not certain which branch was compared; the diff is.
       // Nor which base the answer about the need for the change is about: that is asked again.
       ...(rebased ? {} : stillNeededDetail(baseChanges, findings)),
-      ...baseDetail(rebased ? { ...base, branch: null } : base),
+      ...baseDetail(rebased ? { ...madeOn, branch: null } : madeOn),
       ...(unpushed ? { [SHADOW_FLAG]: true, builtOn: pull.headSha } : {}),
     };
     await deps.verdicts.record({
@@ -515,7 +521,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     return publish(
       deps,
       scene,
-      { headSha, base },
+      { headSha, base: madeOn },
       decision.verdict,
       summary,
       findings,

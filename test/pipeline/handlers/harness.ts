@@ -21,6 +21,7 @@ import type { GateFactSources } from "../../../src/pipeline/handlers/gateFacts.j
 import { unreadable } from "../../../src/pipeline/types.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
+import { activeStops } from "../../../src/pipeline/handlers/stops.js";
 import { MemoryAuditStore, MemoryCommandSpendStore } from "../../fakes/authzStores.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryCommandConsentStore } from "../../fakes/commandConsentStore.js";
@@ -186,6 +187,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         edited: "ignore",
       },
       externalReviewerIds: [],
+      fixOnChangeRequest: false,
       rateLimits: DEFAULT_COMMAND_RATE_LIMITS,
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,
@@ -277,6 +279,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
           getPr: (ref) => host.prs.get(ref),
           threadKeyOf: threadKey,
           commandStore: commandConsent,
+          stopsOf: (ref) => activeStops(harness, threadKey(ref)),
           ...(host.editHistory?.labelAppliedBy === undefined
             ? {}
             : {

@@ -12,6 +12,7 @@ import type {
   PreservedWork,
   PushPolicy,
   WorkspaceLease,
+  WorkspacePolicy,
 } from "../../../src/workspace/types.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import type { Origin, TempRoot } from "./harness.js";
@@ -53,8 +54,13 @@ export interface HostRig {
   checkout(branch: string, headSha: string): Promise<WorkspaceLease>;
 }
 
-/** Builds a rig with ephemeral workspaces and no cache under `<root>/<name>`. */
-export async function makeHostRig(root: TempRoot, origin: Origin, name: string): Promise<HostRig> {
+/** Builds a rig under `<root>/<name>`, by default with ephemeral workspaces and no cache. */
+export async function makeHostRig(
+  root: TempRoot,
+  origin: Origin,
+  name: string,
+  options: { readonly cache?: boolean; readonly policy?: WorkspacePolicy } = {},
+): Promise<HostRig> {
   const workRoot = path.join(root.dir, name);
   const hostRoot = path.join(root.dir, `${name}-host`);
   await mkdir(workRoot);
@@ -73,9 +79,13 @@ export async function makeHostRig(root: TempRoot, origin: Origin, name: string):
   };
   const cache = new MirrorCache({
     ...shared,
-    policy: { enabled: false, maxAgeMs: 0, ttlMs: 60_000 },
+    policy: { enabled: options.cache === true, maxAgeMs: 0, ttlMs: 60_000 },
   });
-  const manager = new GitWorkspaceManager({ ...shared, cache, policy: { mode: "ephemeral" } });
+  const manager = new GitWorkspaceManager({
+    ...shared,
+    cache,
+    policy: options.policy ?? { mode: "ephemeral" },
+  });
   const host = new GitHost({
     git: root.git,
     log,

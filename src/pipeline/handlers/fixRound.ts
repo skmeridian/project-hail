@@ -14,6 +14,7 @@ import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { runTurn } from "./agentTurn.js";
 import type { Ticket, TurnInput } from "./agentTurn.js";
 import { LOG_NOT_AVAILABLE } from "./checkLogs.js";
+import { outOfTime } from "./common.js";
 import { markDone } from "./effect.js";
 import { FIX_CLAIMS_EFFECT, fixClaimsKey } from "./fixClaims.js";
 import type { CommandTests, FixCheckout, FixSettings } from "./fixPorts.js";
@@ -74,6 +75,33 @@ interface Keep {
 }
 
 /**
+ * A checkout in which the operator's setup ran, once for the round. One that
+ * the setup spoiled is given back, and the agent gets a new one without a
+ * setup. A setup that failed holds nothing back: the finding may be about it.
+ */
+async function prepared(
+  deps: AgentStepDeps,
+  ctx: FixScene["ctx"],
+  acquire: () => Promise<FixCheckout>,
+): Promise<{ checkout: FixCheckout; failedSetup: string | undefined }> {
+  const checkout = await acquire();
+  try {
+    // Consent, a pause or a new owner end the setup as they end the agent.
+    const watched = await watchRuns(deps.kit, ctx)((signal) => checkout.prepare(signal));
+    if (watched.stopped !== null) throw watched.stopped;
+    const { value } = watched;
+    if (value.kind !== "unusable") {
+      return { checkout, failedSetup: value.kind === "failed" ? value.command : undefined };
+    }
+  } catch (error) {
+    await checkout.release();
+    throw error;
+  }
+  await checkout.release();
+  return { checkout: await acquire(), failedSetup: undefined };
+}
+
+/**
  * Runs the fixer in the checkout, asks once more for an answer that cannot be
  * read, and hands the tree to the host (`finishInCheckout`). When a configured
  * check fails on the commits, the fixer gets its output and corrects them in
@@ -82,9 +110,13 @@ interface Keep {
  * Invariants:
  * - A correction is a round like any other: the governor is asked before it,
  *   about the commit the round started from, and it is counted there.
+ * - A correction that no longer fits into the worker's time limit is not
+ *   begun. The job goes back to the queue without spending an attempt, the
+ *   rounds it ran stay counted, and the next worker starts a new round.
  * - A commit whose check failed is neither pushed nor stored, here and in
  *   shadow mode alike.
- * - The ticket's budget is given back when no checkout can be made.
+ * - The ticket's budget is given back when no checkout can be made, or the job
+ *   ends while the operator's setup runs in it.
  * - A run that gave a final answer is spent once in the step ledger, at the
  *   commit the round started from, before anything is judged.
  * - What the host judged is recorded once per round, at that same commit, be
@@ -111,8 +143,9 @@ export async function runFixRound(
   const { log } = ctx;
   const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   let checkout: FixCheckout;
+  let failedSetup: string | undefined;
   try {
-    checkout = await acquire();
+    ({ checkout, failedSetup } = await prepared(deps, ctx, acquire));
   } catch (error) {
     await deps.budget.release(ticket.reservationId);
     await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
@@ -179,7 +212,8 @@ export async function runFixRound(
 
   let ended: OutcomeWithFollowUps | Pushed;
   try {
-    let done = await round(input, turn, ticket);
+    const start = failedSetup === undefined ? input : { ...input, failedSetup };
+    let done = await round(start, turn, ticket);
     for (let more = 1; "failedCheck" in done; more += 1) {
       const { failedCheck } = done;
       const next = await governRound(
@@ -195,9 +229,14 @@ export async function runFixRound(
         done = next.stopped;
         break;
       }
+      // After the governor: a loop that is over ends here, with the notice that names the check.
+      if (deps.anotherFixRoundFits?.() === false) {
+        log.event("fix.correction-put-off", { head: headSha, rounds: more });
+        throw outOfTime();
+      }
       done = await round(
         {
-          ...{ ...input, lineAllowance: next.lineAllowance },
+          ...{ ...start, lineAllowance: next.lineAllowance },
           failedCheck: shownCheck(failedCheck, scene.fix),
         },
         { ...turn, round: turn.round + more, now: ctx.clock.now() },

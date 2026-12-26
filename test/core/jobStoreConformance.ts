@@ -12,6 +12,7 @@ import { describe, it } from "node:test";
 
 import type {
   ClaimedJob,
+  ClaimLimits,
   Job,
   JobKind,
   JobStore,
@@ -266,6 +267,122 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
           ["octo-org/widgets#2", "octo-org/widgets#1", "octo-org/widgets#3"],
         );
         assert.ok(order.indexOf("octo-org/gadgets#1") < 2, "the other repository kept its turn");
+      }));
+
+    it("limits heavy and sync jobs per repository and heavy jobs overall, never short jobs", () =>
+      withStore(async ({ store }) => {
+        const repos = ["octo-org/gadgets", "octo-org/tools@forge-b", "octo-org/widgets"];
+        for (const repo of repos) {
+          const [name = "", forge] = repo.split("@");
+          for (let n = 1; n <= 3; n += 1) {
+            const thread = (offset: number): string =>
+              `${name}#${String(offset + n)}${forge === undefined ? "" : `@${forge}`}`;
+            await store.enqueue(job("run.internal-review", {}, thread(0)));
+            await store.enqueue(job("run.update-branch", {}, thread(10)));
+            await store.enqueue(job("comment", {}, thread(20)));
+          }
+        }
+        const limits: ClaimLimits = {
+          heavyTotal: 4,
+          defaultRepo: { heavy: 2, sync: 1 },
+          perRepo: { "octo-org/tools@forge-b": { heavy: 1, sync: 2 } },
+        };
+        const held: ClaimedJob[] = [];
+        for (;;) {
+          const claimed = await store.claim({ workerId: WORKER_A, limits });
+          if (claimed === null) break;
+          held.push(claimed);
+        }
+        const count = (kind: JobKind, repo = ""): number =>
+          held.filter((c) => c.job.kind === kind && c.job.threadKey.startsWith(repo)).length;
+        assert.equal(count("comment"), 9, "short jobs are not limited");
+        assert.equal(count("run.internal-review"), 4, "the overall limit");
+        assert.equal(count("run.internal-review", "octo-org/tools"), 1, "its own limit");
+        assert.ok(count("run.internal-review", "octo-org/gadgets") <= 2);
+        assert.equal(count("run.update-branch", "octo-org/tools"), 2);
+        assert.equal(count("run.update-branch"), 4);
+
+        // A finished job frees its place for the next one, on any worker.
+        const done = held.find((c) => c.job.kind === "run.internal-review");
+        assert.ok(done !== undefined);
+        await store.finish(done.lease, { kind: "done", summary: "ok" });
+        const next = await store.claim({ workerId: WORKER_B, limits });
+        assert.equal(next?.job.kind, "run.internal-review");
+        assert.equal(await store.claim({ workerId: WORKER_B, limits }), null);
+      }));
+
+    it("counts due, busy and running jobs by repository and kind, and changes nothing", () =>
+      withStore(async (h) => {
+        const { store } = h;
+        const kind = "run.internal-review";
+        for (const n of [1, 2]) await store.enqueue(job(kind, {}, `octo-org/widgets#${String(n)}`));
+        assert.equal((await store.claim({ workerId: WORKER_A }))?.job.kind, kind);
+        await store.enqueue(job("comment", {}, "octo-org/widgets#1"));
+        await store.enqueue(job("run.scan", {}, "octo-org/tools#1"));
+        const later = new Date((await h.now()).getTime() + 3_600_000);
+        await store.enqueueAt(job("comment", {}, "octo-org/gadgets#1"), later);
+        await h.advance(5_000);
+
+        const before = await store.list();
+        const found = await store.dueJobs([kind, "comment"]);
+        const rows = found.map(({ waitedSeconds, ...row }) => ({
+          ...row,
+          waited: waitedSeconds >= 5,
+        }));
+        assert.deepEqual(
+          rows.sort((a, b) => a.kind.localeCompare(b.kind)),
+          [
+            {
+              ...{ repo: "octo-org/widgets", kind: "comment" },
+              ...{ due: 1, busy: 1, running: 0, agentsPaused: 0, waited: false },
+            },
+            {
+              ...{ repo: "octo-org/widgets", kind },
+              ...{ due: 1, busy: 0, running: 1, agentsPaused: 0, waited: true },
+            },
+          ],
+          "neither the kind that was not asked for nor the job of later",
+        );
+        assert.deepEqual(await store.list(), before);
+      }));
+
+    it("counts the jobs that were put back because their agents are paused", () =>
+      withStore(async (h) => {
+        const availableAt = new Date((await h.now()).getTime() + 3_600_000);
+        for (const [n, reason] of ["runners-paused", "rate-limited"].entries()) {
+          await h.store.enqueue(job("run.fixer", {}, `octo-org/widgets#${String(n)}`));
+          const claimed = await h.store.claim({ workerId: WORKER_A });
+          assert.ok(claimed !== null);
+          await h.store.requeueWithoutAttempt(claimed.lease, { availableAt, reason });
+        }
+        const [row, ...rest] = await h.store.dueJobs(["run.fixer"]);
+        assert.deepEqual([row?.due, row?.agentsPaused, rest.length], [0, 1, 0]);
+      }));
+
+    it("gives an excluded repository no turn, so it is served first once it may be", () =>
+      withStore(async ({ store }) => {
+        const ours = "octo-org/widgets";
+        const foreign = "octo-org/gadgets@forge-b";
+        for (const n of [1, 2, 3]) {
+          await store.enqueue(job("run.fixer", {}, `octo-org/gadgets#${String(n)}@forge-b`));
+          await store.enqueue(job("comment", {}, `octo-org/gadgets#${String(n + 10)}@forge-b`));
+          await store.enqueue(job("run.fixer", {}, `${ours}#${String(n)}`));
+        }
+        const next = async (excludeRepos: readonly string[]): Promise<string | undefined> =>
+          (await store.claim({ workerId: WORKER_A, excludeRepos }))?.job.threadKey;
+        assert.equal(await next([foreign]), `${ours}#1`);
+        assert.equal(await next([foreign]), `${ours}#2`);
+        const untouched = (await store.list()).filter((found) =>
+          found.threadKey.endsWith("@forge-b"),
+        );
+        assert.ok(untouched.every((found) => found.state === "queued" && found.attempts === 0));
+        const both = [await next([]), await next([])];
+        assert.ok(
+          both.every((thread) => thread?.endsWith("@forge-b")),
+          "both of its lanes kept their place in front",
+        );
+        assert.equal(await next([foreign]), `${ours}#3`);
+        assert.equal(await next([foreign]), undefined);
       }));
 
     it("serves the rest of a repository beside a priority thread that always has work", () =>

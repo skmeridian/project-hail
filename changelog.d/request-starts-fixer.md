@@ -1,0 +1,1 @@
+Added: `fix.on_change_request` (off by default): a request for changes by somebody who may use `bot:fix` starts the fixer, at most once per review and inside the same limits. Holds, a dismissal, an edit or a lost role stop it before the run and before the push. GitHub only.
