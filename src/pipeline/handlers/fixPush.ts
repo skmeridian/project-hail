@@ -44,6 +44,7 @@ import { leftBehind, stillUnpushed } from "./reviewSubject.js";
 import { watchRuns } from "./runWatch.js";
 import { unpushedFixJob } from "./shadowLoop.js";
 import { stepJob } from "./stages.js";
+import { noteLeftQueue } from "./leftQueue.js";
 import { refusedPush } from "./remoteRefused.js";
 
 /** The step name under which unusable fix results are counted per head. */
@@ -183,6 +184,10 @@ export async function leaveMergeQueue(
   if (mergeQueue === undefined) return;
   const entry = await mergeQueue.entry(scope.pr);
   if (beforePush({ ok: true, value: entry }) === "push") return;
+  // Before it is taken out: afterwards nobody could tell whose it was.
+  if (entry !== null) {
+    await noteLeftQueue({ kit: deps.kit, ctx, scope, threadKey, head: pull.headSha }, entry);
+  }
   // Keyed by the entry, not only the head: the same head may be queued again later.
   const key = `${pull.headSha}:${entry?.enqueuedAt ?? ""}`;
   const left = await effect(

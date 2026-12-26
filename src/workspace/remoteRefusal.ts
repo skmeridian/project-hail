@@ -30,10 +30,16 @@ const REASONS: readonly (readonly [RegExp, RemoteRefusal])[] = [
 
 /** The headings of the code host's own secret scan. The lines below them name places and are not read. */
 const SECRET = /^remote:[ \t-]*(?:GITHUB PUSH PROTECTION|Push cannot contain secrets)/imu;
-/** The remote says the branch waits in a merge queue. */
-const QUEUE = /^remote:.*\bmerge queue\b/imu;
-/** A rule that asks for a merge queue is not a queue the branch waits in. */
-const NEEDS_QUEUE = /^remote:.*\bthrough (?:the|a) merge queue\b/imu;
+/** The remote says the branch waits in a merge queue. Seen in real use, December 2026, over several lines. */
+const QUEUED = /has been added to a merge queue|queued for merging/iu;
+
+/** What the remote itself said, as one line: git puts `remote:` before each of its lines. */
+const saidByRemote = (stderr: string): string =>
+  stderr
+    .split(/\r?\n/u)
+    .flatMap((line) => (line.startsWith("remote:") ? [line.slice("remote:".length)] : []))
+    .join(" ")
+    .replace(/\s+/gu, " ");
 
 /**
  * Reads from what a failed `git push` printed why the remote said no, or
@@ -49,5 +55,5 @@ export function remoteRefusal(stderr: string): RemoteRefusal | null {
   const found = REASONS.find(([pattern]) => pattern.test(reason))?.[1] ?? null;
   if (found !== "branch-rules") return found;
   if (SECRET.test(stderr)) return "secret-found";
-  return QUEUE.test(stderr) && !NEEDS_QUEUE.test(stderr) ? "merge-queue" : found;
+  return QUEUED.test(saidByRemote(stderr)) ? "merge-queue" : found;
 }
