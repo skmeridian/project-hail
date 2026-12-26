@@ -46,6 +46,7 @@ export function createUnpushedVulns(deps: UnpushedVulnDeps): UnpushedVulnSource 
         : { config: vulnScanDigest(settings), maxAgeMs: settings.vulnMaxAgeMs };
     },
     sameInput: async (threadKey, commit, remoteSha) => {
+      // A renamed file is in the list under both names (`commitChange`), so one that left is seen.
       const files = await readShadowFiles(db, threadKey, commit, remoteSha);
       return files !== null && !files.some(isAuditInput);
     },
