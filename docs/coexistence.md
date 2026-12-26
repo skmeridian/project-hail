@@ -23,7 +23,8 @@ Routing is a promise the operator makes. The lease is how Hail checks that promi
 Another bot here means any other automation that comments, labels, pushes or merges: an older system that Hail is replacing, or a different tool altogether.
 
 - **Give each repository to one system.** List under `repos` only the repositories Hail should serve, or list them all and name Hail's share in `routing.owned_repos`. An event for any other repository is dropped before any work.
-- **Name the other bot's accounts** in the forge's `foreign_bots`. A write by one of those accounts never starts work and is never trusted as a human's or as Hail's own. Without this, two bots can answer each other without end.
+- **Name the other bot's accounts** in the forge's `foreign_bots`. Their comments are never commands, and nothing they write is trusted as a person's or as Hail's own. A push by one of them is a new commit and is reviewed like any other. Without this, two bots can answer each other without end.
+- **Give the other bot an account of its own.** If it works from the account of a person, that account counts as a bot from the moment it is in `foreign_bots`, even when it is a maintainer too: the person can no longer opt a pull request in, approve a merge or give a command. On one account nobody can tell the person's word from the program's. `hail config check` and the start of the worker warn about it. Where the bot cannot move, the person has to act from another account.
 - **Do not share a consent label, command words or marker prefix** with the other system. Hail acts only on a pull request that carries its own opt-in; a label both systems read opts a pull request into both.
 - The other bot does not take part in Hail's lease. Nothing in Hail can stop it from acting; keeping it off Hail's repositories is done in that bot's own configuration.
 

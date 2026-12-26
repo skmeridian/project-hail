@@ -63,7 +63,7 @@ defaults:
     enabled: true
     # A fix that deletes a test, or touches a protected path, is not pushed.
     test_paths: ["test/**"]
-    protected_paths: [".github/**"]
+    protected_paths: [".github/**", ".gitattributes", ".gitmodules"]
   merge:
     mode: manual
   checks:

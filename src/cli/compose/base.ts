@@ -27,7 +27,7 @@ export interface ProcessBase {
   /** Registers one more value for redaction. */
   readonly protect: (value: string) => void;
   /** Finds registered values in a text. */
-  readonly secrets: Pick<SecretValueRegistry, "spans">;
+  readonly secrets: Pick<SecretValueRegistry, "spans" | "scrub">;
 }
 
 /** The slugs this instance serves. @throws {ComposeError} when there is none. */
