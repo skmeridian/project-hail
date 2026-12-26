@@ -4,11 +4,18 @@ import { describe, it } from "node:test";
 import type { PrActivity } from "../../../src/reviewers/types.js";
 import { answersSince, BASE_SEEN_EFFECT } from "../../../src/pipeline/handlers/baseSeen.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import { DEFAULT_LOOP_LIMITS } from "../../../src/pipeline/limits/loopTypes.js";
+import { measureChange } from "../../../src/pipeline/limits/measure.js";
+import { ROUND_STEPS, UNANSWERED_STEP } from "../../../src/pipeline/limits/roundSteps.js";
+import { storeGovernor } from "../../../src/pipeline/limits/storeGovernor.js";
 import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 
+import { MemoryLimitGrantLog } from "../../fakes/limitGrantLog.js";
+import { MemoryConflictTries } from "../../fakes/memoryConflictTries.js";
 import { createHarness } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
+import type { StageHarness } from "./stageHarness.js";
 
 const MINUTE = 60_000;
 const HELPER = { login: "review-helper[bot]", id: "9001", isBot: true };
@@ -16,6 +23,27 @@ const SUMMON_TEXT = "/review-helper review";
 const FILES = [
   { path: "src/widget.ts", status: "modified", additions: 1, deletions: 0, patch: "+const b = 2;" },
 ] as const;
+
+/** Puts the real loop governor with the default limits in place of the harness's. */
+function govern(h: StageHarness): void {
+  const { steps } = h.deps.agentStep;
+  h.governor = storeGovernor({
+    limitsFor: () => ({
+      ...{ limits: DEFAULT_LOOP_LIMITS, blockingSeverities: ["BLOCKER", "MAJOR"] },
+      ...{ stages: { internal: "off", external: "required" }, checksConfigured: true },
+    }),
+    ...{ steps, verdicts: h.verdicts, effects: h.effects, optIns: h.optIns, isShadow: () => false },
+    ...{ conflicts: new MemoryConflictTries(), grants: new MemoryLimitGrantLog() },
+    workLog: { spans: () => Promise.resolve([]) },
+    measure: () => {
+      const tree = { baseGeneratedPaths: [], manifestPaths: [], baseManifestPaths: [] };
+      const files = [{ path: "src/widget.ts", addedLines: 1, deletedLines: 0 }];
+      const pr = measureChange(files, { lockfiles: [], excludedPaths: [] }, tree);
+      return Promise.resolve({ pr });
+    },
+    ...{ clock: h.clock, log: h.log },
+  });
+}
 
 /** A required external reviewer that is asked by comment, once for each commit. */
 function scene() {
@@ -145,6 +173,52 @@ describe("a pull request that is pointed at another base branch", () => {
     h.host.editPr(pr.ref, { baseBranch: "release" });
     assert.deepEqual(await event(), ["run.internal-review"]);
     assert.equal(await h.effects.has(key, TERMINAL_NOTICE_EFFECT, pr.headSha), false);
+  });
+
+  it("gets no fresh rounds, however often the base is changed back and forth", async () => {
+    for (const answers of [true, false]) {
+      const s = scene();
+      govern(s.h);
+      await s.h.optIns.open(s.key, s.h.clock.now().toISOString());
+      const told: (string | undefined)[] = [];
+      for (let turn = 0; turn < 12; turn += 1) {
+        const before = s.asked();
+        const [branch, diff] = turn % 2 === 0 ? ["main", "+own"] : ["release", "+own\n+parent"];
+        s.retarget(branch ?? "", diff ?? "");
+        for (let look = 0; look < 2; look += 1) told.push((await s.review()).reason);
+        if (!answers || s.asked() === before) continue;
+        s.approve();
+        told.push((await s.review()).reason);
+      }
+      const step = answers ? ROUND_STEPS.external : UNANSWERED_STEP;
+      const { external } = DEFAULT_LOOP_LIMITS.rounds;
+      const limit = answers ? external : DEFAULT_LOOP_LIMITS.unanswered;
+      const { steps } = s.h.deps.agentStep;
+      const spent = await steps.read({ threadKey: s.key, headSha: s.pr.headSha, step });
+      assert.equal(spent, limit.perHead.max, `answers: ${String(answers)}, ${told.join(" ")}`);
+      assert.equal(s.asked(), limit.perHead.max);
+    }
+  });
+
+  it("keeps the count of its own reviews and fixes when the thread starts over", async () => {
+    const h = createHarness();
+    const pr = h.addOptedInPr();
+    const at = { threadKey: h.threadKey(pr.ref), headSha: pr.headSha };
+    const { steps } = h.deps.agentStep;
+    for (const step of [ROUND_STEPS.review, ROUND_STEPS.fix]) await steps.spend({ ...at, step });
+    await h.run(h.jobFor("pr.edited", pr.ref));
+    for (const baseBranch of ["release", "main", "release"]) {
+      await h.store.supersedeQueued(at.threadKey, "test");
+      h.host.editPr(pr.ref, { baseBranch });
+      const { queued } = await h.run(h.jobFor("pr.edited", pr.ref));
+      assert.deepEqual(
+        queued.map(({ kind }) => kind),
+        ["run.internal-review"],
+      );
+    }
+    for (const step of [ROUND_STEPS.review, ROUND_STEPS.fix]) {
+      assert.equal(await steps.read({ ...at, step }), 1);
+    }
   });
 });
 

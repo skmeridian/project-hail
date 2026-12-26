@@ -335,6 +335,19 @@ describe("run.merge handler: the merge executor", () => {
     }
   });
 
+  it("keeps a branch that a pull request was pointed at while the deletion was prepared", async () => {
+    const s: Scene = scene({}, (h) => ({
+      // Consent is read just before the last reads.
+      readConsent: async (pr) => {
+        const consent = await h.deps.readConsent(pr);
+        if (h.host.peekPr(pr).state === "merged") h.host.addPr({ baseBranch: s.pr.headBranch });
+        return consent;
+      },
+    }));
+    assert.equal((await s.merge()).job.outcome?.reason, "merged");
+    assert.equal(s.sent("repo.deleteBranch"), 0);
+  });
+
   it("dry run: plans, logs, and records and sends nothing", async () => {
     const s = scene({ mode: "dry-run" });
     const { job, queued } = await s.merge();

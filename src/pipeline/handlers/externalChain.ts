@@ -333,7 +333,8 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     const implicit: SummonReceipt = { head, attempt: 0, at: run.headSince.toISOString() };
     const newest = (): SummonReceipt | null =>
       receipts.at(-1) ?? (reviewer.policy.autoReviewsOnPush ? implicit : null);
-    // Asked about another base: that answer is not waited for, and its silence is held against nobody.
+    // Asked about another base: nobody waits for that answer. The request counts as one without a
+    // verdict, so changing the base back and forth buys no requests beyond the limit.
     const outdated = (): boolean => {
       const last = receipts.at(-1);
       return last !== undefined && baseChange !== null && last.at < baseChange.noted;
@@ -354,7 +355,10 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     let state = judge();
     const last = receipts.at(-1);
     const refusal = state.verdict.kind === "declined" || state.verdict.kind === "unavailable";
-    if (last !== undefined && !outdated() && (refusal || state.silent)) {
+    // An answer that a change of the base overtook was counted as a round when it came.
+    const answered =
+      outdated() && last !== undefined && isAnswer(reviewer.verdictAt(run.activity, head, last));
+    if (last !== undefined && !answered && (refusal || state.silent)) {
       unanswered.push(summonKey(id, head, last.attempt));
     }
     const next =

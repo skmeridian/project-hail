@@ -47,11 +47,14 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
   const read = () => attempt(() => host.prs.get(scope.pr));
   const first = await read();
   const branch = first.ok ? first.value.headBranch : null;
-  const dependents: Readable<number> = first.ok ? await dependentsOf(run, first.value) : first;
   const still = branch !== null && (await unmoved(run, branch));
   const { granted } = await readConsentOrRetry(deps, scope.pr);
-  // The last read: that the pull request IS merged. A record of a merge is no proof of one.
-  const now = await read();
+  // The last reads: that the pull request IS merged, of which a record of a merge is no proof, and
+  // that no other one targets the branch.
+  const [now, dependents] = await Promise.all([
+    read(),
+    first.ok ? dependentsOf(run, first.value) : Promise.resolve(first),
+  ]);
   const facts = now.ok ? readable(prFacts(now.value)) : now;
   const decided = decideBranchDeletion(facts, head, dependents, setup.merge);
   const same = still && now.ok && now.value.headBranch === branch;
@@ -78,7 +81,8 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
  *   the deletion, is merged at this head (`decideBranchDeletion`). The
  *   ledger's word for it is not enough.
  * - A branch another open pull request targets is never deleted, and "could
- *   not find out" counts as targeted; both are read here, after the merge.
+ *   not find out" counts as targeted; both are read after the merge, right
+ *   before the deletion.
  * - Only a branch that still points at the merged head is deleted, so a
  *   commit pushed after the merge is not lost.
  * - Consent is read again before the deletion.
