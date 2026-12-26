@@ -25,6 +25,7 @@ import { authorsOf } from "./fixAuthor.js";
 import { waitNotices } from "./pausedNotice.js";
 import { finishLostRound } from "./fixRecovery.js";
 import type { AgentStepDeps, StepHandler } from "./ports.js";
+import { logRepoInstructions, withRepoInstructionsNote } from "./repoInstructions.js";
 import { publish } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
 import {
@@ -43,6 +44,7 @@ import {
   refusalStop,
   stopWith,
   stopNotice,
+  withAdvice,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
 import { SHADOW_FLAG } from "./effect.js";
@@ -305,6 +307,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const base = unpushed ? null : await readReviewedBase(scope, pull, log);
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
+    logRepoInstructions(log, instructions, headSha);
     const prior = [...internal].reverse().find((record) => record.verdict === "changes");
     const rendered = renderReviewPrompt({
       pull,
@@ -381,12 +384,14 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
           followUps: [again],
         };
       }
-      return unusableStop(decision.reason, decision.detail);
+      return unusableStop(decision.reason, withAdvice(decision.detail, ran.result.failure));
     }
 
-    const summary = withIgnoredSpecNote(
-      ran.parsed.ok ? ran.parsed.value.summary : "",
+    const said = ran.parsed.ok ? ran.parsed.value.summary : "";
+    const summary = withRepoInstructionsNote(
+      withIgnoredSpecNote(said, instructions),
       instructions,
+      files,
     );
     const findings = [...decision.blocking, ...decision.minor];
     const detail = {

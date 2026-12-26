@@ -21,6 +21,8 @@ export interface ShadowReason {
   readonly reason: string;
   /** Who would be asked, for an external review: reviewer names of the configuration. */
   readonly names?: readonly string[];
+  /** What a wait for approvals lacks and who can give it, in the host's own wording. */
+  readonly missing?: string;
   /** The base branch it is about, its name cleaned, and the open pull request that is waited for. */
   readonly base?: { readonly branch: string; readonly stackedOn: number | null };
 }

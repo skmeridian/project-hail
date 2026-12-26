@@ -262,6 +262,7 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.equal(summer.windows[0]?.utcOffsetMinutes, 120);
     const manual = toMergeConfig(config, gadgets, new Date("2027-01-15T12:00:00Z"));
     assert.deepEqual([manual.mode, manual.deleteBranch], ["manual", false]);
+    assert.equal(manual.retryTag, gadgets.commands.retry);
     assert.equal(utcOffsetMinutes("UTC", new Date(0)), 0);
     assert.equal(utcOffsetMinutes("America/St_Johns", new Date("2027-01-15T12:00:00Z")), -210);
   });
@@ -343,6 +344,7 @@ describe("host mappers", () => {
     const retention = toRetentionDays(set);
     assert.deepEqual([retention.delivery, retention.job, retention.effect], [7, 30, 90]);
     assert.deepEqual([retention.shadowCommit, retention.shadowPatch], [7, 14]);
+    assert.deepEqual([retention.audit, retention.usage, retention.preservedWork], [365, 400, 30]);
     const retry = toRetryPolicy(config);
     assert.deepEqual(
       [

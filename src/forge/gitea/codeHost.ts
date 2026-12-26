@@ -27,7 +27,7 @@ export const GITEA_CAPABILITIES: ForgeCapabilities = {
   mergeHeadGuard: "emulated",
   mergeQueue: false,
   checks: true,
-  requiredChecks: false,
+  requiredChecks: true,
   approvals: "commit-bound",
   webhookAuth: "hmac-sha256",
   // No documented route reports who last edited a body. The `editHistory` member

@@ -37,7 +37,7 @@ import type { Act } from "./commandAct.js";
 import { arriveAtHead, headBefore, isAnswered, writtenAt } from "./commandTime.js";
 import { COMMAND_ACTIONS, commandFacts, commandsIn, judgeCommand } from "./commandRead.js";
 import type { CommandName } from "./commandRead.js";
-import type { HandlerDeps } from "./deps.js";
+import type { HandlerDeps, OptInTime } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { askedFor } from "./fixAnswer.js";
@@ -281,7 +281,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       await answerStops(deps, threadKey, new Date(comment.createdAt), by);
       if (!(await deps.readConsent(scope.pr)).granted) return [];
       const fresh = (await deps.optIns.get(threadKey)) === null;
-      await deps.optIns.open(threadKey, comment.createdAt, actor.id === "" ? undefined : actor.id);
+      const byId = actor.id === "" ? undefined : actor.id;
+      await deps.optIns.open(threadKey, comment.createdAt, byId, true);
       ctx.log.event("consent.opted-in", { by: actor.id === "" ? "unknown" : actor.id });
       await firstHead(a);
       return a.sawHead ? tryAgain(a) : carryOn(a, fresh);
@@ -345,8 +346,7 @@ async function firstHead({ deps, scope, threadKey, pr, allowed }: Act): Promise<
 }
 
 /** When and by whom a pull request was opted in. */
-interface OptIn {
-  readonly at: string;
+interface OptIn extends OptInTime {
   readonly byId?: string;
   /** False when the opt-in is closed: consent stands, and nothing is on record yet. */
   readonly recorded: boolean;
@@ -567,7 +567,10 @@ async function runComment(
         await allowed();
         // Only now, because this command may plan a step. Whatever plans none leaves the opt-in
         // closed, so that the router still sees that it is new.
-        if (reopened) await deps.optIns.open(threadKey, optIn.value.at, optIn.value.byId);
+        if (reopened) {
+          const { at, byId, stated } = optIn.value;
+          await deps.optIns.open(threadKey, at, byId, stated);
+        }
         await firstHead(a);
       }
       followUps.push(...(await act(name, a)));

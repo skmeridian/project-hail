@@ -163,7 +163,10 @@ export type FailureClass =
 /** A classified failure, with what the provider said about when to come back. */
 export interface FailureVerdict {
   readonly class: FailureClass;
+  /** For the log. It can hold text the program printed, so it never goes into a notice. */
   readonly detail?: string;
+  /** The adapter's own fixed sentence about this failure. A notice may show it. */
+  readonly advice?: string;
   /** The provider's stated reset time, when one could be read. */
   readonly resetAt?: Date;
 }

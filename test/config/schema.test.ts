@@ -133,3 +133,20 @@ describe("secrets in configuration", () => {
     }
   });
 });
+
+describe("instructions", () => {
+  const settings = (instructions: object) =>
+    minimal({ repos: { "octo-org/widgets": { instructions } } });
+
+  it("is off by default, with a limit for when it is set", () => {
+    assert.deepEqual(widgets(minimal()).instructions, { max_size: "32KB" });
+  });
+
+  it("takes one file inside the repository and at most 256KB", () => {
+    assert.ok(parseConfig(settings({ file: "docs/agent rules.md", max_size: "256KB" })));
+    for (const file of ["../AGENTS.md", "/etc/rules.md", "docs\\rules.md", "a`b.md"]) {
+      assert.match(issuesOf(settings({ file }))[0]?.path ?? "", /instructions\.file$/u);
+    }
+    assert.match(issuesOf(settings({ max_size: "257KB" }))[0]?.path ?? "", /max_size$/u);
+  });
+});
