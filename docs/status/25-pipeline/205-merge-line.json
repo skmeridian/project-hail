@@ -1,13 +1,14 @@
 {
-  "item": "Merge order: the line of pull requests that are ready to merge",
+  "item": "Merge order: pull requests that change the same files take turns",
   "level": "unit",
   "wired": "no",
   "date": "2026-12-26",
   "evidence": [
     "test/pipeline/ordering/turn.test.ts",
+    "test/pipeline/handlers/mergeTurn.test.ts",
     "test/pipeline/stores/mergeLine.test.ts",
     "test/pipeline/stores/mergeLine.dbtest.ts",
     "test/core/storeFence.dbtest.ts"
   ],
-  "limits": "Nothing calls it yet: no pull request joins the line, waits in it or is held back by it, and there is no setting for it. The rule is pure: which files a pull request occupies, whether two overlap, how long a place counts, and what a gate decision means for it. A table holds every reason with which the gate waits, read from the syntax tree, so a new reason has to be sorted. The store passes one suite in memory and on Postgres, where the changes to one repository's line run one at a time, and it follows a renamed repository."
+  "limits": "The gate asks for a turn, and every way out of the line wakes the next one, but the worker gives the gate no line and no order yet, and there is no setting: no pull request waits. Tested through the handlers with a fake code host: two that overlap in both orders of arrival, three in a row, one that takes too long, and each way out (merged, closed, no label, on hold, a notice, a fix). A table holds every reason with which the gate waits, read from the syntax tree, so a new reason has to be sorted. The store passes one suite in memory and on Postgres and follows a renamed repository. If the stored wait of a pull request is lost after the one in front of it has left, whoever joins behind it waits for it for up to two hours instead of one. A worker that dies right after it took somebody else's place out of the line wakes nobody; those behind then look again by themselves when their own wait ends."
 }

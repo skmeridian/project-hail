@@ -1,5 +1,6 @@
 import { DEFAULT_PERMISSION_MATRIX } from "../../../src/authz/matrix.js";
 import { MemoryShadowDecisions } from "../../fakes/memoryShadowDecisions.js";
+import { MemoryMergeLine } from "../../fakes/memoryMergeLine.js";
 import { DEFAULT_COMMAND_RATE_LIMITS } from "../../../src/authz/rateLimit.js";
 import { NO_ROLE_SOURCES } from "../../../src/authz/roles.js";
 import { runJob } from "../../../src/core/jobRunner.js";
@@ -104,6 +105,7 @@ export interface Harness {
   readonly store: MemoryJobStore;
   readonly effects: MemoryEffectLedger;
   readonly waits: MemoryWaitStore;
+  readonly mergeLine: MemoryMergeLine;
   readonly threads: MemoryThreadStore;
   readonly holds: MemoryHoldStore;
   readonly optIns: MemoryOptInStore;
@@ -154,6 +156,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     mayOptIn: (actor: { readonly id: string }) => actor.id === MONA.id,
   };
   const guarded = guardWrites(host, () => harness.mode, { log, clock });
+  const mergeLine = new MemoryMergeLine(clock);
   const harness: Harness = {
     host,
     mode: "live",
@@ -163,6 +166,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     store,
     effects: new MemoryEffectLedger(now),
     waits: new MemoryWaitStore((job) => store.enqueue(job), now),
+    mergeLine,
     threads: new MemoryThreadStore(now),
     holds: new MemoryHoldStore(now),
     optIns: new MemoryOptInStore(),
@@ -301,7 +305,10 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       log,
       agentStep: agent.ports,
       // No chain and no gate: `createStageHarness` supplies both.
-      mergeStep: { externalReview: () => null, gateFor: () => null, facts: UNREAD_FACTS },
+      mergeStep: {
+        ...{ externalReview: () => null, gateFor: () => null, facts: UNREAD_FACTS },
+        mergeLine,
+      },
       metrics: {
         inc: (name, labels = {}) => {
           const pairs = Object.entries(labels).map(([key, value]) => `${key}=${value}`);

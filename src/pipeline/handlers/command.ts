@@ -43,6 +43,7 @@ import { askedFor } from "./fixAnswer.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { endByOff, noteOptedIn, resumeOff, saidIn } from "./offCommand.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
+import { leaveLine } from "./mergeTurn.js";
 import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
 import { mentionAgain } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
@@ -265,7 +266,10 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         writtenAt(comment),
       );
       // It may sit in the merge queue already: take it out now, not at the next planned look.
-      return lookAtQueueNow(deps, threadKey, head);
+      return [
+        ...(await lookAtQueueNow(deps, threadKey, head)),
+        ...(await leaveLine(deps, threadKey)),
+      ];
     case "unhold":
       return (await liftHolds(a)) ? tryAgain(a) : [];
     case "clearReview":
