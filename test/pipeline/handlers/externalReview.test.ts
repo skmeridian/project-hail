@@ -158,6 +158,32 @@ describe("run.external-review handler", () => {
     assert.equal((await s.h.waits.list(s.key)).length, 1);
   });
 
+  it("keeps the place in the merge line until the reviewer is late, and gives it up then", async () => {
+    const s = scene();
+    s.h.order = { order: "serial", maxWaitMs: 60 * MINUTE, ignores: () => false };
+    const { headSha: head, baseBranch: base } = s.pr;
+    const line = s.h.mergeLine;
+    const other = s.h.threadKey({ ...s.pr.ref, number: 99 });
+    await line.join(s.key, { base, head, paths: null });
+    await line.join(other, { base, head, paths: null });
+    await line.wait(other, {
+      threadKey: s.key,
+      number: s.pr.ref.number,
+      shared: false,
+      paths: null,
+    });
+    await s.run();
+    assert.equal(line.rows.has(s.key), true);
+    s.h.clock.advance(21 * MINUTE);
+    const { queued } = await s.run();
+    assert.equal(s.summons().length, 2, "it is asked again, and its answer still counts");
+    assert.equal(line.rows.has(s.key), false);
+    assert.ok(
+      queued.some(({ threadKey }) => threadKey === other),
+      "the next one is woken",
+    );
+  });
+
   it("binds an approval to the head, appends it to the verdict log once, and routes to the gate", async () => {
     const s = scene();
     await s.run();

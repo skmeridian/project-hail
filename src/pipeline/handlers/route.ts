@@ -262,10 +262,13 @@ async function routeConsented(
   const moved = await arriveAtHead(deps, scope, threadKey, thread.headSha, pr, allowed);
   // Another base branch is another change: the thread starts over at the same commit.
   const seen = { ...deps, verdicts: deps.agentStep.verdicts };
+  let behind: readonly NewJob[] = [];
   const rebased = await noteBase(seen, scope, threadKey, pr, async (askAgain) => {
     await allowed();
     await deps.waits.clear(threadKey);
     await voidStops(deps, threadKey, head, askAgain);
+    // It is in nobody's way on the former branch. Before the change is on record, so that a crash repeats it.
+    behind = await leaveLine(deps, threadKey);
   });
   // Recorded at the first sight, so that it outlives its line. A hold only stops.
   await descriptionHold(deps, scope, threadKey, pr);
@@ -313,6 +316,7 @@ async function routeConsented(
   }
   const state = await covered(followUps);
   // Jobs of other pull requests: added only now, because they do not carry this one.
+  if (rebased) followUps = [...followUps, ...behind];
   if (held) followUps = [...followUps, ...(await leaveLine(deps, threadKey))];
   // The one in front may change other files now, so those behind it look again.
   const { mergeLine } = deps.mergeStep;

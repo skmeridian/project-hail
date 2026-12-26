@@ -10,6 +10,7 @@ import type { ChangedFile } from "../../../src/forge/types.js";
 import { decideStop } from "../../../src/pipeline/gate/evaluate.js";
 import {
   ENDS_BY_ITSELF,
+  endsUpdates,
   holds,
   lineMove,
   NEEDS_SOMEBODY,
@@ -90,6 +91,27 @@ it("leaves when one of several reasons needs a person, whichever the gate acts o
   assert.equal(all(behind, by("mergeability-unknown", "wait")), "turn");
 });
 
+it("leaves when no machine is expected to end the stop this time", () => {
+  const usual = { predicate: "x", reason: "checks-pending", message: "invented" } as const;
+  const stops: readonly Blocker[] = [
+    { ...usual, stop: "park" },
+    { ...usual, stop: "route", routeTo: "run.external-review" },
+  ];
+  for (const blocker of stops) {
+    const moveOf = (one: Blocker) => lineMove(decideStop({ kind: "blocked", blockers: [one] }));
+    assert.equal(moveOf(blocker), "keep");
+    assert.equal(moveOf({ ...blocker, holdsNobody: true }), "leave");
+  }
+});
+
+it("knows the notices after which no update of the branch goes on", () => {
+  assert.equal(endsUpdates("gate-blocked", "run.update-branch"), true);
+  assert.equal(endsUpdates("job-failed", "run.resolve-conflict"), true);
+  assert.equal(endsUpdates("limit-parked", null), true);
+  assert.equal(endsUpdates("gate-blocked", null), false, "a missing approval, for example");
+  assert.equal(endsUpdates("job-failed", "run.fixer"), false);
+});
+
 const QUIET = ["wait", "retry", "park"];
 const SRC = fileURLToPath(new URL("../../../src/", import.meta.url));
 
@@ -161,7 +183,7 @@ it("knows for every reason that waits whether a machine ends it or somebody has 
   for (const stop of ["wait", "retry", "park"] as const) {
     for (const reason of machine) assert.equal(move(stop, reason), "keep", reason);
     for (const reason of NEEDS_SOMEBODY) assert.equal(move(stop, reason), "leave", reason);
-    assert.equal(move(stop, "rule-linked-issue-unreadable"), "keep");
+    assert.equal(move(stop, "rule-linked-issue-unreadable"), "leave", "a lasting cause");
     assert.equal(move(stop, "rule-linked-issue"), "leave", "it waits for an approval");
     assert.equal(move(stop, "never-seen"), "leave", "an unknown one holds nobody back");
   }

@@ -109,6 +109,7 @@ const GOES: readonly string[] = [
   "thread-settled",
   "thread-stranger",
   "thread-would-resolve",
+  "update-ended",
   "update-push",
   "update-shadowed",
 ];

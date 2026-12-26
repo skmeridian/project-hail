@@ -228,11 +228,16 @@ export function riskyChangePredicate(
         case "met":
           return "pass";
         case "unread":
-          return block(
-            "risky-change-approver-unread",
-            `Could not read ${APPROVER_ROLE}, which this change needs`,
-            "wait",
-          );
+          return {
+            ...block(
+              "risky-change-approver-unread",
+              `Could not read ${APPROVER_ROLE}, which this change needs`,
+              "wait",
+            ),
+            ...(approverRoles.ok && approverRoles.value.some(({ mayPass }) => mayPass === true)
+              ? {}
+              : { holdsNobody: true }),
+          };
         case "missing":
           return unapproved();
       }

@@ -4,9 +4,10 @@ import type { HandlerContext, JsonObject, NewJob, Outcome } from "../../core/typ
 import { threadKeyFor } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { HOLD_REMINDER, INFORMATIONAL_NOTICES, buildNotice, usualActions } from "../notices.js";
+import { endsUpdates } from "../ordering/turn.js";
 import type { Notice, NoticeKind } from "../types.js";
 
-import { TERMINAL_NOTICE_EFFECT } from "./common.js";
+import { TERMINAL_NOTICE_EFFECT, UPDATE_ENDED_EFFECT } from "./common.js";
 import { ignore, isOutcome, ownershipLost, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
@@ -227,6 +228,9 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     // The same transition in shadow and live: a stop was announced at this head, so a human
     // has the next move. In shadow the row is flagged and nothing was posted.
     await markDone(deps, scope, terminal, stopped);
+    if (endsUpdates(notice.kind, text(payload, "endedStep") ?? text(payload, "failedKind"))) {
+      await markDone(deps, scope, { ...terminal, kind: UPDATE_ENDED_EFFECT });
+    }
     if (lost && ctx.job.attempts < RECORD_TRIES) {
       throw new TransientError("the stop stands; its row in the list could not be written yet");
     }

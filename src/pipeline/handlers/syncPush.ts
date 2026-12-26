@@ -73,7 +73,13 @@ export function stop(
     { reason, what: "The branch was not updated from its base.", why },
     actions,
   );
-  return stopWith(notice, "the branch was not updated");
+  const ended = stopWith(notice, "the branch was not updated");
+  // The merge line has to know that this step will not get any further at this commit.
+  const followUps = (ended.followUps ?? []).map((job) => ({
+    ...job,
+    payload: { ...job.payload, endedStep: "run.update-branch" },
+  }));
+  return { ...ended, followUps };
 }
 
 /** Pull requests by number, at most five of them. */

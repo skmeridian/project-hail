@@ -75,6 +75,8 @@ export interface ChecksInput {
    * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
+  /** On a `pending` verdict: a required check does not start before somebody allows it. */
+  readonly awaitsPerson?: true;
   /**
    * With `required-unbound`: each required check that names no producer, and
    * the ids that reported a result under its name at this commit. Names and
@@ -185,6 +187,8 @@ export interface GateInputs {
    * it counts, because a role could not be read.
    */
   readonly newComments: Readable<boolean | "role-unread">;
+  /** The external reviewers are past their time or said that they cannot answer now (`isLate`). */
+  readonly externalLate?: boolean;
   /**
    * The wait already on record for this thread and head, from the wait
    * store: which blocker reason it is waiting on and since when. Null or
