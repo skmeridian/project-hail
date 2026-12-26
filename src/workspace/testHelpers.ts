@@ -19,6 +19,11 @@ export type HelperBasis = "only-tests" | "unclear" | "limit";
 export interface TestHelper {
   readonly path: string;
   readonly basis: HelperBasis;
+  /**
+   * True when it may hold what a test expects: data, a snapshot, a fixture, or
+   * a module that exports only data. Also true when that cannot be decided.
+   */
+  readonly data: boolean;
   /** A file with the import that decided it. Absent for `limit`. */
   readonly importedBy?: string;
 }
@@ -41,6 +46,9 @@ const IMPORTABLE = /\.(?:[cm]?[jt]sx?|json|vue|svelte|astro|mdx|ya?ml|txt|csv|gr
 /** Files whose imports are read. */
 const IMPORTS = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|mdx|html)$/u;
 const SCRIPT = /\.[cm]?[jt]sx?$/u;
+/** Folders and names that say a file holds what a test expects. */
+const EXPECTATION =
+  /(?:^|[/._-])(?:__)?(?:fixtures?|snapshots?|test-?data|goldens?|expected|expectations?)(?:__)?(?:[/._-]|$)/iu;
 const SETTINGS = /(?:^|\/)(?:package|[jt]sconfig[^/]*)\.json$/u;
 /** Larger product files are bundles; not reading one can only keep a file guarded. */
 const MAX_PRODUCT_FILE = 1024 * 1024;
@@ -127,7 +135,7 @@ export async function findTestHelpers(
   const inProduct = new Map<string, string>();
   /** As `inTests`, for the tests named after the changed file. */
   const inOwnTests: typeof inTests = new Map();
-  /** The changed files that export working code. */
+  /** The changed files that export working code and hold nothing a test expects. */
   const code = new Set<string>();
 
   try {
@@ -136,7 +144,7 @@ export async function findTestHelpers(
     await read(
       all.filter(({ path: file }) => open.has(file)),
       (file, text) => {
-        if (SCRIPT.test(file) && exportsCode(text)) code.add(file);
+        if (SCRIPT.test(file) && !EXPECTATION.test(file) && exportsCode(text)) code.add(file);
         return true;
       },
     );
@@ -215,19 +223,20 @@ export async function findTestHelpers(
     );
   } catch (error) {
     if (!(error instanceof LimitReached)) throw error;
-    return [...open].map((file) => ({ path: file, basis: "limit" }));
+    return [...open].map((file) => ({ path: file, basis: "limit", data: !code.has(file) }));
   }
 
   return [...open].flatMap((file): TestHelper[] => {
     const test = inTests.get(file);
     if (test === undefined) return [];
     const other = inProduct.get(file);
+    const data = !code.has(file);
     if (test.match === "sure" && other === undefined) {
-      return [{ path: file, basis: "only-tests", importedBy: test.from }];
+      return [{ path: file, basis: "only-tests", data, importedBy: test.from }];
     }
     // Name the import that could not be resolved.
     const unclear = test.match === "sure" ? (other ?? test.from) : test.from;
-    return [{ path: file, basis: "unclear", importedBy: unclear }];
+    return [{ path: file, basis: "unclear", data, importedBy: unclear }];
   });
 }
 
