@@ -494,6 +494,21 @@ test("asks again inside the push, after the commits are inspected", async (t) =>
       false,
     );
   });
+  await t.test("an off that also ends consent, written during the inspection", async () => {
+    const { w, outcome, pushes } = await stopped((made) => {
+      made.fixCheckouts.duringInspect = () => {
+        made.host.addComment({ kind: "pr", ...made.pr }, MONA, "bot:off");
+        made.revokeConsent();
+      };
+    });
+    assert.equal(outcome.kind, "ignored");
+    assert.equal(outcome.reason, "no-consent");
+    assert.match(outcome.summary, /opted-out/u);
+    assert.deepEqual(pushes, []);
+    const holds = await w.harness.holds.active(THREAD);
+    assert.equal(holds.length, 1);
+    assert.equal(holds[0]?.reason, "off by command");
+  });
   await t.test("an off written during the inspection", async () => {
     const { w, outcome, pushes } = await stopped((made) => {
       made.fixCheckouts.duringInspect = () => {

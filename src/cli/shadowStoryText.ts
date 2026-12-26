@@ -3,6 +3,7 @@ import type { StoredShadowDecision } from "../core/shadowDecisions.js";
 import { FIX_ANSWER_EFFECT } from "../pipeline/handlers/fixAnswer.js";
 import { FIX_POST_EFFECT, THREAD_REPLY_EFFECT } from "../pipeline/handlers/fixAfter.js";
 import { NOTICE_EFFECT } from "../pipeline/handlers/common.js";
+import { CONFLICT_NOT_KEPT } from "../pipeline/handlers/syncPush.js";
 import { SUMMON_EFFECT } from "../pipeline/handlers/externalChain.js";
 import { REVIEW_POST_EFFECT } from "../pipeline/handlers/reviewPost.js";
 import { UNPUSHED_SOURCE, INTERNAL_SOURCE } from "../pipeline/handlers/reviewAtHead.js";
@@ -12,6 +13,7 @@ import type {
   StoryFix,
   StoryKeptWork,
   StoryReview,
+  StoryUnkept,
 } from "../pipeline/stores/shadowStory.js";
 import type { StoryWrite, StoryWriteKind } from "../pipeline/stores/shadowWrites.js";
 import { againstLine, dueSentence, openLine, OUTCOME_SENTENCE } from "./shadowWords.js";
@@ -150,6 +152,12 @@ function writeLines(writes: readonly StoryWrite[]): string[] {
   return [`HAIL WOULD ALSO HAVE done this, and did not: ${done.join(", ")}.`, ""];
 }
 
+/** A settled conflict that was not stored, in the words of the job outcome. */
+function unkeptLines(unkept: readonly StoryUnkept[]): string[] {
+  if (unkept.length === 0) return [];
+  return [...unkept.map(({ why }) => CONFLICT_NOT_KEPT[why].shown), ""];
+}
+
 /** Work that is stored and is no fix, each with the command that writes it to a file. */
 function keptLines(kept: readonly StoryKeptWork[]): string[] {
   return [
@@ -208,7 +216,7 @@ function headLines(
   legend: readonly string[],
   hint: string,
 ): string[] {
-  const { decision, steps, comments, writes, kept, head } = story;
+  const { decision, steps, comments, writes, kept, unkept, head } = story;
   // One patch holds every fix since the pushed commit, so only the last one is written.
   const last = lastFix(story);
   return [
@@ -225,6 +233,7 @@ function headLines(
       return [`${String(index + 1)}. ${lines[0] ?? ""}`, ...lines.slice(1), ""];
     }),
     ...keptLines(kept),
+    ...unkeptLines(unkept),
     ...writeLines(writes),
     ...(comments.length === 0
       ? []

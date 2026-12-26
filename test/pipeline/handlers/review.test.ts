@@ -215,11 +215,38 @@ test("a head that moved during the run discards the result and plans again", asy
 
   assert.equal(outcome.kind, "superseded");
   assert.equal(outcome.reason, "head-moved");
+  assert.equal(outcome.summary, "the head moved during the review; its result was discarded");
+  assert.equal(
+    w.log.events.find((event) => event.name === "review.discarded")?.fields["reason"],
+    "head-moved",
+  );
   assert.equal(w.verdicts.rows.length, 0, "a verdict for the old head is not recorded");
   assert.deepEqual(w.posted(), []);
   assert.deepEqual(followUpKinds(outcome), [KIND]);
   assert.notEqual(outcome.followUps?.[0]?.payload["headSha"], before);
   assert.equal(notices(outcome).length, 0);
+});
+
+test("a pull request merged or closed during the review is discarded as closed", async (t) => {
+  for (const state of ["merged", "closed"] as const) {
+    await t.test(state, async () => {
+      const w = world();
+      w.agents.script((runner, request) => {
+        w.host.editPr(w.pr, { state }, "alice");
+        return review("pass")(runner, request);
+      });
+      const outcome = await run(w);
+      assert.equal(outcome.kind, "superseded");
+      assert.equal(outcome.reason, "pr-closed");
+      assert.equal(outcome.summary, `the pull request is ${state}`);
+      assert.equal(w.verdicts.rows.length, 0);
+      assert.deepEqual(outcome.followUps ?? [], []);
+      assert.equal(
+        w.log.events.find((event) => event.name === "review.discarded")?.fields["reason"],
+        "pr-closed",
+      );
+    });
+  }
 });
 
 test("a result naming another commit does not count for this head", async () => {

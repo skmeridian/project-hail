@@ -52,6 +52,8 @@ class FakeResolve implements ResolvePorts {
   };
   concluded: ConcludedMerge = { kind: "merged", head: RESOLVED, untouched: [] };
   pushOutcome: FixPushOutcome | null = null;
+  /** What keeping the settled conflict answers. */
+  kept: "kept" | "too-large" | "failed" = "kept";
   /** What the checks answer. A function runs while they do. */
   checks: CheckRun | (() => CheckRun) = { kind: "none" };
 
@@ -92,7 +94,7 @@ class FakeResolve implements ResolvePorts {
       },
       keepSettled: () => {
         sync.calls.push("keepSettled");
-        return Promise.resolve("kept" as const);
+        return Promise.resolve(this.kept);
       },
       runChecks: (commit: string) => {
         sync.calls.push(`runChecks:${commit}`);
@@ -528,13 +530,44 @@ test("shadow mode does all of it but the push, once", async () => {
   const from = w.head();
   w.harness.mode = "shadow";
   w.agents.script(settled);
-  assert.equal((await run()).reason, "update-shadowed");
+  const outcome = await run();
+  assert.equal(outcome.reason, "update-shadowed");
+  assert.equal(
+    outcome.summary,
+    "shadow mode: the update passed every check and nothing was pushed",
+  );
+  assert.equal(
+    w.effects.all().find((row) => row.kind === "notice.terminal")?.detail?.["kept"],
+    undefined,
+  );
   assert.deepEqual(pushes(), ["push:dry-run"]);
   assert.equal(w.sync.calls.at(-1), "keepSettled");
   assert.equal(w.head(), from);
   assert.deepEqual(counted(), ["started", "settled"]);
   assert.equal((await run()).reason, "update-already-shadowed");
   assert.equal(w.agents.calls.length, 1);
+});
+
+test("shadow mode says when a settled conflict could not be kept", async () => {
+  const words = {
+    "too-large":
+      "shadow mode: the update passed every check and nothing was pushed; what the agent made of the conflict could not be kept, because it is too large",
+    failed:
+      "shadow mode: the update passed every check and nothing was pushed; what the agent made of the conflict could not be kept, because it could not be stored",
+  } as const;
+  for (const why of ["too-large", "failed"] as const) {
+    const { w, ports, run } = conflicting();
+    w.harness.mode = "shadow";
+    ports.kept = why;
+    w.agents.script(settled);
+    const outcome = await run();
+    assert.equal(outcome.reason, "update-shadowed");
+    assert.equal(outcome.summary, words[why]);
+    assert.equal(
+      w.effects.all().find((row) => row.kind === "notice.terminal")?.detail?.["kept"],
+      why,
+    );
+  }
 });
 
 test("a merge whose checks give no pass is one notice, counted, and not pushed", async (t) => {
