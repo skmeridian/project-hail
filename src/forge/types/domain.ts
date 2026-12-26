@@ -300,6 +300,17 @@ export interface Review {
   readonly submittedAt: IsoTime;
 }
 
+/** One dismissal of a submitted review. */
+export interface ReviewDismissal {
+  readonly reviewId: string;
+  /** Who dismissed it, or null when the code host does not say. */
+  readonly by: Actor | null;
+  /** What the review said before; null when the code host does not say. */
+  readonly previous: "approved" | "changes_requested" | "commented" | null;
+  /** True when a new commit caused it: the code host did it by rule, whoever it names. */
+  readonly stale: boolean;
+}
+
 /** One reply in a review thread. `published: false` means only its author can see it. */
 export interface ThreadReply extends EditState {
   readonly author: Actor | null;
