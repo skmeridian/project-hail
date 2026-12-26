@@ -83,6 +83,10 @@ const WAYS: Readonly<Record<string, (s: Scene, a: PullRequest) => Promise<unknow
     s.h.host.editPr(a.ref, { labels: [] });
     return s.run("pr.unlabeled", a);
   },
+  "another base branch": (s, a) => {
+    s.h.host.editPr(a.ref, { baseBranch: "next" });
+    return s.run("pr.edited", a);
+  },
   "a hold in the description": async (s, a) => {
     const { settings } = s.h;
     assert.ok(settings !== null);
