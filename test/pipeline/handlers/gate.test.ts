@@ -368,7 +368,7 @@ describe("run.merge handler: the gate", () => {
       const limited = await s.run();
       assert.deepEqual([limited.result, limited.job.outcome], ["requeued", null]);
       assert.deepEqual(notices(limited.queued), []);
-      assert.deepEqual(s.h.host.callsTo("merge.merge"), []);
+      assert.deepEqual(s.h.host.writes(), []);
       s.h.clock.advance(60_000);
       assert.deepEqual(
         notices((await s.run()).queued).map((job) => job.payload["reason"]),
