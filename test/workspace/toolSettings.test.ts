@@ -201,3 +201,149 @@ describe("tool settings: other tools", () => {
     }
   });
 });
+
+describe("tool settings: files that settings name", () => {
+  for (const [what, file, text, named] of [
+    [
+      "npm's",
+      ".npmrc",
+      "registry=https://r.invalid/\npnpmfile=tools/hooks.cjs\n",
+      "tools/hooks.cjs",
+    ],
+    ["a nested one", "packages/a/.npmrc", "pnpmfile = ./hooks.cjs", "packages/a/hooks.cjs"],
+    ["Yarn 1's", ".yarnrc", 'yarn-path "./tools/yarn.js"\n', "tools/yarn.js"],
+    ["Bun's", "bunfig.toml", '[install]\npreload = ["./tools/a.ts"]\n', "tools/a.ts"],
+    ["Cargo's", ".cargo/config.toml", '[build]\nrustc-wrapper = "tools/wrap"\n', "tools/wrap"],
+    ["a directory in Cargo's", ".cargo/config.toml", 'directory = "vendor"\n', "vendor/a/build.rs"],
+    ["NuGet's", "nuget.config", '<add key="own" value="./feed" />\n', "feed/a.nupkg"],
+    [
+      "pyproject's",
+      "pyproject.toml",
+      '[build-system]\nbackend-path = ["build"]\n',
+      "build/hook.py",
+    ],
+  ] as const) {
+    it(`asks when a file that ${what} settings name is changed`, () => {
+      const at = (content: string): Files => ({
+        [file]: text,
+        [named]: content,
+        "src/a.ts": content,
+      });
+      assert.equal(asks(at("before"), at("after")), true);
+      assert.equal(asks({ [file]: text }, { [file]: text }, [named]), true);
+      // Another file is none of theirs.
+      const other = { [file]: text, "src/a.ts": "before" };
+      assert.equal(asks(other, { ...other, "src/a.ts": "after" }), false);
+    });
+  }
+
+  it("follows a named path through a link, and asks for one with a variable in it", () => {
+    const at = { ".npmrc": "pnpmfile=tools/hooks.cjs\n", "src/a.ts": "1" };
+    assert.equal(asks(at, at, ["tools"]), true);
+    const variable = { ".npmrc": "pnpmfile=${WHERE}/hooks.cjs\n" };
+    assert.equal(asks(variable, variable), true);
+    const token = { ".npmrc": "//r.invalid/:_authToken=${TOKEN}\n", "src/a.ts": "1" };
+    assert.equal(asks(token, { ...token, "src/a.ts": "2" }), false);
+  });
+});
+
+describe("tool settings: dependencies that come from no registry", () => {
+  it("asks in the manifests of npm, pnpm, Yarn and Bun", () => {
+    const at = (field: string, version: string): Files => ({
+      "package.json": json({ [field]: { gadget: version } }),
+    });
+    for (const version of [
+      ...["git+ssh://host.invalid/a/b.git", "github:octo-org/gadget", "octo-org/gadget#main"],
+      ...["exec:./make.js", "file:../gadget", "link:../gadget", "portal:../gadget", "../gadget"],
+      ...["https://host.invalid/gadget.tgz", "gadget.tar.gz", "npm:gadget@https://host.invalid/a"],
+    ]) {
+      for (const field of ["dependencies", "devDependencies", "resolutions", "overrides"]) {
+        assert.equal(asks(at(field, "^1.0.0"), at(field, version)), true, version);
+      }
+      // What the base has already is its own.
+      const more = json({ dependencies: { gadget: version, gizmo: "2.0.0" } });
+      assert.equal(asks(at("dependencies", version), { "package.json": more }), false, version);
+    }
+    for (const version of [
+      ...["^2.0.0", "~1.2.0", ">=1 <3 || 5.x", "latest", "*", "1.0.0-rc.1+build.5"],
+      ...[
+        "npm:@octo/gizmo@^1.0.0",
+        "npm:gizmo@1",
+        "workspace:*",
+        "workspace:^",
+        "catalog:",
+        "catalog:next",
+      ],
+    ]) {
+      assert.equal(asks(at("dependencies", "^1.0.0"), at("dependencies", version)), false, version);
+    }
+    const nested = { overrides: { gizmo: { gadget: "git://host.invalid/a" } } };
+    assert.equal(asks({}, { "package.json": json(nested) }), true);
+    assert.equal(asks({}, { "package.json": json({ pnpm: nested }) }), true);
+    const catalog = (version: string): Files => ({
+      "pnpm-workspace.yaml": `catalogs:\n  next:\n    gadget: ${version}\n`,
+    });
+    assert.equal(asks(catalog("^1.0.0"), catalog("^2.0.0")), false);
+    assert.equal(asks(catalog("^1.0.0"), catalog("file:../gadget")), true);
+  });
+
+  it("asks in the manifests of Python, Cargo and Go", () => {
+    const py = (line: string): Files => ({
+      "pyproject.toml": `[project]\ndependencies = [\n${line}\n]\n`,
+    });
+    assert.equal(asks(py('"gadget"'), py('"gadget>=2", "gizmo[all]==1.0"')), false);
+    for (const line of ['"gadget @ https://host.invalid/a.whl"', '"gadget@file:../gadget"']) {
+      assert.equal(asks(py('"gadget"'), py(line)), true, line);
+    }
+    const poetry = (value: string): Files => ({
+      "pyproject.toml": `[tool.poetry.dependencies]\ngadget = ${value}\n`,
+    });
+    assert.equal(asks(poetry('"^1"'), poetry('{ version = "^2", extras = ["a"] }')), false);
+    assert.equal(asks(poetry('"^1"'), poetry('{ git = "https://host.invalid/a" }')), true);
+    assert.equal(asks(poetry('"^1"'), poetry('{ path = "../gadget" }')), true);
+    const cargo = (value: string): Files => ({
+      "Cargo.toml": `[dependencies]\ngadget = ${value}\n`,
+    });
+    assert.equal(asks(cargo('"1"'), cargo('{ version = "2" }')), false);
+    assert.equal(asks(cargo('"1"'), cargo('{ version = "2", registry = "own" }')), true);
+    const go = (more: string): Files => ({ "go.mod": `module w\ngo 1.24\n${more}` });
+    assert.equal(asks(go(""), go("replace host.invalid/a => ../a\n")), true);
+  });
+});
+
+describe("tool settings: Pipfile and requirements files", () => {
+  it("compares the sources of a Pipfile, not its packages", () => {
+    const at = (url: string, packages: string): Files => ({
+      Pipfile: `[[source]]\nurl = "${url}"\nname = "main"\n\n[packages]\n${packages}\n`,
+    });
+    const url = "https://r.invalid/simple";
+    assert.equal(asks(at(url, 'gadget = "*"'), at(url, 'gadget = "==2.0"')), false);
+    assert.equal(asks(at(url, ""), at("https://other.invalid/simple", "")), true);
+    assert.equal(asks(at(url, ""), at(url, 'gadget = { git = "https://host.invalid/a" }')), true);
+  });
+
+  it("compares the options of a requirements file, and follows the files it reads", () => {
+    for (const file of [
+      "requirements.txt",
+      "requirements-dev.in",
+      "requirements/base.txt",
+      "constraints.txt",
+    ]) {
+      const at = (text: string): Files => ({ [file]: text });
+      const hashed = "gadget==2.0 \\\n    --hash=sha256:abc  # why\ngizmo>=1\n";
+      assert.equal(asks(at("gadget==1.0\n"), at(hashed)), false, file);
+      for (const line of [
+        ...["--index-url https://r.invalid/simple", "-i https://r.invalid/simple", "-e ."],
+        ...["--extra-index-url=https://r.invalid", "--find-links ./wheels", "-r other.txt"],
+        ...["gadget @ https://host.invalid/a.whl", "./gadget", "gadget --config-settings=a=b"],
+      ]) {
+        assert.equal(asks(at("gadget==1.0\n"), at(`gadget==1.0\n${line}\n`)), true, line);
+      }
+    }
+    const included = (text: string): Files => ({
+      "requirements.txt": "-r deps/own.list\n",
+      "deps/own.list": text,
+    });
+    assert.equal(asks(included("a==1\n"), included("a==2\n")), true);
+  });
+});

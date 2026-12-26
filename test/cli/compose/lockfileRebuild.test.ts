@@ -127,7 +127,7 @@ describe("the rebuild of a lockfile", () => {
     assert.equal(others, 2);
   });
 
-  it("takes nothing from a command that fails, runs too long or leaves no plain file", async () => {
+  it("takes nothing from a command that fails, runs too long or leaves no plain file of a fair size", async () => {
     const gone = 'require("node:fs").rmSync("deps.lock");';
     const replaced = `${gone} require("node:fs").mkdirSync("deps.lock");`;
     for (const [script, result, timeoutMs] of [
@@ -135,6 +135,7 @@ describe("the rebuild of a lockfile", () => {
       ["setInterval(() => {}, 1000);", "command-failed", 500],
       [gone, "no-lockfile", 60_000],
       [replaced, "no-lockfile", 60_000],
+      ['require("node:fs").truncateSync("deps.lock", 20 * 1024 * 1024 + 1);', "too-large", 60_000],
     ] as const) {
       const done = await rebuild(script, { job: { timeoutMs } });
       assert.deepEqual([done.written, done.result], [null, result], script);
