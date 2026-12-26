@@ -25,15 +25,19 @@ describe("live check: the steps", () => {
   it("end on the fake as expected, but for the two differences that are known", async () => {
     const context = fakeRun();
     const answers = await runSteps(STEPS, context);
-    const other = STEPS.flatMap(({ what, expected }, index) =>
-      answers[index]?.result === expected ? [] : [`${what}: ${answers[index]?.result ?? "-"}`],
+    const other = STEPS.flatMap(({ what, expected, noFake }, index) =>
+      noFake !== undefined || answers[index]?.result === expected
+        ? []
+        : [`${what}: ${answers[index]?.result ?? "-"}`],
     );
     // The fake lets an account approve its own pull request, and does not take
     // a branch that is already gone for a deleted one, as the contract says.
     assert.deepEqual(other, ["approve its own pull request: ok", "delete it again: not_found"]);
     assert.ok(!answers.some(({ after }) => after.includes("NOT ")), JSON.stringify(answers));
     const called = new Set(context.fake.writes().map(({ op }) => op));
-    for (const { op } of STEPS) assert.ok(op === "set-up" || called.has(op), op);
+    for (const { op, noFake } of STEPS) {
+      assert.ok(op === "set-up" || noFake !== undefined || called.has(op), op);
+    }
   });
 
   it("write only under the names of the tool", async () => {

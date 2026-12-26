@@ -4,6 +4,7 @@ import type { GitHubApi } from "../../src/forge/github/api.js";
 import { optInt, reqString } from "../../src/forge/github/json.js";
 import type { WritePacer } from "../../src/forge/github/pacing.js";
 import type { RepoRef } from "../../src/forge/types.js";
+import { RULES_CHECK } from "./safety.js";
 import type { Bench } from "./steps.js";
 
 const WHAT = "the test repository";
@@ -57,6 +58,14 @@ export function createBench(
       const found = await api.json({ method: "GET", path: `${base}/commits/${sha}`, repo });
       const id = optInt(found, "author.id", WHAT);
       return id === undefined ? null : String(id);
+    },
+    passCheck: async (sha) => {
+      const body = {
+        state: "success",
+        context: RULES_CHECK,
+        description: "Made by the live check",
+      };
+      await write("POST", `/statuses/${sha}`, body);
     },
     openThread: async (pr, head) => {
       await write("POST", `/pulls/${String(pr.number)}/comments`, {
