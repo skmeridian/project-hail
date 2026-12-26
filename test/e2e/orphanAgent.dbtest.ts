@@ -48,11 +48,19 @@ describe("an agent whose worker was killed", () => {
     }
     assert.ok(agent !== undefined, "the agent did not start");
 
-    const started = await db.query(
-      "SELECT meta #>> '{starter,pid}' AS by FROM resource WHERE kind = 'process' AND locator = $1",
-      [String(agent)],
-    );
-    assert.deepEqual(started.rows, [{ by: String(first.child.pid) }], "the row names the worker");
+    // The agent says its pid as soon as it runs; the worker adds it to the row a moment later.
+    const starters = async (): Promise<unknown[]> =>
+      (
+        await db.query(
+          "SELECT meta #>> '{starter,pid}' AS by FROM resource WHERE kind = 'process' AND locator = $1",
+          [String(agent)],
+        )
+      ).rows;
+    for (let tries = 0; (await starters()).length === 0 && tries < 100; tries += 1)
+      await sleep(100);
+    const named = await starters();
+    assert.ok(named.length > 0, "no row with the agent's process id within 10 s of its start");
+    assert.deepEqual(named, [{ by: String(first.child.pid) }], "the row names the worker");
 
     // A second worker on the same host leaves the agent of a running one alone.
     // The cleaning begins when the look for left-over agents has ended.
@@ -69,9 +77,13 @@ describe("an agent whose worker was killed", () => {
     assert.ok(alive(agent), "the agent outlives its worker");
 
     const next = start();
-    for (let tries = 0; alive(agent) && tries < 600; tries += 1) await sleep(100);
+    let said = "";
+    next.child.stdout?.on("data", (chunk: Buffer) => (said += chunk.toString()));
+    next.child.stderr?.on("data", (chunk: Buffer) => (said += chunk.toString()));
+    // The worker says so only after the process has ended and its row is released.
+    const reported = (): boolean => said.includes('"event":"process.orphan"');
+    for (let tries = 0; !reported() && tries < 600; tries += 1) await sleep(100);
     const ended = !alive(agent);
-    await sleep(1_000);
     next.child.kill("SIGKILL");
     const { text } = await next.ended;
     assert.ok(ended, await running.trace(text));

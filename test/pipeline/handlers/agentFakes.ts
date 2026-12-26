@@ -546,7 +546,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
             state: "starting",
             startedAt: at,
             heartbeatAt: at,
-            lastActivityAt: null,
+            ...{ lastActivityAt: null, tool: null, idleLimitMs: null, ended: null },
             finishedAt: null,
             exitCode: null,
             failure: null,
