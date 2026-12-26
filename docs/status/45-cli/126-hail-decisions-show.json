@@ -7,8 +7,9 @@
     "test/cli/decisionsShow.dbtest.ts",
     "test/cli/untrustedText.test.ts",
     "test/pipeline/stores/shadowStory.test.ts",
+    "test/pipeline/stores/shadowWrites.test.ts",
     "test/e2e/shadowLoop.dbtest.ts"
   ],
-  "limits": "Reads Postgres 17 only: the decision in plain words, reviews, fixes and held-back comments of one pull request, over invented rows and over what the whole loop stored in a test with invented agents. `--fix` writes the patch to a new file. A fix that an earlier version of Hail made has no patch and a comment of that time no text.",
+  "limits": "Reads Postgres 17 only: the decision in plain words, reviews, fixes, held-back comments and other held-back writes of one pull request, over invented rows and over what the whole loop stored in a test with invented agents. `--fix` writes the patch to a new file, and `--json` prints everything else as one document. A fix that an earlier version of Hail made has no patch and a comment of that time no text.",
   "covers": ["command:decisions show"]
 }

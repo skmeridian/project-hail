@@ -126,8 +126,8 @@ export interface WorkerDeps {
    */
   readonly hostWorkerIds?: () => Promise<readonly string[]>;
   /**
-   * Hands over the waits that ran out (`WaitStore.takeExpired`) and answers
-   * how many. Without it a parked thread that nobody answers stays parked.
+   * Hands over the waits that ran out (`WaitStore.takeExpired`, and steps that
+   * no worker has started in time) and answers how many. Without it a parked thread that nobody answers stays parked.
    */
   readonly takeExpiredWaits?: () => Promise<number>;
   /**
@@ -261,7 +261,11 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
   /** Takes back jobs whose holder went silent. @returns whether any can be claimed again now. */
   const reapStale = async (source: string): Promise<boolean> => {
     try {
-      const counts = reapCounts(await store.reap(staleSeconds));
+      const result = await store.reap(staleSeconds);
+      const counts = reapCounts(result);
+      for (const { jobId, kind } of result.retired ?? []) {
+        log.event("job.retired", { job_id: jobId, kind });
+      }
       const any = counts.requeued + counts.superseded > 0;
       if (any || source === "stale") log.event("worker.reap", { source, ...counts });
       return counts.requeued > 0;

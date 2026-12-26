@@ -245,7 +245,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           pull: await measured({}),
         };
       },
-      runChecks: async (commit) => {
+      runChecks: async (commit, signal) => {
         // Nothing was committed, so nothing would be pushed.
         if (commit === workspace.headSha) return { kind: "none" };
         const { jobId, onActivity } = request;

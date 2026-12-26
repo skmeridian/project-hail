@@ -2,7 +2,8 @@ import type { JsonObject, JsonValue } from "./json.js";
 
 /**
  * Every job kind the queue accepts. The names are a stable contract (they are
- * stored in rows and appear in dedupe keys and log events): add, never rename.
+ * stored in rows and appear in dedupe keys and log events): add, never rename,
+ * and move a removed one to {@link RETIRED_JOB_KINDS}.
  */
 export const JOB_KINDS = [
   "comment",
@@ -25,13 +26,22 @@ export const JOB_KINDS = [
   "run.merge",
   "run.resolve-conflict",
   "run.update-branch",
-  "run.cleanup-workspace",
   "reconcile.repo",
   "run.notice",
 ] as const;
 
 /** One of {@link JOB_KINDS}. */
 export type JobKind = (typeof JOB_KINDS)[number];
+
+/**
+ * Kinds that existed once and whose work nothing needs any more. The queue
+ * ends a waiting job of one of these; no claim would ever take it.
+ *
+ * A kind that is on neither list belongs to a newer version of Hail: this one
+ * leaves it alone, for the newer worker beside it or the next upgrade. So a
+ * removed kind must come here, and a name on this list is never used again.
+ */
+export const RETIRED_JOB_KINDS: readonly string[] = ["run.cleanup-workspace"];
 
 /** Narrows an arbitrary string (a row value, a CLI argument) to a known job kind. */
 export function isJobKind(value: string): value is JobKind {
@@ -81,7 +91,6 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "run.merge": [],
   "run.resolve-conflict": ["workspace", "agent"],
   "run.update-branch": ["workspace"],
-  "run.cleanup-workspace": ["workspace"],
   "reconcile.repo": [],
   // Posting the one notice of a stop needs only the store and the code host.
   "run.notice": [],

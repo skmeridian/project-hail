@@ -1019,6 +1019,17 @@ test("accepted declines are that head's pass, and the head is not handed to a mo
   assert.equal(w.agents.calls.length, 1);
 });
 
+test("a pass from accepted declines keeps the base branch of the review it stands on", async () => {
+  const w = await answering(decline(SPEC));
+  const [review] = w.verdicts.rows;
+  assert.ok(review !== undefined);
+  const base = { branch: "main", tip: "a".repeat(40) };
+  await w.verdicts.record({ ...review, detail: { ...review.detail, base } });
+  assert.equal((await run(w)).reason, "fix-answered");
+  const pass = (await w.verdicts.atHead(THREAD, w.head())).find((row) => row.source === "decline");
+  assert.deepEqual(pass?.detail["base"], base);
+});
+
 test("a rejected decline is not an answer: one notice, no pass", async () => {
   const w = await answering(decline("S-00000000"));
   const outcome = await run(w);

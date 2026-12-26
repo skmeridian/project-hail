@@ -1,6 +1,6 @@
 import { commandAuthors } from "../forge/types.js";
 import type { Actor, BodyRevision, Comment } from "../forge/types.js";
-import { holdMarks } from "../util/holdTag.js";
+import { DEFAULT_HOLD_WORD, holdMarks } from "../util/holdTag.js";
 import type { HoldMark } from "../util/holdTag.js";
 import { INSTRUCTION_PREFIX, mentionsTag, scanProse, surelyBegins } from "../util/tags.js";
 
@@ -98,8 +98,8 @@ export function isInstructionSource(
 
 /** The markers and prefix read from a pull request body. All configurable; these are the defaults. */
 export interface BodyMarkers {
-  /** Tag that holds a merge, at the start of a line or as a marker: `<!-- bot:hold-merge reason="..." -->`. */
-  readonly hold: string;
+  /** Tags that hold a merge, at the start of a line or as a marker: `<!-- bot:hold-merge reason="..." -->`. */
+  readonly hold: readonly string[];
   /** Marker tag that requires evidence: `<!-- bot:require-evidence "..." -->`. */
   readonly requireEvidence: string;
   /** Line prefix of an instruction line. */
@@ -108,7 +108,7 @@ export interface BodyMarkers {
 
 /** Default body markers. */
 export const DEFAULT_BODY_MARKERS: BodyMarkers = {
-  hold: "bot:hold-merge",
+  hold: [DEFAULT_HOLD_WORD],
   requireEvidence: "bot:require-evidence",
   specPrefix: INSTRUCTION_PREFIX,
 };
@@ -256,10 +256,13 @@ function bringersOf(
 
 /**
  * The holds a pull request body asks for, whoever wrote them, with their
- * lines. Pure. A bare tag counts and has the reason "". Untrusted text.
+ * lines, by any of `tags`. Pure. A bare tag counts and has the reason "".
+ * Untrusted text.
  */
-export function bodyHolds(body: string, tag: string): HoldMark[] {
-  return holdMarks(body, tag)
+export function bodyHolds(body: string, tags: readonly string[]): HoldMark[] {
+  return tags
+    .flatMap((word) => holdMarks(body, word))
+    .sort((a, b) => a.line - b.line)
     .slice(0, MAX_BODY_ITEMS)
     .map(({ reason, line }) => ({ reason: clip(reason), line }));
 }
