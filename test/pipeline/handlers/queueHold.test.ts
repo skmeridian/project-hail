@@ -158,6 +158,36 @@ describe("a hold on a pull request in the merge queue", () => {
       assert.equal(said.filter(({ body }) => body.includes("does NOT block")).length, 1);
     });
 
+    it("the access of its author is read again before the entry comes out", async () => {
+      const s = scene();
+      await s.merge();
+      review(s, "changes_requested");
+      s.h.permissions.failTransiently();
+      const { job, queued } = await s.merge();
+      assert.equal(job.outcome?.reason, "hold-unreadable");
+      assert.deepEqual(told(queued), []);
+      assert.notEqual(await s.queue(), null, "one failed read empties no queue");
+      s.h.permissions.failWith = null;
+      await s.merge();
+      assert.notEqual(await s.queue(), null, "the author cannot write, so nothing holds it");
+      s.h.permissions.failTransiently();
+      await s.merge();
+      s.h.clock.advance(120_000);
+      await s.merge();
+      assert.equal(await s.queue(), null, "but not for ever");
+    });
+
+    it("counts from the next look on when its author has been given write access", async () => {
+      const s = scene();
+      await s.merge();
+      review(s, "changes_requested");
+      await s.merge();
+      assert.notEqual(await s.queue(), null);
+      s.h.permissions.setPermission("u-bob", "write");
+      assert.equal((await s.merge()).job.outcome?.reason, "changes-requested");
+      assert.equal(await s.queue(), null);
+    });
+
     it("leaves an entry by somebody else's hand and says so", async () => {
       const s = scene();
       s.h.permissions.setPermission("u-bob", "write");

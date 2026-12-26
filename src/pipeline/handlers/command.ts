@@ -19,7 +19,7 @@ import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
 
 import { ACCOUNT_PREFIX } from "../gate/changeRequests.js";
-import { REVIEW_CLEARED_EFFECT, readChangeRequests } from "./changeRequests.js";
+import { REVIEW_CLEARED_EFFECT, findChangeRequests } from "./changeRequests.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import {
   accountOf,
@@ -164,7 +164,7 @@ async function clearReviews(a: Act): Promise<NewJob[]> {
   const { deps, scope, threadKey, pr, actor, comment } = a;
   const tag = scope.settings.tags.clearReview;
   const named = new Set(wordsAfterTag(comment.body, tag));
-  const { standing } = await readChangeRequests(deps, scope, threadKey);
+  const { standing } = await findChangeRequests(deps, scope, threadKey);
   const found = standing.filter(
     ({ reviewId, accountId, submittedAt }) =>
       named.has(reviewId) ||

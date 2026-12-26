@@ -24,7 +24,7 @@ A consent policy has one of four modes. One policy applies per repository.
 | `command`  | Somebody who may opt in commenting `bot:on`          | Comments (every code host has them)       | The same people commenting `bot:off` |
 | `branch`   | Naming the head branch to match a pattern            | Nothing                                   | Renaming is not possible; see below  |
 
-The label and tag names are configurable. The defaults are the label `bot` and the tags `bot:on` and `bot:off`.
+The label and tag names are configurable. The defaults are the label `bot` and the tags `bot:on` and `bot:off`. The `on` tag is a command only with `command`; with any other mode a comment that says it does nothing.
 
 ### `bot:off` works everywhere
 

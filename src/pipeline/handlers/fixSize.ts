@@ -49,6 +49,15 @@ export function openFixSize(
   return writeRow(deps, scope, at, { size: null });
 }
 
+/** Marks a round whose commit the host could not check: a fault of the host, not an attempt that failed. */
+export function markUnjudged(
+  deps: AgentStepDeps,
+  scope: Pick<Scope, "host" | "repo">,
+  at: FixRoundAt,
+): Promise<void> {
+  return writeRow(deps, scope, at, { size: null, unjudged: "infrastructure" });
+}
+
 /** The size of a round that may be pushed. */
 export interface JudgedSize {
   /** Stores it. Before a push with null, and after it with what is known of the push. */

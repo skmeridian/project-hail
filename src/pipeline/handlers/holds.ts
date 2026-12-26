@@ -42,15 +42,19 @@ const DESCRIPTION = "description:";
 /** Effect kind: the line of a hold was taken out, and not surely by a person who may lift it. Key = the hold's id. */
 export const HOLD_LINE_GONE_EFFECT = "hold-line-gone";
 
-/** Whether a comment asks for a hold: the command, or the tag of the description in any of its forms. Pure. */
+/** Every word that holds in a comment: the command, and what holds in a description. Pure. */
+export function holdTagsOf(settings: Pick<Scope["settings"], "holdMarkers" | "tags">): string[] {
+  return [settings.tags.hold, ...settings.holdMarkers];
+}
+
+/** Whether a comment asks for a hold: the command, or a tag of the description in any of its forms. Pure. */
 export function asksToHold(
   body: string,
-  settings: Pick<Scope["settings"], "holdMarker" | "tags">,
+  settings: Pick<Scope["settings"], "holdMarkers" | "tags">,
 ): boolean {
-  const { hold } = settings.tags;
   return (
-    mentionsTag(body, hold) ||
-    [hold, settings.holdMarker].some((tag) => holdMarks(body, tag).length > 0)
+    mentionsTag(body, settings.tags.hold) ||
+    holdTagsOf(settings).some((tag) => holdMarks(body, tag).length > 0)
   );
 }
 
@@ -66,19 +70,51 @@ async function mayLift(deps: HoldDeps, scope: Scope, by: Account): Promise<boole
 }
 
 /**
- * Who took the hold out of a description that has none: the editor of the
- * version after the newest one that held. Null when the versions do not show
- * it: they are not known, not of this text, or none of them held. Pure.
+ * Everybody who took a hold out of the description since `since`, newest
+ * first: the editor of each version that asks for fewer holds than the one
+ * before it. Null stands for an editor who is not known. Empty when the
+ * versions do not show it: they are not known, or not of this text. Pure.
+ *
+ * Invariant: a version whose time is not surely before `since` counts, and so
+ * does every version when `since` is null.
  */
-export function removerOf(
+export function removersOf(
   { body }: Pick<PullRequest, "body">,
   revisions: readonly BodyRevision[] | undefined,
-  marker: string,
-): Actor | null {
+  markers: readonly string[],
+  since: Date | null,
+): (Actor | null)[] {
   const lines = (text: string): string => text.replaceAll("\r\n", "\n");
-  if (revisions?.[0] === undefined || lines(revisions[0].body) !== lines(body)) return null;
-  const held = revisions.findIndex((version) => bodyHolds(version.body, marker).length > 0);
-  return held < 1 ? null : (revisions[held - 1]?.editor ?? null);
+  if (revisions?.[0] === undefined || lines(revisions[0].body) !== lines(body)) return [];
+  const older = revisions.findIndex(
+    ({ editedAt }) => since !== null && Date.parse(editedAt ?? "") < since.getTime(),
+  );
+  const seen = older < 0 ? revisions : revisions.slice(0, older + 1);
+  const holds = seen.map((version) => bodyHolds(version.body, markers).length);
+  return seen
+    .filter((_, index) => (holds[index] ?? 0) < (holds[index + 1] ?? 0))
+    .map(({ editor }) => editor);
+}
+
+/** Whether all of them may lift a hold; false when there is nobody, null when a role cannot be read. */
+async function allMayLift(
+  deps: HoldDeps,
+  scope: Scope,
+  removers: readonly (Actor | null)[],
+): Promise<boolean | null> {
+  const accounts = new Map<string, Account>();
+  for (const remover of removers) {
+    if (remover === null) return false;
+    const account = accountOf(remover);
+    accounts.set(account.id, account);
+  }
+  let all: boolean | null = accounts.size > 0;
+  for (const account of accounts.values()) {
+    const may = await mayLift(deps, scope, account);
+    if (may === false) return false;
+    if (may === null) all = null;
+  }
+  return all;
 }
 
 /**
@@ -90,6 +126,9 @@ export function removerOf(
  * - Taking the line out lifts the hold only when the account that did it may
  *   lift a hold, by account id. Everybody who may edit the description could
  *   take the line out, its untrusted author included.
+ * - Every removal since the hold was recorded counts, not only the last one.
+ *   Otherwise a trusted account that writes and removes a hold of its own would
+ *   lift the one that somebody else had taken out before.
  * - When any other account took it out, or the code host does not show who did,
  *   only the command lifts the hold. That is decided once.
  * - While the line stands it holds by itself, whatever the record says.
@@ -100,7 +139,7 @@ export async function descriptionHold(
   threadKey: string,
   pull: PullRequest,
 ): Promise<HoldRecord | null> {
-  const [mark] = bodyHolds(pull.body, scope.settings.holdMarker);
+  const [mark] = bodyHolds(pull.body, scope.settings.holdMarkers);
   const known = (await deps.holds.history(threadKey)).filter(({ id }) =>
     id.startsWith(DESCRIPTION),
   );
@@ -117,15 +156,16 @@ export async function descriptionHold(
   }
   if (open === undefined) return null;
   if ((await deps.effects.get(threadKey, HOLD_LINE_GONE_EFFECT, open.id)) !== null) return open;
-  const { holdEndsWithLine, holdMarker } = scope.settings;
+  const { holdEndsWithLine, holdMarkers } = scope.settings;
   const history = holdEndsWithLine
     ? await scope.host.editHistory?.bodyHistory?.(pull, { anyText: true })
     : undefined;
-  const remover = removerOf(pull, history?.revisions, holdMarker);
-  const by = remover === null ? null : accountOf(remover);
-  const may = by === null ? false : await mayLift(deps, scope, by);
-  if (by !== null && may === true) {
-    await deps.holds.lift(threadKey, open.id, { id: by.id, login: by.login });
+  const removers = removersOf(pull, history?.revisions, holdMarkers, open.saidAt);
+  const may = await allMayLift(deps, scope, removers);
+  const last = removers[0] ?? null;
+  if (last !== null && may === true) {
+    const { id, login } = accountOf(last);
+    await deps.holds.lift(threadKey, open.id, { id, login });
     return null;
   }
   // A role that cannot be read decides nothing: the hold stays, and the next look asks again.
@@ -170,7 +210,7 @@ async function unhandledHolds(
     const decision = authorizeCommand({
       action: "hold",
       tag: settings.tags.hold,
-      holdTags: [settings.tags.hold, settings.holdMarker],
+      holdTags: holdTagsOf(settings),
       // `authorizeCommand` looks at neither for a hold, so what stands here decides nothing.
       comment: { ...comment, author, edit: { kind: "unknown" } },
       ...{ authorFacts, editorFacts: null },
@@ -211,7 +251,7 @@ export async function holdsInForce(
   );
   return {
     byCommand: [...placed.map(({ id, reason }) => ({ id, reason })), ...unsure],
-    inBody: bodyHolds(pull.body, scope.settings.holdMarker),
+    inBody: bodyHolds(pull.body, scope.settings.holdMarkers),
   };
 }
 
@@ -230,7 +270,7 @@ function listed(places: readonly string[]): string {
  */
 export function describeHolds(
   { byCommand, inBody }: HoldsInForce,
-  settings: Pick<Scope["settings"], "holdMarker" | "tags">,
+  settings: Pick<Scope["settings"], "holdMarkers" | "tags">,
 ): string[] {
   const unhold = tagHint(settings.tags.unhold);
   const places = (holds: readonly PlacedHold[]): string =>
@@ -260,7 +300,7 @@ export function describeHolds(
       : []),
     ...(lines.length > 0
       ? [
-          `The description holds the merge with ${tagHint(settings.holdMarker)} on line ${listed(lines)}. Remove it there, then comment ${tagHint(settings.tags.retry)}. If Hail cannot tell that a person who may lift a hold removed it, ${unhold} is needed as well.`,
+          `The description holds the merge with ${settings.holdMarkers.map(tagHint).join(" or ")} on line ${listed(lines)}. Remove it there, then comment ${tagHint(settings.tags.retry)}. If Hail cannot tell that a person who may lift a hold removed it, ${unhold} is needed as well.`,
         ]
       : []),
   ];

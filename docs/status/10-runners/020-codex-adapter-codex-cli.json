@@ -9,6 +9,6 @@
     "test/runners/adapters/streams.test.ts",
     "test/cli/compose/agentStep.test.ts"
   ],
-  "limits": "Run with codex-cli 0.180.0 on Linux, signed in with a subscription: reviews and fixes, on an invented repository, with `hail worker` in shadow mode against a fake code host. Not tried: an API key, another version, macOS, Windows, a used-up allowance. The sandbox does not limit reading, so the agent can read the CLI's own sign-in.",
+  "limits": "Run with codex-cli 0.180.0 on Linux, signed in with a subscription: reviews and fixes, on an invented repository, with `hail worker` in shadow mode against a fake code host. Not tried: an API key, another version, macOS, Windows, a used-up allowance. Calls to MCP servers and web searches are read from the published event format and were tested with invented events only, not with a live server. The sandbox does not limit reading, so the agent can read the CLI's own sign-in.",
   "covers": ["adapter:codex"]
 }
