@@ -114,16 +114,25 @@ export const hold: Predicate = {
  * No human has requested changes. A person's request outranks every
  * automated approval. Bot accounts' reviews are judged by the review
  * predicates, not here.
+ *
+ * What counts is the latest position of each account (`ApprovalRecord`): an
+ * approval or a dismissal lifts a request, a plain comment does not. The
+ * message names the accounts as inline code, so that nobody is notified.
  */
 export const noHumanChangesRequested: Predicate = {
   id: "human-review",
   inputs: ["approval"],
-  check: (snapshot) =>
-    need(snapshot.approval).approvers.some(
+  check: (snapshot) => {
+    const standing = need(snapshot.approval).approvers.filter(
       (record) => record.state === "changes_requested" && record.approver.isBot !== true,
-    )
-      ? block("human-review", "changes-requested", "A human reviewer requested changes.", "refuse")
-      : "pass",
+    );
+    if (standing.length === 0) return "pass";
+    const names = standing.slice(0, MAX_PLACES).map(({ approver }) => inlineName(approver.login));
+    const more = standing.length - names.length;
+    const who = [...names, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
+    const message = `Changes were requested by ${who}. Each of them has to approve, or the request has to be dismissed.`;
+    return block("human-review", "changes-requested", message, "refuse");
+  },
   onUnreadable: "wait",
   onFail: "refuse",
   recheckAtMerge: true,
@@ -703,7 +712,7 @@ const UNIVERSAL: readonly (readonly [condition: Predicate, atQueue: QueueRole])[
   [consent, "needed"],
   [openAndReady, "not-asked"],
   [hold, "takes-back"],
-  [noHumanChangesRequested, "not-asked"],
+  [noHumanChangesRequested, "takes-back"],
   [budgetAvailable, "not-asked"],
   [reviewPolicy, "not-asked"],
   [reviewAtHead, "reviews"],

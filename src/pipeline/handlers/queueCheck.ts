@@ -51,7 +51,7 @@ export interface AtQueue {
   readonly blocked: boolean;
   /** Whether a success of Hail's stands there now, which only another look can take back. */
   readonly success: boolean;
-  /** A notice says, or is about to say, that the entry waits for an open review thread. */
+  /** A notice says, or is about to say, that the entry waits for a request for changes or an open review thread. */
   readonly explained: boolean;
   /** That notice, until it was posted. */
   readonly told: readonly NewJob[];
@@ -76,9 +76,9 @@ const NOTHING: AtQueue = {
  *   conditions, and Hail's own check is a success at this head and at the
  *   head of every entry ahead. The reviews and the entries are read again
  *   right before the write; any difference publishes nothing.
- * - `success` also needs the opt-in, a trusted author, no hold, no open
+ * - `success` also needs the opt-in, a trusted author, no hold, no request for changes, no open
  *   thread and the kill switch off. The queue merges without asking the gate again.
- * - A hold, an open thread or the kill switch takes a success back, also
+ * - A hold, a person's request for changes, an open thread or the kill switch takes a success back, also
  *   without consent, and so does each of them that cannot be read (ADR 0011).
  *   A withdrawn opt-in alone takes nothing back and publishes nothing new.
  * - A list of entries that came back cut off never leads to a success.
@@ -145,7 +145,7 @@ export async function tellOnce(
   return (await isDone(deps, scope, key)) ? [] : [stopJob(notice)];
 }
 
-/** What the pull request is told about an open thread that keeps it waiting in the queue. Nobody is told without consent. */
+/** What the pull request is told about a request for changes or an open thread that keeps it waiting in the queue. Nobody is told without consent. */
 async function tellWhy(
   look: QueueLook,
   head: string,

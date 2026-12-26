@@ -466,8 +466,8 @@ async function refused(
       ]),
   );
   if (blocked) {
-    // The entry waits for Hail's check, and is looked at until nothing is in the way. An open thread has
-    // its own notice. Otherwise the gate's stands, for a hold; an operator's stop is not told on every pull request.
+    // The entry waits for Hail's check, and is looked at until nothing is in the way. A request for
+    // changes and an open thread have a notice of their own. Otherwise the gate's stands, for a hold; an operator's stop is not told on every pull request.
     const gates = !explained && stop === "refuse" && reason !== KILL_SWITCH_REASON;
     return ended(QUEUE_CHECK_PENDING, "in the merge queue, with something in the way", [
       ...(gates ? await tellOnce(run, said) : told),

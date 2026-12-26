@@ -5,24 +5,24 @@
 
 ## Context
 
-Hail can publish its own check on the commit that a merge queue builds. A rule can require that check, so a success there can be the last thing the queue waits for. The queue does not ask Hail's gate again. When a person puts the pull request on hold or opens a review thread after the success, or an operator switches on the kill switch, the queue still merges on it.
+Hail can publish its own check on the commit that a merge queue builds. A rule can require that check, so a success there can be the last thing the queue waits for. The queue does not ask Hail's gate again. When a person puts the pull request on hold, requests changes or opens a review thread after the success, or an operator switches on the kill switch, the queue still merges on it.
 
 [ADR 0010](0010-leaving-the-merge-queue-after-a-stop.md) lets Hail take its own entry out. That does not cover an entry a person made, or one that Hail is not certain about. It asks for a record of its own for a second exception to "no write without consent".
 
-Removing the opt-in label is different. It says who drives the pull request, not that the code must not merge, and the person who queued it wants the merge. A hold, an open thread and the kill switch say that it must not merge now. Then the success is a false claim of Hail's own.
+Removing the opt-in label is different. It says who drives the pull request, not that the code must not merge, and the person who queued it wants the merge. A hold, a person's request for changes, an open thread and the kill switch say that it must not merge now. A request for changes says "do not merge now" as clearly as a hold. Then the success is a false claim of Hail's own.
 
 ## Decision
 
-Hail sets **its own** check on the queue's commit from success back to pending when a hold is in force, a review thread is open or was resolved without an answer, or the kill switch is on.
+Hail sets **its own** check on the queue's commit from success back to pending when a hold is in force, a person requested changes, a review thread is open or was resolved without an answer, or the kill switch is on.
 
-- A hold and an open thread are the gate's own conditions. The one list of the gate says for each condition whether it takes the success back, so a new condition cannot be forgotten here. What of them cannot be read counts as there.
+- A hold, a request for changes and an open thread are the gate's own conditions. For a request the latest position of each account counts: an approval or a dismissal lifts it, a plain comment does not. The one list of the gate says for each condition whether it takes the success back, so a new condition cannot be forgotten here. What of them cannot be read counts as there.
 - It happens also when the opt-in is gone as well. That is the **one more write** without consent.
 - A removed label, an author who is no longer trusted, or consent that cannot be read take nothing back by themselves. Hail then does nothing new: no success on this or a later commit of the queue, and no new entry. The standing success covers only the commit it was given for. Hail's own entry still comes out as in ADR 0010.
 - Only a success goes back, only to pending. The text is fixed, and names what is in the way and what lifts it.
 - Right before the write Hail reads once more what is in the way, that the queue's commit still stands for the exact head that was judged, and that the instance still holds the repository's lease.
 - When nothing is in the way any more, the same commit can get its success again while it is in the queue. Not while the kill switch is on.
 - The write happens once for each commit of the queue, reason and turn. A turn ends when the success is set again.
-- One notice on the pull request says why the entry waits. For a hold it is the gate's own notice, for an open thread one of its own. Without consent, under the kill switch, and when Hail could not read whether anything is in the way, there is none, only the log event `checks.queue-taken-back` and the metric `hail_queue_checks_taken_back_total`.
+- One notice on the pull request says why the entry waits. For a hold it is the gate's own notice, for a request for changes and an open thread one of its own. It names who has to approve, without notifying them. Without consent, under the kill switch, and when Hail could not read whether anything is in the way, there is none, only the log event `checks.queue-taken-back` and the metric `hail_queue_checks_taken_back_total`.
 - In shadow mode and for a repository that is off Hail writes no check, so nothing is taken back there.
 
 ## Consequences

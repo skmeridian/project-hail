@@ -145,8 +145,8 @@ async function turnAtQueue(
  * - Consent is read again immediately before the write, and the write goes
  *   through {@link effect}, fenced by the job's lease and the ownership epoch.
  *   One write needs no consent (ADR 0011): a success that stands on the
- *   commit of a merge queue goes back to pending when a hold, a review
- *   thread or the kill switch is in the way, because the queue would merge on it.
+ *   commit of a merge queue goes back to pending when a hold, a request
+ *   for changes, a review thread or the kill switch is in the way, because the queue would merge on it.
  * - A refusal for want of permission is an answer and not a failure: it is
  *   logged, and the gate does not go on as if the check stood.
  */

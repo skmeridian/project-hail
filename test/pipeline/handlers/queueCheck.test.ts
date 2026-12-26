@@ -129,6 +129,13 @@ const BLOCKS: Readonly<
     words: /A merge hold is in force\. Lift the hold\.$/u,
     told: "hold",
   },
+  "human-review": {
+    stop: ({ h, pr }) => h.host.addReview(pr.ref, { state: "changes_requested", author: BOB }),
+    lift: ({ h, pr }) => h.host.addReview(pr.ref, { state: "approved", author: BOB }),
+    words:
+      /A person requested changes\. That person has to approve, or the request has to be dismissed\.$/u,
+    told: "queue-changes-requested",
+  },
   "threads-resolved": {
     stop: ({ h, pr }) => h.host.addThread(pr.ref),
     lift: async ({ h, pr }) => {
@@ -381,12 +388,63 @@ describe("Hail's own check on the commit of a merge queue", () => {
 
   it("is still watched when the gate refuses for something that takes nothing back", async () => {
     const s = await succeeded();
-    s.h.host.addReview(s.pr.ref, { state: "changes_requested", author: BOB });
+    s.h.host.editPr(s.pr.ref, { draft: true });
     assert.equal(nextLook(s, await s.look()), QUEUE_POLL_MS);
     assert.deepEqual(s.atQueue(), ["success@built"]);
     await BLOCKS["hold"]?.stop(s);
     await s.look();
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+  });
+
+  it("counts the latest position of each person: a comment lifts nothing, a dismissal does", async () => {
+    const s = await succeeded();
+    const review = (author: typeof BOB | string, state: "changes_requested" | "commented") =>
+      s.h.host.addReview(s.pr.ref, { state, author });
+    review(BOB, "changes_requested");
+    await s.look();
+    review(BOB, "commented");
+    s.h.host.addReview(s.pr.ref, { state: "approved", author: "mona" });
+    await s.look();
+    assert.deepEqual(
+      s.atQueue(),
+      ["success@built", "pending@built"],
+      "a comment, and another's approval",
+    );
+    s.h.host.addReview(s.pr.ref, { state: "dismissed", author: BOB });
+    await s.look();
+    assert.deepEqual(s.atQueue(), ["success@built", "pending@built", "success@built"]);
+  });
+
+  it("names the person who asked, without a mention, also after a notice about a thread", async () => {
+    const s = await succeeded();
+    for (const block of ["threads-resolved", "human-review"]) {
+      await BLOCKS[block]?.stop(s);
+      const [told] = notices(await s.look());
+      assert.ok(told !== undefined, block);
+      const { kind, threadKey, dedupeKey, payload } = told;
+      await s.h.store.supersedeQueued(threadKey, "test", ["run.notice"]);
+      await s.h.run({ kind, threadKey, dedupeKey, payload });
+    }
+    const [thread, request, ...more] = s.h.host.peekComments({ kind: "pr", ...s.pr.ref });
+    assert.match(thread?.body ?? "", /review thread\(s\) are unresolved/u);
+    assert.match(
+      request?.body ?? "",
+      /Changes were requested by `bob`\. Each of them has to approve/u,
+    );
+    assert.doesNotMatch(request?.body ?? "", /@bob/u);
+    assert.deepEqual(more, []);
+  });
+
+  it("does not put the pull request into the queue again while a request for changes stands", async () => {
+    const s = await succeeded("hail");
+    await BLOCKS["human-review"]?.stop(s);
+    await s.look();
+    const enqueued = s.h.host.callsTo("mergeQueue.enqueue").length;
+    s.h.host.setQueueState(s.pr.ref, null);
+    await s.look();
+    await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test", ["run.merge", "run.notice"]);
+    await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }, "gate-again"));
+    assert.equal(s.h.host.callsTo("mergeQueue.enqueue").length, enqueued);
   });
 
   it("names every cause, and one notice covers a hold and an open thread together", async () => {
@@ -415,10 +473,12 @@ describe("Hail's own check on the commit of a merge queue", () => {
   });
 
   it("goes back when it cannot be read whether something is in the way, and nobody is told", async () => {
-    const s = await succeeded("hail");
-    s.h.host.fail("threads.list", "transient", { times: 9 });
-    assert.deepEqual(notices(await s.look()), []);
-    assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+    for (const read of ["threads.list", "reviews.approvals"] as const) {
+      const s = await succeeded("hail");
+      s.h.host.fail(read, "transient", { times: 9 });
+      assert.deepEqual(notices(await s.look()), []);
+      assert.deepEqual(s.atQueue(), ["success@built", "pending@built"], read);
+    }
   });
 
   it("goes back for a hold when Hail cannot take its own entry out", async () => {

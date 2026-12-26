@@ -641,12 +641,11 @@ describe("evaluation order", () => {
       conditionsAtQueue(role).map(({ id }) => id),
     ]);
     assert.deepEqual(Object.fromEntries(roles), {
-      "takes-back": ["hold", "threads-resolved"],
+      "takes-back": ["hold", "human-review", "threads-resolved"],
       needed: ["trusted-author", "consent"],
       reviews: ["approval-at-head", "external-review"],
       "not-asked": [
         "open",
-        "human-review",
         "budget",
         "review-policy",
         "pending-instruction",
@@ -658,6 +657,26 @@ describe("evaluation order", () => {
       ],
     });
     assert.equal(roles.flatMap(([, ids]) => ids).length, UNIVERSAL_PREDICATES.length);
+  });
+
+  it("names who has to approve, without a mention and without foreign markup", () => {
+    const request = (login: string) =>
+      ({ approver: { login }, state: "changes_requested", at: "2026-01-01T00:00:00Z" }) as const;
+    const messageFor = (logins: readonly string[]) => {
+      const approval = readable({
+        state: "changes_requested" as const,
+        approvers: logins.map(request),
+      });
+      const result = mergeEligibility(passingSnapshot({ approval }), passingInputs());
+      assert.ok(result.kind === "blocked");
+      return result.blockers[0]?.message ?? "";
+    };
+    assert.match(messageFor(["bob", "mona"]), /requested by `bob`, `mona`\. Each of them has to/u);
+    assert.match(messageFor(["`@all` <!--"]), /requested by `\?\?all\? \?\?--`\. /u);
+    assert.match(
+      messageFor(Array.from({ length: 40 }, (_, n) => `u${String(n)}`)),
+      / more\. Each/u,
+    );
   });
 
   it("names where a secret was found, when the scan says it", () => {

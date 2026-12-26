@@ -1,6 +1,6 @@
 import { evaluateGate } from "../gate/evaluate.js";
 import { DEFAULT_GATE_CONFIG } from "../gate/inputs.js";
-import { conditionsAtQueue, threadsResolved } from "../gate/predicates.js";
+import { conditionsAtQueue, noHumanChangesRequested, threadsResolved } from "../gate/predicates.js";
 import type { Predicate } from "../gate/predicates.js";
 import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
@@ -19,6 +19,8 @@ export interface QueueBlock {
 
 /** Reason of the notice that Hail's own check on the queue's commit is pending because of a block. */
 export const QUEUE_CHECK_PENDING = "queue-check-pending";
+/** The same when a person requested changes, so that an earlier notice about a thread does not hide it. */
+export const QUEUE_CHANGES_REQUESTED = "queue-changes-requested";
 
 /** Fixed words for the check itself: what is in the way and what lifts it, or that it could not be read. */
 const WORDS: Readonly<Record<string, readonly [known: string, unread: string]>> = {
@@ -29,6 +31,10 @@ const WORDS: Readonly<Record<string, readonly [known: string, unread: string]>> 
   hold: [
     "A merge hold is in force. Lift the hold.",
     "Hail could not read whether a merge hold is in force.",
+  ],
+  "human-review": [
+    "A person requested changes. That person has to approve, or the request has to be dismissed.",
+    "Hail could not read whether a person requested changes.",
   ],
   "threads-resolved": [
     "A review thread is open, or was resolved without an answer. Answer and resolve it.",
@@ -42,7 +48,7 @@ const judge = (predicates: readonly Predicate[], { snapshot, inputs }: GateFacts
 /**
  * What blocks the merge of a queued pull request now: the kill switch, and
  * the gate's own conditions that take a success back (`conditionsAtQueue`): a
- * hold and a review thread. Pure.
+ * hold, a person's request for changes and a review thread. Pure.
  *
  * Invariants:
  * - What could not be read counts as there. `facts` null: nothing could be read.
@@ -86,8 +92,9 @@ export function blockWords(blocks: readonly QueueBlock[]): string {
 }
 
 /**
- * The notice that the queue waits because a review thread is open. Null when
- * that is not the cause, or could not be read. Pure.
+ * The notice that the queue waits because a person requested changes or a
+ * review thread is open. Null when neither is the cause, or it could not be
+ * read. Pure.
  *
  * Invariant: a hold and an operator's stop have their own words elsewhere (the
  * gate's notice, and the operator's), so they get no second one here.
@@ -97,11 +104,15 @@ export function blockNotice(
   about: { readonly threadKey: string; readonly head: string; readonly check: string },
 ): Notice | null {
   const read = blocks.flatMap(({ detail }) => (detail === null ? [] : [detail]));
-  const thread = blocks.some(({ what, detail }) => what === threadsResolved.id && detail !== null);
-  if (!thread || blocks.some(({ what }) => what === KILL_SWITCH)) return null;
+  const caused = ({ id }: Predicate): boolean =>
+    blocks.some(({ what, detail }) => what === id && detail !== null);
+  const requested = caused(noHumanChangesRequested);
+  if ((!requested && !caused(threadsResolved)) || blocks.some(({ what }) => what === KILL_SWITCH))
+    return null;
   const { threadKey, head, check } = about;
+  const reason = requested ? QUEUE_CHANGES_REQUESTED : QUEUE_CHECK_PENDING;
   return buildNotice({
-    ...{ kind: "gate-blocked", threadKey, head, reason: QUEUE_CHECK_PENDING },
+    ...{ kind: "gate-blocked", threadKey, head, reason },
     what: "The pull request is in the merge queue and waits there.",
     why: `The pull request is in the merge queue, and Hail's check \`${check}\` on the queue's commit is pending. ${read.join(" ")}`,
     actions: [

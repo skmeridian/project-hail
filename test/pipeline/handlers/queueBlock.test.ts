@@ -25,12 +25,16 @@ describe("what is in the way of a queued merge", () => {
     }
   });
 
-  it("is told for an open thread only, and not under an operator's stop", () => {
+  it("is told for an open thread and a request for changes, and not under an operator's stop", () => {
     const thread = { what: "threads-resolved", detail: "One thread is open." };
     const hold = { what: "hold", detail: "A hold is in force." };
     const stop = { what: "kill-switch", detail: "" };
     assert.match(blockNotice([thread], ABOUT)?.why ?? "", /One thread is open\.$/u);
     assert.match(blockNotice([hold, thread], ABOUT)?.why ?? "", /A hold is in force\. One thread/u);
+    const request = { what: "human-review", detail: "Changes were requested." };
+    assert.equal(blockNotice([thread], ABOUT)?.reason, "queue-check-pending");
+    assert.equal(blockNotice([request, thread], ABOUT)?.reason, "queue-changes-requested");
+    assert.equal(blockNotice([stop, request], ABOUT), null);
     assert.equal(blockNotice([hold], ABOUT), null);
     assert.equal(blockNotice([stop, thread], ABOUT), null);
     assert.equal(blockNotice([{ ...thread, detail: null }], ABOUT), null);
