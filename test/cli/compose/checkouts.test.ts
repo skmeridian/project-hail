@@ -43,8 +43,9 @@ describe("composeCheckouts", () => {
   let changes: (ShadowChange | null)[];
   let log: MemoryLogger;
   let exec: RecordingExec;
-  /** What `checks.commands` holds in the test that runs. */
+  /** The environment of the worker. */
   let workerEnv: NodeJS.ProcessEnv = process.env;
+  /** What `checks.commands` holds in the test that runs. */
   let checks: readonly HostCommand[] = [];
   let branchNo = 0;
 
