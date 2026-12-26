@@ -167,6 +167,8 @@ What Hail counts for one job, as if every command ran into its own `timeout`:
 
 With the default `agents.*.timeout` of 2 hours a review needs 4 hours and 16 minutes. Lower the timeout if your agents are faster.
 
+A fix job may go through more than one round: when `checks.commands` fail on the fixer's commits, it corrects them. The table counts one round. Before each correction the worker looks at the time again. If another round does not fit, it keeps the work, puts the job back (`fix.correction-put-off` in the log) and claims no more fix jobs. The next worker starts a new round from the pull request's head, without the output of the failed check. The rounds that ran stay counted, so `limits.fix` holds across workers. Give the worker time for two or three rounds if your checks often fail.
+
 A job can still take longer: when a second agent takes over because the first one's allowance ran out, or when many claimed tests run into their time-out. If the host then ends the process, nothing is lost. The job's lease runs out and another worker takes the job.
 
 Two notes on the agent worker:

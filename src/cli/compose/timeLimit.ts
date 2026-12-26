@@ -69,6 +69,9 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
  * The longest a job of each kind is expected to take with this configuration,
  * in milliseconds. Pure. It assumes every command runs into its own limit.
  *
+ * A fix job counts as one round. Before a correction it asks whether one more
+ * fits ({@link ClaimWindow.fits}).
+ *
  * Not counted: a second agent that takes over because the first one's
  * allowance ran out, and claimed tests after the first. A job that takes
  * longer for such a reason and is cut off by the host loses nothing: its
@@ -93,6 +96,13 @@ export interface ClaimWindow {
   readonly claimUntil: Date;
   /** The kinds that no longer fit at `now`. */
   excluded(now: Date): JobKind[];
+  /**
+   * Whether a job of this kind that starts at `now` still fits. A fix job asks
+   * it again before each correction round, which takes no longer than a whole
+   * job. So a job that is given back for want of time is of a kind this
+   * worker no longer claims, and it cannot take the same job again.
+   */
+  fits(kind: JobKind, now: Date): boolean;
 }
 
 const minutes = (ms: number): string => formatDuration(Math.ceil(ms / 60_000) * 60_000);
@@ -125,10 +135,11 @@ export function claimWindow(
     );
   }
   const endsAt = startedAt.getTime() + limitMs;
+  const tooLate = (bound: number, now: Date): boolean => now.getTime() + bound > endsAt;
   return {
     endsAt: new Date(endsAt),
     claimUntil: new Date(endsAt - Math.min(...bounds.map(([, bound]) => bound))),
-    excluded: (now) =>
-      bounds.filter(([, bound]) => now.getTime() + bound > endsAt).map(([kind]) => kind),
+    excluded: (now) => bounds.filter(([, bound]) => tooLate(bound, now)).map(([kind]) => kind),
+    fits: (kind, now) => bounds.some(([known, bound]) => known === kind && !tooLate(bound, now)),
   };
 }
