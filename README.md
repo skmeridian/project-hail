@@ -59,7 +59,7 @@ The human gates:
 - **Hold markers.** A hold marker posted by a trusted person blocks the merge until it is lifted.
 - **Trusted rulings.** When the reviewer and the fixer disagree, or the loop stops, a trusted person decides. Rulings count only when they come from people on the trusted list.
 
-The merge gate does not ask a model whether to merge. It checks conditions: a passing review bound to the current head commit, no open hold, no unresolved review threads, required checks green, consent still present.
+The merge gate does not ask a model whether to merge. It checks conditions: a passing review bound to the current head commit, no open hold, no unresolved review threads that count, required checks green, consent still present.
 
 ## Design principles
 
