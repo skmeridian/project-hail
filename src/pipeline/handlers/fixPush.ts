@@ -20,7 +20,7 @@ import type { JudgedClaim } from "./fixAfter.js";
 import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
-import { recordAuthors } from "./fixAuthor.js";
+import { FIX_PUSH_OUTCOME_EFFECT, recordAuthors } from "./fixAuthor.js";
 import { isHostFault, noAnswerStop } from "./fixCheckStop.js";
 import type { CheckNotes, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
@@ -416,6 +416,11 @@ export async function finishInCheckout(
     checkout.push(live ? "send" : "dry-run", commit),
   );
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
+  if (live && commit !== headSha && push.kind !== "unknown") {
+    // Without this, a push that was refused looks like one nobody knows the end of (`headAuthors`).
+    const ended = { threadKey, kind: FIX_PUSH_OUTCOME_EFFECT, key: commit, head: commit };
+    await markDone(deps.kit, scope, ended, { outcome: push.kind });
+  }
   // An unknown outcome stays unknown: whoever adds up the rounds asks the code host.
   if (live && push.kind !== "unknown") await size?.record(push.kind === "pushed");
   switch (push.kind) {
