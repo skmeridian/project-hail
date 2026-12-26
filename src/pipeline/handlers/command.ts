@@ -11,7 +11,7 @@ import type { Readable } from "../../authz/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
 import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfEvents.js";
-import { TransientError } from "../../core/types.js";
+import { neverLeft, TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import { wordsAfterTag } from "../../util/tags.js";
@@ -88,6 +88,8 @@ async function mergeRecord(act: Act): Promise<"attempted" | "evicted" | null> {
   const key = { threadKey, kind: MERGE_EFFECT, key: pr.headSha, head: pr.headSha };
   // The live record in either mode, as the merge handler reads it: a held-back row was never a call.
   const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, key));
+  // One that never left asked nobody for anything: the next merge job takes it back.
+  if (neverLeft(row)) return null;
   if (row?.state === "attempted") return "attempted";
   return row?.state === "confirmed" && row.detail?.["state"] === "evicted" ? "evicted" : null;
 }
