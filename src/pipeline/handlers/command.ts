@@ -52,6 +52,7 @@ import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
 import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "./queueForeign.js";
 import { lookAtQueueNow } from "./queueHold.js";
+import { noteRefusedOn } from "./refusedOn.js";
 import { firstStage } from "./stages.js";
 import { answerStops, stopToLift } from "./stops.js";
 import { lookAfterComment, startUncarried } from "./wake.js";
@@ -415,6 +416,7 @@ async function runComment(
         listComments: (of) => host.comments.list(of),
         threadKeyOf: () => threadKey,
         log: ctx.log,
+        onRefused: (id, reason) => noteRefusedOn(deps, ctx.log, threadKey, id, reason),
       },
       scope.pr,
     );
@@ -542,6 +544,9 @@ async function runComment(
       threadKey,
     });
     if (!decision.allowed) {
+      if (name === "on") {
+        await noteRefusedOn(deps, ctx.log, threadKey, commentId, decision.reason);
+      }
       const noticeKey = denialNoticeKey(actor);
       let alreadyNoticed: Readable<boolean>;
       try {
