@@ -137,8 +137,9 @@ function baseWords({ branch, stackedOn }: NonNullable<ShadowReason["base"]>): st
 /** One open condition: what has to become true, and why it is open. Pure. */
 export function openLine(open: ShadowReason): string {
   const holds = CONDITIONS[open.condition]?.holds ?? "one more condition of this repository holds";
+  const known = open.missing === undefined ? WHY[open.reason] : visible(open.missing);
   const why = [
-    ...(WHY[open.reason] === undefined ? [] : [WHY[open.reason]]),
+    ...(known === undefined ? [] : [known.replace(/\.$/u, "")]),
     ...(open.base === undefined ? [] : [baseWords(open.base)]),
     ...(open.names === undefined || open.names.length === 0
       ? []
