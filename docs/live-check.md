@@ -2,7 +2,7 @@
 
 A tool for contributors. It tries every kind of write that Hail makes, and a few reads, on the real GitHub in a test repository made for nothing else, and compares the answers with those of the fake code host our tests use.
 
-It is not part of `hail`, not run in CI, and not in the package or the image. The source is in `scripts/live-check/`. **No run against the real GitHub is recorded yet.** Until one is, nothing here counts as live-verified.
+It is not part of `hail`, not run in CI, and not in the package or the image. The source is in `scripts/live-check/`. It was run three times with `--write` on 2026-12-26, against github.com, on a private repository made for that: once in each of [the three set-ups](#the-three-set-ups). Every step ended as Hail expects, in all three. A faultless run, with the ruleset below in place, exits 0.
 
 ## What it refuses
 
@@ -42,7 +42,14 @@ A person does this once.
 
 3. Store the App's private key in a file that belongs to you alone (mode 600). The tool refuses it otherwise. On Windows it cannot check this and says so: look at the file's permissions yourself.
 4. Run `pnpm install` in your clone of Hail, then the tool once, as shown [below](#run). It only reads. If it refuses the repository, it says why.
-5. For the merge queue, make the branch `live-check-rules` from the default branch, and a ruleset that targets **only this branch**. It requires a pull request with **0 required approvals**, the check `live-check` from any source, and a merge queue. With a required approval the App's own pull request could not enter the queue. The tool reports the check for its own pull request only, so the entry waits in the queue until the tool takes it out.
+5. For the merge queue, make the branch `live-check-rules` from the default branch, and a ruleset with these settings:
+
+   - Target only the branch `live-check-rules`.
+   - Require a pull request, with 0 required approvals.
+   - Require the status check `live-check`.
+   - Require a merge queue: method squash, at least 1 entry, no waiting time.
+
+   With a required approval the App's own pull request could not enter the queue. The tool reports the check for its own pull request only, so the entry waits in the queue until the tool takes it out.
 
 ## Run
 
@@ -65,11 +72,15 @@ HAIL_LIVE_CHECK_WRITE=yes pnpm exec tsx scripts/live-check/main.ts octo-org/widg
 - **Not behind a proxy.** With a proxy variable in the environment the tool starts no git, and names the variable.
 - Ctrl-C stops after the current step, and the cleanup still runs.
 
-The exit code is 0 when all is as expected, 1 when something is not or was not tried, and 2 when nothing was checked.
+The exit code is 0 when every step is as expected, 1 when a step is not or was not tried, and 2 when nothing was checked.
+
+A step whose verdict is `not tried` makes the exit code 1. That is what the merge-queue steps do when `live-check-rules` has no merge queue, which is the case on a repository that is not a public repository of an organisation, or a repository of an organisation on GitHub Enterprise Cloud. The four `not tried` lines at the bottom of the table (`reviews.requestReview`, `ciReruns.rerun`, `issues.create`, `issues.update`) are always printed and do not change the exit code.
 
 ## Read the result
 
-One row for each thing that was tried: what GitHub answered, what our fake answers, and the result.
+The command without `--write` prints a table with the columns Capability, Call, Result and Detail. Result is `pass`, `fail` or `skip`, then a count of each, then the writes it would try. A `skip` does not fail that run: the exit code is 0 when no row is `fail`. The words `as expected`, `UNEXPECTED`, `FAKE DIFFERS` and `not tried` appear only after `--write`.
+
+With `--write`, one row for each thing that was tried: what GitHub answered, what our fake answers, and the result.
 
 | Result       | Meaning                                                                            |
 | ------------ | ---------------------------------------------------------------------------------- |
@@ -80,9 +91,9 @@ One row for each thing that was tried: what GitHub answered, what our fake answe
 
 The pushes have no fake, as our tests push with real git. Their rows say so and are judged by GitHub's answer alone.
 
-Two differences of the fake are known and stay until a run proves them: it lets an account approve its own pull request, and it does not take a branch that is already gone for a deleted one.
-
 The output holds no token, no account name and no text from GitHub, only fixed words, counts and names of settings.
+
+GitHub answers "May push there" only where classic branch protection is in force: on 2026-12-26 it said no for the token for reads and yes for the token for writes there, and with a ruleset alone both lines were `not told`.
 
 **Not proved by this tool:** the refusal of a workflow file is tried with an ordinary commit only. A merge that brings in a workflow file from the base is expected to be refused the same way.
 
