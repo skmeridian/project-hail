@@ -144,11 +144,18 @@ export type LoopVerdict =
       /** Files that conflict again, for the pull request's normal status text. Absent when there are none. */
       readonly repeated?: readonly RepeatedConflict[];
     }
-  | { readonly action: "stop"; readonly reason: string; readonly detail: string }
+  | {
+      readonly action: "stop";
+      readonly reason: string;
+      readonly detail: string;
+      /** Set when no `extend` lifts it. */
+      readonly atCeiling?: true;
+    }
   | {
       readonly action: "park";
       readonly reason: string;
       readonly detail: string;
+      readonly atCeiling?: true;
       readonly until: Date;
     };
 

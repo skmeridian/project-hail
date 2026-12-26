@@ -185,6 +185,21 @@ describe("planJanitor: hosts", () => {
     ]);
   });
 
+  it("measures the silence of a host on the database's clock, whatever this host's own says", () => {
+    const theirs = row({ id: "10", host: "worker-b", owner: job("41") });
+    const seenThenPlanned = (lastSeenAt: Date, now: Date): unknown[] => [
+      ...planJanitor({
+        ...input({
+          resources: [theirs],
+          hosts: [{ host: "worker-b", lastSeenAt, diskBlocked: null }],
+        }),
+        now,
+      }).actions,
+    ];
+    assert.deepEqual(seenThenPlanned(ago(HOUR), ahead(30 * DAY)), [], "this clock is ahead");
+    assert.equal(seenThenPlanned(ago(8 * DAY), ago(30 * DAY)).length, 1, "this clock is behind");
+  });
+
   it("judges a host that never reported by its rows' last sign of life", () => {
     const stale = row({
       id: "10",
