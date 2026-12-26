@@ -1,6 +1,7 @@
 import { errorText } from "./retry.js";
-import { LONG_KINDS } from "./types.js";
+import { HEAVY_KINDS } from "./types.js";
 import type { ClaimedJob, Clock, JobKind, Logger, WorkerMode } from "./types.js";
+import type { ClaimLook, HeavyClosed } from "./unclaimed.js";
 
 /**
  * How many jobs one worker runs at once. `null` means no cap; `0` means the
@@ -18,15 +19,15 @@ export const CONSERVATIVE_CAPS: WorkerCaps = { total: 1, long: 1 };
 /** A reason to hold off claiming for now, with a stable code for the log. */
 export type ClaimHold = { readonly hold: false } | { readonly hold: true; readonly reason: string };
 
-/** What this worker is doing at the moment it asks whether to take on another agent job. */
+/** What this worker is doing at the moment it asks whether to take on another heavy job. */
 export interface LongLoad {
-  /** Long (agent) jobs this worker is running. Always at least 1 when the gate is asked. */
+  /** Long jobs ({@link HEAVY_KINDS}) this worker is running. Always at least 1 when the gate is asked. */
   readonly running: number;
   /** How many of them started less than {@link LONG_START_WINDOW_MS} ago and are still growing. */
   readonly starting: number;
 }
 
-/** How long after its start an agent job counts as still growing towards its full memory use. */
+/** How long after its start a heavy job counts as still growing towards its full memory use. */
 export const LONG_START_WINDOW_MS = 60_000;
 
 /** Everything the claim loop needs, injected so it runs without a database or an agent. */
@@ -40,7 +41,7 @@ export interface ClaimLoopDeps {
   /**
    * Overload protection (memory) for long kinds only: while it holds, short
    * jobs are still claimed. Consulted only while a long job is in flight, so
-   * it can slow agent work down and never stop it.
+   * it can slow heavy work down and never stop it.
    */
   holdLongClaims?(load: LongLoad): ClaimHold;
   /** Kinds to leave in the queue right now (for example long kinds while every runner is paused). */
@@ -51,6 +52,8 @@ export interface ClaimLoopDeps {
    * reaches any host). An unreadable request is treated as absent.
    */
   drainRequested?(): boolean | Promise<boolean>;
+  /** Called when a place was free and nothing was claimed, to say why; see `createUnclaimedLog`. */
+  noteUnclaimed?(look: ClaimLook): Promise<void>;
   readonly clock: Clock;
   readonly log: Logger;
 }
@@ -129,6 +132,7 @@ function normaliseCap(value: number | null): number | null {
  * - A full long lane and a memory hold exclude only long kinds; short jobs keep flowing.
  * - `once` claims at most one job; `drain` exits only when nothing is
  *   runnable and nothing is in flight, so follow-up jobs of a thread are run.
+ *   An empty claim counts only when no job ended while it ran.
  * - `done` resolves only after every started job has ended.
  */
 export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): ClaimLoop {
@@ -138,6 +142,7 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
   /** Start times of the long jobs in flight, one entry per job. */
   const longStarts = new Set<{ readonly at: number }>();
   let claimedCount = 0;
+  let endedCount = 0;
   let stopped = false;
   let draining = false;
   let wake: (() => void) | null = null;
@@ -169,7 +174,7 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
   };
 
   const launch = (claimed: ClaimedJob): void => {
-    const isLong = LONG_KINDS.has(claimed.job.kind);
+    const isLong = HEAVY_KINDS.has(claimed.job.kind);
     const start = { at: clock.now().getTime() };
     if (isLong) longStarts.add(start);
     claimedCount += 1;
@@ -189,6 +194,7 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
       )
       .finally(() => {
         inFlight.delete(task);
+        endedCount += 1;
         longStarts.delete(start);
         wake?.();
       });
@@ -202,9 +208,10 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
     heldFor = reason;
   };
 
-  /** Whether long kinds stay in the queue for now: the lane is full, or the gate holds. */
-  const longLaneClosed = (cap: number | null): boolean => {
-    if (cap !== null && longStarts.size >= cap) return true;
+  /** Why long kinds stay in the queue for now, or null when they may be claimed. */
+  const longLaneClosed = (cap: number | null): HeavyClosed | null => {
+    if (cap === 0) return "worker_paused";
+    if (cap !== null && longStarts.size >= cap) return "worker_limit";
     let hold: ClaimHold = { hold: false };
     if (longStarts.size > 0 && deps.holdLongClaims !== undefined) {
       const since = clock.now().getTime() - LONG_START_WINDOW_MS;
@@ -219,7 +226,16 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
       }
     }
     noteHold(hold.hold ? hold.reason : null);
-    return hold.hold;
+    return hold.hold ? "memory" : null;
+  };
+
+  /** A failure to find the reasons is logged; it never stops the loop. */
+  const noteUnclaimed = async (look: ClaimLook): Promise<void> => {
+    try {
+      await deps.noteUnclaimed?.(look);
+    } catch (err) {
+      log.event("worker.claim.waiting.error", { error: errorText(err) });
+    }
   };
 
   const loop = async (): Promise<ClaimLoopEnd> => {
@@ -243,16 +259,25 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
       if (stopped) return "stopped";
       if (draining) return "drain-requested";
       if (caps.total !== null && inFlight.size >= caps.total) {
-        if (inFlight.size === 0 && mode !== "loop") return "paused";
+        const last = inFlight.size === 0 && mode !== "loop";
+        if (caps.total === 0) {
+          await noteUnclaimed({ excluded: [], heavyClosed: null, paused: true, last });
+        }
+        if (last) return "paused";
         await wait();
         continue;
       }
 
       let claimed: ClaimedJob | null;
+      let excluded: readonly JobKind[];
+      let heavyClosed: HeavyClosed | null;
+      const endedBefore = endedCount;
       try {
-        const exclude = new Set<JobKind>((await deps.excludeKinds?.()) ?? []);
-        if (longLaneClosed(caps.long)) {
-          for (const kind of LONG_KINDS) exclude.add(kind);
+        excluded = (await deps.excludeKinds?.()) ?? [];
+        const exclude = new Set<JobKind>(excluded);
+        heavyClosed = longLaneClosed(caps.long);
+        if (heavyClosed !== null) {
+          for (const kind of HEAVY_KINDS) exclude.add(kind);
         }
         claimed = await deps.claim([...exclude]);
       } catch (err) {
@@ -263,7 +288,12 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
       }
 
       if (claimed === null) {
+        const last = mode === "once" || (mode === "drain" && inFlight.size === 0);
+        await noteUnclaimed({ excluded, heavyClosed, paused: false, last });
         if (mode === "once") return "idle";
+        // A job that ended since the claim began has queued its next step, which the claim may have
+        // missed. Ask again: a drain would otherwise end with that step left in the queue.
+        if (endedCount !== endedBefore) continue;
         if (mode === "drain" && inFlight.size === 0) return "drained";
         await wait();
         continue;

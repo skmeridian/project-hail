@@ -83,6 +83,27 @@ export const CI_DEFINITION_PATHS: readonly string[] = [
   "bitbucket-pipelines.yml",
 ];
 
+/** One file in each of those places. */
+const CI_SAMPLES = CI_DEFINITION_PATHS.map((path) =>
+  path.replace("**", "ci.yml").replaceAll("*", ""),
+);
+
+/** Whether a rule with these patterns watches CI definitions: all in one place, or a single one. */
+export function watchesCiDefinitions(patterns: readonly string[]): boolean {
+  return patterns.some(
+    (pattern) =>
+      CI_SAMPLES.some((file) => matchesPath(pattern, file)) ||
+      CI_DEFINITION_PATHS.some((place) => matchesPath(place, pattern)),
+  );
+}
+
+/** Whether a rule needs to know which changed files the CI definitions of the base branch call. */
+export function needsCiScripts(rule: RiskRule): boolean {
+  return (
+    rule.action === "require-human-approval" && rule.kind === "paths" && rule.ciScripts === true
+  );
+}
+
 const NODE_MANIFESTS: readonly string[] = ["package.json", "pnpm-workspace.yaml"];
 const PYTHON_MANIFESTS: readonly string[] = ["pyproject.toml"];
 

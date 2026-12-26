@@ -10,7 +10,7 @@ import { MemoryTx } from "./memoryTx.js";
  * in-memory transaction rolls back.
  */
 export class MemoryProcessedEventStore implements ProcessedEventStore {
-  readonly rows = new Map<string, { deliveryId: string; at: Date }>();
+  readonly rows = new Map<string, { deliveryId: string; at: Date; threadKey: string | null }>();
   failNext: "has" | "record" | null = null;
 
   private static id(key: ProcessedEventKey): string {
@@ -28,19 +28,24 @@ export class MemoryProcessedEventStore implements ProcessedEventStore {
     return Promise.resolve(this.rows.has(MemoryProcessedEventStore.id(key)));
   }
 
-  record(key: ProcessedEventKey, deliveryId: string, at: Date): Promise<boolean> {
+  record(
+    key: ProcessedEventKey,
+    deliveryId: string,
+    at: Date,
+    threadKey: string | null,
+  ): Promise<boolean> {
     if (this.fails("record")) return Promise.reject(new Error("processed-event store unavailable"));
     const id = MemoryProcessedEventStore.id(key);
     if (this.rows.has(id)) return Promise.resolve(false);
-    this.rows.set(id, { deliveryId, at });
+    this.rows.set(id, { deliveryId, at, threadKey });
     return Promise.resolve(true);
   }
 
   within(tx: Queryable): ProcessedEventStore {
     return {
       has: (key) => this.has(key),
-      record: async (key, deliveryId, at) => {
-        const created = await this.record(key, deliveryId, at);
+      record: async (key, deliveryId, at, threadKey) => {
+        const created = await this.record(key, deliveryId, at, threadKey);
         if (created && tx instanceof MemoryTx) {
           tx.onRollback(() => this.rows.delete(MemoryProcessedEventStore.id(key)));
         }

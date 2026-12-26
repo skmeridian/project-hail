@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { deliveryOf, jobOf } from "../../src/forge/types.js";
 import { createWebhookHandler, forgeIdOf } from "../../src/webhook/handler.js";
-import type { HandleWebhook } from "../../src/webhook/types.js";
+import type { DeliveryResult, HandleWebhook, WebhookDeps } from "../../src/webhook/types.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { MemoryProcessedEventStore } from "../fakes/processedEventStore.js";
@@ -23,13 +23,20 @@ interface Rig {
   readonly log: MemoryLogger;
   readonly sources: Map<string, FakeWebhookSource>;
   readonly source: (forgeId: string) => FakeWebhookSource;
+  onDelivery: WebhookDeps["onDelivery"];
 }
 
-function rig(forgeIds: readonly string[] = ["github"], maxBodyBytes = 1024): Rig {
+function rig(
+  forgeIds: readonly string[] = ["github"],
+  maxBodyBytes = 1024,
+  serves: WebhookDeps["serves"] = () => true,
+): Rig {
   const sources = new Map(forgeIds.map((id) => [id, new FakeWebhookSource(id)]));
   const store = new FakeIngestStore();
   const log = new MemoryLogger();
   const handle = createWebhookHandler({
+    onDelivery: (...delivery) => made.onDelivery?.(...delivery),
+    serves,
     sourceFor: (forgeId) => sources.get(forgeId),
     store,
     processedEvents: new MemoryProcessedEventStore(),
@@ -42,7 +49,8 @@ function rig(forgeIds: readonly string[] = ["github"], maxBodyBytes = 1024): Rig
     assert.ok(found, `no source for ${forgeId}`);
     return found;
   };
-  return { handle, store, log, sources, source };
+  const made: Rig = { handle, store, log, sources, source, onDelivery: undefined };
+  return made;
 }
 
 const BODY = '{"delivery":"d-1","pr":7}';
@@ -64,6 +72,46 @@ describe("createWebhookHandler", () => {
     assert.equal(again.status, 200);
     assert.deepEqual(bodyOf(again), { status: "duplicate" });
     assert.equal(store.recorded.size, 1);
+  });
+
+  it("reports what became of each delivery to a configured forge, and nothing about other requests", async () => {
+    const seen: [string, DeliveryResult][] = [];
+    const r = rig(["github"], 40, (repo) => repo.slug === "octo-org/widgets" && served);
+    let served = true;
+    const send = (body: string, more = {}, forge = "github") =>
+      r.handle(signedRequest(forge, body, more));
+    r.onDelivery = (...delivery) => void seen.push(delivery);
+    await send(BODY);
+    await send(BODY);
+    await send('{"ignore":true}');
+    served = false;
+    await send('{"delivery":"d-3","pr":7}');
+    served = true;
+    await send(BODY, { headers: {} });
+    await send("not json");
+    await send(BODY, { method: "GET" });
+    await send(" ".repeat(41));
+    r.store.failWith = new Error("down");
+    await send('{"delivery":"d-4","pr":7}');
+    assert.deepEqual(
+      seen.map(([, result]) => result),
+      [
+        ...["accepted", "duplicate", "ignored", "ignored", "unverified", "malformed"],
+        ...["refused", "refused", "unavailable"],
+      ],
+    );
+    assert.deepEqual(new Set(seen.map(([forge]) => forge)), new Set(["github"]));
+
+    seen.length = 0;
+    await send(BODY, {}, "somebody-chose-this");
+    await send(BODY, { method: "GET" }, "somebody-chose-this");
+    await send(BODY, { path: "/other" });
+    assert.deepEqual(seen, []);
+
+    r.onDelivery = () => {
+      throw new Error("invented");
+    };
+    assert.equal((await send(BODY, { headers: {} })).status, 401);
   });
 
   it("never lets unverified bytes reach parse or the store", async () => {
@@ -135,6 +183,33 @@ describe("createWebhookHandler", () => {
     assert.equal(response.status, 200);
     assert.deepEqual(bodyOf(response), { status: "ignored" });
     assert.equal(store.calls.length, 0);
+  });
+
+  it("answers 200 for a repository that is not served, with one log event and no row", async () => {
+    const asked: unknown[] = [];
+    const { handle, store, log } = rig(["github"], 1024, (repo) => {
+      asked.push(repo);
+      return false;
+    });
+    const forged = { ...signedRequest("github", BODY), headers: {} };
+    assert.equal((await handle(forged)).status, 401);
+    assert.deepEqual(asked, [], "asked only about a verified event");
+    log.events.length = 0;
+    const response = await handle(signedRequest("github", BODY));
+    assert.equal(response.status, 200);
+    assert.deepEqual(bodyOf(response), { status: "ignored" });
+    assert.deepEqual(asked, [{ forgeId: "github", slug: "octo-org/widgets" }]);
+    assert.deepEqual(store.calls, []);
+    assert.deepEqual(
+      log.events.map((entry) => entry.name),
+      ["webhook.received", "repo.unconfigured.warn"],
+    );
+  });
+
+  it("answers 503 when it cannot find out whether the repository is served", async () => {
+    const { handle, store } = rig(["github"], 1024, () => Promise.reject(new Error("no database")));
+    assert.equal((await handle(signedRequest("github", BODY))).status, 503);
+    assert.deepEqual(store.calls, []);
   });
 
   it("rejects an oversized body with 413 before verification", async () => {
@@ -230,6 +305,7 @@ describe("createWebhookHandler", () => {
   it("keeps nothing between calls: two handlers over one store agree on duplicates", async () => {
     const first = rig();
     const second = createWebhookHandler({
+      serves: () => true,
       sourceFor: (forgeId) => first.sources.get(forgeId),
       store: first.store,
       processedEvents: new MemoryProcessedEventStore(),

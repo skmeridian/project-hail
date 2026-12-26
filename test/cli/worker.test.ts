@@ -35,28 +35,49 @@ describe("hail worker", () => {
     assert.match(bad.err, /--mode must be one of: loop, once, drain/u);
   });
 
-  it("refuses to start without an instance id, naming the setting", async () => {
-    const result = await worker(["--mode", "once"]);
+  it("names everything in the configuration that keeps it from starting, at once", async () => {
+    const bare = MINIMAL.replace(/^workspace:\r?\n(?: .*\r?\n)+/mu, "")
+      .replace(/^routing:\r?\n(?: .*\r?\n)+/mu, "")
+      .replace("{ mode: shadow }", "{}");
+    const result = await worker(["--mode", "once", "--capabilities", "agent"], bare);
     assert.equal(result.code, EXIT_FAILURE);
-    assert.match(result.err, /^hail: worker cannot start: routing\.instance_id is required/u);
+    assert.match(result.err, /^hail: worker cannot start: the configuration does not allow it\n/u);
+    assert.match(result.err, /^ {2}- routing\.instance_id: is required/mu);
+    assert.match(result.err, /^ {2}- workspace\.root: is required/mu);
+    assert.match(result.err, /^ {2}- workspace\.host_root: is required/mu);
+    assert.match(result.err, /^ {2}- repos\["octo-org\/widgets"\]\.mode: is live/mu);
     assert.equal(result.out, "", "nothing is logged before the refusal");
+
+    const short = await worker(["--mode", "once"], bare);
+    assert.ok(!short.err.includes("workspace"), "a worker without agent jobs needs no directories");
   });
 
-  const withInstance = MINIMAL.replace(
-    /^version: 1$/mu,
-    "version: 1\nrouting:\n  instance_id: hail-a",
-  );
-
   it("has no flag that keeps state in memory", async () => {
-    const result = await worker(["--mode", "once", "--ephemeral-state"], withInstance);
+    const result = await worker(["--mode", "once", "--ephemeral-state"]);
     assert.equal(result.code, EXIT_USAGE);
   });
 
   it("refuses a live repository: this build runs shadow mode only", async () => {
-    assert.notEqual(withInstance, MINIMAL);
-    const result = await worker(["--mode", "once"], withInstance);
+    const live = MINIMAL.replace("{ mode: shadow }", "{ mode: live }");
+    assert.notEqual(live, MINIMAL);
+    const result = await worker(["--mode", "once"], live);
     assert.equal(result.code, EXIT_FAILURE);
     assert.match(result.err, /this build runs shadow mode only/u);
+  });
+
+  it("takes a duration as its time limit and nothing else", async () => {
+    for (const bad of ["soon", "0m", "1.5h", "30"]) {
+      const result = await worker(["--mode", "once", "--time-limit", bad]);
+      assert.equal(result.code, EXIT_FAILURE, bad);
+      assert.match(result.err, /--time-limit needs a duration such as/u);
+    }
+  });
+
+  it("refuses a time limit that no job of a kind it offers fits in", async () => {
+    const short = await worker(["--mode", "once", "--time-limit", "1m"]);
+    assert.equal(short.code, EXIT_FAILURE);
+    assert.match(short.err, /worker cannot start: --time-limit is too short for .*at least 2m\./u);
+    assert.equal(short.out, "", "nothing is opened before the refusal");
   });
 
   it("reports an invalid configuration with its problems", async () => {

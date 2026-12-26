@@ -1,0 +1,39 @@
+{
+  "levels": [
+    {
+      "id": "live",
+      "name": "Live-verified",
+      "meaning": "Run against the real external system. The row says which system, when, and whether the run only read or also wrote."
+    },
+    {
+      "id": "integration",
+      "name": "Integration-tested",
+      "meaning": "Tested in CI against a real Postgres, a real `git` or real child processes. The row's evidence is a test file. Postgres tests run on Linux only (Node 22, 24 and 26); tests with real `git` and real child processes run on Linux (Node 22, 24 and 26) and Windows (Node 24)."
+    },
+    {
+      "id": "unit",
+      "name": "Unit-tested",
+      "meaning": "Pure logic, or code tested only against in-memory fakes. Used for code whose correctness does not depend on how an external system really behaves."
+    },
+    {
+      "id": "docs",
+      "name": "Written from documentation",
+      "meaning": "Code that talks to an external system (a code host, an agent CLI, a model API, a cloud service, a monitoring backend) and was written from that system's published documentation. It usually has unit tests against stubs built from the same documentation: they prove the code matches our reading of the documentation, not the real system. It has never been executed against the real thing."
+    },
+    {
+      "id": "not-built",
+      "name": "Not built / not wired",
+      "meaning": "The code is absent, or the thing a user would run (a command, a job handler, the command a manifest starts) does not exist."
+    }
+  ],
+  "summary": [
+    "**Hail is pre-alpha. Nothing on this page is usable as a product yet.**",
+    "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and end-to-end tests take an invented pull request from a poll to \"would merge\" on a fake code host. Conflict resolution, updating a branch and workspace cleanup have no handler yet, and the worker pushes no fix and merges nothing: it logs what it would do. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. It has never merged a pull request.",
+    "**No write has ever been sent to a real code host.** The GitHub adapter has only read from GitHub, in shadow mode; every other code-host adapter was written from documentation and is tested against stubs only.",
+    "**Only two agent CLIs have run real sessions under Hail:** Claude Code and Codex, in shadow mode. No other CLI adapter has run one, and no model API was ever called directly.",
+    "**Only some commands exist.** The table [Configuration and commands](#configuration-and-commands) says which ones, and which are only planned. `hail worker` runs in shadow mode only. No deployment manifest has ever been started.",
+    "**Nothing has been deployed anywhere:** no VM, cluster, cloud account or Windows service. CI builds the container image and runs `hail --version` in it.",
+    "**What is solid:** the Postgres job queue, migration runner, effect ledger, thread and wait stores, resource ledger, ownership lease and several other stores are tested against a real Postgres in CI; the process host, the agent executor, the workspace git code and the supervisor are tested with real child processes and real `git` on Linux and Windows.",
+    "**macOS is not covered by CI at all.**"
+  ]
+}

@@ -45,6 +45,15 @@ describe("a reviewer of type agent", () => {
     assert.equal(reviewer.distinct_from_reviewer, "prefer");
   });
 
+  it("is refused by a worker while no build runs it, unless the stage is off", () => {
+    const starts = (review: Raw): readonly string[] =>
+      checkConfig(raw({ agents: ["gamma"] }, { review })).startProblems.map(({ path }) => path);
+    for (const external of ["required", "advisory"]) {
+      assert.ok(starts({ external }).includes("reviewers.second.type"), external);
+    }
+    assert.ok(!starts({ external: "off" }).includes("reviewers.second.type"));
+  });
+
   it("names only configured agents, and pins one of its own", () => {
     assertIssue(raw({ agents: ["delta"] }), "reviewers.second.agents[0]", /not configured/);
     assertIssue(

@@ -1,22 +1,70 @@
 /** Running one review by an agent: checkout, turn, one repair, parsed result. */
-import type { HandlerContext } from "../../core/types.js";
-import type { PullRequest } from "../../forge/types.js";
+import type { HandlerContext, VerdictRecord } from "../../core/types.js";
 import type { RunResult } from "../../runners/types.js";
+import type { RenderedPrompt } from "../prompts.js";
 import { parseReviewResult } from "../protocol/parse.js";
 import type { ParsedResult, ReviewResult } from "../types.js";
 import { runTurn } from "./agentTurn.js";
 import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
-import type { AgentStepDeps } from "./ports.js";
+import type { AgentStepDeps, BaseChangeLimits, BaseChanges, Checkout } from "./ports.js";
 import { repairPrompt } from "./reviewPrompt.js";
+import { watchRuns } from "./runWatch.js";
+import { answeredBefore, settleSuperseded } from "./superseded.js";
 
 /** What one review run is given besides its turn and ticket. */
 export interface ReviewRun {
-  /** The pull request at the head to review. */
-  readonly pull: PullRequest;
-  readonly prompt: string;
+  /** The commit under review. */
+  readonly headSha: string;
+  /** Opens the read-only checkout of `headSha`. */
+  readonly checkout: () => Promise<Checkout>;
+  /** `review.base_changes`, or null when the review is not asked whether the change is still needed. */
+  readonly baseLimits: BaseChangeLimits | null;
+  /** Earlier reviews, one of which may have answered that question. */
+  readonly history: readonly VerdictRecord[];
+  readonly render: (baseChanges: BaseChanges | null) => RenderedPrompt;
   readonly nonce: string;
   /** Called once when the first run handed back an answer, before the answer is judged. */
   readonly onAnswer?: () => Promise<void>;
+}
+
+/**
+ * Opens the checkout and reads from it what the base did to the same files.
+ * Null when there is nothing to ask: no such file, or an earlier review
+ * among `history` answered the same. `baseUnknown` when git cannot tell: then
+ * nothing is asked either, and the review has to say so.
+ */
+async function openMaterial(
+  ctx: HandlerContext,
+  { headSha, baseLimits: limits, history, checkout: open }: ReviewRun,
+) {
+  const checkout = await open();
+  try {
+    const found = limits === null ? null : await checkout.baseChanges(limits);
+    if (found === "unknown") {
+      ctx.log.event("review.base-unknown", { head: headSha });
+      return { checkout, baseChanges: null, baseUnknown: true };
+    }
+    if (found === null) return { checkout, baseChanges: null, baseUnknown: false };
+    const { baseTip: base, files } = found;
+    const asked = !answeredBefore(history, found);
+    const shown = files.filter(({ diff }) => diff !== null).length;
+    const fields = { head: headSha, base, files: files.length, shown, asked };
+    ctx.log.event("review.base-changed", fields);
+    return { checkout, baseChanges: asked ? found : null, baseUnknown: false };
+  } catch (error) {
+    await checkout.release();
+    throw error;
+  }
+}
+
+/** What a review run gave back. */
+export interface ReviewRan {
+  readonly parsed: ParsedResult<ReviewResult>;
+  readonly result: RunResult;
+  readonly ticket: Ticket;
+  readonly rendered: RenderedPrompt;
+  readonly baseChanges: BaseChanges | null;
+  readonly baseUnknown: boolean;
 }
 
 /**
@@ -32,41 +80,35 @@ export async function runReview(
   ctx: HandlerContext,
   turn: TurnInput,
   ticket: Ticket,
-  { pull, prompt, nonce, onAnswer }: ReviewRun,
-): Promise<
-  | {
-      readonly parsed: ParsedResult<ReviewResult>;
-      readonly result: RunResult;
-      readonly ticket: Ticket;
-    }
-  | TicketRefusal
-> {
-  let checkout;
+  review: ReviewRun,
+): Promise<ReviewRan | TicketRefusal> {
+  const { headSha, nonce } = review;
+  let material;
   try {
-    checkout = await deps.checkouts.acquire({
-      pull,
-      headSha: pull.headSha,
-      threadKey: turn.threadKey,
-      jobId: ctx.job.id,
-      profile: "read-only",
-      signal: ctx.signal,
-    });
+    material = await openMaterial(ctx, review);
   } catch (error) {
     // Nothing ran: the reservation must not stand and the run's row must not stay open.
     await deps.budget.release(ticket.reservationId);
     await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
     throw error;
   }
+  const { checkout, baseChanges, baseUnknown } = material;
+  let processLeft = false;
   try {
     await ctx.heartbeat();
+    const rendered = review.render(baseChanges);
     const run = {
-      prompt,
+      prompt: rendered.text,
       nonce,
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
-      headSha: pull.headSha,
-      signal: ctx.signal,
+      workspaceId: checkout.workspaceId,
+      headSha,
+      watch: watchRuns(deps.kit, ctx),
       onActivity: () => ctx.activity(),
+      onProcessLeft: () => {
+        processLeft = true;
+      },
     };
     const first = await runTurn(deps, turn, run, ticket);
     if (first.kind !== "ran") return first;
@@ -76,7 +118,7 @@ export async function runReview(
       detail: "the run did not reach a final answer",
     };
     let { result } = first;
-    if (result.ok) await onAnswer?.();
+    if (result.ok) await review.onAnswer?.();
     let used = first.ticket;
     let parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
     if (!parsed.ok && result.ok) {
@@ -92,8 +134,12 @@ export async function runReview(
         parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
       }
     }
-    return { parsed, result, ticket: used };
+    if (parsed.ok) {
+      const findings = settleSuperseded(parsed.value.findings, baseChanges !== null);
+      parsed = { ok: true, value: { ...parsed.value, findings } };
+    }
+    return { parsed, result, ticket: used, rendered, baseChanges, baseUnknown };
   } finally {
-    await checkout.release();
+    await checkout.release({ processLeft });
   }
 }

@@ -1,3 +1,4 @@
+import { NO_HOST_RULES } from "../../../src/pipeline/gate/index.js";
 import type { ChecksInput, GateInputs } from "../../../src/pipeline/gate/index.js";
 import { gateForMerge, readEligibility } from "../../../src/pipeline/merge/index.js";
 import type {
@@ -33,7 +34,7 @@ export const PR: MergePrFacts = {
 };
 
 export function checks(verdict: ChecksInput["verdict"], head: string = HEAD): ChecksInput {
-  return { verdict, head };
+  return { verdict, head, hostRules: NO_HOST_RULES };
 }
 
 /** One real review thread: resolved and answered unless a test says otherwise. */
@@ -97,7 +98,7 @@ export const GOOD: Scenario = {
   headSince: new Date(NOW.getTime() - 60_000),
   budget: { stopped: false },
   queueFailure: ok(null),
-  openPrsTargetingHead: ok(0),
+  branchUse: ok({ isDefault: false, openInto: 0, openFrom: 0 }),
   title: ok({ text: "Make widgets faster", trusted: true }),
 };
 
@@ -171,7 +172,7 @@ export function factsFor(s: Scenario, config: MergeConfig): MergeFacts {
     pr: s.pr,
     headSince: s.headSince,
     queueFailure: s.queueFailure,
-    openPrsTargetingHead: s.openPrsTargetingHead,
+    branchUse: s.branchUse,
     title: s.title,
   };
 }
@@ -181,6 +182,7 @@ export const CONFIG: MergeConfig = {
   strategy: "squash",
   deleteBranch: true,
   protectedBranches: ["main", "release/*"],
+  baseBranches: [],
   titleTemplate: "{title} (#{number})",
   bodyTemplate: "Reviewed at {short_head}.",
   trailers: [],
@@ -192,6 +194,7 @@ export const CONFIG: MergeConfig = {
   checksWaitMs: 30 * 60_000,
   externalWaitMs: 2 * 60 * 60_000,
   externalReviewRequired: false,
+  retryTag: "bot:retry",
 };
 
 /** {@link CONFIG} for a repository with an external reviewer chain. */

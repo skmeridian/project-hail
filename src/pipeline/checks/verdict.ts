@@ -1,4 +1,5 @@
-import { byNameOrder, checkIdentity, normaliseChecks, worstOf } from "./normalise.js";
+import { byNameOrder, normaliseChecks, worstOf } from "./normalise.js";
+import { acceptsProducer, requirementKey } from "./required.js";
 import type { RequiredSet } from "./required.js";
 import type { ChecksConfig, ChecksVerdict, NormalisedCheck, RawCheck, Read } from "./types.js";
 
@@ -55,9 +56,17 @@ function passes(read: { readonly why: "unreadable" | "rate-limited" | "transient
  * - A required check that never reported, or reported for another commit, is
  *   not success: the verdict is `missing` (or `pending` while others still run).
  * - A requirement bound to a producer id is satisfied only by a result from
- *   that producer. A requirement with no producer id is never satisfied (the
- *   verdict is `missing` with reason `required-unbound`), and a result with
- *   no producer id satisfies nothing.
+ *   that producer. A configured requirement with no producer id is never
+ *   satisfied (the verdict is `missing` with reason `required-unbound`); one
+ *   the code host states without a producer takes any producer, as the host
+ *   does. A result with no producer id satisfies nothing.
+ * - A result whose workflow file the commit holds in another version counts for
+ *   nothing, whatever it says and whether it still runs: only another commit or
+ *   another file on the default branch can change that. A requirement it would
+ *   answer is `missing` with reason `checks-other-workflow`, also when another
+ *   producer passed or still runs under the same name: a job of that name
+ *   somewhere else must not stand in for the one that is withheld. Only a
+ *   failure under the name is reported instead.
  * - A result that names no commit is not for this head.
  * - An unreadable input that should pass by itself (a rate limit, a transient
  *   error) is marked `transient`: still unreadable, but a retry, not a stop.
@@ -79,18 +88,35 @@ export function checksVerdict(
   const seen = new Set<string>();
   const checks: NormalisedCheck[] = [];
   for (const spec of required.value.entries) {
-    const key = checkIdentity(spec);
+    const key = requirementKey(spec);
     if (seen.has(key)) continue;
     seen.add(key);
     const { sourceId } = spec;
-    if (sourceId === undefined) {
+    if (sourceId === undefined && spec.byHost !== true) {
       // Nobody in particular is named, so nobody's result is accepted.
       checks.push({ name: spec.name, state: "missing", detail: "unbound" });
       continue;
     }
-    // A result with no producer id matches no requirement.
-    const candidates = reported.filter((c) => c.name === spec.name && c.sourceId === sourceId);
-    checks.push(worstOf(candidates) ?? { name: spec.name, state: "missing", sourceId });
+    const candidates = reported.filter(
+      (c) => c.name === spec.name && acceptsProducer(spec, c.sourceId),
+    );
+    const withheld = reported.find(
+      (c) =>
+        c.name === spec.name &&
+        c.state !== "stale" &&
+        acceptsProducer(spec, c.otherWorkflow?.withheldSourceId),
+    )?.otherWorkflow;
+    const absent = {
+      ...{ name: spec.name, state: "missing" as const },
+      ...(sourceId === undefined ? {} : { sourceId }),
+      ...(withheld === undefined
+        ? {}
+        : { detail: "other-workflow" as const, otherWorkflow: withheld }),
+    };
+    const worst = worstOf(candidates) ?? absent;
+    const found = withheld !== undefined && bucketOf(worst, config) !== "failing" ? absent : worst;
+    // The host and the configuration may name one check: list its result once.
+    if (!checks.includes(found)) checks.push(found);
   }
   checks.sort(byNameOrder);
 
@@ -108,6 +134,10 @@ export function checksVerdict(
   // An unbound requirement will not resolve by waiting: say so before "pending".
   if (absent.some((c) => c.detail === "unbound")) {
     return { ...result, verdict: "missing", reason: "required-unbound" };
+  }
+  // Nor does this one, and waiting for the others first would only say it later.
+  if (absent.some((c) => c.detail === "other-workflow")) {
+    return { ...result, verdict: "missing", reason: "checks-other-workflow" };
   }
   if (waiting.length > 0) return { ...result, verdict: "pending", reason: "checks-pending" };
   if (absent.length > 0) return { ...result, verdict: "missing", reason: "checks-missing" };

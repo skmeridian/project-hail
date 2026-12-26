@@ -4,22 +4,33 @@ import type { BudgetWindow, PauseUntil } from "../../core/types.js";
 import type { ConsentPolicy, ForgeCapabilities } from "../../forge/types.js";
 import type { BudgetRule } from "../../pipeline/budget.js";
 import type { ChecksConfig } from "../../pipeline/checks/types.js";
-import { CONSENT_DEFAULTS, defaultConsentPolicy } from "../../pipeline/consent/policy.js";
+import { defaultConsentPolicy } from "../../pipeline/consent/policy.js";
 import type { ExhaustionConfig, ExhaustionStep, PolicyKey } from "../../pipeline/exhaustion.js";
 import type { MergeConfig, MergeWindow } from "../../pipeline/merge/types.js";
 import { parseDuration } from "../../util/duration.js";
+import { fillHead } from "../../util/headPlaceholder.js";
 
 /**
  * The consent policy of a repository. `auto` is settled here against what the
- * forge can do, with the configured label; every other mode is passed on as
- * written. Consent itself is still read fresh before every side effect.
+ * forge can do, with the configured label and words; every other mode is passed
+ * on as written. The words are part of the policy only where they give
+ * consent; elsewhere they are tags like any other. Consent itself is still
+ * read fresh before every side effect.
  */
 export function toConsentPolicy(repo: RepoConfig, capabilities: ForgeCapabilities): ConsentPolicy {
   const { consent } = repo;
-  if (consent.mode === "auto") {
-    return defaultConsentPolicy(capabilities, { ...CONSENT_DEFAULTS, label: consent.label });
+  switch (consent.mode) {
+    case "auto":
+      return defaultConsentPolicy(capabilities, consent);
+    case "label":
+      return { mode: "label", label: consent.label };
+    case "reviewer":
+      return { mode: "reviewer" };
+    case "command":
+      return { mode: "command", on: consent.on, off: consent.off };
+    case "branch":
+      return { mode: "branch", pattern: consent.pattern };
   }
-  return consent;
 }
 
 /**
@@ -94,7 +105,23 @@ function template(text: string | undefined, fallback: string, repo: RepoConfig):
       `merge templates of ${repo.slug}: {author} is not available to the merge module`,
     );
   }
-  return text.replaceAll("{head_sha}", "{head}").replaceAll("{repo}", repo.slug);
+  return fillHead(text, "{head}").replaceAll("{repo}", repo.slug);
+}
+
+/**
+ * How long a repository's external reviewers are waited for at one commit:
+ * the longest reviewer's silence times its summons, and a day for a reviewer
+ * that is never silent. The external stage and the merge gate use this one
+ * value.
+ */
+export function externalWaitMs(config: HailConfig, repo: RepoConfig): number {
+  const waits = repo.external_review.reviewers.map((id) => {
+    const reviewer = config.reviewers[id];
+    return reviewer?.silence === undefined
+      ? UNBOUNDED_REVIEWER_WAIT_MS
+      : parseDuration(reviewer.silence) * reviewer.max_summons_per_head;
+  });
+  return waits.length === 0 ? UNBOUNDED_REVIEWER_WAIT_MS : Math.max(...waits);
 }
 
 /**
@@ -113,13 +140,6 @@ function template(text: string | undefined, fallback: string, repo: RepoConfig):
  */
 export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): MergeConfig {
   const { merge, sync, gate, checks } = repo;
-  const chain = repo.external_review.reviewers;
-  const externalWaits = chain.map((reviewerId) => {
-    const reviewer = config.reviewers[reviewerId];
-    return reviewer?.silence === undefined
-      ? UNBOUNDED_REVIEWER_WAIT_MS
-      : parseDuration(reviewer.silence) * reviewer.max_summons_per_head;
-  });
   const offset = utcOffsetMinutes(merge.timezone, now);
   const windows: MergeWindow[] = merge.windows.map((window) => ({
     days: window.days.map((day) => DAY_INDEX[day] ?? 0),
@@ -131,7 +151,8 @@ export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): 
     mode: merge.mode,
     strategy: merge.strategy,
     deleteBranch: merge.delete_branch,
-    protectedBranches: [],
+    protectedBranches: merge.protected_branches,
+    baseBranches: merge.base_branches,
     titleTemplate: template(merge.title_template, "{title} (#{number})", repo),
     bodyTemplate: template(merge.body_template, "", repo),
     trailers: [],
@@ -145,9 +166,10 @@ export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): 
     mergeabilityWaitMs: parseDuration(gate.retry_delay) * gate.max_attempts,
     queueStuckAfterMs: parseDuration(checks.wait_timeout),
     checksWaitMs: parseDuration(checks.wait_timeout),
-    externalWaitMs: chain.length === 0 ? UNBOUNDED_REVIEWER_WAIT_MS : Math.max(...externalWaits),
+    externalWaitMs: externalWaitMs(config, repo),
     externalReviewRequired: reviewStagesOf(repo).external === "required",
     allowUnreviewed: merge.allow_unreviewed,
+    retryTag: repo.commands.retry,
   };
 }
 

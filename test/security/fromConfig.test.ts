@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { security as securitySchema } from "../../src/config/schema/security.js";
 import type { SecuritySection } from "../../src/security/fromConfig.js";
 import { securitySettingsFromConfig } from "../../src/security/fromConfig.js";
-import { evaluateRiskyChanges } from "../../src/security/riskyChanges.js";
+import { evaluateRiskyChanges, needsCiScripts } from "../../src/security/riskyChanges.js";
 import { scanDiff, scanFile } from "../../src/security/scan.js";
 import { diffAdding, filler, SAMPLES } from "./samples.js";
 
@@ -142,6 +142,19 @@ describe("securitySettingsFromConfig", () => {
       ),
       ["ci"],
     );
+  });
+
+  it("covers the scripts that CI calls for every way to name a place of CI definitions", () => {
+    const covers = (...paths: string[]): boolean => {
+      const risky_changes = [{ id: "ci", paths, action: "require-approval" as const }];
+      const { riskRules } = securitySettingsFromConfig(section({ risky_changes }));
+      return riskRules.some(needsCiScripts);
+    };
+    for (const place of [".github/**", ".github/workflows/*.yml", ".github/workflows/release.yml"])
+      assert.equal(covers("docs/**", place), true, place);
+    for (const place of [".gitlab-ci.yml", "azure-pipelines.yml", "**"])
+      assert.equal(covers(place), true, place);
+    assert.equal(covers("src/auth/**", "ci/**"), false);
   });
 
   it("rejects what the schema cannot check, naming the setting", () => {

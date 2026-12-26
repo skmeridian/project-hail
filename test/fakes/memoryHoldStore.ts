@@ -12,7 +12,13 @@ export class MemoryHoldStore implements HoldStore {
 
   constructor(private readonly now: () => Date = () => new Date()) {}
 
-  place(threadKey: string, id: string, reason: string, by: HoldActor): Promise<HoldRecord> {
+  place(
+    threadKey: string,
+    id: string,
+    reason: string,
+    by: HoldActor,
+    saidAt: Date | null = null,
+  ): Promise<HoldRecord> {
     const key = `${threadKey}\n${id}`;
     const existing = this.rows.get(key);
     if (existing !== undefined) return Promise.resolve(existing);
@@ -22,6 +28,7 @@ export class MemoryHoldStore implements HoldStore {
       reason,
       placedBy: { ...by },
       placedAt: this.now(),
+      saidAt,
       liftedBy: null,
       liftedAt: null,
     };

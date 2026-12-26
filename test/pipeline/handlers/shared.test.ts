@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { RunnersPausedError } from "../../../src/core/types.js";
-import { openTicket, runTurn } from "../../../src/pipeline/handlers/agentTurn.js";
+import { openTicket, runTicket, runTurn } from "../../../src/pipeline/handlers/agentTurn.js";
 import type { TurnInput } from "../../../src/pipeline/handlers/agentTurn.js";
 import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import type { ReviewStagePolicy } from "../../../src/pipeline/handlers/ports.js";
@@ -12,7 +12,7 @@ import {
   stopNotice,
   stopWith,
 } from "../../../src/pipeline/handlers/shared.js";
-import { fails, fakeRunner, THREAD, world } from "./support.js";
+import { answer, fails, fakeRunner, THREAD, world } from "./support.js";
 import type { World } from "./support.js";
 
 function turn(w: World, patch: Partial<TurnInput> = {}): TurnInput {
@@ -44,8 +44,13 @@ const RUN = {
   cwd: "checkout",
   scratchDir: "scratch",
   headSha: "a".repeat(40),
-  signal: new AbortController().signal,
+  watch: async <T>(work: (signal: AbortSignal) => Promise<T>) => ({
+    value: await work(new AbortController().signal),
+    stopped: null,
+  }),
   onActivity: () => undefined,
+  workspaceId: "res-1",
+  onProcessLeft: () => undefined,
 };
 
 test("a ticket records the run before it reserves, and reserves before anything runs", async () => {
@@ -114,6 +119,21 @@ test("a run that throws releases its reservation", async () => {
   assert.equal(w.budget.settled.length, 0);
 });
 
+test("a process that stayed is reported even when the turn then fails", async () => {
+  const w = world();
+  w.agents.script(() => ({ ok: false, failure: { class: "failed" }, processLeft: true }));
+  w.budget.settleReturns = false;
+  let left = 0;
+  const run = {
+    ...RUN,
+    onProcessLeft: () => {
+      left += 1;
+    },
+  };
+  await assert.rejects(runTurn(agentStepDeps(w.deps), turn(w), run), /could not be recorded/u);
+  assert.equal(left, 1);
+});
+
 test("failover is bounded: when every runner is exhausted the role pauses", async () => {
   const w = world({
     runners: [fakeRunner("alpha"), fakeRunner("beta")],
@@ -124,6 +144,35 @@ test("failover is bounded: when every runner is exhausted the role pauses", asyn
   await assert.rejects(runTurn(agentStepDeps(w.deps), turn(w), RUN), RunnersPausedError);
   assert.deepEqual(w.exhaustions, ["alpha:usage-exhausted", "beta:auth"]);
   assert.equal(w.budget.settled.length, 2, "every run that started is settled");
+});
+
+test("a run that was interrupted from outside is no answer of the agent", async () => {
+  const w = world({ runners: [fakeRunner("alpha"), fakeRunner("beta")], failover: ["beta"] });
+  const stop = new AbortController();
+  w.agents.script((...given) => {
+    stop.abort(new Error("worker is shutting down"));
+    return fails("failed")(...given);
+  });
+  const under = (signal: AbortSignal) => ({
+    ...RUN,
+    watch: async <T>(work: (signal: AbortSignal) => Promise<T>) => ({
+      ...{ value: await work(signal), stopped: null },
+    }),
+  });
+  await assert.rejects(
+    runTurn(agentStepDeps(w.deps), turn(w), under(stop.signal)),
+    /shutting down/u,
+  );
+  assert.equal(w.agents.calls.length, 1, "nobody else is asked");
+  assert.equal(w.budget.settled.length, 1, "what it used is still counted");
+
+  const done = new AbortController();
+  w.agents.script(() => {
+    done.abort();
+    return { finalMessage: "answer" };
+  });
+  const late = await runTurn(agentStepDeps(w.deps), turn(w), under(done.signal));
+  assert.equal(late.kind, "ran", "an answer that was given counts");
 });
 
 test("a local runner's usage report is not exhaustion", async () => {
@@ -141,8 +190,8 @@ test("the next stage is the first enabled one, in the fixed order", () => {
     [
       ["fix", "required", "required", "run.internal-review"],
       ["fix", "advisory", "off", "run.internal-review"],
-      ["fix", "off", "required", "run.external-review"],
-      ["fix", "off", "advisory", "run.external-review"],
+      ["fix", "off", "required", "run.measure"],
+      ["fix", "off", "advisory", "run.measure"],
       ["fix", "off", "off", "run.merge"],
       ["internal", "required", "required", "run.external-review"],
       ["internal", "required", "advisory", "run.external-review"],
@@ -155,7 +204,7 @@ test("the next stage is the first enabled one, in the fixed order", () => {
 });
 
 test("a stop is one notice job, built by the kit, carrying codes and the host's sentence", () => {
-  const at = { threadKey: THREAD, head: "a".repeat(40) };
+  const at = { threadKey: THREAD, head: "a".repeat(40), retryTag: "bot:retry" };
   const notice = stopNotice("fix-failed", at, {
     reason: "max-rounds",
     what: "Stopped.",
@@ -173,6 +222,8 @@ test("a stop is one notice job, built by the kit, carrying codes and the host's 
         reason: "max-rounds",
         headSha: "a".repeat(40),
         detail: "Too many rounds.",
+        what: "Stopped.",
+        actions: ["Comment `bot:retry` to try again at this commit, or push a new commit."],
       },
     },
   ]);
@@ -182,4 +233,21 @@ test("size findings are recognised by category", () => {
   assert.equal(isSizeFinding({ category: " Size " }), true);
   assert.equal(isSizeFinding({ category: "correctness" }), false);
   assert.equal(isSizeFinding({}), false);
+});
+
+test("a run that was stopped is settled, and ends its step with what stopped it", async () => {
+  const w = world();
+  const deps = agentStepDeps(w.deps);
+  const ticket = await openTicket(deps, turn(w));
+  assert.ok(!("kind" in ticket));
+  w.agents.script(answer(() => ({ verdict: "pass" })));
+  const stopped = new RunnersPausedError("the mode changed", new Date(0));
+  const run = {
+    ...RUN,
+    watch: async <T>(work: (signal: AbortSignal) => Promise<T>) => ({
+      ...{ value: await work(new AbortController().signal), stopped },
+    }),
+  };
+  await assert.rejects(runTicket(deps, turn(w), ticket, run), (error) => error === stopped);
+  assert.equal(w.budget.settled.length, 1, "what it used is counted");
 });

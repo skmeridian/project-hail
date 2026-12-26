@@ -1,0 +1,14 @@
+{
+  "item": "Direct runner: Anthropic Messages",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "docs/open-models.md",
+    "test/runners/direct/anthropic.test.ts",
+    "test/runners/direct/sse.test.ts",
+    "test/runners/direct/anthropicHttp.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "No request has been sent to the vendor. A run over HTTP was tried against a local test server with invented answers. The host's own model client is not implemented; its contract now carries the protocol headers."
+}

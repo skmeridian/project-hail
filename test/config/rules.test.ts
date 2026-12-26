@@ -40,7 +40,7 @@ const FACTS = {
   files: unreadable(),
   commits: unreadable(),
   waivers: unreadable(),
-  botLogins: [],
+  bots: { ids: [], logins: [] },
 };
 
 describe("rules", () => {

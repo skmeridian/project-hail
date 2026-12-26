@@ -1,11 +1,16 @@
 import type { z } from "zod";
 import { MAINTAINER_FLOOR } from "../schema/access.js";
 import { reviewStagesOf, unreviewedMergeRefused } from "../reviewStages.js";
+import { COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD, holdsToo } from "../../util/holdTag.js";
 import { mentionNameProblem } from "../../util/mentions.js";
 import type { repoSettings, root } from "../schema/root.js";
 
 type Root = z.output<typeof root>;
 type Settings = z.output<typeof repoSettings>;
+
+/** Whether a word is one that holds by default. No other command may be one, also where they are switched off. */
+const isDefaultHoldWord = (word: string): boolean =>
+  [COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD].includes(word.toLowerCase());
 
 /** Records a problem at a path inside one repository's settings. */
 export type RepoIssueSink = (path: readonly PropertyKey[], message: string) => void;
@@ -199,20 +204,60 @@ export function checkRepo(
 
   const { commands, consent } = settings;
   const tags: [string, string][] = [
+    ["consent.off", consent.off],
+    ["consent.on", consent.on],
     ["commands.fix", commands.fix],
     ["commands.review", commands.review],
     ["commands.retry", commands.retry],
+    ["commands.extend", commands.extend],
     ["commands.approve", commands.approve],
     ["commands.hold", commands.hold],
+    ["commands.unhold", commands.unhold],
+    ["commands.clear_review", commands.clear_review],
+    ["commands.waive", commands.waive],
     ["commands.require_evidence", commands.require_evidence],
   ];
-  if (consent.mode === "command")
-    tags.push(["consent.on", consent.on], ["consent.off", consent.off]);
   const firstUse = new Map<string, string>();
   for (const [name, value] of tags) {
     const earlier = firstUse.get(value.toLowerCase());
     if (earlier === undefined) firstUse.set(value.toLowerCase(), name);
     else report(name.split("."), `uses the same tag as ${earlier}; every tag must be distinct`);
+    if (name !== "commands.hold" && isDefaultHoldWord(value)) {
+      report(
+        name.split("."),
+        `is ${value}, a word that holds a pull request by default; choose another word`,
+      );
+    }
+  }
+
+  // What Hail writes itself starts a hidden comment with the prefix; a hold is read there too.
+  const others = tags.filter(([, value]) => value.toLowerCase() !== commands.hold.toLowerCase());
+  for (const [name, value] of [
+    ...others,
+    ["markers.prefix", `${settings.markers.prefix}:`],
+  ] as const) {
+    if (holdsToo(value, commands.hold)) {
+      report(
+        ["commands", "hold"],
+        `is ${commands.hold}, and ${name} begins with it, so each use of that would also place a hold; choose another word for one of the two`,
+      );
+    } else if (
+      commands.default_hold_words &&
+      !isDefaultHoldWord(value) &&
+      [COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD].some((word) => holdsToo(value, word))
+    ) {
+      report(
+        name.split("."),
+        `begins with ${COMMENT_HOLD_WORD} or ${DEFAULT_HOLD_WORD}, which hold a pull request while commands.default_hold_words is true; choose another word`,
+      );
+    }
+  }
+
+  if (!commands.default_hold_words && isDefaultHoldWord(commands.hold)) {
+    report(
+      ["commands", "default_hold_words"],
+      `can be false only when commands.hold is another word than ${COMMENT_HOLD_WORD} and ${DEFAULT_HOLD_WORD}`,
+    );
   }
 
   settings.security.vulnerabilities.sources.forEach((source, index) => {

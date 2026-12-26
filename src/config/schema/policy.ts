@@ -13,7 +13,12 @@ import {
   size,
   tag,
   text,
+  tryParseSize,
 } from "./primitives.js";
+import { fillHead } from "../../util/headPlaceholder.js";
+import { DEFAULT_HOLD_WORD } from "../../util/holdTag.js";
+import { isLineAnchored } from "../../util/lineAnchor.js";
+import { isRepoFilePath } from "../../util/repoFilePath.js";
 import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.js";
 
 /**
@@ -42,23 +47,45 @@ export const trust = z
   .prefault({});
 
 /**
+ * The words that start and stop Hail in a comment, in every mode: `off` always
+ * stops it, `on` gives consent with `command` and lifts an `off` elsewhere.
+ */
+const words = { on: tag.default("bot:on"), off: tag.default("bot:off") };
+
+/**
  * How a human opts a pull request in. `auto` picks `label` where the forge
  * has pull request labels and `reviewer` elsewhere. Whatever the mode,
  * consent is read fresh before every side effect and fails closed.
  */
 export const consent = z
   .discriminatedUnion("mode", [
-    z.strictObject({ mode: z.literal("auto"), label: text.default("bot") }),
-    z.strictObject({ mode: z.literal("label"), label: text.default("bot") }),
-    z.strictObject({ mode: z.literal("reviewer") }),
-    z.strictObject({
-      mode: z.literal("command"),
-      on: tag.default("bot:on"),
-      off: tag.default("bot:off"),
-    }),
-    z.strictObject({ mode: z.literal("branch"), pattern: glob }),
+    z.strictObject({ mode: z.literal("auto"), label: text.default("bot"), ...words }),
+    z.strictObject({ mode: z.literal("label"), label: text.default("bot"), ...words }),
+    z.strictObject({ mode: z.literal("reviewer"), ...words }),
+    z.strictObject({ mode: z.literal("command"), ...words }),
+    z.strictObject({ mode: z.literal("branch"), pattern: glob, ...words }),
   ])
   .prefault({ mode: "auto" });
+
+/** The largest rules file that may be allowed: it is sent with every run of every agent. */
+const MAX_INSTRUCTIONS_BYTES = 256 * 1024;
+
+/**
+ * The repository's own rules for changes, given to the agents that review and
+ * fix. They guide an agent; nothing Hail decides by itself reads them.
+ */
+export const instructions = z
+  .strictObject({
+    /** A text file of the repository, such as `AGENTS.md`, read from a branch Hail merges into, never from the head. Omitted: none. */
+    file: text
+      .refine(isRepoFilePath, "must be the path of a file inside the repository, with /")
+      .optional(),
+    /** A larger file is not used and not cut; the review says so. */
+    max_size: size
+      .refine((value) => (tryParseSize(value) ?? 0) <= MAX_INSTRUCTIONS_BYTES, "is at most 256KB")
+      .default("32KB"),
+  })
+  .prefault({});
 
 /** Command words. Tags are plain text in comments, so they work on every forge. */
 export const commands = z
@@ -73,8 +100,14 @@ export const commands = z
     approve: tag.default("bot:approve"),
     /** Waives one optional rule for this pull request at the current head: the tag, then the rule id. */
     waive: tag.default("bot:waive"),
-    /** Body marker that holds a merge. */
-    hold: tag.default("bot:hold-merge"),
+    /** Holds a merge, in the description or a comment. The default words hold as well after a rename. */
+    hold: tag.default(DEFAULT_HOLD_WORD),
+    /** Whether `bot:hold` and `bot:hold-merge` hold beside a renamed `hold`. False only with a word of one's own. */
+    default_hold_words: z.boolean().default(true),
+    /** Lifts a hold that a comment placed. Only this word does. */
+    unhold: tag.default("bot:unhold"),
+    /** Clears a review that requests changes: the tag, then the id of the review, or `account:` and an account id. */
+    clear_review: tag.default("bot:clear-review"),
     /** Body marker that demands evidence from the fixer. */
     require_evidence: tag.default("bot:require-evidence"),
   })
@@ -143,6 +176,19 @@ export const review = z
     distinct_from_fixer: independence.prefault("require"),
     /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
     max_diff_size: size.default("256KB"),
+    /**
+     * When the base branch changed files of the pull request since the two parted, the reviewer
+     * also gets the base's diffs of them and is asked whether the change is still needed.
+     */
+    base_changes: z
+      .strictObject({
+        enabled: z.boolean().default(true),
+        /** Files shown; the others are only named. */
+        max_files: count.default(20),
+        /** Lines of those diffs in all, the hunks nearest to the pull request's own first. */
+        max_lines: count.default(200),
+      })
+      .prefault({}),
   })
   .prefault({});
 
@@ -154,16 +200,21 @@ export const fix = z
     distinct_from_reviewer: independence.prefault("prefer"),
     /** Automatic retries after a failed fixer run, counted per head: a new head starts again. */
     auto_retry: count.default(1),
+    /** Start the fixer when a person who may use the fix command requests changes, once per review. */
+    on_change_request: z.boolean().default(false),
     /** Run the repository's check commands on the host before pushing, and refuse the push when they fail. */
     verify_checks: z.boolean().default(true),
-    /** Paths a fixer commit may never touch; a commit that does is not pushed. */
-    protected_paths: globs.default([]),
+    /**
+     * Paths a fixer commit may never touch; a commit that does is not pushed. The default is what
+     * tells git how to read, compare and merge the other files. A list of your own replaces it.
+     */
+    protected_paths: globs.default([".gitattributes", ".gitmodules"]),
     /** Where tests live. A fixer commit that deletes one, disables one or removes lines from one is not pushed; a human decides. */
     test_paths: globs.default([...DEFAULT_TEST_PATHS]),
     /** What decides which tests run and how. A fixer commit that touches it is not pushed; a human decides. */
     harness_paths: globs.default([...DEFAULT_HARNESS_PATHS]),
     /** Lets the fixer do what normally needs a human: change `harness_paths`, or what an existing test expects. */
-    allow: z.array(z.enum(["harness-changes", "test-changes"])).default([]),
+    allow: z.array(z.enum(["harness-changes", "test-changes", "test-helpers"])).default([]),
     /** Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. */
     max_changed_lines: boundedCount("fix.max_changed_lines_per_round").optional(),
   })
@@ -175,10 +226,13 @@ export const fix = z
  * `user:<id>` for a status an account posted. Always the stable id: anyone
  * can report a check under any name.
  */
+export const CHECK_SOURCE_ID =
+  /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u;
+
 const checkSource = z
   .string()
   .regex(
-    /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u,
+    CHECK_SOURCE_ID,
     "must be the stable id of the producer: app:<id>, app:<id>:workflow:<path> or user:<id>, never a name",
   );
 
@@ -191,10 +245,48 @@ const summonComment = z
   .string()
   .min(1)
   .refine((comment) => {
-    const words = comment.replaceAll("{head}", " ").split(/\s+/u);
+    const words = fillHead(comment, " ").split(/\s+/u);
     const command = words.some((word) => !word.startsWith("@") && /[\p{L}\p{N}]/u.test(word));
     return command || !words.some((word) => word.startsWith("@"));
   }, "only mentions an account and names no command: some services take a bare mention as a request to change code. Add the maker's review command after it");
+
+const BARE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+/** Whether the source is valid; `pattern` reports one that is not. */
+function compiles(source: string): boolean {
+  try {
+    new RegExp(source, "u");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** How many capture groups a valid regular expression has. */
+const groupsIn = (source: string): number =>
+  (new RegExp(`${source}|`, "u").exec("")?.length ?? 1) - 1;
+
+/**
+ * Where a reviewer names the commit it reviewed. The capture group is what is
+ * compared with the head, so there is exactly one. The pattern must hold some
+ * of the reviewer's own wording: one that matches a bare commit id would take
+ * any link or number in an answer for the reviewed commit. It holds only from
+ * the start of a line, so the same words inside other text do not count.
+ */
+const commitPattern = pattern
+  .refine((source) => source.length <= 500, "must be at most 500 characters")
+  .refine(
+    (source) => !compiles(source) || groupsIn(source) === 1,
+    "must have exactly one capture group, around the commit id; write other groups as (?:...)",
+  )
+  .refine(
+    (source) => !compiles(source) || !new RegExp(source, "iu").test(BARE_COMMIT),
+    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as ^Reviewed commit:\\s*([0-9a-f]{7,64})",
+  )
+  .refine(
+    (source) => !compiles(source) || isLineAnchored(source),
+    "must match from the start of a line, or a sentence quoted inside other text could pass for the reviewer's own; begin with ^ and then at least one whole word of the reviewer's own (a space, a mark or \\b after it), with nothing but spaces or marks such as \\*\\* in between, and put alternatives in a group (?:...); the words and the commit have to stand on one line",
+  );
 
 const requests = {
   /** Requests per head before the host stops with one notice. */
@@ -208,7 +300,10 @@ const reviewerPolicy = {
   summon_identity: z.enum(["bot", "operator"]).default("bot"),
   /** The reviewer reviews every push by itself, so no summon is posted. */
   auto_reviews_on_push: z.boolean().default(false),
-  /** Accept an approval that names no commit when it came after the head was pushed. Weaker, so opt-in. */
+  /**
+   * Meant to accept an approval that names no commit when it came after the head was pushed.
+   * Without effect until an adapter reports when a pull request last came to its head.
+   */
   allow_time_bound_approval: z.boolean().default(false),
 };
 
@@ -224,6 +319,11 @@ export const reviewer = z.discriminatedUnion("type", [
     accounts: z.array(account).min(1),
     /** Wording that means "no findings". Omitted: this reviewer can raise findings but never approve. */
     approve_pattern: pattern.optional(),
+    /**
+     * The reviewer's own words around the commit it reviewed, with the commit as the one capture
+     * group. Omitted: a written approval names no commit, and a finding always stands.
+     */
+    commit_pattern: commitPattern.optional(),
     changes_pattern: pattern.optional(),
     decline_pattern: pattern.optional(),
     /** The comment that asks for a review. `{head}` is replaced by the commit id. */
@@ -274,6 +374,8 @@ export const approval = z
     human_approvals: count.default(0),
     /** Keep an approval across a clean base merge whose files are disjoint from the pull request's. */
     carry_on_base_merge: z.boolean().default(true),
+    /** Whose "Request changes" review blocks the merge: `writers` (write access or a role in Hail) or `everyone`. */
+    change_requests: z.enum(["writers", "everyone"]).default("writers"),
   })
   .prefault({});
 

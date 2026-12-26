@@ -1,0 +1,17 @@
+{
+  "item": "Runner registry, role assignment and runner breakers",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/runners/adapters/registry.test.ts",
+    "test/runners/assignment/assignment.test.ts",
+    "test/pipeline/handlers/rotation.test.ts",
+    "test/runners/assignment/breakers.test.ts",
+    "test/cli/compose/agentStep.test.ts",
+    "test/cli/compose/accounts.test.ts",
+    "test/pipeline/handlers/accountBusy.test.ts",
+    "test/core/agentRunsPg.dbtest.ts"
+  ],
+  "limits": "`hail worker --capabilities agent` builds the registry from the configuration. The limit of runs per sign-in was tested with fakes and over Postgres, not with two real sessions."
+}
