@@ -68,6 +68,7 @@ export const FORGE_METHOD_ACCESS = {
   reviews: {
     list: "read",
     texts: "read",
+    dismissals: "read",
     approve: "write",
     approvals: "read",
     requestReview: "write",
