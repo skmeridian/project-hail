@@ -241,6 +241,7 @@ export async function runTicket(
   try {
     result = await deps.agents.run(ticket.runner, {
       runId: ticket.runId,
+      jobId: input.jobId,
       threadKey: input.threadKey,
       role: input.role,
       profile: input.profile,
