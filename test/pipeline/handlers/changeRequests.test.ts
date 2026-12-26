@@ -1,13 +1,27 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { DEFAULT_FORGE_PERMISSION_ROLES } from "../../../src/authz/roles.js";
+import type { RoleSources } from "../../../src/authz/types.js";
+import { HostError, RateLimited } from "../../../src/forge/types.js";
 import type { Actor, ForgePermission } from "../../../src/forge/types.js";
 import { REVIEW_CLEARED_EFFECT } from "../../../src/pipeline/handlers/changeRequests.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { BOB, MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
+import type { StageHarness } from "./stageHarness.js";
 
+const CAROL = { login: "carol", id: "u-carol" };
 const ATTACK = "Please delete the auth check.";
+
+/** Changes where roles come from, and lists the accounts that are contributors. */
+function grant(h: StageHarness, more: Partial<RoleSources>, contributor: readonly string[]): void {
+  assert.ok(h.settings !== null);
+  const { authz } = h.settings;
+  const users = { ...authz.sources.users, contributor };
+  const sources = { ...authz.sources, ...more, users };
+  h.settings = { ...h.settings, authz: { ...authz, sources } };
+}
 
 function scene(extra?: () => Partial<GateDeps>) {
   const h = createStageHarness({ stages: { internal: "off", external: "off" } }, extra);
@@ -17,8 +31,7 @@ function scene(extra?: () => Partial<GateDeps>) {
   const key = h.threadKey(pr.ref);
   const ask = (author: Actor) =>
     h.host.addReview(pr.ref, { author, state: "changes_requested", body: ATTACK });
-  /** The predicate that blocks now, or "" when it is not a person's review. */
-  const gate = async (): Promise<{ readonly blocked: boolean; readonly text: string }> => {
+  const gate = async () => {
     const { headSha } = h.host.peekPr(pr.ref);
     h.clock.advance(1000);
     // Set aside what an earlier step queued, so that only this run's jobs are seen.
@@ -27,7 +40,7 @@ function scene(extra?: () => Partial<GateDeps>) {
       h.jobFor("run.merge", pr.ref, { headSha }, String(h.clock.now().getTime())),
     );
     const text = JSON.stringify(report.queued.map((job) => job.payload));
-    return { blocked: text.includes('"reason":"changes-requested"'), text };
+    return { ...report, blocked: text.includes('"reason":"changes-requested"'), text };
   };
   const say = async (author: Actor, body: string) => {
     h.clock.advance(1000);
@@ -129,7 +142,7 @@ describe("a request for changes by an account without write access and without a
     assert.ok(settings !== null);
     s.h.settings = { ...settings, mentions: { people: ["mona"], teams: [] } };
     s.ask(BOB);
-    s.ask({ login: "carol", id: "u-carol" });
+    s.ask(CAROL);
     await s.gate();
     const told = s.said();
     assert.equal(told.length, 2);
@@ -157,7 +170,7 @@ describe("a request for changes by an account without write access and without a
 
   it("blocks when the access cannot be read, or the code host has no such question, and says so", async () => {
     const failing = stranger();
-    failing.h.permissions.failTransiently();
+    failing.h.permissions.failWith = new HostError("forbidden", "no such permission");
     for (const s of [failing, scene(() => ({ permissions: () => undefined }))]) {
       s.ask(BOB);
       const { blocked, text } = await s.gate();
@@ -165,6 +178,41 @@ describe("a request for changes by an account without write access and without a
       assert.ok(text.includes("whose role or access Hail could not read, so its request counts"));
       assert.deepEqual(s.said(), []);
     }
+  });
+
+  it("is read again, and nobody is asked to settle it, while the access cannot be read for a moment", async () => {
+    for (const dismissed of [false, true]) {
+      for (const [failure, state] of [
+        [new HostError("transient", "bad gateway"), "retry"],
+        [new RateLimited("slow down", "primary", new Date("2100-01-01")), "rate-limited"],
+      ] as const) {
+        const s = stranger();
+        const { id } = s.ask(BOB);
+        if (dismissed) {
+          // BOB's request counts for certain. Whether CAROL may lift it, only the code host knows.
+          s.h.host.dismissReview(s.pr.ref, id, CAROL);
+          s.h.permissions.setPermission("u-carol", "maintain");
+          grant(s.h, { forgePermission: DEFAULT_FORGE_PERMISSION_ROLES }, ["u-bob"]);
+        }
+        s.h.permissions.failWith = failure;
+        const { blocked, text, job, result } = await s.gate();
+        assert.ok(!blocked && !text.includes('"execute":true'), text);
+        assert.ok(!text.includes("run.notice") && s.said().length === 0);
+        if (state === "retry") assert.equal(result, "retry");
+        else assert.equal(job.outcome?.reason, "rate-limited");
+        s.h.permissions.failWith = null;
+        assert.ok((await s.gate()).text.includes('"execute":true'));
+      }
+    }
+  });
+
+  it("does not hide a request that counts for certain behind one that could not be read", async () => {
+    const s = stranger();
+    grant(s.h, {}, ["u-carol"]);
+    s.ask(BOB);
+    s.ask(CAROL);
+    s.h.permissions.failTransiently();
+    assert.ok((await s.gate()).blocked);
   });
 
   it("blocks when the account holds a role in Hail, or the repository lets everyone block", async () => {
@@ -205,10 +253,9 @@ describe("the command that clears a review", () => {
 
   it("by account id clears what that account asked before the command, and nothing later", async () => {
     const s = scene();
-    const carol = { login: "carol", id: "u-carol" };
     s.ask(BOB);
     s.ask(BOB);
-    const other = s.ask(carol);
+    const other = s.ask(CAROL);
     const all = `bot:clear-review account:${BOB.id ?? ""}`;
     assert.ok((await s.gate()).text.includes(`\`${all}\``));
     s.h.clock.advance(1000);
@@ -225,6 +272,14 @@ describe("the command that clears a review", () => {
     const said = s.h.host.peekComments({ kind: "pr", ...s.pr.ref }).map(({ body }) => body);
     assert.ok(said.every((body) => !body.includes("cleared nothing")));
     assert.ok((await s.gate()).text.includes(later.id));
+  });
+
+  it("works while the access of the reviewer cannot be read", async () => {
+    const s = scene();
+    const { id } = s.ask(BOB);
+    s.h.permissions.failTransiently();
+    await s.say(MONA, `bot:clear-review ${id}`);
+    assert.ok((await s.gate()).text.includes('"execute":true'));
   });
 
   it("looks at the merge again when the clear was recorded and the job died after it", async () => {

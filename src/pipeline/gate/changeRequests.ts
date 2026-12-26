@@ -40,6 +40,15 @@ export function requestCounts(role: ReviewerRole, from: RequestsFrom): boolean {
   return from === "everyone" || role.unread || role.listed || role.writes !== "no";
 }
 
+/**
+ * Whether a request counts for no other reason than that the role or the
+ * access of its author could not be read. Pure.
+ */
+export function countsUnread(role: ReviewerRole, from: RequestsFrom): boolean {
+  const known = { ...role, unread: false, writes: role.writes === "yes" ? "yes" : "no" } as const;
+  return requestCounts(role, from) && !requestCounts(known, from);
+}
+
 /** The requests for changes that stand on a pull request. */
 export interface StandingRequests {
   /** Those that block the merge. */
