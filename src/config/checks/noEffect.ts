@@ -72,7 +72,9 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "repos.*.merge.close_linked_issues", normal: false },
   { path: "repos.*.merge.notify_on_red_default_branch", normal: false },
   { path: "repos.*.sync.resolve_conflicts", normal: true },
+  { path: "repos.*.sync.max_attempts", normal: 3 },
   { path: "repos.*.sync.backoff", normal: "10m" },
+  { path: "repos.*.sync.lockfiles", normal: [] },
 ];
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>

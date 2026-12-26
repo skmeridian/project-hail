@@ -1,4 +1,4 @@
 {
   "title": "Observability",
-  "intro": "`hail worker`, `hail serve` and `hail tick` export metrics as `observability.metrics` selects. Only part of the catalogue is recorded yet, and nothing starts a span. To raise an exporter, point it at a real collector, agent or scraper, confirm the data arrives intact, and record the backend, its version and the date in `docs/observability.md`."
+  "intro": "`hail worker`, `hail serve` and `hail tick` export metrics as `observability.metrics` selects; `docs/metrics.md` says how to look at them. Only part of the catalogue is recorded yet, and nothing starts a span. To raise an exporter, point it at a real collector, agent or scraper, confirm the data arrives intact, and record the backend, its version and the date in `docs/observability.md`."
 }
