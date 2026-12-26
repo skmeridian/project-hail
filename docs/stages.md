@@ -90,7 +90,7 @@ Then only your checks and the person who merges look at the work. Hail holds on 
 
 - **A person merges,** unless you set `merge.allow_unreviewed: true`. With it, Hail merges on checks alone, and `hail config check` warns, so `--strict` fails. When a person merges, it is a note instead.
 - **Everything that is not a review stays.** The opt-in, holds, required checks, the [security gate](security-gate.md), [budgets](budgets.md), [limits](limits.md) and shadow mode do not depend on the reviews.
-- **A person's review still counts.** A person who requests changes blocks the merge in every combination. See [merging.md](merging.md#when-a-person-requests-changes).
+- **A person's review still counts.** A person with write access or a role in Hail who requests changes blocks the merge in every combination. See [merging.md](merging.md#when-a-person-requests-changes).
 
 Name your required checks (`checks.required`), because nothing else catches a mistake before the person does.
 
