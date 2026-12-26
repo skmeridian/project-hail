@@ -16,6 +16,11 @@ export interface Owner {
   /** The account the App writes as; null when the code host does not say. */
   readonly selfId: number | null;
   readonly defaultBranch: string;
+  /**
+   * The run that just ended. Its branches are its own by name: the code host
+   * itself wrote the last commit of some, as an update or a merge.
+   */
+  readonly run?: string;
 }
 
 /** What a cleanup did, in counts. */
@@ -57,8 +62,10 @@ export async function cleanUp(
 ): Promise<Cleaned> {
   const base = repoPath(repo);
   const byApp = (item: unknown): boolean => isByApp(foundItem(item), owner.appId, owner.selfId);
-  const named = (key: string) => (item: unknown) =>
-    reqString(item, key, WHAT).startsWith(OWN_PREFIX);
+  const named =
+    (prefix: string) =>
+    (item: unknown): boolean =>
+      reqString(item, "name", WHAT).startsWith(prefix);
   const comments = (name: string, path: string): Kind => ({
     ...{ name, list: path, mine: byApp },
     removal: (item) => ({ method: "DELETE", path: `${path}/${String(reqInt(item, "id", WHAT))}` }),
@@ -88,9 +95,10 @@ export async function cleanUp(
     {
       ...{ name: "branches", list: "/branches" },
       mine: async (item) => {
-        if (!named("name")(item)) return false;
+        if (!named(OWN_PREFIX)(item)) return false;
         const tip = reqString(item, "commit.sha", WHAT);
-        const own = await isOwnTip(api, repo, tip, { defaultTip, selfId: owner.selfId });
+        const ofRun = owner.run !== undefined && named(`${OWN_PREFIX}${owner.run}/`)(item);
+        const own = ofRun || (await isOwnTip(api, repo, tip, { defaultTip, selfId: owner.selfId }));
         if (!own) foreignTips += 1;
         return own;
       },
@@ -100,7 +108,7 @@ export async function cleanUp(
       }),
     },
     {
-      ...{ name: "labels", list: "/labels", mine: named("name") },
+      ...{ name: "labels", list: "/labels", mine: named(OWN_PREFIX) },
       removal: (item) => ({
         method: "DELETE",
         path: `/labels/${encodeURIComponent(reqString(item, "name", WHAT))}`,

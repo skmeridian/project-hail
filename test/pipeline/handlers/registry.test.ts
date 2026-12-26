@@ -163,10 +163,41 @@ describe("effect and scope helpers", () => {
     assert.equal(harness.host.callsTo("comments.post").length, 0);
   });
 
+  it("posts again only after two spaced reads found nothing, for each attempt", async () => {
+    const { harness, pr, post } = setup();
+    const missing = { name: "PostUnsettledError" };
+    harness.host.fail("comments.post", "transient", { times: 2 });
+    const sent = (): number => harness.host.callsTo("comments.post").length;
+    await assert.rejects(post());
+    for (const calls of [1, 2]) {
+      await assert.rejects(post(), missing, "one empty read is no proof");
+      harness.clock.advance(29_000);
+      await assert.rejects(post(), missing, "nor is a second one right after it");
+      assert.equal(sent(), calls);
+      harness.clock.advance(1_000);
+      if (calls === 1) await assert.rejects(post(), "sent again, and lost again");
+    }
+    assert.equal(await post(), "posted");
+    assert.equal(sent(), 3);
+    assert.equal(harness.host.peekComments({ kind: "pr", ...pr.ref }).length, 1);
+  });
+
+  it("finds a post that the code host shows a moment later", async () => {
+    const { harness, pr, post, threadKey } = setup();
+    harness.effects.seed(threadKey, "test.post", "k1", "attempted");
+    await assert.rejects(post(), { name: "PostUnsettledError" });
+    harness.clock.advance(45_000);
+    await harness.host.comments.post({ kind: "pr", ...pr.ref }, "Hello from the host.");
+    assert.equal(await post(), "already");
+    assert.equal(harness.host.callsTo("comments.post").length, 1);
+  });
+
   it("does not take somebody else's copy of the text as proof", async () => {
     const { harness, pr, post, threadKey } = setup();
     harness.host.addComment({ kind: "pr", ...pr.ref }, BOB, "Hello from the host.");
     harness.effects.seed(threadKey, "test.post", "k1", "attempted");
+    await assert.rejects(post(), { name: "PostUnsettledError" });
+    harness.clock.advance(45_000);
     assert.equal(await post(), "posted");
   });
 

@@ -408,7 +408,7 @@ describe("bundled adapter launch plans", () => {
         failover: [],
         minEnforcement: "tool-policy" as const,
       },
-      round: 1,
+      turns: [],
       breakers: [],
     };
     const asShipped = createCliRunner(BUNDLED_ADAPTERS["claude-code"], { id: "fixer" });
@@ -423,7 +423,7 @@ describe("bundled adapter launch plans", () => {
     });
     assert.deepEqual(
       assign({ ...fix, enforcement: { fixer: verified.profiles["workspace-write"] } }),
-      { kind: "run", runnerId: "fixer" },
+      { kind: "run", runnerId: "fixer", turnOf: "fixer" },
     );
   });
 
