@@ -202,7 +202,9 @@ export async function composeWorker(
     onExhausted: jobCounters.onExhausted(lostNotices.onExhausted(exhaustedNotice)),
     ...toQueueLimits(config),
   });
-  const ownership = createRepoOwnershipStore(db);
+  // One name for this process in the job queue and in the ownership lease.
+  const workerId = makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36));
+  const ownership = createRepoOwnershipStore(db, workerId);
   const repos = served.map((slug) => ({
     forgeId: config.repos[slug]?.forge ?? config.default_forge,
     slug,
@@ -230,6 +232,7 @@ export async function composeWorker(
   const { agentStep, loopGovernor } = await composeSteps({
     ...{ config, runtime, forges, db, log, metrics, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
+    ...(window === undefined ? {} : { anotherFixRoundFits: () => window.fits("run.fixer", now()) }),
   }).catch(closeAndThrow);
   if (options.capabilities.has("workspace")) {
     await claimRoots(config, db, log).catch(closeAndThrow);
@@ -364,7 +367,6 @@ export async function composeWorker(
           ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
           : undefined;
         const outOfTime = window === undefined ? undefined : closing(window);
-        const workerId = makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36));
         const self = {
           ...{ workerId, instanceId, host: runtime.hostname, mode: options.mode },
           ...{ capabilities: options.capabilities, version: options.version ?? "unknown" },
@@ -386,7 +388,7 @@ export async function composeWorker(
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide,
-              onOwned: async ({ job }, repo, epoch) => {
+              onOwned: async ({ job }, repo, { epoch, share }) => {
                 const repoId = identities.leaseKeyOf(repo);
                 if (repoId === null) return;
                 const { defaultForgeId } = forges;
@@ -394,7 +396,7 @@ export async function composeWorker(
                 // A job about the whole repository may write for its pull requests, under the same lease.
                 const covers = (key: string): boolean =>
                   key === job.threadKey || (pr === null && isThreadOf(repo, key, defaultForgeId));
-                decisions.bind({ repoId, instanceId, epoch }, covers);
+                decisions.bind({ repoId, instanceId, epoch, share }, covers);
                 if (pr === null) return;
                 const id = repoIdOfLease(repoId);
                 await threadStore.settleKey(job.threadKey, repo.slug, pr.number, id);

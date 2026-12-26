@@ -4,7 +4,7 @@ import type { RepoRef } from "../../forge/types.js";
 import type {
   CheckObstacle,
   CheckRun,
-  OldFailures,
+  CommandTests,
   ProvingTest,
 } from "../../pipeline/handlers/fixPorts.js";
 import { parseDuration } from "../../util/duration.js";
@@ -143,7 +143,9 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
 
     const unstable: string[] = [];
     /** What is known to fail without the fix too, by the place of the command. */
-    const old = new Map<number, OldFailures>();
+    const old = new Map<number, CommandTests>();
+    /** What fails only now and then with the fix and did not fail without it. */
+    const unreliable = new Map<number, CommandTests>();
     /** Every run on the commit with the fix, by the place of the command. */
     const runs = commands.map((): CommandRun[] => []);
 
@@ -226,7 +228,7 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
       const { index, output, twice } = suspect;
       const name = commands[index]?.name ?? "";
       const itsFault = (besides: readonly string[]): CheckRun => {
-        const others = [...besides, ...(twice?.unstable ?? [])];
+        const others = [...besides, ...(twice?.unstable.values() ?? [])];
         const known = [...old.values()];
         const count = known.reduce((sum, one) => sum + one.count, others.length);
         const { names } = named([...known.flatMap((one) => one.names), ...others]);
@@ -262,6 +264,9 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
             case "old": {
               const failures = { command: name, ...named(judged.old) };
               old.set(index, failures);
+              if (judged.unreliable !== undefined) {
+                unreliable.set(index, { command: name, ...named(judged.unreliable) });
+              }
               options.log.event("fix.check.old", { command: name, tests: failures.count });
             }
           }
@@ -290,6 +295,7 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
         ...end,
         ...(unstable.length === 0 ? {} : { unstable }),
         ...(known.length === 0 ? {} : { old: known }),
+        ...(unreliable.size === 0 ? {} : { unreliable: [...unreliable.values()] }),
       };
     }
   };

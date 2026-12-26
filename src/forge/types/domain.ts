@@ -396,6 +396,8 @@ export interface CheckRun {
   readonly source?: string;
   /** The pipeline or workflow run it belongs to, when there is one. */
   readonly pipelineId?: string;
+  /** What `Checks.annotations` reads its remarks by. Absent: it has none to read. */
+  readonly annotationsId?: string;
   readonly url?: string;
   readonly completedAt?: IsoTime;
   /** The commit the result is for. A result for another commit says nothing about the head. */
@@ -414,6 +416,16 @@ export interface CheckRun {
   readonly sourceId?: string;
   /** The forge's branch protection requires this check. Undefined: not reported. */
   readonly required?: boolean;
+}
+
+/** A remark a check attached to a place in the commit it tested. Untrusted text, not redacted. */
+export interface CheckAnnotation {
+  /** A path in the repository, as the check wrote it. */
+  readonly path: string;
+  readonly line?: number;
+  readonly level: "failure" | "warning" | "notice" | "unknown";
+  readonly title?: string;
+  readonly message?: string;
 }
 
 /**

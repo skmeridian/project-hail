@@ -686,7 +686,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     let jobId: string;
     try {
       // Another instance takes the lease after this one released it at the end of its last run.
-      const ownership = createRepoOwnershipStore(worker.db);
+      const ownership = createRepoOwnershipStore(worker.db, "other-process");
       const key = repoOwnershipId(worker.forges.get("main").instance, { id: String(REPO_ID) });
       assert.ok(key !== null);
       assert.equal(await ownership.owner(key), null, "a finished run releases its leases");

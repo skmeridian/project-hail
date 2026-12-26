@@ -329,9 +329,10 @@ async function contents(): Promise<string> {
 }
 
 async function lease(instanceId: string, repo = REPO): Promise<OwnershipFence> {
-  const claim = await createRepoOwnershipStore({
-    query: async (text, values) => testDb.db.query(text, values as string[]),
-  }).claim(repo, instanceId, 600_000);
+  const claim = await createRepoOwnershipStore(
+    { query: async (text, values) => testDb.db.query(text, values as string[]) },
+    "process-1",
+  ).claim(repo, instanceId, 600_000);
   assert.ok(claim.held, `${instanceId} takes the lease`);
   return claim.ownership;
 }

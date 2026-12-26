@@ -41,7 +41,8 @@ export async function bindHeldRepos(deps: HeldReposDeps): Promise<(threadKey: st
       const of = prRefFromThreadKey(threadKey, deps.defaultForgeId)?.repo;
       return of?.slug === repo.slug && of.forgeId === repo.forgeId;
     };
-    decisions.bind({ repoId, instanceId, epoch: decision.epoch }, covers);
+    const { epoch, share } = decision;
+    decisions.bind({ repoId, instanceId, epoch, share }, covers);
     held.push(covers);
   }
   return (threadKey) => held.some((covers) => covers(threadKey));
