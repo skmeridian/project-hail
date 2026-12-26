@@ -80,6 +80,7 @@ const GOES: readonly string[] = [
   "merge-branch-delete",
   "merge-dequeue",
   "merge-dequeue-stop",
+  "merge-line",
   "merge-queue-base",
   "merge-queue-failure",
   "merge-read",

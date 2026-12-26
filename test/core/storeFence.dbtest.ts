@@ -33,6 +33,7 @@ import {
   PgCommandConsentStore,
   PgConflictTries,
   PgLimitGrantStore,
+  PgMergeLineStore,
   PgOptInStore,
   PgStepLedger,
 } from "../../src/pipeline/stores/index.js";
@@ -105,6 +106,7 @@ function stores(fence: WriteFence) {
     scans: new PgScanResultStore(strict, state),
     optIns: new PgOptInStore(strict, state),
     limitGrants: new PgLimitGrantStore(strict, state),
+    mergeLine: new PgMergeLineStore(strict, { fence }),
     commandConsent: new PgCommandConsentStore(strict, state),
     steps: new PgStepLedger(strict, state),
     conflicts: new PgConflictTries(strict, state),
@@ -153,6 +155,8 @@ const attempted = async (s: Stores): Promise<unknown> => {
   await reserved(s);
   return s.effects.markAttempted(...EFFECT, undefined, true);
 };
+const PLACE = { base: "main", head: HEAD, paths: null };
+const inLine = (s: Stores): Promise<unknown> => s.mergeLine.join(KEY, PLACE);
 const held = (s: Stores): Promise<unknown> => s.holds.place(KEY, "h1", "freeze", ALICE);
 const MERGE: NewJob = {
   kind: "run.merge",
@@ -284,6 +288,14 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   "optIns.open": { write: optedIn },
   "optIns.close": { seed: optedIn, write: (s) => s.optIns.close(KEY) },
+  "mergeLine.join": { write: inLine },
+  "mergeLine.wait": {
+    seed: inLine,
+    write: (s) =>
+      s.mergeLine.wait(KEY, { threadKey: KEY, number: 1, shared: true, paths: ["a.ts"] }),
+  },
+  "mergeLine.forgetPaths": { seed: inLine, write: (s) => s.mergeLine.forgetPaths(KEY) },
+  "mergeLine.leave": { seed: inLine, write: (s) => s.mergeLine.leave(KEY) },
   "limitGrants.grant": { write: granted },
   "limitGrants.use": {
     seed: granted,
