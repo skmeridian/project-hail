@@ -19,6 +19,7 @@ function scene(mayBypass: boolean) {
   });
   const terms = { approvals: 1, extraForBotAuthor: false, codeOwners: false };
   const pr = h.addOptedInPr();
+  h.world.baseBranches = ["release"];
   h.world.hostRules = {
     ...{ state: "read", hidden: null, unsigned: null },
     sources: [

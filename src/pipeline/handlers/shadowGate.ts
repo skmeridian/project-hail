@@ -7,6 +7,7 @@ import type { NewJob } from "../../core/types.js";
 import type { ApprovalSummary } from "../../forge/types.js";
 import { RateLimitedError } from "../../core/types.js";
 import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import { openPush } from "../gate/hostRules.js";
 import { DEFAULT_WAIT_EXPIRY_MS } from "../gate/inputs.js";
 import type { GateInputs, HostRules } from "../gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../gate/predicates.js";
@@ -66,12 +67,14 @@ export const DECIDED_CONDITIONS: ReadonlySet<string> = new Set([
   ...["trusted-author", "consent", "open", "hold", "human-review", "review-policy"],
   ...["approval-at-head", "external-review", "threads-resolved", "pending-instruction"],
   ...["checks-green", "secrets-clean", "vulns-within-policy", "mergeable", "budget"],
-  "host-rules",
+  ...["host-rules", "base-branch"],
 ]);
 /** Verdicts that rest on the configuration or on the rules of the base branch, and so hold for every commit. */
 const CHECKS_BY_RULE: readonly string[] = [
   ...["no-checks-allowed", "no-checks-configured", "required-unbound"],
   ...["required-unread", "required-workflow", "unknown-rule"],
+  // Hail pushes no change to a workflow file, so its commit would run the same version.
+  "checks-other-workflow",
 ];
 
 /** What the gate is asked about a commit of shadow mode. */
@@ -92,13 +95,14 @@ interface UnpushedFacts {
  */
 function requireFacts({ snapshot, inputs }: GateFacts): void {
   const { pr, consent, bodyTrust, approval, mergeability, threads, budgets } = snapshot;
-  const { newComments, pendingInstruction } = inputs;
+  const { base, newComments, pendingInstruction } = inputs;
   const instruction = pendingInstruction.ok ? newComments : pendingInstruction;
   const { hostRules } = inputs.checks;
   const reads: Readonly<Record<string, Readable<unknown>>> = {
     ...{ pr, consent, hold: bodyTrust, "human-review": approval, mergeable: mergeability },
     ...{ "threads-resolved": threads, budget: budgets, "pending-instruction": instruction },
     "host-rules": hostRules.state === "unread" ? hostRules.cause : readable(null),
+    "base-branch": base,
   };
   const failed = Object.entries(reads).find(([, read]) => !read.ok);
   if (failed === undefined) return;
@@ -349,7 +353,9 @@ export async function decideUnpushed(
       return { kind: "ignored", reason: skip.reason, summary: skip.message };
     }
     const stopped = await deps.facts.killSwitch();
+    const push = openPush(facts.inputs.checks.hostRules);
     const blockers = [
+      ...(push === null ? [] : [push]),
       ...found.map((blocker) => standing(blocker, facts.missing)),
       ...undecidedConditions(found),
       ...mergeBlockers(stopped, setup.merge.mode),

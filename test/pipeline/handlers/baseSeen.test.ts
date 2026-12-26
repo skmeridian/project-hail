@@ -137,6 +137,7 @@ describe("a pull request that is pointed at another base branch", () => {
 
   it("is not merged by a gate that sees the change before anybody noted it", async () => {
     const s = scene();
+    s.h.world.baseBranches = ["release"];
     await s.review();
     s.approve();
     await s.review();

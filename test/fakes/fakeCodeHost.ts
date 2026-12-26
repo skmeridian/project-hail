@@ -300,7 +300,10 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(seed.author ?? "bob"),
       body: seed.body ?? "Please rename this.",
       createdAt: seed.createdAt ?? this.world.now(),
-      replies: (seed.replies ?? []).map((reply) => ({ edited: false, ...reply })),
+      replies: (seed.replies ?? []).map((reply) => ({
+        ...{ id: this.world.nextId("reply"), edited: false },
+        ...reply,
+      })),
       edited: seed.edited ?? false,
       ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
       ...(seed.minimized === undefined ? {} : { minimized: seed.minimized }),
@@ -406,6 +409,11 @@ export class FakeCodeHost implements CodeHost {
     record.files = [...files];
     record.diff = extra.diff ?? null;
     record.size = extra.size ?? null;
+  }
+
+  /** Puts a file into a commit, for `repo.fileAt`. */
+  setFile(repo: RepoRef, commit: Sha, path: string, text: string): void {
+    this.world.repo(repo).files.set(`${commit}:${path}`, text);
   }
 
   /** Sets a branch head (or deletes the branch with null) and records the commit. */

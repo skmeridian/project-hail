@@ -348,6 +348,18 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal(s.sent("repo.deleteBranch"), 0);
   });
 
+  it("shadow: forecasts no deletion of a branch another open pull request targets or that it cannot check", async () => {
+    const targeted = scene();
+    targeted.h.host.addPr({ baseBranch: targeted.pr.headBranch });
+    const unread = scene();
+    unread.h.host.fail("prs.list", "forbidden");
+    for (const s of [targeted, unread]) {
+      s.h.mode = "shadow";
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-shadowed");
+      assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
+    }
+  });
+
   it("dry run: plans, logs, and records and sends nothing", async () => {
     const s = scene({ mode: "dry-run" });
     const { job, queued } = await s.merge();

@@ -21,7 +21,7 @@ import { BOT } from "./harness.js";
 import { answer } from "./support.js";
 import type { ScriptedStep } from "./support.js";
 import type { StageHarness } from "./stageHarness.js";
-import { createStageHarness } from "./stageHarness.js";
+import { createStageHarness, PUSH_LEFT_OPEN } from "./stageHarness.js";
 import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const DIFF = "diff --git a/src/a.ts b/src/a.ts\n@@ -1 +1 @@\n-old\n+round 1\n";
@@ -401,6 +401,17 @@ describe("the gate at a commit that was not pushed", () => {
         return s;
       },
       budget: () => scene((h) => (h.world.budgetStopped = true)),
+      "base-branch": async () => {
+        const s = await scene();
+        s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+        // The review on `main` does not count here, so the commit has one on this branch too.
+        await s.h.verdicts.record({
+          ...{ threadKey: s.key, headSha: COMMIT, source: UNPUSHED_SOURCE },
+          ...{ verdict: "pass", cycle: 1 },
+          detail: { shadow: true, base: { branch: "release", diff: null, tip: null } },
+        });
+        return s;
+      },
       "host-rules": () => scene((h) => (h.world.hostRules = rules({ rules: ["merge_queue"] }))),
     };
     for (const condition of DECIDED_CONDITIONS) {
@@ -462,6 +473,13 @@ describe("the gate at a commit that was not pushed", () => {
         const all = [...(free?.because ?? []), ...(free?.onlyIf ?? [])];
         assert.ok(!all.some(({ condition }) => condition === "host-rules"));
       }
+    });
+
+    it("leave the right to push open where nobody can know it", async () => {
+      const row = await approved(PUSH_LEFT_OPEN, null);
+      assert.equal(row?.outcome, "would-merge-if");
+      const found = row.onlyIf.filter(({ condition }) => condition === "host-rules");
+      assert.deepEqual(found, [{ condition: "host-rules", reason: "push-permission-unknown" }]);
     });
 
     it("count the stored commit as unsigned, whatever is known of the pushed ones", async () => {
