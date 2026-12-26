@@ -102,10 +102,14 @@ const served = (config: HailConfig): HailConfig => ({
 type Setting = { readonly name: string; readonly at: readonly string[] };
 
 /**
- * Rules whose facts this build does not read. While one is `required` the
- * gate refuses every merge by its name, and an `advisory` one says nothing.
+ * Rules whose facts this build does not read on the repository's code host:
+ * the commits of a pull request are read on GitHub only. While one is
+ * `required` the gate refuses every merge by its name, and an `advisory` one
+ * says nothing.
  */
-export const UNREAD_RULES: readonly string[] = ["commit-signoff"];
+export function unreadRules({ forge }: RepoConfig, { forges }: HailConfig): readonly string[] {
+  return forges[forge]?.kind === "github" ? [] : ["commit-signoff"];
+}
 
 /** What {@link uncheckedRules} warns about: which settings, and what becomes of them. */
 const UNCHECKED: readonly {
@@ -113,12 +117,12 @@ const UNCHECKED: readonly {
   readonly says: string;
 }[] = [
   {
-    of: (repo) => rulesIn(repo, "required"),
-    says: "this version does not check it, so `hail worker` refuses every merge",
+    of: (repo, config) => rulesIn(repo, config, "required"),
+    says: "this version does not check it on this code host, so `hail worker` refuses every merge",
   },
   {
-    of: (repo) => rulesIn(repo, "advisory"),
-    says: "it has no effect yet: `hail worker` does not check it and reports nothing",
+    of: (repo, config) => rulesIn(repo, config, "advisory"),
+    says: "it has no effect yet: `hail worker` does not check it on this code host and reports nothing",
   },
   {
     of: ({ security }) =>
@@ -138,9 +142,9 @@ const UNCHECKED: readonly {
   },
 ];
 
-function rulesIn({ rules }: RepoConfig, mode: "required" | "advisory"): Setting[] {
-  return Object.entries(rules)
-    .filter(([id]) => UNREAD_RULES.includes(id))
+function rulesIn(repo: RepoConfig, config: HailConfig, mode: "required" | "advisory"): Setting[] {
+  return Object.entries(repo.rules)
+    .filter(([id]) => unreadRules(repo, config).includes(id))
     .filter(([, rule]) => (typeof rule === "string" ? rule : rule?.mode) === mode)
     .map(([name]) => ({ name, at: ["rules", name] }));
 }

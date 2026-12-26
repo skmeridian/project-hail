@@ -16,6 +16,7 @@ import type {
   PrState,
 } from "./domain.js";
 import type {
+  PullCommit,
   PullRequest,
   RateBudget,
   RepoRef,
@@ -75,6 +76,12 @@ export interface PullRequests {
    * absent where the forge does not say.
    */
   unsignedCommits?(pull: PullRequest): Promise<readonly Sha[]>;
+  /**
+   * Every commit of the pull request, oldest first, up to exactly this head.
+   * An incomplete list throws. Optional: absent where the adapter does not
+   * read them. Messages are untrusted text.
+   */
+  commits?(pull: PullRequest): Promise<readonly PullCommit[]>;
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;
