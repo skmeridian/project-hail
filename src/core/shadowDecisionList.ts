@@ -4,7 +4,8 @@ import type { ShadowOutcome, ShadowReason, StoredShadowDecision } from "./shadow
 /**
  * What is due for a pull request whose current head has no decision.
  *
- * - `job`: a queued job will go on with it.
+ * - `job`: a queued job will go on with it. `paused` when it waits
+ *   for agents that are paused; `at` is then when it looks again.
  * - `running`: a worker took a job. It is `silent` when the worker has given
  *   no sign of life for a while; the job is taken back when its lease is over.
  * - `wait`: it waits, at the latest until a time.
@@ -13,7 +14,7 @@ import type { ShadowOutcome, ShadowReason, StoredShadowDecision } from "./shadow
  * - `nothing`: none of these. That is a fault: nobody will go on with it.
  */
 export type Due =
-  | { readonly kind: "job"; readonly job: string; readonly at: Date }
+  | { readonly kind: "job"; readonly job: string; readonly at: Date; readonly paused?: true }
   | {
       readonly kind: "running";
       readonly job: string;
@@ -111,6 +112,7 @@ interface Row {
   readonly decisions: number;
   readonly job_kind: string | null;
   readonly job_at: Date;
+  readonly job_paused: boolean | null;
   readonly job_taken: Date | null;
   readonly job_alive: Date | null;
   readonly job_silent: boolean | null;
@@ -139,7 +141,10 @@ function dueOf(row: Match): Due | null {
     case null:
       return null;
     case "job":
-      return { kind: "job", job: row.job_kind ?? "", at: row.job_at };
+      return {
+        ...{ kind: "job", job: row.job_kind ?? "", at: row.job_at },
+        ...(row.job_paused === true ? { paused: true } : {}),
+      };
     case "running": {
       const since = row.job_taken ?? row.job_at;
       const silent = row.job_silent === true;
@@ -186,7 +191,7 @@ export async function listShadowDecisions(
     `WITH seen AS (
        SELECT t.thread_key, t.repo, t.pr, t.head_sha AS current_head, t.closed_at,
               d.head_sha, d.commit_sha, d.outcome, d.detail, d.first_at, d.decided_at, d.decisions,
-              j.kind AS job_kind, j.available_at AS job_at,
+              j.kind AS job_kind, j.available_at AS job_at, j.paused AS job_paused,
               j.claimed_at AS job_taken, j.heartbeat_at AS job_alive,
               COALESCE(j.heartbeat_at, j.claimed_at) < $7::timestamptz - interval '2 minutes' AS job_silent,
               w.reason AS wait_reason, w.expires_at AS wait_until,
@@ -210,7 +215,8 @@ export async function listShadowDecisions(
            SELECT COALESCE(d.head_sha = t.head_sha, false) AS at_head
          ) h
          LEFT JOIN LATERAL (
-           SELECT kind, state, available_at, claimed_at, heartbeat_at FROM job
+           SELECT kind, state, available_at, claimed_at, heartbeat_at,
+                  state = 'queued' AND wait_reason = 'runners-paused' AS paused FROM job
            WHERE job.thread_key = t.thread_key AND state IN ('queued', 'claimed')
            ORDER BY state, available_at, id LIMIT 1
          ) j ON true

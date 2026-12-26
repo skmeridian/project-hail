@@ -208,7 +208,7 @@ For every pull request Hail decides on in shadow mode there is one row per head 
 - A pull request that stops before the gate has its row too: a loop limit, a budget, a reviewer who did not answer, a finding only a person can settle. It is `would-not-merge` with the notice. Where Hail itself did not get to a judgement (a job that failed for good, a review without a usable result, no agent to run, a stored commit that is gone) it is `undecided`.
 - A step that only hands the pull request on, to a review or to the fixer, is no decision and writes no first row. Neither does a pull request without consent. When the gate finds either of them and an older row stands at that head, it replaces the row, so that the older answer is not read as the current one. A row about a stored fix stays while the loop goes on.
 
-`hail decisions` prints the list: one line per pull request, newest first, with what is due for a pull request whose current head has no decision yet. It reads the database only and changes nothing.
+`hail decisions` prints the list: one line per pull request, newest first, with what is due for a pull request whose current head has no decision yet. While agents are paused, for example because the global budget is used up, a line names each pause and its end, and the pull requests that wait for it say so. It reads the database only and changes nothing.
 
 ```console
 $ hail decisions --repo octo-org/widgets --since 7d
