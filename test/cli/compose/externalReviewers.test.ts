@@ -13,6 +13,7 @@ import type { ExternalReviewer, PrActivity } from "../../../src/reviewers/types.
 import { createStageHarness } from "../../pipeline/handlers/stageHarness.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
+import { MemoryMergeLine } from "../../fakes/memoryMergeLine.js";
 import {
   HEAD,
   OLD,
