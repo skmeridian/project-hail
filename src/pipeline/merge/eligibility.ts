@@ -32,6 +32,17 @@ export type MergeGatePolicy = Pick<
 const APPROVALS_WAIT_MS = 14 * 24 * 60 * 60_000;
 
 /**
+ * The reasons of a stop that waits for people to approve the current head:
+ * the code host's rules, and the optional rules that only an approval meets.
+ * An approval wakes the gate, and they all wait equally long.
+ */
+export const APPROVAL_WAITS: readonly string[] = [
+  "approvals-missing",
+  "rule-human-approvals",
+  "rule-dependency-added-needs-approval",
+];
+
+/**
  * The gate settings a repository's merge policy implies.
  *
  * Invariant: it only tightens `base`. Being up to date is required when the
@@ -61,7 +72,7 @@ export function gateConfigForMerge(
     plannedMerge: { mode: config.mode, strategy: config.strategy },
     mergeWrites: config.mode !== "manual" && config.mode !== "dry-run",
     expiryMs: {
-      "approvals-missing": APPROVALS_WAIT_MS,
+      ...Object.fromEntries(APPROVAL_WAITS.map((reason) => [reason, APPROVALS_WAIT_MS])),
       ...base.expiryMs,
       "checks-pending": config.checksWaitMs,
       "checks-missing": config.checksWaitMs,
