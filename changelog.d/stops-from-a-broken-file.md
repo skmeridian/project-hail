@@ -1,0 +1,1 @@
+Fixed: a repository that is set to `off` or `shadow`, or taken out of the configuration file, in an edit that also has a mistake elsewhere stops at once. A running worker kept serving it until the mistake was repaired. The warning now names the repositories that the file stops.

@@ -1,0 +1,157 @@
+/**
+ * What must hold before the live check touches a repository. Pure: it judges
+ * facts that were read elsewhere, so every refusal has a test without a network.
+ */
+import { splitGitHubSlug } from "../../src/forge/github/auth.js";
+
+/** The variable in which the name of the repository is typed a second time. */
+export const REPOSITORY_VARIABLE = "HAIL_LIVE_CHECK_REPOSITORY";
+/** The variable that holds the numeric id of the GitHub App. */
+export const APP_ID_VARIABLE = "HAIL_LIVE_CHECK_APP_ID";
+/** The variable that names the file with the private key of the App. */
+export const KEY_FILE_VARIABLE = "HAIL_LIVE_CHECK_APP_KEY_FILE";
+
+/** How the name of every test repository ends. */
+export const NAME_ENDING = "-testbed";
+/** The file on the default branch that says the repository was made for this. */
+export const MARKER_PATH = ".hail-testbed";
+/** How the name of every branch, and the path of every file, the tool makes begins. */
+export const OWN_PREFIX = "live-check/";
+/** How the title of every pull request the tool opens begins. */
+export const OWN_TITLE = "Live check:";
+/** The one branch a person makes and protects. It stays after a run. */
+export const RULES_BRANCH = "live-check-rules";
+
+/** What the command line and the environment say, once they agree. */
+export interface Request {
+  readonly slug: string;
+  readonly appId: number;
+  readonly keyFile: string;
+}
+
+/**
+ * Reads the request. Nothing is contacted before it is complete.
+ *
+ * Invariants: the repository is named twice, as the argument and in the
+ * environment, and both are the same to the letter; its name ends in
+ * `-testbed`. A refusal names the setting and never repeats its value.
+ */
+export function readRequest(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+): Request | { readonly refused: string } {
+  const [slug, ...rest] = argv;
+  if (slug === undefined || slug.startsWith("-") || rest.length > 0) {
+    return { refused: "give exactly one argument: the repository, as owner/name" };
+  }
+  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u.test(slug)) {
+    return { refused: "the repository is not written as owner/name" };
+  }
+  if (!splitGitHubSlug(slug).name.endsWith(NAME_ENDING)) {
+    return { refused: `the name of the repository does not end in ${NAME_ENDING}` };
+  }
+  const typed = env[REPOSITORY_VARIABLE] ?? "";
+  if (typed === "") return { refused: `${REPOSITORY_VARIABLE} is not set` };
+  if (typed !== slug) return { refused: `${REPOSITORY_VARIABLE} names another repository` };
+  const appId = env[APP_ID_VARIABLE] ?? "";
+  if (!/^[1-9][0-9]{0,14}$/u.test(appId)) {
+    return { refused: `${APP_ID_VARIABLE} is not set to the numeric id of a GitHub App` };
+  }
+  const keyFile = env[KEY_FILE_VARIABLE] ?? "";
+  if (keyFile === "") return { refused: `${KEY_FILE_VARIABLE} is not set` };
+  return { slug, appId: Number(appId), keyFile };
+}
+
+/** One issue or pull request, open or closed. */
+export interface FoundItem {
+  readonly title: string;
+  readonly isPullRequest: boolean;
+  /** The App that opened it, or null when no App did. */
+  readonly appId: number | null;
+}
+
+/** Everything the repository holds, as far as the check looks. */
+export interface Inventory {
+  /** The name the code host itself gives; another one after a rename. */
+  readonly slug: string;
+  readonly id: number;
+  readonly fork: boolean;
+  readonly archived: boolean;
+  readonly defaultBranch: string;
+  /** The text of the marker file on the default branch, or null. */
+  readonly marker: string | null;
+  readonly branches: readonly string[];
+  /** Paths of all files on the default branch. */
+  readonly files: readonly string[];
+  /** Paths of all files on {@link RULES_BRANCH}; empty without that branch. */
+  readonly rulesFiles: readonly string[];
+  readonly tags: number;
+  readonly releases: number;
+  readonly items: readonly FoundItem[];
+}
+
+/** The text a person puts into the marker file. It names the repository by id, so a copy or a renamed one does not pass. */
+export function markerText(slug: string, id: number): string {
+  return [
+    "Hail live check: this repository was made for tests and holds nothing else.",
+    `repository: ${slug}`,
+    `id: ${String(id)}`,
+    "",
+  ].join("\n");
+}
+
+const lines = (text: string): string =>
+  text
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .join("\n")
+    .trim();
+
+/**
+ * Says why the repository may not be used; empty when it may.
+ *
+ * Invariant: whatever the tool did not make refuses, also when it is closed.
+ * Reasons carry counts, never a name or a text from the repository.
+ */
+export function refusals(found: Inventory, asked: Pick<Request, "slug" | "appId">): string[] {
+  const said: string[] = [];
+  const foreign = (count: number, what: string): void => {
+    if (count > 0) said.push(`it holds ${String(count)} ${what} that this tool did not make`);
+  };
+  if (found.slug.toLowerCase() !== asked.slug.toLowerCase()) {
+    said.push("the code host knows it by another name, so it was renamed or moved");
+  }
+  if (found.fork) said.push("it is a fork");
+  if (found.archived) said.push("it is archived");
+  if (found.marker === null) {
+    said.push(`the default branch has no file ${MARKER_PATH}`);
+  } else if (lines(found.marker) !== lines(markerText(asked.slug, found.id))) {
+    said.push(`the file ${MARKER_PATH} is about another repository or has another text`);
+  }
+  if (found.defaultBranch.startsWith(OWN_PREFIX) || found.defaultBranch === RULES_BRANCH) {
+    said.push("its default branch has a name that this tool uses for its own branches");
+  }
+  const own = (path: string): boolean => path === MARKER_PATH || path.startsWith(OWN_PREFIX);
+  foreign(
+    found.branches.filter(
+      (name) =>
+        name !== found.defaultBranch && name !== RULES_BRANCH && !name.startsWith(OWN_PREFIX),
+    ).length,
+    "branch(es)",
+  );
+  foreign(
+    found.files.filter((path) => path !== MARKER_PATH).length,
+    "file(s) on its default branch",
+  );
+  foreign(found.rulesFiles.filter((path) => !own(path)).length, `file(s) on ${RULES_BRANCH}`);
+  foreign(found.tags, "tag(s)");
+  foreign(found.releases, "release(s)");
+  foreign(
+    found.items.filter(
+      ({ isPullRequest, appId, title }) =>
+        !isPullRequest || appId !== asked.appId || !title.startsWith(OWN_TITLE),
+    ).length,
+    "issue(s) or pull request(s)",
+  );
+  return said;
+}

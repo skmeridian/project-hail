@@ -16,6 +16,9 @@ import type { StageDeps, StageTarget } from "./stageKit.js";
 /** Effect kind of the result of one requested review: key `<reviewer>:<head>:<attempt>`. */
 export const AGENT_REVIEW_EFFECT = "external-agent-review";
 
+/** Effect kind of the comment with such a result, under the same key. */
+export const AGENT_REVIEW_POST_EFFECT = "external-agent-review-post";
+
 /** One request to a local agent for a review of one head. */
 export interface AgentReviewKey {
   readonly reviewerId: string;

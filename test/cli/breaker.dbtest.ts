@@ -5,6 +5,7 @@ import { EXIT_FAILURE, EXIT_OK, runCli } from "../../src/cli/run.js";
 import { connectDb } from "../../src/core/db.js";
 import type { BudgetScope } from "../../src/core/types.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../src/pipeline/handlers/common.js";
+import { MENTION_EFFECT } from "../../src/pipeline/handlers/postNotice.js";
 import { noticeKey } from "../../src/pipeline/notices.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
@@ -161,6 +162,8 @@ describe("hail breaker against Postgres", () => {
       await effect(NOTICE_EFFECT, notice, {});
       await effect(NOTICE_EFFECT, "limit-reached:rounds:c1", {});
       await effect(TERMINAL_NOTICE_EFFECT, "c1", { kind: "job-failed", reason });
+      // Goes too: the next stop mentions people again.
+      await effect(MENTION_EFFECT, "limit-reached:rounds:any-head", {});
       await hail("clear", "runner:hosted");
       assert.deepEqual(await left(), [{ kind: NOTICE_EFFECT, key: "limit-reached:rounds:c1" }]);
       assert.deepEqual(await notices(), [{ state: "queued", notice: "resumed" }]);

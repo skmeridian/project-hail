@@ -28,6 +28,7 @@ import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { noticeHandler } from "../../../src/pipeline/handlers/notice.js";
 import { diffHash } from "../../../src/pipeline/handlers/reviewedBase.js";
+import { RUN_LOOK_MS } from "../../../src/pipeline/handlers/runWatch.js";
 import { REVIEW_POST_EFFECT } from "../../../src/pipeline/handlers/reviewPost.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { minimal } from "../../config/fixtures.js";
@@ -112,9 +113,14 @@ function reviewing(first: Mode) {
   const m = modesFrom(first);
   const w: World = world();
   follow(w.harness, m.modes);
-  const deps: HandlerDeps = { ...w.deps, mayAct: m.mayAct };
+  const deps: HandlerDeps = {
+    ...w.deps,
+    mayAct: m.mayAct,
+    modeHolds: (repo) => m.modes.holds(repo),
+  };
+  const step = createReviewHandler(deps);
   const run = (payload = {}) =>
-    m.modes.pinned(createReviewHandler(deps), never)(w.context("run.internal-review", payload));
+    m.modes.pinned(step, never)(w.context("run.internal-review", payload));
   const would = () => w.log.events.filter(({ name }) => name === "effect.would").length;
   // One post for each commit and reviewed diff.
   const posts = async () => {
@@ -281,6 +287,65 @@ describe("live at the start, shadow in the file while a job runs", () => {
     // Outside that job the same host is in shadow mode by now.
     await post();
     assert.deepEqual([net.seen, log.names().includes("effect.would")], [[], true]);
+  });
+});
+
+describe("the file changes while an agent works", () => {
+  /** A review whose agent works for two looks after the file changed from `first` to `then`. */
+  async function during(first: Mode, then: Mode) {
+    const s = reviewing(first);
+    const agent = { ended: false };
+    s.w.agents.script(async (runner, request) => {
+      s.set(then);
+      for (let look = 0; look < 2 && request.signal?.aborted !== true; look += 1) {
+        s.w.clock.advance(RUN_LOOK_MS);
+        for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+      }
+      agent.ended = request.signal?.aborted === true;
+      return PASS(runner, request);
+    }, PASS);
+    const error = await s.run().then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+    return { ...s, agent, error };
+  }
+
+  for (const [first, then] of [
+    ["live", "shadow"],
+    ["live", "off"],
+    ["shadow", "off"],
+    ["shadow", "gone"],
+  ] as const) {
+    it(`from ${first} to ${then}: the agent is ended, and the job goes back to the queue`, async () => {
+      const s = await during(first, then);
+      assert.equal(s.agent.ended, true);
+      assert.ok(s.error instanceof RunnersPausedError, String(s.error));
+      assert.deepEqual([s.w.host.writes(), s.would(), s.w.verdicts.rows], [[], 0, []]);
+      assert.equal(s.w.budget.settled.length, 1, "what it used is counted");
+      assert.equal(s.w.checkouts.released, 1);
+    });
+  }
+
+  it("goes on when the file allows as much as before, or cannot be used", async () => {
+    for (const [first, then] of [
+      ["shadow", "live"],
+      ["live", "live"],
+    ] as const) {
+      const s = await during(first, then);
+      assert.deepEqual([s.agent.ended, s.error], [false, null], `${first} to ${then}`);
+    }
+    const s = reviewing("live");
+    let ended = true;
+    s.w.agents.script(async (runner, request) => {
+      s.file.text = "repos: [";
+      s.w.clock.advance(RUN_LOOK_MS);
+      for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+      ended = request.signal?.aborted === true;
+      return PASS(runner, request);
+    });
+    await s.run();
+    assert.equal(ended, false);
   });
 });
 

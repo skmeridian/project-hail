@@ -13,7 +13,11 @@ import { decideVerdict } from "../verdict.js";
 import { NoAgentNowError, openTicket } from "./agentTurn.js";
 import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
 import { ignore, isOutcome } from "./common.js";
-import { AGENT_REVIEW_EFFECT, readAgentReview, recordAgentReview } from "./externalAgentRecord.js";
+import {
+  AGENT_REVIEW_POST_EFFECT,
+  readAgentReview,
+  recordAgentReview,
+} from "./externalAgentRecord.js";
 import type { AgentReviewKey, StoredAgentReview } from "./externalAgentRecord.js";
 import { authorsOf } from "./fixAuthor.js";
 import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
@@ -194,8 +198,8 @@ export function externalAgentHandler(deps: StageDeps): Handler {
       const rendered = renderReviewPrompt({
         ...{ pull, headSha: head, files, diff, instructions, nonce },
         priorFindings: [],
-        // Whether the change is still needed is asked by the internal review only.
-        baseChanges: null,
+        // What the base did meanwhile is told to the internal review only.
+        ...{ baseChanges: null, taken: [] },
         settings: settings.role,
       });
       const turn: TurnInput = {
@@ -222,7 +226,7 @@ export function externalAgentHandler(deps: StageDeps): Handler {
           ? AUTHOR_UNKNOWN
           : await runOnce(agents, turn, (ticket) =>
               runReview(agents, ctx, turn, ticket, {
-                ...{ headSha: head, nonce, baseLimits: null, history: [] },
+                ...{ scope: target, headSha: head, nonce, baseLimits: null, history: [] },
                 render: () => rendered,
                 checkout: () =>
                   agents.checkouts.acquire({
@@ -296,6 +300,8 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         advisory: stages.external === "advisory",
         summary: review.summary,
         findings: review.findings,
+        // Such a post has a name of its own for every request.
+        supersededBefore: 0,
         reviewer: { id: request.reviewerId, attempt: request.attempt },
       };
       const show = {
@@ -305,7 +311,7 @@ export function externalAgentHandler(deps: StageDeps): Handler {
       const needle = reviewNeedle(posting, show);
       const posted = await postOnce(deps, ctx, target, {
         threadKey,
-        effectKind: `${AGENT_REVIEW_EFFECT}-post`,
+        effectKind: AGENT_REVIEW_POST_EFFECT,
         effectKey: `${request.reviewerId}:${head}:${String(request.attempt)}`,
         head,
         body: renderReview(posting, show),

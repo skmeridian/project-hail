@@ -22,6 +22,8 @@ describe("a pull request without findings in shadow mode", () => {
       [
         ["pr.opened job", null],
         ["run.internal-review review-pass", null],
+        // Queued by the hourly work of the first worker. It finds the next step's job.
+        ["reconcile.repo all-carried", null],
         ["run.external-review external-waiting", null],
       ],
       await loop.trace(asked.text),

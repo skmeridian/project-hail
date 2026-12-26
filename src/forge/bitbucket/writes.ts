@@ -6,6 +6,7 @@ import type { BitbucketClient } from "./client.js";
 import { commitId, encodeBranch, numericId, prPath, repoPath } from "./config.js";
 import { prOf } from "./discussion.js";
 import { mergePullRequest } from "./merge.js";
+import { stillAt } from "../branchTip.js";
 import { participantsOf, toPullRequest } from "./pulls.js";
 import { asRecord, asString, bareUuid, dig, digString, needRecord, needString } from "./wire.js";
 import { toComment, toPrState } from "./wire.js";
@@ -239,10 +240,14 @@ export function createReviewWrites(
   };
 }
 
-/** Deletes a branch. A branch that is already gone is the wanted state, not an error. */
-export function createBranchDelete(client: BitbucketClient): Pick<RepoMeta, "deleteBranch"> {
+/** Deletes a branch that is still at the expected commit. A branch that is already gone is the wanted state, not an error. */
+export function createBranchDelete(
+  client: BitbucketClient,
+  reads: Pick<RepoMeta, "branchHead">,
+): Pick<RepoMeta, "deleteBranch"> {
   return {
-    async deleteBranch(repo, branch) {
+    async deleteBranch(repo, branch, expectedHead) {
+      if (!(await stillAt(() => reads.branchHead(repo, branch), expectedHead))) return;
       const path = `${repoPath(client.options, repo)}/refs/branches/${encodeBranch(branch)}`;
       try {
         await client.send({ method: "DELETE", path, repo });

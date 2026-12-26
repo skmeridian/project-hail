@@ -139,23 +139,23 @@ All paths are relative to `<base_url>/api/v1/repos/{owner}/{repo}` unless they s
 
 ### Writes
 
-| Capability          | Method and path                                     | Body                                                                            |
-| ------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Create pull request | `POST /pulls`                                       | `head`, `base`, `title`, `body`                                                 |
-| Update pull request | `PATCH /pulls/{index}`                              | `title`, `body`, `base`                                                         |
-| Set draft           | `PATCH /pulls/{index}`                              | `title` with or without the `WIP: ` prefix                                      |
-| Merge               | `POST /pulls/{index}/merge`                         | Gitea: `do`; Forgejo: `Do`; both: `head_commit_id`, `delete_branch_after_merge` |
-| Comment             | `POST /issues/{index}/comments`                     | `body`                                                                          |
-| Add labels          | `POST /issues/{index}/labels`                       | `labels` (names)                                                                |
-| Remove label        | `DELETE /issues/{index}/labels/{id}`                | By numeric id, read first                                                       |
-| Ensure label        | `GET /labels`, then `POST /labels`                  | `name`, `color` (`#rrggbb`), `description`                                      |
-| Approve             | `POST /pulls/{index}/reviews`                       | `event: "APPROVED"`, `body`, `commit_id`                                        |
-| Request reviewers   | `POST /pulls/{index}/requested_reviewers`           | `reviewers`                                                                     |
-| Reply in a thread   | `POST /pulls/{index}/comments/{id}/replies`         | `body`                                                                          |
-| Resolve a thread    | `POST /pulls/comments/{id}/resolve` or `/unresolve` |                                                                                 |
-| Update branch       | `POST /pulls/{index}/update?style=merge`            |                                                                                 |
-| Delete branch       | `DELETE /branches/{branch}`                         | `404` counts as done                                                            |
-| Publish a status    | `POST /statuses/{sha}`                              | `context`, `state`, `description`, `target_url`                                 |
+| Capability          | Method and path                                     | Body                                                                                     |
+| ------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Create pull request | `POST /pulls`                                       | `head`, `base`, `title`, `body`                                                          |
+| Update pull request | `PATCH /pulls/{index}`                              | `title`, `body`, `base`                                                                  |
+| Set draft           | `PATCH /pulls/{index}`                              | `title` with or without the `WIP: ` prefix                                               |
+| Merge               | `POST /pulls/{index}/merge`                         | Gitea: `do`; Forgejo: `Do`; both: `head_commit_id`, `delete_branch_after_merge`          |
+| Comment             | `POST /issues/{index}/comments`                     | `body`                                                                                   |
+| Add labels          | `POST /issues/{index}/labels`                       | `labels` (names)                                                                         |
+| Remove label        | `DELETE /issues/{index}/labels/{id}`                | By numeric id, read first                                                                |
+| Ensure label        | `GET /labels`, then `POST /labels`                  | `name`, `color` (`#rrggbb`), `description`                                               |
+| Approve             | `POST /pulls/{index}/reviews`                       | `event: "APPROVED"`, `body`, `commit_id`                                                 |
+| Request reviewers   | `POST /pulls/{index}/requested_reviewers`           | `reviewers`                                                                              |
+| Reply in a thread   | `POST /pulls/{index}/comments/{id}/replies`         | `body`                                                                                   |
+| Resolve a thread    | `POST /pulls/comments/{id}/resolve` or `/unresolve` |                                                                                          |
+| Update branch       | `POST /pulls/{index}/update?style=merge`            |                                                                                          |
+| Delete branch       | `DELETE /branches/{branch}`                         | The tip is read right before; at another commit nothing is deleted. `404` counts as done |
+| Publish a status    | `POST /statuses/{sha}`                              | `context`, `state`, `description`, `target_url`                                          |
 
 Every write reads what it depends on first and sends only the difference, so a repeated job is harmless: adding a present label, removing an absent one and drafting a draft send nothing, and a pull request that is already merged is refused as `not_mergeable` before any merge is sent.
 
