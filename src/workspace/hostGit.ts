@@ -31,6 +31,7 @@ import { evaluatePushPolicy } from "./policy.js";
 import { importAgentCommit } from "./quarantine.js";
 import { assertFullSha, assertSafeBranchName } from "./refs.js";
 import { withScratch } from "./remove.js";
+import { restoreTree } from "./restoreTree.js";
 import { countNewlyIgnored, stageFiles, stageTree } from "./stage.js";
 import { mergeTrees, moveTree, takeFiles } from "./treeMerge.js";
 import type {
@@ -447,6 +448,19 @@ export class GitHost implements HostGit {
       identity,
     });
     await git.run(["update-ref", "HEAD", commit, agent.sha], local);
+    await this.publishToAgent(workspace, signal);
+    return true;
+  }
+
+  async startOver(workspace: Workspace, signal?: AbortSignal): Promise<boolean> {
+    const { git } = this.options;
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    // Nothing is taken from the agent's repository, whatever it says its head is.
+    const tip = await this.verifiedHostHead(workspace, { branch: null, sha: null }, signal);
+    const tree = await lstat(workspace.path).catch(() => null);
+    if (tip !== workspace.headSha || tree?.isDirectory() !== true) return false;
+    await this.rebuildIndex(workspace, tip, signal);
+    if (!(await restoreTree(git, inTree(workspace, signal)))) return false;
     await this.publishToAgent(workspace, signal);
     return true;
   }

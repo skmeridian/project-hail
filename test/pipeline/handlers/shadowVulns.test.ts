@@ -14,6 +14,7 @@ import {
 } from "../../../src/pipeline/handlers/scan.js";
 import { CHECK_FAILED, NOT_RUN } from "../../../src/pipeline/handlers/shadowGate.js";
 import type { UnpushedVulnSource } from "../../../src/pipeline/handlers/shadowVulns.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
@@ -54,7 +55,7 @@ async function scene(pushed: ScanInput["outcome"] = "pending"): Promise<Scene> {
   }
   await h.verdicts.record({
     ...{ threadKey: key, headSha: COMMIT, source: UNPUSHED_SOURCE },
-    ...{ verdict: "pass", cycle: 1, detail: { shadow: true } },
+    ...{ verdict: "pass", cycle: 1, detail: { ...ON_MAIN, shadow: true } },
   });
   const check: Scene["check"] = { found: "clean", same: false, config: "one", ran: [] };
   const unpushedVulns: UnpushedVulnSource = {
@@ -319,7 +320,7 @@ describe("the vulnerability check of a stored fix", () => {
     s.h.mode = "live";
     await s.h.verdicts.record({
       ...{ threadKey: s.key, headSha: COMMIT, source: "internal" },
-      ...{ verdict: "pass", cycle: 1, detail: {} },
+      ...{ verdict: "pass", cycle: 1, detail: ON_MAIN },
     });
     const { reason, queued } = await s.gate({ headSha: COMMIT });
     assert.equal(reason, "vulns-within-policy-pending");
