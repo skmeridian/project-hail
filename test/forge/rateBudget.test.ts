@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  LONGEST_PAUSE_MS,
   RateBudgetTracker,
   UNSTATED_LIMIT_WAIT_MS,
   headerRatePolicy,
@@ -16,21 +17,27 @@ describe("headerRatePolicy", () => {
 
   it("reads the budget a response states, and nothing from an incomplete set of headers", () => {
     assert.deepEqual(
-      policy.budgetOf({
-        "x-ratelimit-limit": "5000",
-        "x-ratelimit-remaining": "4999",
-        "x-ratelimit-reset": epoch(later(60_000)),
-        "x-ratelimit-resource": "search",
-      }),
+      policy.budgetOf(
+        {
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4999",
+          "x-ratelimit-reset": epoch(later(60_000)),
+          "x-ratelimit-resource": "search",
+        },
+        now,
+      ),
       { bucket: "search", limit: 5000, remaining: 4999, resetAt: later(60_000) },
     );
-    assert.equal(policy.budgetOf({ "x-ratelimit-remaining": "4999" }), null);
+    assert.equal(policy.budgetOf({ "x-ratelimit-remaining": "4999" }, now), null);
     assert.equal(
-      policy.budgetOf({
-        "x-ratelimit-limit": "many",
-        "x-ratelimit-remaining": "1",
-        "x-ratelimit-reset": "1",
-      }),
+      policy.budgetOf(
+        {
+          "x-ratelimit-limit": "many",
+          "x-ratelimit-remaining": "1",
+          "x-ratelimit-reset": "1",
+        },
+        now,
+      ),
       null,
     );
   });
@@ -62,6 +69,25 @@ describe("headerRatePolicy", () => {
     assert.equal(policy.limitOf(403, {}, "secondary rate limit", now)?.scope, "secondary");
   });
 
+  it("believes no wait of more than two hours, nor a number too large for a date", () => {
+    const longest = later(LONGEST_PAUSE_MS);
+    const spent = { "x-ratelimit-limit": "10", "x-ratelimit-remaining": "0" };
+    for (const number of [epoch(later(30 * 86_400_000)), "9".repeat(17), "9".repeat(400)]) {
+      const reset = { ...spent, "x-ratelimit-reset": number };
+      assert.deepEqual(policy.limitOf(403, reset, "", now)?.resetAt, longest, number);
+      assert.deepEqual(policy.budgetOf(reset, now)?.resetAt, longest, number);
+      const wait = { "retry-after": number };
+      assert.deepEqual(policy.limitOf(429, wait, "", now)?.resetAt, longest, number);
+    }
+  });
+
+  it("measures a reset on the forge's clock when the response states its time", () => {
+    const wrong = later(-5 * 3_600_000);
+    const reset = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": epoch(later(900_000)) };
+    const limit = policy.limitOf(403, { ...reset, date: now.toUTCString() }, "", wrong);
+    assert.equal((limit?.resetAt.getTime() ?? 0) - wrong.getTime(), 900_000);
+  });
+
   it("works with another forge's header names", () => {
     const other = headerRatePolicy({
       limit: "ratelimit-limit",
@@ -74,7 +100,7 @@ describe("headerRatePolicy", () => {
       "ratelimit-remaining": "0",
       "ratelimit-reset": epoch(later(30_000)),
     };
-    assert.equal(other.budgetOf(headers)?.remaining, 0);
+    assert.equal(other.budgetOf(headers, now)?.remaining, 0);
     assert.deepEqual(other.limitOf(429, headers, "", now)?.resetAt, later(30_000));
   });
 });
@@ -116,6 +142,16 @@ describe("RateBudgetTracker", () => {
     // The hour is spent for everybody, whatever ran into it.
     tracker.block({ scope: "primary", resetAt: later(60_000), bucket: "core" }, "write", now);
     assert.equal(tracker.blocked("core", now, "read")?.scope, "primary");
+  });
+
+  it("ends every block after two hours at most, whatever the policy of the forge said", () => {
+    for (const resetAt of [later(30 * 86_400_000), new Date(NaN)]) {
+      const tracker = new RateBudgetTracker();
+      tracker.block({ scope: "primary", resetAt }, "read", now);
+      tracker.block({ scope: "secondary", resetAt }, "write", now);
+      assert.notEqual(tracker.blocked("core", later(LONGEST_PAUSE_MS - 1), "read"), null);
+      assert.equal(tracker.blocked("core", later(LONGEST_PAUSE_MS), "write"), null);
+    }
   });
 
   it("limits a primary block to its own bucket and its reset time", () => {

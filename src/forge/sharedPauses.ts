@@ -1,6 +1,6 @@
 import type { ForgePause, ForgePauseStore } from "../core/forgePauses.js";
 import type { Clock, Logger } from "../core/types.js";
-import { AFTER_SECONDARY_LIMIT, RateBudgetTracker } from "./rateBudget.js";
+import { AFTER_SECONDARY_LIMIT, LONGEST_PAUSE_MS, RateBudgetTracker } from "./rateBudget.js";
 import type { RateLimitSignal } from "./rateBudget.js";
 
 /** How old a process's copy of the shared pauses may be before a request reads them again. */
@@ -84,11 +84,11 @@ export class SharedPauses {
     try {
       for (const [key, pause] of [...this.unsent]) {
         const { forge, holder, bucket, scope, resetAt } = pause;
-        const leftMs = resetAt.getTime() - now();
+        const leftMs = Math.min(resetAt.getTime() - now(), LONGEST_PAUSE_MS);
         if (leftMs > 0) await store.extend({ forge, holder, bucket, scope, leftMs });
         if (this.unsent.get(key) === pause) this.unsent.delete(key);
       }
-      for (const pause of await store.read(AFTER_SECONDARY_LIMIT.slowMs)) {
+      for (const pause of await store.read(AFTER_SECONDARY_LIMIT.slowMs, LONGEST_PAUSE_MS)) {
         const { forge, holder, bucket, scope, leftMs } = pause;
         this.tracker(forge, holder).learn(bucket, { scope, resetAt: new Date(now() + leftMs) });
       }

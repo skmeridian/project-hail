@@ -9,6 +9,7 @@ import { parseConfig } from "../../../src/config/parse.js";
 import { connectDb } from "../../../src/core/db.js";
 import type { Db } from "../../../src/core/db.js";
 import { PgForgePauses } from "../../../src/core/forgePauses.js";
+import { LONGEST_PAUSE_MS } from "../../../src/forge/rateBudget.js";
 import { SharedPauses } from "../../../src/forge/sharedPauses.js";
 import type { FetchFn } from "../../../src/forge/transport.js";
 import { RateLimited } from "../../../src/forge/types.js";
@@ -143,6 +144,29 @@ describe("a rate limit that one process met, against Postgres", () => {
     assert.deepEqual(two.sent, []);
   });
 
+  it("lets every process ask again after two hours, however far away the reset is", async () => {
+    const [one, two] = [await processAt("2026-01-01T00:00:00Z"), await processAt("2020-01-01")];
+    one.host.refusal = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "99999999999" };
+    await assert.rejects(one.read(), RateLimited);
+    await assert.rejects(two.read(), (error) => minutesLeft(error, two.clock) === 120);
+
+    // The same for a row that says more, whoever wrote it. Reading it again does not renew it.
+    await scratch.db.query("UPDATE forge_pause SET blocked_until = '2999-01-01'");
+    const three = await processAt("2026-01-01T00:00:00Z");
+    await assert.rejects(three.read(), (error) => minutesLeft(error, three.clock) === 120);
+    const until =
+      "SELECT blocked_until, blocked_until < now() + interval '2h' AS near FROM forge_pause";
+    const { rows } = await scratch.db.query<{ near: boolean }>(until);
+    assert.equal(rows[0]?.near, true);
+    await assert.rejects((await processAt("2026-01-01T00:00:00Z")).read(), RateLimited);
+    assert.deepEqual((await scratch.db.query(until)).rows, rows);
+    assert.deepEqual([two.sent, three.sent], [[], []]);
+
+    await scratch.db.query("UPDATE forge_pause SET blocked_until = blocked_until - interval '2h'");
+    const later = await processAt("2026-01-01T02:00:00Z");
+    assert.equal(await later.read(), "main");
+  });
+
   it("keeps the longer pause, whoever writes last", async () => {
     const store = new PgForgePauses(scratch.db);
     const pause = { forge: "https://git.example.test", holder: "account:4000", bucket: "core" };
@@ -150,11 +174,14 @@ describe("a rate limit that one process met, against Postgres", () => {
     await Promise.all(
       lengths.map((leftMs) => store.extend({ ...pause, scope: "secondary", leftMs })),
     );
-    const [only, ...others] = await store.read(0);
+    const [only, ...others] = await store.read(0, LONGEST_PAUSE_MS);
     assert.equal(others.length, 0);
     assert.ok(only !== undefined && only.leftMs > 80_000 && only.leftMs <= 90_000);
     await scratch.db.query("UPDATE forge_pause SET blocked_until = now() - interval '9 minutes'");
-    assert.equal((await store.read(0)).length, 0);
-    assert.ok(((await store.read(600_000))[0]?.leftMs ?? 0) < 0, "ended, and still slowing");
+    assert.equal((await store.read(0, LONGEST_PAUSE_MS)).length, 0);
+    assert.ok(
+      ((await store.read(600_000, LONGEST_PAUSE_MS))[0]?.leftMs ?? 0) < 0,
+      "ended, and still slowing",
+    );
   });
 });

@@ -310,7 +310,7 @@ export class FetchTransport implements HttpTransport {
     if (validator !== undefined) headers["if-none-match"] = validator;
 
     const raw = await this.send(request, url, headers, body);
-    budget?.observe(this.policy.budgetOf(raw.headers));
+    budget?.observe(this.policy.budgetOf(raw.headers, clock.now()));
 
     if (raw.status === 304) {
       if (cached !== undefined) {
