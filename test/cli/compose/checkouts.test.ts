@@ -140,14 +140,16 @@ describe("composeCheckouts", () => {
 
   it("reads what the base did to the same files, from the remote and at that moment", async () => {
     const ports = await compose();
-    const request = await requestFor({ "src/shared.txt": "ours\n" });
+    const own = { "src/shared.txt": "ours\n", "db/10_ours.sql": "ours\n" };
+    const request = await requestFor(own);
     const checkout = await ports.checkouts.acquire(request);
     try {
       const limits = { maxFiles: 20, maxLines: 200 };
       assert.equal(await checkout.baseChanges(limits), null);
+      assert.deepEqual(await checkout.takenNames(), []);
       const baseTip = await origin.commit(
         "main",
-        { "src/shared.txt": "on the base\n" },
+        { "src/shared.txt": "on the base\n", "db/10_theirs.sql": "theirs\n" },
         "base work",
       );
       const found = await checkout.baseChanges(limits);
@@ -156,6 +158,10 @@ describe("composeCheckouts", () => {
         found.files.map(({ path: file, diff }) => [file, /^\+on the base$/mu.test(diff ?? "")]),
         [["src/shared.txt", true]],
       );
+      assert.deepEqual(await checkout.takenNames(), [
+        { path: "db/10_ours.sql", takenBy: "db/10_theirs.sql" },
+        { path: "src/shared.txt", takenBy: "src/shared.txt" },
+      ]);
     } finally {
       await checkout.release();
     }

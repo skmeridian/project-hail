@@ -136,6 +136,13 @@ export interface BaseChanges {
   }[];
 }
 
+/** A new file of the pull request and the base's file that has its path, or its leading number in the same folder. Repository text: untrusted. */
+export interface TakenName {
+  readonly path: string;
+  /** Equal to `path` when that very file is there now. */
+  readonly takenBy: string;
+}
+
 /**
  * A prepared checkout and the duty to give it back. The implementation
  * registers the checkout in the resource ledger before creating anything;
@@ -153,6 +160,8 @@ export interface Checkout {
    * change since the two parted. Null when it touched none of them.
    */
   baseChanges(limits: BaseChangeLimits): Promise<BaseChanges | null>;
+  /** The new files of this change whose name or number the base, read from the remote now, has given away. */
+  takenNames(): Promise<readonly TakenName[]>;
   /** The checkout's row in the resource ledger. A process that runs in it is registered as depending on it. */
   readonly workspaceId: string;
   /**

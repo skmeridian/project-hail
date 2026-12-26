@@ -22,6 +22,7 @@ import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { measureChange } from "../../pipeline/limits/measure.js";
 import type { SizeExclusions } from "../../pipeline/limits/sizeTypes.js";
 import { readBaseChanges } from "../../workspace/baseChanges.js";
+import { readTakenNames } from "../../workspace/takenNames.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { captureWork } from "../../workspace/capture.js";
 import { readChangeFacts } from "../../workspace/changeFacts.js";
@@ -199,6 +200,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     scratchDir: lease.workspace.tempDir,
     baseChanges: async (limits) =>
       readBaseChanges(git, workspace, await baseTipOf(request, workspace), limits, request.signal),
+    takenNames: async () =>
+      readTakenNames(git, workspace, await baseTipOf(request, workspace), request.signal),
     contains: (sha: string) =>
       options
         .hostGitFor(request.pull.ref.repo)

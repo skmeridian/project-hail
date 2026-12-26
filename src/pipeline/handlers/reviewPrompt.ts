@@ -14,9 +14,10 @@ import { identifySpecLines } from "../protocol/claims.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import { repairMessage } from "../protocol/parse.js";
 import type { Finding, FindingFingerprint, ParsedResult, Severity } from "../types.js";
-import type { BaseChanges, RoleSettings, TrustedInstructions } from "./ports.js";
+import type { BaseChanges, RoleSettings, TakenName, TrustedInstructions } from "./ports.js";
 import { INTERNAL_SOURCE, isSuperseded } from "./shared.js";
 import { baseChangeBlocks, STILL_NEEDED_QUESTION } from "./superseded.js";
+import { TAKEN_NAMES_NOTE, takenNamesBlocks } from "./takenNames.js";
 
 /** One file's section of a unified diff. */
 export interface DiffSection {
@@ -165,6 +166,8 @@ export interface ReviewPromptInput {
   readonly instructions: TrustedInstructions;
   /** What the base did to the same files, or null: then the prompt says nothing about it. */
   readonly baseChanges: BaseChanges | null;
+  /** New files whose name the base has given away. Empty: the prompt says nothing about it. */
+  readonly taken: readonly TakenName[];
   readonly settings: Pick<RoleSettings, "template" | "maxDataChars">;
   readonly nonce: string;
 }
@@ -197,11 +200,15 @@ export function renderReviewPrompt(input: ReviewPromptInput): RenderedPrompt {
     data.push({ kind: "prior-findings", text: findingLines(prior), maxChars: 4_000 });
   }
   data.push({ kind: "pr-description", text: pull.body, maxChars: 4_000 });
-  data.push(...baseChangeBlocks(input.baseChanges));
+  data.push(...baseChangeBlocks(input.baseChanges), ...takenNamesBlocks(input.taken));
+  const question = [
+    ...(input.baseChanges === null ? [] : [STILL_NEEDED_QUESTION]),
+    ...(input.taken.length === 0 ? [] : [TAKEN_NAMES_NOTE]),
+  ].join("\n\n");
   return renderPrompt({
     template: settings.template,
     specLines: identifySpecLines(input.instructions.specLines),
-    ...(input.baseChanges === null ? {} : { question: STILL_NEEDED_QUESTION }),
+    ...(question === "" ? {} : { question }),
     data,
     maxDataChars: settings.maxDataChars,
     run: { head: input.headSha },

@@ -64,6 +64,7 @@
 | `store.ts`            | `DependencyStore`: bounded shared directories for package-manager stores                                                             |
 | `changeFacts.ts`      | `readChangeFacts`: lines, file lengths, base attributes and manifests of a change, for the size limits                               |
 | `baseChanges.ts`      | `readBaseChanges`: what the base branch did meanwhile to the files a pull request changes                                            |
+| `takenNames.ts`       | `readTakenNames`: new files of a pull request whose path, or whose number in the same folder, the base has given away                |
 | `commitBundle.ts`     | `bundleCommit` and `unbundleCommit`: a commit that was never pushed, carried from one checkout to another and checked on arrival     |
 | `commitChange.ts`     | `commitChange`: what a commit that was never pushed changes, as a list of files and a patch a person can apply                       |
 | `unpushedCheckout.ts` | `placeCommit` and `changeAgainst`: a checkout moved to such a commit, and its change against the base branch                         |
