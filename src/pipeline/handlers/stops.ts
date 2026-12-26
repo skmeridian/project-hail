@@ -30,7 +30,7 @@ export interface DueStop {
 }
 
 /** What finding a stop needs of the handler's dependencies. */
-export type StopDeps = Pick<HandlerDeps, "effects" | "holds" | "optIns" | "permissions" | "self">;
+export type StopDeps = Pick<HandlerDeps, "effects" | "holds" | "optIns" | "self">;
 
 const nobody = { ok: true, value: null } as const;
 
@@ -60,7 +60,7 @@ export function offSaidAt(comment: Comment): Date | null {
  */
 export async function stopsDue(
   deps: StopDeps,
-  scope: Pick<Scope, "repo" | "settings">,
+  scope: Pick<Scope, "permissions" | "repo" | "settings">,
   threadKey: string,
   comments: readonly Comment[],
   event?: string,
@@ -83,7 +83,7 @@ export async function stopsDue(
   const known = (await deps.holds.history(threadKey)).filter(({ id }) => isStopId(id));
   const optIn = event === undefined ? await deps.optIns.get(threadKey) : null;
   const since = optIn === null ? Number.NEGATIVE_INFINITY : Date.parse(optIn.at);
-  const factsOf = commandFactsReader(deps, scope);
+  const factsOf = commandFactsReader(scope);
   const due: DueStop[] = [];
   for (const comment of asking) {
     const saidAt = offSaidAt(comment);
@@ -107,7 +107,7 @@ export async function stopsDue(
  */
 export async function unansweredOffs(
   deps: StopDeps,
-  scope: Pick<Scope, "repo" | "settings">,
+  scope: Pick<Scope, "permissions" | "repo" | "settings">,
   threadKey: string,
   comments: readonly Comment[],
 ): Promise<{ readonly comment: Comment; readonly unsure: boolean }[]> {

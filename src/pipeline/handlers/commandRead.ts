@@ -8,7 +8,7 @@ import { mentionsTag } from "../../util/tags.js";
 
 import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
-import type { CommandTagSet, HandlerDeps } from "./deps.js";
+import type { CommandTagSet } from "./deps.js";
 import { asksToHold } from "./holds.js";
 
 /**
@@ -81,13 +81,11 @@ export interface CommandFacts {
 
 /** Reads the role facts that {@link judgeCommand} needs. A read that fails is an unreadable fact. */
 export async function commandFacts(
-  deps: Pick<HandlerDeps, "permissions">,
-  scope: Pick<Scope, "repo" | "settings">,
+  scope: Pick<Scope, "permissions" | "repo" | "settings">,
   comment: Comment,
 ): Promise<CommandFacts> {
-  const { repo, settings } = scope;
+  const { permissions: lookup, repo, settings } = scope;
   const { sources, edited } = settings.authz;
-  const lookup = deps.permissions(repo.forgeId);
   const actor = accountOf(comment.author);
   const authorFacts = await readRoleFacts(lookup, sources, { actor, repo });
   const edit = editOf(comment);
@@ -112,14 +110,13 @@ function accountsOf(comment: Comment): string | null {
 
 /** {@link commandFacts} for several comments, read once per account. */
 export function commandFactsReader(
-  deps: Pick<HandlerDeps, "permissions">,
-  scope: Pick<Scope, "repo" | "settings">,
+  scope: Pick<Scope, "permissions" | "repo" | "settings">,
 ): (comment: Comment) => Promise<CommandFacts> {
   const known = new Map<string, CommandFacts>();
   return async (comment) => {
     const who = accountsOf(comment);
     const facts =
-      (who === null ? undefined : known.get(who)) ?? (await commandFacts(deps, scope, comment));
+      (who === null ? undefined : known.get(who)) ?? (await commandFacts(scope, comment));
     if (who !== null) known.set(who, facts);
     return facts;
   };

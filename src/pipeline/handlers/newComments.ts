@@ -97,7 +97,7 @@ async function unhandled(
   const byCommand = settings.consent.mode === "command";
   // A hold is recorded by `holdsInForce`. With consent by command, `on` is the consent module's.
   const others = (name: CommandName): boolean => name !== "hold" && !(byCommand && name === "on");
-  const factsOf = commandFactsReader(deps, scope);
+  const factsOf = commandFactsReader(scope);
   let optIn: { readonly at: string } | null | undefined;
   const found: { comment: Comment; off: boolean }[] = [];
   for (const comment of comments) {
