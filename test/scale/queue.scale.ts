@@ -33,6 +33,8 @@ const LIMITS: ClaimLimits = {
   defaultRepo: { heavy: 4, sync: 1 },
   perRepo: {},
 };
+/** Jobs that wait for a later time, as after a pause. */
+const PUT_BACK = 20_000;
 /** How long a stand-in for heavy work takes: long enough that the limits, not the queue, bound it. */
 const HEAVY_MS = 400;
 
@@ -246,6 +248,7 @@ describe("the queue at scale", () => {
         priorityThreads: [],
         token: randomUUID(),
         limits: { heavyTotal: 1000, defaultRepo: { heavy: 500, sync: 1 }, perRepo: {} },
+        excludeRepos: [],
       });
       const times: number[] = [];
       for (let n = 0; n < 200; n += 1) {
@@ -264,6 +267,52 @@ describe("the queue at scale", () => {
       assert.match(text, /job_queued_repo_kind/u, "the claim uses its index");
       // Without the index one claim takes seconds; this leaves room for a slow host.
       assert.ok(at(0.5) < 500, `median ${at(0.5).toFixed(1)} ms`);
+    } finally {
+      await testDb.close();
+    }
+  });
+
+  it("claims quickly past tens of thousands of jobs that wait for a later time", async (t) => {
+    const testDb = await openTestDb();
+    const { db } = testDb;
+    try {
+      const queue = (first: number, count: number, due: string): Promise<unknown> =>
+        db.query(
+          `INSERT INTO job (kind, dedupe_key, thread_key, available_at)
+           SELECT 'run.fixer', 'w' || i, 'octo-org/paused-' || i % 4 || '#' || i, now() + $3::interval
+           FROM generate_series($1::int, $1::int + $2::int - 1) i`,
+          [first, count, due],
+        );
+      const claims = async (rounds: number): Promise<{ median: number; claimed: number }> => {
+        const times: number[] = [];
+        let claimed = 0;
+        for (let n = 0; n < rounds; n += 1) {
+          const start = performance.now();
+          const row = await db.transaction((tx) =>
+            claimNext(tx, {
+              ...{ workerId: "host-a:1:a", kinds: JOB_KINDS, priorityThreads: [] },
+              ...{ token: randomUUID(), excludeRepos: [] },
+            }),
+          );
+          times.push(performance.now() - start);
+          if (row !== null) claimed += 1;
+        }
+        times.sort((a, b) => a - b);
+        return { median: times[Math.floor(rounds / 2)] ?? 0, claimed };
+      };
+      // A pause put them all back; they are older than everything that comes in now.
+      await queue(1, PUT_BACK, "1 hour");
+      await db.query("ANALYZE job");
+      const idle = await claims(50);
+      await queue(PUT_BACK + 1, 100, "0");
+      const busy = await claims(50);
+      t.diagnostic(
+        `${String(PUT_BACK)} jobs put back: an idle look takes ${idle.median.toFixed(1)} ms, ` +
+          `a claim ${busy.median.toFixed(1)} ms (medians)`,
+      );
+      assert.deepEqual([idle.claimed, busy.claimed], [0, 50]);
+      // What a claim reads is counted in test/core/claimBacklog.dbtest.ts; this leaves room for a slow host.
+      assert.ok(Math.max(idle.median, busy.median) < 500);
     } finally {
       await testDb.close();
     }
