@@ -410,6 +410,11 @@ export class FakeCodeHost implements CodeHost {
     record.size = extra.size ?? null;
   }
 
+  /** Puts a file into a commit, for `repo.fileAt`. */
+  setFile(repo: RepoRef, commit: Sha, path: string, text: string): void {
+    this.world.repo(repo).files.set(`${commit}:${path}`, text);
+  }
+
   /** Sets a branch head (or deletes the branch with null) and records the commit. */
   setBranch(repo: RepoRef, branch: string, sha: Sha | null, parents: readonly Sha[] = []): void {
     const record = this.world.repo(repo);
