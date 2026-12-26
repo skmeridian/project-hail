@@ -12,7 +12,7 @@ import { readable, unreadable } from "../types.js";
  * - `granter-untrusted`: `label` mode, the label is present, and the account
  *   that applied it may not opt a pull request in (or is the bot, or the
  *   forge named nobody). A label is not consent by existing.
- * - `opted-out`: `command` mode, and the newest command is the `off` tag.
+ * - `opted-out`: a person who may do so commented the `off` tag, and no later opt-in answered it.
  * - `unreadable` / `rate-limited`: a needed fact could not be read; consent is treated as absent.
  * - `policy-invalid`: the policy itself cannot be evaluated (empty label, bad
  *   pattern, unknown mode), or the bot's own account id is not configured

@@ -424,6 +424,21 @@ describe("decideExhaustion: budget defaults", () => {
     }
   });
 
+  it("pauses only when what is left is too little for the smallest run", () => {
+    const decided = (scope: "global" | "repo" | "runner", used: number, smallestRun?: number) => {
+      const status = { ...line({ scope, window: { kind: "per_day" }, limit: 1000 }), used };
+      const at = state(smallestRun === undefined ? {} : { smallestRun });
+      const { action, breaker } = decideExhaustion({ kind: "budget", status }, at, cfg({}));
+      return [action.kind, breaker !== null];
+    };
+    for (const scope of ["global", "repo", "runner"] as const) {
+      assert.deepEqual(decided(scope, 100, 900), ["stop", false], `${scope}: it just fits`);
+      assert.deepEqual(decided(scope, 100, 901), ["pause", true], `${scope}: one too many`);
+      assert.deepEqual(decided(scope, 1000, 0), ["pause", true], `${scope}: the limit is reached`);
+      assert.deepEqual(decided(scope, 100), ["pause", true], `${scope}: nobody knows the size`);
+    }
+  });
+
   it("thread budget: stop with one thread notice keyed by scope and window", () => {
     assert.deepEqual(decideExhaustion(budget(), state({ roleFailover: ["local"] })), {
       action: {
