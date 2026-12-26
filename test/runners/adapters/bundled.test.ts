@@ -338,11 +338,11 @@ describe("bundled adapters: failure rules cannot pause a healthy runner", () => 
     });
   }
 
-  it("only aider reads repository configuration, in both modes", () => {
+  it("only aider and opencode read files of the repository as their own, in both modes", () => {
     for (const name of bundledAdapterNames()) {
       assert.deepEqual(
         bundled(name).requiresTrustedRepoConfig,
-        name === "aider" ? ["subscription", "api-key"] : undefined,
+        name === "aider" || name === "opencode" ? ["subscription", "api-key"] : undefined,
         name,
       );
     }
@@ -598,6 +598,12 @@ describe("bundled adapter launch plans", () => {
 
   it("opencode: prompt as an attached file, per-user directories isolated in api-key mode", () => {
     const runner = bundled("opencode");
+    // Without them the CLI loads instructions, tool servers and plugins a pull request can write.
+    const off = {
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+      OPENCODE_DISABLE_CLAUDE_CODE: "1",
+      OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
+    };
     const plan = runner.plan(request({ model: "local/example-model", auth: { mode: "api-key" } }));
     assert.equal(plan.args[0], "run");
     assert.deepEqual(plan.args.slice(2), [
@@ -612,11 +618,14 @@ describe("bundled adapter launch plans", () => {
     ]);
     assert.deepEqual(plan.files, [{ path: "prompt.md", content: "Review the quoted diff." }]);
     assert.deepEqual(plan.env.set, {
+      ...off,
       XDG_CONFIG_HOME: join("scratch", "home/config"),
       XDG_DATA_HOME: join("scratch", "home/data"),
       XDG_STATE_HOME: join("scratch", "home/state"),
     });
-    assert.deepEqual(runner.plan(request()).env.set, {});
+    for (const profile of ["read-only", "workspace-write"] as const) {
+      assert.deepEqual(runner.plan(request({ profile })).env.set, off);
+    }
   });
 
   it("aider: one message from a file, history out of the workspace", () => {
