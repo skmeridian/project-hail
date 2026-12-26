@@ -53,6 +53,8 @@ export const AGENT_REASONS = {
   paused: "every agent for this review is at a usage limit or paused",
   budget: "a budget would be exceeded, so the review was not run",
   none: "no agent that may do this review is configured",
+  readsOutside:
+    "the agent may be able to read files outside its checkout, and it may not run here for that reason",
   barred:
     "no agent is left that may do this review: the others wrote the change under review or reviewed it already",
   authorUnknown:

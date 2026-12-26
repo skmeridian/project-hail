@@ -40,6 +40,7 @@ import {
   internalAt,
   isSuperseded,
   nextStageKind,
+  refusalReason,
   refusalStop,
   stopWith,
   stopNotice,
@@ -274,13 +275,14 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
       bars: barsFor("review.distinct_from_fixer", settings.distinctFromFixer, authors),
       ...waitNotices(kit, ctx, scope, at),
+      look: deps.readingLook(),
       now: clock.now(),
       queuedAt: job.createdAt,
       log,
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
-      skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
+      skipped(refusalReason(ticket));
       return refusalStop(ticket, at);
     }
     const ran = await runReview(deps, ctx, turn, ticket, {

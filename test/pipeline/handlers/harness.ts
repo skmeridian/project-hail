@@ -197,6 +197,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       markerNamespace: "hail",
       mentions: { people: [], teams: [] },
       reconcile: { settleMs: 2 * 60_000, lookbackMs: 24 * 60 * 60_000 },
+      namedBranches: { baseBranches: [], protectedBranches: [] },
       ...options.settings,
     },
     threadKey,

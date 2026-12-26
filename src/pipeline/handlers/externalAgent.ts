@@ -71,12 +71,14 @@ const declined = (reason: string, retryable: boolean): StoredAgentReview["outcom
 
 /** Why no run could start, as a result: no review happened. */
 function refused(refusal: TicketRefusal): StoredAgentReview["outcome"] {
-  return refusal.kind === "budget"
-    ? declined(AGENT_REASONS.budget, true)
-    : {
-        kind: "unavailable",
-        reason: refusal.barred === true ? AGENT_REASONS.barred : AGENT_REASONS.none,
-      };
+  if (refusal.kind === "budget") return declined(AGENT_REASONS.budget, true);
+  if (refusal.kind === "reads-outside") {
+    return { kind: "unavailable", reason: AGENT_REASONS.readsOutside };
+  }
+  return {
+    kind: "unavailable",
+    reason: refusal.barred === true ? AGENT_REASONS.barred : AGENT_REASONS.none,
+  };
 }
 
 /**
@@ -204,6 +206,7 @@ export function externalAgentHandler(deps: StageDeps): Handler {
           ...barsFor("reviewers.distinct_from_fixer", settings.notFixer, authors),
           ...barsFor("reviewers.distinct_from_reviewer", settings.notReviewer, reviewers),
         ],
+        look: agents.readingLook(),
         repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
         // A pause that only a person can end is told in the notice of the stage.
         onCheckoutsLeft: waitNotices(deps, ctx, target, { threadKey, head }).onCheckoutsLeft,

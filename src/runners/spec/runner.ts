@@ -8,9 +8,11 @@ import type {
   AuthMode,
   CapabilityProfile,
   Enforcement,
+  ReadsOutside,
   ProbeResult,
   SignInHelp,
 } from "../types.js";
+import type { TriedOn } from "../readsOutside.js";
 import { classifyExit } from "./classify.js";
 import { createParser } from "./parser.js";
 import { planLaunch } from "./plan.js";
@@ -59,11 +61,21 @@ export function createCliRunner(specInput: unknown, options: CliRunnerOptions): 
   const command = options.command ?? spec.command;
 
   const profiles: Partial<Record<CapabilityProfile, Enforcement>> = {};
+  const readsOutside: Partial<Record<CapabilityProfile, ReadsOutside>> = {};
+  const refusalTriedOn: Partial<Record<CapabilityProfile, TriedOn>> = {};
+  // The spec speaks of its default options. With another choice nobody has looked.
+  const asTried = Object.entries(options.options ?? {}).every(
+    ([name, on]) => spec.options[name]?.default === on,
+  );
   for (const name of ["read-only", "workspace-write"] as const) {
     const profile = spec.profiles[name];
     const override = options.enforcement?.[name];
-    if (profile !== undefined) profiles[name] = override ?? profile.enforcement;
-    else if (override !== undefined) {
+    if (profile !== undefined) {
+      profiles[name] = override ?? profile.enforcement;
+      const said = profile.reads_outside;
+      readsOutside[name] = said === "no" && !asTried ? "unknown" : said;
+      if (profile.refusal_tried_on !== undefined) refusalTriedOn[name] = profile.refusal_tried_on;
+    } else if (override !== undefined) {
       throw new TypeError(`Runner "${options.id}" has no "${name}" profile to override.`);
     }
   }
@@ -106,6 +118,8 @@ export function createCliRunner(specInput: unknown, options: CliRunnerOptions): 
     family: "cli",
     id: options.id,
     profiles,
+    readsOutside,
+    refusalTriedOn,
     authModes,
     defaults: { ...options.defaults },
     local: spec.local,
