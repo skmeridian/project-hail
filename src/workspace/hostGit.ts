@@ -21,6 +21,7 @@ import {
   WorkspaceTamperedError,
   writeAgentRepo,
 } from "./agentRepo.js";
+import type { MergedPair } from "./conflict.js";
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
 import { pathMatcher } from "./glob.js";
@@ -88,6 +89,8 @@ export class GitHost implements HostGit {
   private readonly unfinished = new Set<string>();
   /** The merges `openConflict` laid out, by git directory. Each is in `unfinished` too. */
   private readonly opened = new Map<string, OpenMerge>();
+  /** The blob ids of the lockfiles the host rebuilt, by path. They hold for one checkout only. */
+  private readonly rebuilt = new WeakMap<Workspace, Map<string, string>>();
 
   constructor(options: GitHostOptions) {
     this.options = options;
@@ -411,6 +414,11 @@ export class GitHost implements HostGit {
       );
       await git.run(["update-ref", "HEAD", commit, ours], local);
       this.unfinished.delete(workspace.gitDir);
+      await this.rememberRebuilt(
+        workspace,
+        commit,
+        rebuild.map(({ file }) => file),
+      );
     } catch (error) {
       // When it cannot be put back either, the workspace stays unusable, and the first error counts.
       if (this.unfinished.has(workspace.gitDir)) await putBack().catch(() => undefined);
@@ -423,6 +431,25 @@ export class GitHost implements HostGit {
       head,
       regenerated: rebuild.map(({ file }) => file),
     };
+  }
+
+  /** Keeps what the host's rebuild left in each lockfile: the push policy lets just that content through. */
+  private async rememberRebuilt(
+    workspace: Workspace,
+    commit: string,
+    files: readonly string[],
+  ): Promise<void> {
+    if (files.length === 0) return;
+    const listed = await this.options.git.run(
+      ["ls-tree", "-z", "--full-tree", commit, "--", ...files],
+      { ...at(workspace), env: { GIT_LITERAL_PATHSPECS: "1" } },
+    );
+    const known = this.rebuilt.get(workspace) ?? new Map<string, string>();
+    for (const entry of splitOutput(listed.stdout, "nul")) {
+      const [, blob, file] = /^100\d+ blob ([0-9a-f]+)\t(.+)$/su.exec(entry) ?? [];
+      if (blob !== undefined && file !== undefined) known.set(file, blob);
+    }
+    this.rebuilt.set(workspace, known);
   }
 
   private lockfileRule(file: string): LockfileRegeneration | undefined {
@@ -511,6 +538,7 @@ export class GitHost implements HostGit {
     await git.run(["update-ref", `refs/heads/${workspace.branch}`, commit, merge.ours], local);
     this.opened.delete(workspace.gitDir);
     this.unfinished.delete(workspace.gitDir);
+    await this.rememberRebuilt(workspace, commit, merge.lockfiles);
     const head = await this.publishToAgent(workspace, signal);
     const plain = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text"];
     const range = ["--src-prefix=a/", "--dst-prefix=b/", merge.tree, settled];
@@ -756,6 +784,7 @@ export class GitHost implements HostGit {
       ]);
     }
     let { baseTip } = request;
+    let merge: MergedPair | undefined;
     if (request.mergedBase !== undefined && agent.sha !== expected) {
       const parents = await git.text(["rev-list", "--parents", "-n", "1", agent.sha], local);
       if (parents !== [agent.sha, expected, request.mergedBase].join(" ")) {
@@ -769,9 +798,13 @@ export class GitHost implements HostGit {
       }
       const { mergedBase } = request;
       baseTip = () => Promise.resolve(mergedBase);
+      merge = { ours: expected, theirs: mergedBase };
     }
+    const rebuilt = this.rebuilt.get(workspace);
     const facts = await readPushFacts(git, {
       ...local,
+      ...(merge === undefined ? {} : { merge }),
+      ...(rebuilt === undefined ? {} : { rebuilt }),
       expectedBranch: workspace.branch,
       branch: agent.branch,
       startHead: workspace.headSha,
