@@ -273,6 +273,8 @@ async function routeConsented(
     const { at, byId } = await optInFacts(deps, scope, threadKey);
     await allowed();
     await deps.optIns.open(threadKey, at, byId);
+    // Whoever opts in starts paid work, so the log names the account, by its id.
+    ctx.log.event("consent.opted-in", { by: byId ?? "unknown" });
   }
   const moved = thread.headSha !== head;
   if (moved) {

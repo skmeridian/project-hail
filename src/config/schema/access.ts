@@ -78,6 +78,9 @@ const permissionRole = z.enum(["none", "contributor", "maintainer"]);
  * The forge's permission level as a source of roles, read live. Off by
  * default. `read` can only be `none`: on a public repository every account
  * has it, so any role here would be a role for everybody.
+ *
+ * Switched on, it also lets everybody with `maintain` or `admin` opt a pull
+ * request in. These people can then start paid work that may end in a merge.
  */
 const forgePermission = z
   .strictObject({
