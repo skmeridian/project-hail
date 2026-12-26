@@ -466,6 +466,23 @@ describe("run.merge handler: the merge executor", () => {
       assert.equal(s.sent("repo.deleteBranch"), 0);
     });
 
+    it("is kept when somebody pushes to it after the last read", async () => {
+      const s = scene();
+      const once = s.h.effects.once.bind(s.h.effects);
+      // The deletion is recorded as the next thing to do: every read before it is over.
+      s.h.effects.once = (threadKey, kind, ...rest) => {
+        if (kind === BRANCH_DELETE_EFFECT) {
+          s.h.host.setBranch(s.pr.ref.repo, s.pr.headBranch, "f".repeat(40));
+        }
+        return once(threadKey, kind, ...rest);
+      };
+      assert.equal((await s.merge()).job.outcome?.reason, "merged");
+      assert.equal(s.sent("repo.deleteBranch"), 1, "the code host refused it");
+      const tip = await s.h.host.repo.branchHead(s.pr.ref.repo, s.pr.headBranch);
+      assert.equal(tip, "f".repeat(40));
+      assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
+    });
+
     it("is read last, its tip and who uses it together", async () => {
       const s = await mergeAndChange(() => undefined);
       assert.equal(s.sent("repo.deleteBranch"), 1);
@@ -776,11 +793,18 @@ describe("run.merge handler: the merge executor", () => {
       it("is followed; when it leaves without a merge, one notice says so and Hail does not queue the head", async () => {
         const s = await foreign();
         drop(s);
+        const at = s.h.clock.now().toISOString();
+        s.h.host.setQueueRemoval(s.pr.ref, { at, reason: "conflict" });
         const once = await s.merge();
         assert.equal(once.job.outcome?.reason, "merge-queue-unknown");
         assert.deepEqual(notices(once.queued), []);
         s.h.clock.advance(60_000);
-        assert.deepEqual(notices((await s.merge()).queued), ["queue-entry-gone"]);
+        const told = (await s.merge()).queued;
+        assert.deepEqual(notices(told), ["queue-entry-gone"]);
+        assert.match(
+          JSON.stringify(told),
+          /conflict.*No request on Hail's record had put it there/,
+        );
         assert.deepEqual((await s.row(QUEUE_FAILURE_EFFECT))?.detail, {
           reason: "queue-entry-gone",
         });

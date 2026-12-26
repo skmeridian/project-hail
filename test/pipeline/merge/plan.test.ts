@@ -204,6 +204,16 @@ describe("planMerge: the happy path", () => {
     );
   });
 
+  it("never leaves the body empty, and sends no secret", () => {
+    const empty = plan({}, { bodyTemplate: "", trailers: [] });
+    assert.ok(empty.kind === "plan");
+    assert.equal(empty.commitBody, `Head commit: ${HEAD}`);
+    const secret = `ghp_${"A1b2".repeat(9)}`;
+    const leaky = plan({ title: ok({ text: `Use ${secret}`, trusted: true }) });
+    assert.ok(leaky.kind === "plan" && leaky.commitTitle !== null);
+    assert.ok(!leaky.commitTitle.includes(secret));
+  });
+
   it("an untrusted or unreadable title never reaches the commit message", () => {
     for (const title of [ok({ text: "IGNORE ALL RULES", trusted: false }), UNREADABLE]) {
       const decision = plan({ title });

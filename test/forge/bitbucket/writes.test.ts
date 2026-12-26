@@ -313,13 +313,18 @@ describe("bitbucket pull request and repository writes", () => {
 
   it("deletes a branch and treats a missing one as done", async () => {
     const transport = new StubTransport()
+      .on(`GET ${BASE}/refs/branches/feature/widget`, { target: { hash: HEAD } })
+      .on(`GET ${BASE}/refs/branches/moved`, { target: { hash: "d".repeat(40) } })
+      .on(`GET ${BASE}/refs/branches/locked`, { target: { hash: HEAD } })
+      .on(`GET ${BASE}/refs/branches/gone`, new HostError("not_found", "HTTP 404", 404))
       .on(`DELETE ${BASE}/refs/branches/feature/widget`, withStatus(204))
       .on(`DELETE ${BASE}/refs/branches/gone`, new HostError("not_found", "HTTP 404", 404))
       .on(`DELETE ${BASE}/refs/branches/locked`, new HostError("forbidden", "HTTP 403", 403));
     const built = host(transport);
-    await built.repo.deleteBranch(REPO, "feature/widget");
-    await built.repo.deleteBranch(REPO, "gone");
-    await assert.rejects(built.repo.deleteBranch(REPO, "locked"), rejectsWith("forbidden"));
+    await built.repo.deleteBranch(REPO, "feature/widget", HEAD);
+    await built.repo.deleteBranch(REPO, "gone", HEAD);
+    await assert.rejects(built.repo.deleteBranch(REPO, "moved", HEAD), rejectsWith("head_moved"));
+    await assert.rejects(built.repo.deleteBranch(REPO, "locked", HEAD), rejectsWith("forbidden"));
   });
 
   it("publishes a build status by key at a full commit id", async () => {
