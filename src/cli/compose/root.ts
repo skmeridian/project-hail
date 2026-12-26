@@ -80,6 +80,7 @@ import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { decideForJob, lastLookOf } from "./lastLooks.js";
 import { leftBehindWatch } from "./queueLeftBehind.js";
+import { compareSharedSettings } from "./sharedSettings.js";
 import { claimWindow } from "./timeLimit.js";
 import type { ClaimWindow, TimeLimit } from "./timeLimit.js";
 import { requestReserve } from "./requestReserve.js";
@@ -438,6 +439,8 @@ export async function composeWorker(
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
         }
+        const shared = { db, store: runtimeConfig, log };
+        await compareSharedSettings(shared, config, { instanceId, workerId });
         await leases.take();
         await leftBehind(config);
         // What a person has to do is said by now.

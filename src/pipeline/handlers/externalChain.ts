@@ -15,6 +15,7 @@ import { answersSince } from "./baseSeen.js";
 import type { BaseChange } from "./baseSeen.js";
 import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
+import { requireConsent } from "./post.js";
 import {
   describeEffect,
   effect,
@@ -545,7 +546,9 @@ async function summon(
   };
 
   const named = { threadKey, kind: SUMMON_EFFECT, key, head };
-  const result = await effect(deps, ctx, target, named, () => reviewer.summon(context), probe);
+  const ask = (): Promise<SummonReceipt> => reviewer.summon(context);
+  const wanted = (): Promise<void> => requireConsent(deps, ref);
+  const result = await effect(deps, ctx, target, named, ask, probe, wanted);
   if (result.status === "not-owned") throw ownershipLost();
   // Answers that arrived after an earlier attempt count: the receipt keeps the earliest time.
   const at =

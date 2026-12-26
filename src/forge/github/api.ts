@@ -249,6 +249,12 @@ export class GitHubApi {
       ...(context.repo === undefined ? {} : { repo: context.repo }),
       ...(context.identity === undefined ? {} : { identity: context.identity }),
       ...(context.pastWritePause === undefined ? {} : { pastWritePause: true }),
+      limitIn: (answer) => {
+        const errors = isRecord(answer.json) ? answer.json["errors"] : undefined;
+        if (!Array.isArray(errors) || errors.length === 0) return null;
+        const error = this.graphqlError(errors, answer);
+        return error instanceof RateLimited ? error : null;
+      },
     });
     const body = response.json;
     if (!isRecord(body)) throw new HostError("transient", "GitHub answered GraphQL without JSON");

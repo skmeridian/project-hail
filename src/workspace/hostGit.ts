@@ -28,6 +28,8 @@ import { readHistory } from "./history.js";
 import { readPushFacts } from "./inspect.js";
 import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
+import type { OpenMerge } from "./openMerge.js";
+import { readConflicts, readSettlement } from "./openMerge.js";
 import { importAgentCommit } from "./quarantine.js";
 import { assertFullSha, assertSafeBranchName } from "./refs.js";
 import { withScratch } from "./remove.js";
@@ -35,14 +37,17 @@ import { restoreTree } from "./restoreTree.js";
 import { countNewlyIgnored, stageFiles, stageTree } from "./stage.js";
 import { mergeTrees, moveTree, takeFiles } from "./treeMerge.js";
 import type {
+  ConcludeOutcome,
   HostGit,
   LockfileRegeneration,
   MergeOptions,
   MergeOutcome,
+  OpenConflict,
   PushAuth,
   PushCheck,
   PushOutcome,
   PushRequest,
+  UnresolvedReason,
   Workspace,
 } from "./types.js";
 import { remoteRefusal } from "./remoteRefusal.js";
@@ -50,6 +55,9 @@ import { PushOutcomeUnknownError } from "./types.js";
 
 /** Fetched commits land under this prefix in a ref that lives for one call. */
 const TEMP_REFS = "refs/hail/tmp";
+
+/** The message of the merge commit after a conflict was settled. Fixed: no agent text in it. */
+const SETTLED_MESSAGE = "Merge the base branch and settle its conflicts";
 
 /** What the host git operations need. */
 export interface GitHostOptions {
@@ -78,6 +86,8 @@ export class GitHost implements HostGit {
    * What is taken from such a tree would look like the agent's own work.
    */
   private readonly unfinished = new Set<string>();
+  /** The merges `openConflict` laid out, by git directory. Each is in `unfinished` too. */
+  private readonly opened = new Map<string, OpenMerge>();
 
   constructor(options: GitHostOptions) {
     this.options = options;
@@ -145,6 +155,15 @@ export class GitHost implements HostGit {
     if (this.unfinished.has(workspace.gitDir)) {
       throw new Error("a merge in this workspace was neither finished nor put back");
     }
+    return this.hostTip(workspace, agent, signal);
+  }
+
+  /** {@link verifiedHostHead}, also while a merge is open. */
+  private async hostTip(
+    workspace: Workspace,
+    agent: AgentHead,
+    signal?: AbortSignal,
+  ): Promise<string> {
     const headFile = path.join(workspace.gitDir, "HEAD");
     const info = await lstat(headFile).catch(() => null);
     const text = info?.isFile() === true ? await readFile(headFile, "utf8") : "";
@@ -323,22 +342,13 @@ export class GitHost implements HostGit {
     if (await git.test(["merge-base", "--is-ancestor", theirs, "HEAD"], local)) {
       return { kind: "up-to-date", theirs };
     }
-    const forkPoint = await git.text(["merge-base", "HEAD", theirs], local);
-    const names = async (to: string): Promise<string[]> =>
-      splitOutput(
-        (await git.run(["diff", "--name-only", "--no-renames", "-z", forkPoint, to], local)).stdout,
-        "nul",
-      );
-    const incoming = new Set(await names(theirs));
-    const bothSides = (await names("HEAD")).filter((file) => incoming.has(file));
+    const bothSides = await this.changedOnBoth(workspace, ours, theirs, options.signal);
 
     const { tree, conflictedPaths } = await mergeTrees(git, local, {
       ...{ ours, theirs },
       attributesFrom: options.fromBase ? theirs : null,
     });
-    const rules = this.options.lockfiles;
-    const ruleFor = (file: string): LockfileRegeneration | undefined =>
-      rules.find((rule) => lower(file.slice(file.lastIndexOf("/") + 1)) === lower(rule.lockfile));
+    const ruleFor = (file: string) => this.lockfileRule(file);
     const conflict = (lockfilesOnly: boolean): MergeOutcome => ({
       ...{ kind: "conflict", theirs, conflictedPaths, lockfilesOnly },
     });
@@ -415,6 +425,133 @@ export class GitHost implements HostGit {
     };
   }
 
+  private lockfileRule(file: string): LockfileRegeneration | undefined {
+    const name = lower(file.slice(file.lastIndexOf("/") + 1));
+    return this.options.lockfiles.find((rule) => name === lower(rule.lockfile));
+  }
+
+  /** The files both sides changed since they parted. */
+  private async changedOnBoth(
+    workspace: Workspace,
+    ours: string,
+    theirs: string,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    const { git } = this.options;
+    const local = at(workspace, signal);
+    const forkPoint = await git.text(["merge-base", ours, theirs], local);
+    const names = async (to: string): Promise<string[]> => {
+      const range = ["diff", "--name-only", "--no-renames", "-z", forkPoint, to];
+      return splitOutput((await git.run(range, local)).stdout, "nul");
+    };
+    const incoming = new Set(await names(theirs));
+    return (await names(ours)).filter((file) => incoming.has(file));
+  }
+
+  async openConflict(
+    workspace: Workspace,
+    theirs: string,
+    signal?: AbortSignal,
+  ): Promise<OpenConflict> {
+    const { git } = this.options;
+    assertFullSha(theirs, "the commit to merge");
+    await this.sync(workspace, signal);
+    const local = at(workspace, signal);
+    const ours = await git.text(["rev-parse", "--verify", "HEAD^{commit}"], local);
+    const merged = await mergeTrees(git, local, { ours, theirs, attributesFrom: theirs });
+    const { tree, conflictedPaths, account } = merged;
+    if (conflictedPaths.length === 0) throw new Error("the two commits merge without a conflict");
+    const changed = await this.changedOnBoth(workspace, ours, theirs, signal);
+    const lockfiles = [...new Set([...conflictedPaths, ...changed])].filter(
+      (file) => this.lockfileRule(file) !== undefined,
+    );
+    const merge: OpenMerge = { tree, ours, theirs, conflictedPaths, lockfiles };
+    const files = await readConflicts(git, local, merge);
+    await this.rebuildIndex(workspace, ours, signal);
+    // What is in the tree from here on is not the agent's work, and must not be taken for it.
+    this.unfinished.add(workspace.gitDir);
+    this.opened.set(workspace.gitDir, merge);
+    await moveTree(git, inTree(workspace, signal), ours, tree);
+    return { files, lockfiles, account };
+  }
+
+  async concludeMerge(workspace: Workspace, options: MergeOptions = {}): Promise<ConcludeOutcome> {
+    const { git, identity, log } = this.options;
+    const { signal } = options;
+    const merge = this.opened.get(workspace.gitDir);
+    if (merge === undefined) throw new Error("no merge is open in this workspace");
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    // What the agent's repository says is not asked: its commits are no part of the result.
+    const tip = await this.hostTip(workspace, { branch: null, sha: null }, signal);
+    if (tip !== merge.ours) throw new WorkspaceTamperedError();
+    const local = at(workspace, signal);
+    const target = inTree(workspace, signal);
+
+    // From an index the host just made: only the working tree is somebody else's.
+    await this.rebuildIndex(workspace, merge.tree, signal);
+    const staged = await stageTree(git, target);
+    const { reasons: found, untouched } = await readSettlement(git, local, merge, staged.after);
+    const nested: UnresolvedReason[] = staged.nested > 0 ? ["outside-conflict"] : [];
+    const reasons = [...new Set([...found, ...nested])];
+    // Asked first: a command is run only in a tree that is settled apart from the lockfiles.
+    if (reasons.length > 0) return { kind: "unresolved", reasons };
+
+    if (merge.lockfiles.length > 0) {
+      const rebuilt = await this.rebuildLockfiles(workspace, merge, staged.after, options);
+      if (!rebuilt) {
+        log.event("workspace.lockfile.regenerate-failed", { thread: workspace.threadKey });
+        return { kind: "unresolved", reasons: ["lockfile"] };
+      }
+    }
+    const settled = await git.text(["write-tree"], local);
+    const commit = await git.text(
+      ["commit-tree", "-p", merge.ours, "-p", merge.theirs, "-m", SETTLED_MESSAGE, settled],
+      { ...local, identity },
+    );
+    await git.run(["update-ref", `refs/heads/${workspace.branch}`, commit, merge.ours], local);
+    this.opened.delete(workspace.gitDir);
+    this.unfinished.delete(workspace.gitDir);
+    const head = await this.publishToAgent(workspace, signal);
+    const plain = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text"];
+    const range = ["--src-prefix=a/", "--dst-prefix=b/", merge.tree, settled];
+    const diff = (await git.run(["diff", ...plain, ...range], local)).stdout;
+    return { kind: "merged", head, diff, regenerated: merge.lockfiles, untouched };
+  }
+
+  /**
+   * Rebuilds the lockfiles of an open merge and stages them. Whatever the
+   * tree holds in their place goes first: a rebuild starts from the incoming
+   * side's version, or from git's merge of one that did not conflict.
+   */
+  private async rebuildLockfiles(
+    workspace: Workspace,
+    { tree, theirs, conflictedPaths, lockfiles }: OpenMerge,
+    settled: string,
+    { regenerate, signal }: MergeOptions,
+  ): Promise<boolean> {
+    if (regenerate === undefined) return false;
+    const { git } = this.options;
+    const local = at(workspace, signal);
+    const target = inTree(workspace, signal);
+    const index = path.join(workspace.hostDir, "tmp", `merge-${randomBytes(6).toString("hex")}`);
+    const start = await withScratch([index], async () => {
+      const conflicted = lockfiles.filter((file) => conflictedPaths.includes(file));
+      const clean = lockfiles.filter((file) => !conflictedPaths.includes(file));
+      const own = await takeFiles(git, local, settled, { from: tree, files: clean, index });
+      if (own === null) return null;
+      return takeFiles(git, local, own, { from: theirs, files: conflicted, index });
+    });
+    if (start === null) return false;
+    await moveTree(git, target, settled, start);
+    for (const file of lockfiles) {
+      const command = this.lockfileRule(file)?.command;
+      if (command === undefined) return false;
+      if (!(await regenerate({ workspace, lockfile: file, command }))) return false;
+    }
+    await stageFiles(git, target, lockfiles);
+    return true;
+  }
+
   async commitLeftovers(
     workspace: Workspace,
     message: string,
@@ -457,11 +594,19 @@ export class GitHost implements HostGit {
     const { git } = this.options;
     await assertSealed(workspace.gitDir, workspace.gitDirSeal);
     // Nothing is taken from the agent's repository, whatever it says its head is.
-    const tip = await this.verifiedHostHead(workspace, { branch: null, sha: null }, signal);
+    const nobody = { branch: null, sha: null };
+    const open = this.opened.has(workspace.gitDir);
+    const tip = await (open
+      ? this.hostTip(workspace, nobody, signal)
+      : this.verifiedHostHead(workspace, nobody, signal));
     const tree = await lstat(workspace.path).catch(() => null);
     if (tip !== workspace.headSha || tree?.isDirectory() !== true) return false;
     await this.rebuildIndex(workspace, tip, signal);
     if (!(await restoreTree(git, inTree(workspace, signal)))) return false;
+    if (open) {
+      this.opened.delete(workspace.gitDir);
+      this.unfinished.delete(workspace.gitDir);
+    }
     await this.publishToAgent(workspace, signal);
     return true;
   }
@@ -729,6 +874,13 @@ export class GitHost implements HostGit {
     const confirmed = await this.remoteHead(workspace, request.auth);
     if (confirmed !== facts.newHead) return { kind: "head-moved", remoteHead: confirmed };
     log.event("workspace.pushed", { thread: workspace.threadKey, head: facts.newHead });
+    // How often this happens says whether the check for lost base changes misses too much.
+    const { settledByHand } = facts.mergedBase;
+    if (settledByHand > 0) {
+      log.event("workspace.pushed.settled-by-hand", {
+        ...{ thread: workspace.threadKey, head: facts.newHead, files: settledByHand },
+      });
+    }
     return { kind: "pushed", head: facts.newHead, files: facts.files.length };
   }
 }

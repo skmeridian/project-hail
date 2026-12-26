@@ -384,6 +384,25 @@ test("a fix that touches the tests that judge it hands the findings to a person"
   assert.doesNotMatch(await notice("protected-path"), /yours to settle/u);
 });
 
+test("a change of the base branch that was not found is named in the notice, a few files at most", async () => {
+  const notice = async (paths: readonly (string | undefined)[]): Promise<string> => {
+    const w = await ready();
+    const rule = { rule: "base-change-lost", action: "needs-human" } as const;
+    const violations = paths.map((path) =>
+      path === undefined ? rule : { ...rule, basePath: path },
+    );
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations };
+    w.agents.script(fixed());
+    return JSON.stringify((await run(w)).followUps);
+  };
+  assert.match(
+    await notice(["src/a.ts", "src/b`c.ts"]),
+    /could not find these changes of the base branch in the new commit: `src\/a\.ts`, `src\/b\?c\.ts`\./u,
+  );
+  assert.match(await notice(["1", "2", "3", "4", "5", "6", "7"]), /`5` and 2 more\./u);
+  assert.match(await notice([undefined]), /could not check whether the new commit holds/u);
+});
+
 type Helper = NonNullable<
   Extract<FixPushOutcome, { kind: "refused" }>["violations"][number]["helper"]
 >;

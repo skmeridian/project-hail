@@ -493,6 +493,7 @@ export function createGitHubAppTokens(
     clock: rest.clock,
     tokens: new AppJwtProvider({ issuer, privateKey, clock: rest.clock }),
     defaultHeaders: githubApiHeaders(userAgent),
+    signsIn: true,
   });
   return new GitHubAppTokens({ ...rest, app });
 }

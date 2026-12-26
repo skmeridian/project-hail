@@ -26,4 +26,4 @@ A helper belongs here only if it has no knowledge of code hosts, agents, the dat
 | `testPaths.ts`       | Default globs for test files and for what decides which tests run                           |
 | `reviewStages.ts`    | The one rule for "is a review required?" and "is this merge unreviewed?"                    |
 | `readBack.ts`        | When a comment that two spaced reads did not find counts as never posted                    |
-| `sendCheck.ts`       | Carries a job's checks (lease, for a push ownership) to the write guard, for each write     |
+| `sendCheck.ts`       | Carries a job's checks to each write: asked before it waits and again before it leaves      |
