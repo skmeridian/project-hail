@@ -14,7 +14,11 @@ export interface VerdictRecord {
   /** The thread's cycle when the verdict was recorded. */
   readonly cycle: number;
   readonly recordedAt: Date;
-  /** Structured findings or evidence, already validated by the pipeline. */
+  /**
+   * Structured findings or evidence, already validated by the pipeline.
+   * `base` in it, when present, is the base branch and its newest commit at
+   * the time of the review.
+   */
   readonly detail: JsonObject;
   /**
    * Position in the thread's append-only verdict log, assigned by the store;

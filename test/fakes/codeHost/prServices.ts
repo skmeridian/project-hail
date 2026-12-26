@@ -230,6 +230,10 @@ export function fakeReviews(world: World, withTexts = true): Reviews {
       world.enter("reviews.list", ref);
       return Promise.resolve(copy(world.pr(ref).reviews));
     },
+    dismissals: (ref) => {
+      world.enter("reviews.dismissals", ref);
+      return Promise.resolve(copy(world.pr(ref).dismissals));
+    },
     approve: (ref, body, options) => {
       world.enter("reviews.approve", ref, body, options);
       const record = world.pr(ref);

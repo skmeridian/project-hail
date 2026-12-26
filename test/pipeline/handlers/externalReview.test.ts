@@ -176,6 +176,25 @@ describe("run.external-review handler", () => {
     assert.equal((await s.h.verdicts.history(s.key)).length, 1, "redelivery appends nothing");
   });
 
+  it("records the base branch with an answer, and the same answer once however the base moves", async () => {
+    const s = scene();
+    const { repo } = s.pr.ref;
+    const branch = s.pr.baseBranch;
+    await s.run();
+    assert.deepEqual(s.h.host.callsTo("repo.branchHead"), [], "nothing to record, nothing read");
+    const tip = await s.h.host.repo.branchHead(repo, branch);
+    s.h.clock.advance(MINUTE);
+    s.h.host.addComment(s.target, HELPER, `looks good at commit ${s.pr.headSha}`);
+    await s.run();
+    s.h.host.setBranch(repo, branch, "b".repeat(40));
+    await s.run();
+    const rows = await s.h.verdicts.history(s.key);
+    assert.deepEqual(
+      rows.map((row) => row.detail["base"]),
+      [{ branch, tip }],
+    );
+  });
+
   it("does not count an approval of an earlier commit for the new head", async () => {
     const s = scene();
     await s.run();
