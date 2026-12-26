@@ -392,6 +392,16 @@ describe("run.external-agent handler", () => {
     assert.match(s.notice(ended), /read files outside its checkout/u);
   });
 
+  it("what an agent may read is asked again after a pause, before anything runs", async () => {
+    const s = scene({ runners: ["alpha"] });
+    await s.external();
+    assert.equal((await pausedFor(s, 60)).job.state, "queued");
+    s.h.clock.advance(60 * MINUTE);
+    s.h.agent.readingRefusal = "public";
+    assert.equal((await s.agentRun()).job.outcome?.reason, "external-agent-unavailable");
+    assert.equal(s.h.agent.agents.calls.length, 0);
+  });
+
   it("the agent that wrote the change never reviews it; with no other the review is unavailable", async () => {
     const s = scene();
     await s.wroteHead("alpha");
