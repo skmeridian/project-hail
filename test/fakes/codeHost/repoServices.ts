@@ -167,8 +167,12 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
           bytes > maxBytes ? { kind: "too-large", bytes } : { kind: "text", text, bytes },
         );
       },
-      deleteBranch: (repo, branch) => {
-        world.enter("repo.deleteBranch", repo, branch);
+      deleteBranch: (repo, branch, expectedHead) => {
+        world.enter("repo.deleteBranch", repo, branch, expectedHead);
+        const tip = world.repo(repo).branches.get(branch);
+        if (tip !== undefined && tip !== expectedHead) {
+          throw new HostError("head_moved", "the branch moved", 409);
+        }
         if (!world.repo(repo).branches.delete(branch)) {
           throw new HostError("not_found", `no branch ${branch}`, 404);
         }

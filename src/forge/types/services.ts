@@ -366,8 +366,12 @@ export interface RepoMeta {
    * Absent on an adapter that cannot read one.
    */
   fileAt?(repo: RepoRef, path: string, commit: Sha, maxBytes: number): Promise<RepoFile | null>;
-  /** Deletes a branch. The caller has already checked that no open pull request targets it. */
-  deleteBranch(repo: RepoRef, branch: string): Promise<void>;
+  /**
+   * Deletes a branch that points at `expectedHead`; at any other commit it
+   * throws `head_moved` and the branch stays. A branch that is gone is done.
+   * The caller has already checked that no open pull request targets it.
+   */
+  deleteBranch(repo: RepoRef, branch: string, expectedHead: Sha): Promise<void>;
   /** HTTPS clone URL with no credentials in it. */
   cloneUrl(repo: RepoRef): string;
   /** The fetchable ref for a pull request head, or null when the branch itself must be fetched. */

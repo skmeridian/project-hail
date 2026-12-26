@@ -2,6 +2,7 @@ import { isFullCommitId } from "../../util/commitId.js";
 import { isRepoFilePath } from "../../util/repoFilePath.js";
 import { HostError, isHostError } from "../types.js";
 import type { PrRef, RepoFile, RepoMeta, RepoRef, Sha, WebTarget } from "../types.js";
+import { branchMoved } from "../branchTip.js";
 import { encodeRefPath, ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { reqBool, reqInt, reqSha, reqString } from "./json.js";
@@ -138,31 +139,51 @@ export function createRepoReads(api: GitHubApi, webUrl: string = DEFAULT_WEB_URL
   };
 }
 
+const REPOSITORY_ID = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { id }
+}`;
+
+const DELETE_REF = `mutation($repo: ID!, $name: GitRefname!, $expected: GitObjectID!, $zero: GitObjectID!) {
+  updateRefs(input: {
+    repositoryId: $repo, refUpdates: [{ name: $name, beforeOid: $expected, afterOid: $zero }]
+  }) { clientMutationId }
+}`;
+
 /**
- * Builds `deleteBranch`. Deleting is idempotent: a branch that is already
- * gone is success. A refusal while the branch still exists is reported as
- * {@link ProtectedBranchRefused}. The caller has already checked that no
- * open pull request targets the branch; this function does not re-check.
+ * Builds `deleteBranch`. GitHub itself compares the commit: `updateRefs`
+ * refuses when the ref is not at `beforeOid`, and an `afterOid` of zeros
+ * deletes it. The REST deletion takes whatever is there.
+ *
+ * Deleting is idempotent: a branch that is already gone is success. A refusal
+ * is settled by reading: another commit is `head_moved`, the same one is
+ * {@link ProtectedBranchRefused}. The caller has already checked that no open
+ * pull request targets the branch; this function does not re-check.
  */
 export function createDeleteBranch(
   api: GitHubApi,
   reads: Pick<GitHubRepoReads, "branchHead">,
   pacer: WritePacer,
 ): RepoMeta["deleteBranch"] {
-  return async (repo: RepoRef, branch: string): Promise<void> => {
+  return async (repo: RepoRef, branch: string, expectedHead: Sha): Promise<void> => {
     if (branch === "") throw new HostError("validation", "a branch name is not empty");
+    if (!isFullCommitId(expectedHead)) {
+      throw new HostError("validation", "a deletion names the full commit it expects");
+    }
+    const expected = expectedHead.toLowerCase();
+    const found = await api.graphql(REPOSITORY_ID, { ...ownerAndName(repo) }, { repo });
+    const variables = {
+      repo: reqString(found, "repository.id", "GitHub response"),
+      name: `refs/heads/${branch}`,
+      expected,
+      zero: "0".repeat(expected.length),
+    };
     try {
-      await pacer.run(undefined, () =>
-        api.rest({
-          method: "DELETE",
-          path: `${repoPath(repo)}/git/refs/heads/${encodeRefPath(branch)}`,
-          repo,
-        }),
-      );
+      await pacer.run(undefined, () => api.graphql(DELETE_REF, variables, { repo }));
     } catch (err) {
       if (!isHostError(err) || (err.kind !== "validation" && err.kind !== "not_found")) throw err;
-      // 422 covers both "no such reference" and a refusal; reading tells them apart.
-      if ((await reads.branchHead(repo, branch)) === null) return;
+      const tip = await reads.branchHead(repo, branch);
+      if (tip === null) return;
+      if (tip !== expected) throw branchMoved({ cause: err });
       throw new ProtectedBranchRefused("GitHub refused to delete the branch", err.status, {
         cause: err,
         kind: "protected_branch",
