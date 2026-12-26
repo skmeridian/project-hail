@@ -50,8 +50,11 @@ function failedIn(outcome: RunOutcome, test: FailedTest): boolean | null {
  * Invariants:
  * - The checkout is in the ledger before it exists, owned by the job, and is
  *   released whatever happens, with the merged commit in it.
- * - `failed` needs both runs: the test fails at the head merged with the base,
- *   and on that same base it passes or does not exist yet.
+ * - `failed` needs three runs: the test fails twice at the head merged with
+ *   the base, and on that same base it passes or does not exist yet.
+ * - A test that fails once and passes once with the same files is unreliable.
+ *   It gets `unknown` and is not run on the base: one pass there would
+ *   blame the pull request for it.
  * - A pull request that changes what decides how tests run gets `unknown`,
  *   also for a pass: the runs use the base branch's version of it, and the
  *   queue used the pull request's.
@@ -66,14 +69,16 @@ export function createLoneRuns(options: LoneRunOptions): LoneRunPort {
     if (!isRepoPath(test.file)) return unknown("not-found");
     const runs = options.runsOf({ ...at, test: test.file, testName: test.name ?? NO_TEST });
     if (runs === null) return unknown("no-command");
-    const here = await runs.at(merged);
-    if (here === null) return unknown("not-found");
-    if (here.harnessChanged) return unknown("harness-changed");
-    const failed = failedIn(here.outcome, test);
-    if (failed === null) {
-      return unknown(here.outcome.kind === "not-found" ? "not-found" : "not-finished");
+    for (const look of ["first", "again"] as const) {
+      const here = await runs.at(merged);
+      if (here === null) return unknown("not-found");
+      if (here.harnessChanged) return unknown("harness-changed");
+      const failed = failedIn(here.outcome, test);
+      if (failed === null) {
+        return unknown(here.outcome.kind === "not-found" ? "not-found" : "not-finished");
+      }
+      if (!failed) return look === "first" ? { kind: "passed" } : unknown("unreliable");
     }
-    if (!failed) return { kind: "passed" };
     const base = await runs.at(at.base);
     // Without the file, or without the test in it, the pull request brought the test.
     if (base === null || (base.outcome.kind === "not-found" && !base.outcome.fileFailed)) {
