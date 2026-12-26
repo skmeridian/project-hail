@@ -273,6 +273,7 @@ export class FetchTransport implements HttpTransport {
   private async once(request: HttpRequest, url: URL, token: AccessToken): Promise<HttpResponse> {
     const { clock, etagCache } = this.options;
     const budget = this.options.budgetFor?.(request);
+    await budget?.refresh();
     const effect =
       this.options.effectOf?.(request) ?? (request.method === "GET" ? "read" : "write");
     const bucket = this.options.bucketOf?.(request) ?? DEFAULT_BUCKET;
@@ -309,7 +310,7 @@ export class FetchTransport implements HttpTransport {
     if (validator !== undefined) headers["if-none-match"] = validator;
 
     const raw = await this.send(request, url, headers, body);
-    budget?.observe(this.policy.budgetOf(raw.headers));
+    budget?.observe(this.policy.budgetOf(raw.headers, clock.now()));
 
     if (raw.status === 304) {
       if (cached !== undefined) {
@@ -336,7 +337,8 @@ export class FetchTransport implements HttpTransport {
     const limit = this.policy.limitOf(raw.status, raw.headers, raw.text, clock.now());
     const what = `${request.method} ${url.pathname} answered ${String(raw.status)}`;
     if (limit !== null) {
-      budget?.block(limit, effect);
+      budget?.block(limit, effect, clock.now());
+      await budget?.share();
       throw new RateLimited(`${what}: ${limit.scope} rate limit`, limit.scope, limit.resetAt);
     }
     const detail = describeBody(raw.text);

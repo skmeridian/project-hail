@@ -24,6 +24,19 @@ const READING_SCOPE = /^(?:read:[a-z_]+|user:email)$/u;
 const MERGE_SETTINGS = ["allow_merge_commit", "allow_squash_merge", "allow_rebase_merge"];
 
 /**
+ * Whether an answer to `GET /repos/{owner}/{repo}` holds the merge settings,
+ * so that its credential may write contents there. Not seeing them proves
+ * nothing. Pure.
+ */
+export function seesMergeSettings(answer: unknown): boolean {
+  return (
+    typeof answer === "object" &&
+    answer !== null &&
+    MERGE_SETTINGS.some((setting) => Object.hasOwn(answer, setting))
+  );
+}
+
+/**
  * What the answer to `GET /repos/{owner}/{repo}` shows about its token.
  * Pure. It never needs an attempt to write.
  *
@@ -51,14 +64,11 @@ export function readTokenReach(
     const named = writing.filter((scope) => /^[a-z_:]{1,40}$/u.test(scope)).join(", ");
     return { kind: "writes", because: `has scopes that can write (${named || "unknown"})` };
   }
-  const { json } = answer;
-  if (typeof json === "object" && json !== null) {
-    if (MERGE_SETTINGS.some((setting) => Object.hasOwn(json, setting))) {
-      return {
-        kind: "writes",
-        because: "is shown the merge settings, which needs the permission Contents: write",
-      };
-    }
+  if (seesMergeSettings(answer.json)) {
+    return {
+      kind: "writes",
+      because: "is shown the merge settings, which needs the permission Contents: write",
+    };
   }
   return { kind: classic && header !== undefined ? "reads-only" : "unproven" };
 }

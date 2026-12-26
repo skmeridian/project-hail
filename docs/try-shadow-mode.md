@@ -204,7 +204,12 @@ Create a label named exactly `bot` in the repository. Then let Hail check the fi
 hail config check --online
 ```
 
-It must say `configuration is valid` at the top and `nothing found that keeps Hail from working` near the end. Otherwise it lists what is wrong: a wrong App ID or repository name, a missing label, a number that is no account. It only reads. A warning about the rules of the branch does not matter here, because in shadow mode Hail does not merge.
+It must say `configuration is valid` at the top and `nothing found that keeps Hail from working` near the end. Otherwise it lists what is wrong: a wrong App ID or repository name, a missing label, a number that is no account. It only reads.
+
+Read a warning about the rules of the branch, because Hail judges them in shadow mode too:
+
+- **"The gate refuses every merge into the default branch":** every decision will be `would-not-merge`. The warning says which rule it is.
+- **"In shadow mode this stays an open condition":** the branch has classic branch protection, and an app that can only read cannot find out whether a rule limits who may push. The best decision is then `would-merge-if`. That is expected with the app of step 4, and nothing is wrong with your setup.
 
 ## 6. Start Hail
 
@@ -268,13 +273,13 @@ octo-org/widgets#12  3f2a91c0b7de  pushed head              would-merge         
 octo-org/widgets#10  c07d5518e2ab  stored fix 66ab09d1f3c4  would-merge-if (not a yes)  open: checks-green: not-available-for-an-unpushed-commit  2031-03-04 07:05 UTC
 ```
 
-| It says           | Meaning                                                                                                                                                                      |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `would-merge`     | Hail would have merged this commit.                                                                                                                                          |
-| `would-merge-if`  | Nothing speaks against it, but something is open. After a fix this is the best possible answer: the fix is stored on your machine and not pushed, so GitHub never tested it. |
-| `would-not-merge` | The reason follows, for example a hold, a limit or a red check.                                                                                                              |
-| `undecided`       | Something could not be read, or a step failed. The log says what.                                                                                                            |
-| `no decision yet` | It is still at work; the line says what comes next.                                                                                                                          |
+| It says           | Meaning                                                                                                                                                                                                                                                                                                                       |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `would-merge`     | Hail would have merged this commit.                                                                                                                                                                                                                                                                                           |
+| `would-merge-if`  | Nothing speaks against it, but something is open. After a fix this is the best possible answer: the fix is stored on your machine and not pushed, so GitHub never tested it. On a branch with classic protection it is the best answer for every commit, because the app of step 4 can only read (`push-permission-unknown`). |
+| `would-not-merge` | The reason follows, for example a hold, a limit or a red check.                                                                                                                                                                                                                                                               |
+| `undecided`       | Something could not be read, or a step failed. The log says what.                                                                                                                                                                                                                                                             |
+| `no decision yet` | It is still at work; the line says what comes next.                                                                                                                                                                                                                                                                           |
 
 If it says that a rule of the branch could not be read, the line in the log names the permission that is missing. Compare with step 4. If all of them are set, the branch has a rule that Hail cannot judge yet, and a person has to decide there.
 
@@ -351,7 +356,7 @@ Set a limit at your agent's provider as well. It is the only one that still hold
 | You want                             | Do this                                                                                                                                                                                                |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Stop Hail                            | Press Ctrl+C in its terminal. It takes nothing new and waits for the agent that is running. Press Ctrl+C again to end that agent too. The work goes back into the queue and goes on at the next start. |
-| Keep Hail away from one pull request | Remove the label `bot`. An agent that is running ends its run; its result is not used.                                                                                                                 |
+| Keep Hail away from one pull request | Remove the label you set for Hail (`bot` in this guide). An agent that is running ends its run; its result is not used.                                                                                |
 | Stop agents, and with them the cost  | Stop Hail. There is no other switch for this.                                                                                                                                                          |
 
 `hail kill-switch on` stops **merges only**. Reviews and fixes go on, and go on costing tokens. In shadow mode there is nothing to merge, so it is not the switch you want.
@@ -369,7 +374,7 @@ If the machine crashed, or you ended Hail with `kill -9`, start it again as in s
 2. Delete the database: `docker rm -f -v hail-db`.
 3. Delete the files: `rm -rf ~/hail-trial ~/hail-trial-key ~/project-hail`.
 4. On GitHub, uninstall and delete the app: in the settings where you made it, **Developer settings > GitHub Apps**, your app, **Advanced**.
-5. Delete the label `bot`.
+5. Delete the label you set for Hail (`bot` in this guide). **Not if another bot uses the same label:** then only take it off the pull requests that you gave to Hail.
 
 Hail wrote nothing else to GitHub, and it installs nothing in your system.
 
