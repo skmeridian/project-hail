@@ -125,7 +125,7 @@ const commandsOf = (old: readonly CommandTests[]): string =>
 
 const onBaseToo = (failing: string): { readonly reason: string; readonly why: string } => ({
   reason: "check-fails-on-base",
-  why: `${failing} on the merge the agent made, and on the base branch too. So the merge may be right: repair the base branch first, and then ask for a retry.`,
+  why: `${failing} on the merge the agent made, and on the base branch too. So the merge may be right: repair the base branch first.`,
 });
 
 /**

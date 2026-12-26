@@ -6,7 +6,7 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hai
 
 - [try-shadow-mode.md](try-shadow-mode.md): **your first trial**, from nothing to the first result on one machine. Hail writes nothing to GitHub.
 - [HISTORY.md](HISTORY.md): where the project started, what the earlier system taught us, and why Hail is a redesign.
-- [architecture.md](architecture.md): components, data flow, stores, job lifecycle, invariants, trust model and extension points, as the contracts define them. The modules exist as libraries; the handlers and the composition that connect them are not built.
+- [architecture.md](architecture.md): components, data flow, stores, job lifecycle, invariants, trust model and extension points, as the contracts define them. `hail worker` connects them, in shadow mode only.
 - [concepts.md](concepts.md): the vocabulary (thread, head, round, consent, verdict, gate, notice and the rest).
 - [metrics.md](metrics.md): how to look at Hail with Prometheus and Grafana, or with any OTLP receiver.
 - [observability.md](observability.md): the metric catalogue, label rules and exporters. Vendor-neutral; not every module records yet.

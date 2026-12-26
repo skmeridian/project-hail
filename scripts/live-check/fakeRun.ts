@@ -17,6 +17,7 @@ export function fakeRun(): RunContext & { readonly fake: FakeCodeHost } {
   return {
     ...{ fake, repo, selfId: SELF_ID, run: "fake" },
     pause: () => Promise.resolve(),
+    hostCommits: new Map(),
     host: guardWrites(fake, () => "live", { log: SILENT }),
     bench: {
       makeBranch: (name, from) => {
@@ -30,6 +31,13 @@ export function fakeRun(): RunContext & { readonly fake: FakeCodeHost } {
         fake.setBranch(repo, name, sha, tip === null ? [] : [tip]);
         return sha;
       },
+      makeConflict: (pr) => {
+        const sha = fake.pushHead(pr, nextCommit());
+        fake.setMergeability(pr, { conflicts: "conflicting" });
+        return Promise.resolve(sha);
+      },
+      // The fake keeps no author of a commit.
+      authorOf: () => Promise.resolve(null),
       openThread: (pr) => {
         fake.addThread(pr);
         return Promise.resolve();

@@ -548,7 +548,7 @@ describe("agent reviewer (placeholder)", () => {
   it("an author the host could not establish is not independence", () => {
     const unknowns: unknown[] = [
       { kind: "unknown" },
-      // What a careless host might store instead of saying "human".
+      // What a careless host might store instead of saying "not-hail".
       null,
       undefined,
       { kind: "runner", runner: "" },
@@ -577,16 +577,16 @@ describe("agent reviewer (placeholder)", () => {
       reviewerRunner: "runner-b",
       author: A,
     });
-    // The host recorded that a person pushed the head: any runner is independent of it.
-    const human = activity({
+    // No agent of Hail's wrote a commit: any runner is independent of the change.
+    const others = activity({
       agentReviews: [
-        record(5, { kind: "approved" }, { runner: "runner-a", author: { kind: "human" } }),
+        record(5, { kind: "approved" }, { runner: "runner-a", author: { kind: "not-hail" } }),
       ],
     });
-    const byHuman = build().reviewer.verdictAt(human, HEAD, null);
-    assert.equal(byHuman.kind, "approved");
-    assert.deepEqual(byHuman.kind === "approved" && byHuman.independence?.author, {
-      kind: "human",
+    const byOthers = build().reviewer.verdictAt(others, HEAD, null);
+    assert.equal(byOthers.kind, "approved");
+    assert.deepEqual(byOthers.kind === "approved" && byOthers.independence?.author, {
+      kind: "not-hail",
     });
     // Allowing the same runner is an explicit choice and is recorded as such.
     const same = activity({

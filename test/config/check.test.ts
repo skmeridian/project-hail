@@ -4,13 +4,16 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  checkConfig,
+  checkConfig as checkWith,
   flattenSettings,
   formatConfigCheck,
   HIDDEN,
   isSecretLike,
 } from "../../src/config/check.js";
 import { minimal } from "./fixtures.js";
+import { staffingOf } from "../../src/cli/compose/staffing.js";
+
+const checkConfig = (source: unknown) => checkWith(source, staffingOf);
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const example = (name: string): string => readFileSync(path.join(root, "examples", name), "utf8");
@@ -152,6 +155,96 @@ describe("checkConfig", () => {
       const settings = { ...roles(helper, helper), review: { distinct_from_fixer: value } };
       assert.equal(warned(settings), warns, String(value));
     }
+  });
+
+  it("compares the model families that are written down, and says when it cannot tell", () => {
+    const cli = { type: "cli", adapter: "example-cli", auth: { mode: "subscription" } };
+    const noted = (fixer: object, reviewer: Record<string, unknown>): string[] => {
+      const base = minimal();
+      const check = checkConfig({
+        ...base,
+        agents: { helper: { ...cli, ...fixer }, second: { ...cli, family: "Acme" }, third: cli },
+        reviewers: { outside: reviewer },
+        defaults: {
+          ...(base["defaults"] as Record<string, unknown>),
+          external_review: { reviewers: ["outside"] },
+        },
+      });
+      assert.equal(check.ok, true, JSON.stringify(check.problems));
+      const families = check.notes.filter((note) =>
+        note.path.endsWith("external_review.reviewers"),
+      );
+      return families.map((note) => note.message.split(" ").slice(0, 2).join(" "));
+    };
+    const hosted = { type: "comment-pattern", accounts: ["5150"], approve_pattern: "^ok" };
+    const acme = { family: "acme" };
+    assert.deepEqual(noted(acme, { ...hosted, family: "ACME" }), ["outside and"]);
+    assert.deepEqual(noted(acme, { ...hosted, family: "other" }), []);
+    assert.deepEqual(noted(acme, hosted), ["cannot tell"]);
+    assert.deepEqual(noted({}, { ...hosted, family: "acme" }), ["cannot tell"]);
+    assert.deepEqual(noted({}, hosted), [], "nobody asked");
+    assert.deepEqual(noted(acme, { type: "agent", agents: ["second"] }), ["outside and"]);
+    assert.deepEqual(noted(acme, { type: "agent", agents: ["third"] }), ["cannot tell"]);
+    assert.deepEqual(noted(acme, { type: "native-review", accounts: ["1002"] }), [], "a person");
+  });
+
+  it("lists who takes each role, and says when independence or rotation cannot be had", () => {
+    const one = { type: "cli", adapter: "example-cli", auth: { mode: "subscription" } };
+    const slug = "octo-org/widgets";
+    const staffed = (review: object, fix: object, apart?: string) => {
+      const base = minimal();
+      const defaults = {
+        ...(base["defaults"] as Record<string, unknown>),
+        roles: { review, fix },
+        ...(apart === undefined ? {} : { fix: { distinct_from_reviewer: apart } }),
+      };
+      const check = checkConfig({ ...base, agents: { a: one, b: one, c: one }, defaults });
+      assert.deepEqual(check.problems, []);
+      const at = (issues: typeof check.notes) =>
+        issues
+          .map(({ path: where }) => where.replace(`repos["${slug}"].`, ""))
+          // What is said about the checks of a repository is not about its agents.
+          .filter((where) => !where.startsWith("checks."));
+      return {
+        check,
+        lines: check.agents[slug],
+        warnings: at(check.warnings),
+        notes: at(check.notes),
+      };
+    };
+    const turning = (...agents: string[]) => ({ agents, rotate_every_rounds: 1 });
+
+    const three = staffed(turning("a", "b", "c"), { ...turning("b", "a", "c"), failover: ["c"] });
+    assert.deepEqual(three.lines, [
+      "review: a, b, c (rotates every round); not the agent that wrote the change: require",
+      "fix: b, a, c (rotates every round); failover c; not the agent that raised the findings: prefer",
+    ]);
+    assert.deepEqual([three.warnings, three.notes], [[], []]);
+    assert.match(
+      formatConfigCheck(three.check),
+      /\nagents of octo-org\/widgets:\n {2}review: a, b, c/u,
+    );
+
+    const two = staffed(turning("a", "b"), turning("a", "b"));
+    assert.deepEqual(two.warnings, []);
+    assert.deepEqual(two.notes, [
+      "roles.review.rotate_every_rounds",
+      "roles.fix.rotate_every_rounds",
+    ]);
+    assert.ok(two.check.notes.some(({ message }) => message.startsWith("never reaches b ")));
+
+    const alone = { agents: ["a"] };
+    assert.deepEqual(staffed(turning("b", "c"), alone, "require").warnings, []);
+    // The only reviewer raises every finding, so the only fixer could never answer one.
+    assert.deepEqual(staffed(alone, alone, "require").warnings, ["fix.distinct_from_reviewer"]);
+    assert.deepEqual(staffed(alone, alone).notes, ["fix.distinct_from_reviewer"]);
+    // The reviewer is pinned and the fixer must differ from it, so it never reviews its own fix.
+    const pinned = staffed({ agents: ["a", "b"], pinned: "a" }, { agents: ["a", "b"] }, "require");
+    assert.deepEqual([pinned.warnings, pinned.notes], [[], []]);
+    assert.equal(
+      pinned.lines?.[1],
+      "fix: a, b (in order of preference, no rotation); not the agent that raised the findings: require",
+    );
   });
 
   it("warns about a declared secret nothing refers to and a repository this instance does not own", () => {

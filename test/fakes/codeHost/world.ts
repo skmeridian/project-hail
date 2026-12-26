@@ -37,7 +37,7 @@ import type {
 
 /** Every operation of the fake, named `<service>.<method>`. Failure injection and the call log use these names. */
 export type FakeOp =
-  | `prs.${"get" | "list" | "mergeability" | "size" | "files" | "diff" | "create" | "update" | "setDraft" | "merge"}`
+  | `prs.${"get" | "list" | "mergeability" | "size" | "files" | "commits" | "diff" | "create" | "update" | "setDraft" | "merge"}`
   | `comments.${"post" | "list" | "get"}`
   | `labels.${"list" | "add" | "remove" | "ensure" | "find"}`
   | `reviews.${"list" | "texts" | "dismissals" | "approve" | "approvals" | "requestReview"}`
@@ -149,7 +149,10 @@ export interface RepoRecord {
   readonly requiredChecks: Map<string, RequiredChecks>;
   /** Remarks by `CheckRun.annotationsId`. */
   readonly annotations: Map<string, readonly CheckAnnotation[]>;
-  readonly commits: Map<Sha, { parents: readonly Sha[]; committedAt: string }>;
+  readonly commits: Map<
+    Sha,
+    { parents: readonly Sha[]; committedAt: string; accountIds?: readonly string[] }
+  >;
   readonly behind: Map<string, number>;
   readonly compare: Map<string, ChangedFile[]>;
   readonly pipelines: PipelineRun[];
