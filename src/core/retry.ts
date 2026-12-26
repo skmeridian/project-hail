@@ -275,6 +275,8 @@ export function decideAfterError(
         availableAt,
         reason,
         error,
+        // The job's own row counts its re-queues too, and a budget may stay used up for a month.
+        ...(opens && nowMs < classified.retryAt.getTime() ? { uncounted: true as const } : {}),
       };
     }
 
