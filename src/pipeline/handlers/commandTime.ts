@@ -18,8 +18,14 @@ import { recordFact, standingRow } from "./effect.js";
 
 /** Effect kind: a time of the code host at which the pull request was at a head. Key and head = the commit, detail `{ at }`. */
 export const HEAD_AT_EFFECT = "head-at";
-/** Effect kind: when the newest `unhold` that was handled and allowed was written. One row per thread, detail `{ at }`. */
-export const UNHOLD_AT_EFFECT = "unhold-at";
+/**
+ * Effect kinds: when the newest command that was handled and allowed was
+ * written, for the two that answer an earlier one: `unhold` a `hold`, `on` an
+ * `off`. One row per thread, detail `{ at }`.
+ */
+const ANSWERED_AT = { unhold: "unhold-at", on: "on-at" } as const;
+/** A command that ends what an earlier one asked for. */
+export type AnsweringCommand = keyof typeof ANSWERED_AT;
 const NEWEST = "newest";
 /** Shortest commit name a command may give, as in `bot:approve 1a2b3c4`. */
 export const MIN_COMMIT_CHARS = 7;
@@ -142,43 +148,45 @@ export function namesHead(named: readonly string[], head: string): boolean {
   );
 }
 
-/** When the newest allowed `unhold` of a thread was written; null when there was none. */
-async function newestUnhold(
+/** When the newest allowed `name` of a thread was written; null when there was none. */
+async function newestAnswer(
   deps: Pick<HandlerDeps, "effects">,
   threadKey: string,
+  name: AnsweringCommand,
 ): Promise<number | null> {
-  const at = (await deps.effects.get(threadKey, UNHOLD_AT_EFFECT, NEWEST))?.detail?.["at"];
+  const row = await deps.effects.get(threadKey, ANSWERED_AT[name], NEWEST);
+  const at = row?.detail?.["at"];
   return typeof at === "string" ? timeOf(at) : null;
 }
 
 /**
- * Remembers an `unhold` that was allowed, by when it was written. An older one
+ * Remembers an allowed `unhold` or `on`, by when it was written. An older one
  * than the one known changes nothing, nor does one without a time.
  */
-export async function noteUnhold(
+export async function noteAnswer(
   deps: Pick<HandlerDeps, "effects">,
   threadKey: string,
-  comment: Comment,
+  name: AnsweringCommand,
+  written: Date | null,
 ): Promise<void> {
-  const written = writtenAt(comment);
-  const known = await newestUnhold(deps, threadKey);
+  const known = await newestAnswer(deps, threadKey, name);
   if (written === null || (known !== null && known >= written.getTime())) return;
-  await deps.effects.confirm(threadKey, UNHOLD_AT_EFFECT, NEWEST, { at: written.toISOString() });
+  await deps.effects.confirm(threadKey, ANSWERED_AT[name], NEWEST, { at: written.toISOString() });
 }
 
 /**
- * Whether the hold that `comment` asks for was over before Hail recorded it:
- * an allowed `unhold` is newer. False when a time is not known or both are
- * equal, so the hold counts then.
+ * Whether what was asked for at `written` was over before Hail recorded it: an
+ * allowed `name` is newer. False when a time is not known or both are equal,
+ * so a hold and a stop count then.
  */
-export async function liftedAlready(
+export async function isAnswered(
   deps: Pick<HandlerDeps, "effects">,
   threadKey: string,
-  comment: Comment,
+  name: AnsweringCommand,
+  written: Date | null,
 ): Promise<boolean> {
-  const written = writtenAt(comment);
-  const lifted = await newestUnhold(deps, threadKey);
-  return written !== null && lifted !== null && written.getTime() < lifted;
+  const answered = await newestAnswer(deps, threadKey, name);
+  return written !== null && answered !== null && written.getTime() < answered;
 }
 
 /**
