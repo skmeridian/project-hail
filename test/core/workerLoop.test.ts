@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { LONG_KINDS } from "../../src/core/types.js";
+import { HEAVY_KINDS } from "../../src/core/types.js";
 import type { ClaimedJob, JobKind, WorkerMode } from "../../src/core/types.js";
 import { LONG_START_WINDOW_MS, startClaimLoop } from "../../src/core/workerLoop.js";
 import type { ClaimHold, ClaimLoopDeps, LongLoad, WorkerCaps } from "../../src/core/workerLoop.js";
@@ -169,7 +169,7 @@ describe("claim loop caps", () => {
     const r = rig(
       "loop",
       [
-        claimedJob("1", "run.fixer", 1),
+        claimedJob("1", "run.scan", 1),
         claimedJob("2", "run.internal-review", 2),
         claimedJob("3", "comment", 3),
       ],
@@ -178,7 +178,7 @@ describe("claim loop caps", () => {
     );
     await flush();
     assert.deepEqual([...r.running.keys()], ["1", "3"]);
-    assert.deepEqual([...(r.excludes.at(-1) ?? [])].sort(), [...LONG_KINDS].sort());
+    assert.deepEqual([...(r.excludes.at(-1) ?? [])].sort(), [...HEAVY_KINDS].sort());
     await r.finish("1");
     assert.ok(r.running.has("2"), "the long lane reopens when its job ends");
     r.loop.stop();
@@ -223,12 +223,12 @@ describe("claim loop caps", () => {
 });
 
 describe("claim loop holds, drains and failures", () => {
-  it("holds only agent jobs while the gate says so, and only once one is running", async () => {
+  it("holds only heavy jobs while the gate says so, and only once one is running", async () => {
     let hold: ClaimHold = { hold: true, reason: "low-memory" };
     const seen: LongLoad[] = [];
     const queue = [
       claimedJob("1", "run.fixer", 1),
-      claimedJob("2", "run.fixer", 2),
+      claimedJob("2", "run.measure", 2),
       claimedJob("3", "comment", 3),
     ];
     const r = rig("loop", queue, {

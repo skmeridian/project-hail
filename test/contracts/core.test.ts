@@ -135,6 +135,7 @@ describe("core contracts", () => {
       supersedeQueued: () => Promise.resolve(0),
       reap: () => Promise.resolve({ requeued: [], superseded: [] }),
       reapDeadHolders: () => Promise.resolve({ requeued: [], superseded: [] }),
+      dueJobs: () => Promise.resolve([]),
       stats: () =>
         Promise.resolve({
           byState: { queued: 0, claimed: 1, done: 0, failed: 0 },

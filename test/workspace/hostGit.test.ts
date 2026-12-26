@@ -13,9 +13,9 @@ import type { PushAuth } from "../../src/workspace/types.js";
 import { guardWrites } from "../../src/forge/writeGuard.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../fakes/logger.js";
-import { WorkspaceTamperedError } from "../../src/workspace/agentRepo.js";
+import { agentConfig, WorkspaceTamperedError } from "../../src/workspace/agentRepo.js";
 import type { Origin, TempRoot } from "./support/harness.js";
-import { commitFiles, systemClock, TEST_IDENTITY } from "./support/harness.js";
+import { commitFiles, systemClock, TEST_FORMAT, TEST_IDENTITY } from "./support/harness.js";
 import type { PushRig } from "./support/pushRig.js";
 import { makePushRig } from "./support/pushRig.js";
 import type { HostRig } from "./support/rig.js";
@@ -148,9 +148,8 @@ describe("GitHost", () => {
       await writeFile(
         path.join(agentGit, "config"),
         [
+          agentConfig(process.platform, TEST_FORMAT),
           "[core]",
-          "\trepositoryformatversion = 0",
-          "\tbare = false",
           `\thooksPath = ${slash(path.join(agentGit, "hooks"))}`,
           `\tsshCommand = "${command}"`,
           '[filter "evil"]',
@@ -586,7 +585,7 @@ describe("GitHost", () => {
       await commitFiles(root.git, ws.path, { "src/topic.txt": "topic\n" }, "remove");
       const diff = await rig.host.pendingDiff(ws);
       assert.match(diff, /^\+for a moment$/mu);
-      assert.equal(diff.match(/^commit [0-9a-f]{40}$/gmu)?.length, 2);
+      assert.equal(diff.match(/^commit [0-9a-f]{40,64}$/gmu)?.length, 2);
     } finally {
       await lease.release();
     }

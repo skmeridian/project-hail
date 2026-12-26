@@ -30,7 +30,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "exhaustion.preserve_work", normal: true },
   { path: "exhaustion.notify.pr_notice", normal: true },
   { path: "exhaustion.notify.webhook" },
-  { path: "cleanup.delete_merged_branches", normal: false },
   { path: "notices.max_size", normal: "48KB" },
   { path: "notices.quote_limit", normal: "4KB" },
   { path: "notices.post_attempts", normal: 3 },
