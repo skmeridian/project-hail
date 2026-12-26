@@ -26,6 +26,7 @@ import {
 } from "../../../src/pipeline/merge/index.js";
 import type { GateConfig } from "../../../src/pipeline/gate/inputs.js";
 import { refusal } from "../../../src/pipeline/merge/refusal.js";
+import { mentionsRetry, withoutRetry } from "../../../src/pipeline/notices.js";
 import * as contract from "../../../src/pipeline/types.js";
 import type { StopKind } from "../../../src/pipeline/types.js";
 import {
@@ -113,6 +114,34 @@ function refused(decision: MergeDecision): MergeRefusal {
   }
   return decision;
 }
+
+describe("planMerge: the advice to try again", () => {
+  const retryTag = "own:again";
+  const cases: Readonly<Record<string, () => MergeDecision>> = {
+    "queue-failed-at-head": () =>
+      plan(
+        { queueFailure: ok({ head: HEAD, reason: "queue-evicted" }) },
+        { mode: "queue", retryTag },
+      ),
+    "budget-exhausted": () => plan({ budget: { stopped: true } }, { retryTag }),
+    "queue-unreadable": () => plan({ queueFailure: UNREADABLE }, { mode: "queue", retryTag }),
+    "head-unknown": () => {
+      const config = { ...CONFIG, retryTag };
+      return planMerge({ ...factsFor(GOOD, config), expectedHead: "" }, config, CAPS, NOW);
+    },
+  };
+  for (const [name, decide] of Object.entries(cases)) {
+    it(`names the configured word, in a sentence of its own: ${name}`, () => {
+      const { notice } = refused(decide());
+      assert.ok(notice);
+      assert.ok(mentionsRetry(notice.actions, retryTag), notice.actions.join(" "));
+      const kept = withoutRetry(notice.actions, retryTag, "A limit was reached.");
+      assert.equal(mentionsRetry(kept, retryTag), false);
+      assert.doesNotMatch(kept.join(" "), /retry|comment|again from/iu);
+      if (name !== "head-unknown") assert.ok(kept.length > 1, "the other advice stays");
+    });
+  }
+});
 
 describe("planMerge: the happy path", () => {
   it("plans a direct squash merge for the expected head", () => {
@@ -521,13 +550,7 @@ describe("planMerge: every unreadable precondition is a refusal, never a plan", 
     // If a fact is added to the scenario, it must be added to one of the tables here.
     // `budget` and `checks` are other modules' decisions, not reads; their rows are above.
     const covered = new Set<string>([...facts.map(([f]) => f), "checks", "budget", "queueFailure"]);
-    const informational = new Set([
-      "threadKey",
-      "expectedHead",
-      "headSince",
-      "openPrsTargetingHead",
-      "title",
-    ]);
+    const informational = new Set(["threadKey", "expectedHead", "headSince", "branchUse", "title"]);
     for (const key of Object.keys(GOOD)) {
       assert.ok(covered.has(key) || informational.has(key), `fact ${key} has no unreadable test`);
     }
@@ -578,11 +601,11 @@ describe("planMerge: order", () => {
     // request the plan is built from, and no condition but `gate` changes its answer with the
     // gate's result, for any scenario.
     assert.deepEqual(Object.keys(factsFor(GOOD, CONFIG)).sort(), [
+      "branchUse",
       "eligibility",
       "expectedHead",
       "headSince",
       "killSwitch",
-      "openPrsTargetingHead",
       "pr",
       "queueFailure",
       "threadKey",
@@ -898,6 +921,7 @@ describe("planMerge: windows, strategy and mode", () => {
 });
 
 describe("the head branch after a merge", () => {
+  const UNUSED = { isDefault: false, openInto: 0, openFrom: 0 };
   const cfg = { deleteBranch: true, protectedBranches: ["main", "release/*"] };
   const rows: readonly (readonly [
     string,
@@ -905,44 +929,61 @@ describe("the head branch after a merge", () => {
     boolean,
     string,
   ])[] = [
-    ["safe", [PR, ok(0), cfg], true, "safe"],
-    ["not configured", [PR, ok(0), { ...cfg, deleteBranch: false }], false, "not-configured"],
-    ["a fork's branch", [{ ...PR, headIsFork: true }, ok(0), cfg], false, "fork-branch"],
+    ["safe", [PR, ok(UNUSED), cfg], true, "safe"],
+    ["not configured", [PR, ok(UNUSED), { ...cfg, deleteBranch: false }], false, "not-configured"],
+    ["a fork's branch", [{ ...PR, headIsFork: true }, ok(UNUSED), cfg], false, "fork-branch"],
     [
       "the base branch itself",
-      [{ ...PR, headBranch: "main" }, ok(0), { ...cfg, protectedBranches: [] }],
+      [{ ...PR, headBranch: "main" }, ok(UNUSED), { ...cfg, protectedBranches: [] }],
       false,
       "is-base-branch",
     ],
     [
       "a protected branch",
-      [{ ...PR, headBranch: "release/2.0" }, ok(0), cfg],
+      [{ ...PR, headBranch: "release/2.0" }, ok(UNUSED), cfg],
       false,
       "protected-branch",
     ],
     [
       "another open pull request targets it",
-      [PR, ok(1), cfg],
+      [PR, ok({ ...UNUSED, openInto: 1 }), cfg],
       false,
       "has-dependent-pull-requests",
     ],
-    ["dependents could not be read", [PR, UNREADABLE, cfg], false, "dependents-unreadable"],
-    ["dependents rate-limited", [PR, RATE_LIMITED, cfg], false, "dependents-unreadable"],
-    ["a nonsense dependent count", [PR, ok(Number.NaN), cfg], false, "has-dependent-pull-requests"],
+    ["its use could not be read", [PR, UNREADABLE, cfg], false, "branch-use-unreadable"],
+    ["its use rate-limited", [PR, RATE_LIMITED, cfg], false, "branch-use-unreadable"],
+    [
+      "a nonsense count",
+      [PR, ok({ ...UNUSED, openInto: Number.NaN }), cfg],
+      false,
+      "has-dependent-pull-requests",
+    ],
+    [
+      "another open pull request comes from it",
+      [PR, ok({ ...UNUSED, openFrom: 1 }), cfg],
+      false,
+      "has-other-pull-requests",
+    ],
+    [
+      "the default branch",
+      [PR, ok({ ...UNUSED, isDefault: true }), cfg],
+      false,
+      "is-default-branch",
+    ],
   ];
   for (const [title, args, del, reason] of rows) {
     it(`${title}: ${del ? "delete" : "keep"}`, () => {
-      const [pr, dependents, config] = args;
+      const [pr, use, config] = args;
       assert.deepEqual(forecastBranchDeletion(...args), { wouldDelete: del, reason });
       const merged = ok({ ...PR, ...pr, state: "merged" as const });
-      const decided = decideBranchDeletion(merged, PR.headSha, dependents, config);
+      const decided = decideBranchDeletion(merged, PR.headSha, use, config);
       assert.deepEqual(decided, { delete: del, reason });
     });
   }
 
   it("is kept unless the pull request was read as merged at the expected head", () => {
     const decide = (pr: MergeFacts["pr"], head = PR.headSha): unknown =>
-      decideBranchDeletion(pr, head, ok(0), cfg);
+      decideBranchDeletion(pr, head, ok(UNUSED), cfg);
     const merged = ok({ ...PR, state: "merged" as const });
     assert.deepEqual(decide(merged), { delete: true, reason: "safe" });
     for (const state of ["open", "closed"] as const) {
@@ -956,11 +997,11 @@ describe("the head branch after a merge", () => {
   });
 
   it("the merge is still planned when the branch is kept", () => {
-    const decision = plan({ openPrsTargetingHead: UNREADABLE });
+    const decision = plan({ branchUse: UNREADABLE });
     assert.ok(decision.kind === "plan");
     assert.deepEqual(decision.deleteBranch, {
       wouldDelete: false,
-      reason: "dependents-unreadable",
+      reason: "branch-use-unreadable",
     });
   });
 });

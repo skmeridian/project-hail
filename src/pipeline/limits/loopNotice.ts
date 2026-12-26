@@ -262,7 +262,7 @@ export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
   const { what, why, first } = describe(halt);
   if (halt.unmeasured !== undefined && halt.unmeasured !== "total") {
     const actions = [...first, "No command can skip this check."];
-    return { reason: "size-unmeasurable", what, why, actions };
+    return { reason: "size-unmeasurable", what, why, actions, atCeiling: true };
   }
   const reason =
     halt.progress === undefined
@@ -270,5 +270,6 @@ export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
       : halt.progress.reason === "claims-untestable"
         ? "checks-not-configured"
         : `no-progress-${halt.progress.reason}`;
-  return { reason, what, why, actions: [...first, resume(halt, extendCommand)] };
+  const actions = [...first, resume(halt, extendCommand)];
+  return { reason, what, why, actions, ...(halt.atCeiling ? { atCeiling: true } : {}) };
 }

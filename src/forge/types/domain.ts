@@ -396,6 +396,8 @@ export interface CheckRun {
   readonly source?: string;
   /** The pipeline or workflow run it belongs to, when there is one. */
   readonly pipelineId?: string;
+  /** What `Checks.annotations` reads its remarks by. Absent: it has none to read. */
+  readonly annotationsId?: string;
   readonly url?: string;
   readonly completedAt?: IsoTime;
   /** The commit the result is for. A result for another commit says nothing about the head. */
@@ -416,8 +418,18 @@ export interface CheckRun {
   readonly required?: boolean;
 }
 
+/** A remark a check attached to a place in the commit it tested. Untrusted text, not redacted. */
+export interface CheckAnnotation {
+  /** A path in the repository, as the check wrote it. */
+  readonly path: string;
+  readonly line?: number;
+  readonly level: "failure" | "warning" | "notice" | "unknown";
+  readonly title?: string;
+  readonly message?: string;
+}
+
 /**
- * A result that ran with another version of its workflow file than the default
+ * A result from a commit with another version of its workflow file than the default
  * branch has now, or with one that branch does not have.
  *
  * Invariant: this explains why the result does not count. It is never a reason

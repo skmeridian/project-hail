@@ -122,13 +122,22 @@ function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
         ? { kind: "tampered" }
         : {
             kind: "refused",
-            violations: outcome.violations.map(({ rule, action, path, basis, importedBy }) => ({
-              ...{ rule, action },
-              // Paths are untrusted text: they go on only where the notice needs them.
-              ...(path === undefined || basis === undefined
-                ? {}
-                : { helper: { path, basis, ...(importedBy === undefined ? {} : { importedBy }) } }),
-            })),
+            violations: outcome.violations.map(
+              ({ rule, action, path, basis, data, importedBy }) => ({
+                ...{ rule, action },
+                // Paths are untrusted text: they go on only where the notice needs them.
+                ...(path === undefined || basis === undefined || data === undefined
+                  ? {}
+                  : {
+                      helper: {
+                        path,
+                        basis,
+                        data,
+                        ...(importedBy === undefined ? {} : { importedBy }),
+                      },
+                    }),
+              }),
+            ),
           };
     default:
       return outcome;
@@ -245,14 +254,14 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           pull: await measured({}),
         };
       },
-      runChecks: async (commit, signal) => {
+      runChecks: async (commit, proofs, signal) => {
         // Nothing was committed, so nothing would be pushed.
         if (commit === workspace.headSha) return { kind: "none" };
         const { jobId, onActivity } = request;
         const more = onActivity === undefined ? {} : { onActivity };
         const { runFixChecks } = options;
         if (runFixChecks === undefined) throw new Error("no runner of the checks is composed");
-        return runFixChecks({ workspace, commit, jobId, signal, ...more });
+        return runFixChecks({ workspace, commit, proofs, jobId, signal, ...more });
       },
       push: async (mode, commit) => {
         let outcome: PushOutcome;

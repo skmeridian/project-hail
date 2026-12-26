@@ -1,3 +1,4 @@
+import { FULL_COMMIT_ID } from "../util/commitId.js";
 import { normalisePath } from "./pathMatch.js";
 
 /** One line a change adds, with where it lands in the new file. */
@@ -54,9 +55,12 @@ export interface ParsedDiff {
 }
 
 /** The line `git log --format="commit %H"` prints before each commit's diff. */
-const COMMIT = /^commit ([0-9a-f]{40}|[0-9a-f]{64})$/u;
+const COMMIT = new RegExp(`^commit (${FULL_COMMIT_ID})$`, "u");
 /** The line `readHistory` puts before a stored commit object: its id, and its number of lines or `too-long`. */
-const COMMIT_OBJECT = /^commit-object ([0-9a-f]{40}|[0-9a-f]{64}) (\d+|too-long)$/u;
+const COMMIT_OBJECT = new RegExp(
+  String.raw`^commit-object (${FULL_COMMIT_ID}) (\d+|too-long)$`,
+  "u",
+);
 /** What git prints in place of content it does not show. */
 const LEFT_OUT = /^(?:Binary files .* differ|GIT binary patch)$/u;
 const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;

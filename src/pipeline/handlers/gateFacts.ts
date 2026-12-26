@@ -13,7 +13,7 @@ import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
 import { namedFix } from "../gate/threadAnswers.js";
-import type { ChecksInput, GateInputs, VerifiedFixInput } from "../gate/inputs.js";
+import type { ChecksInput, GateInputs, ScanInput, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
@@ -82,6 +82,11 @@ export interface GateRuleFacts {
   readonly files: Readable<readonly ChangedFile[]>;
   readonly commits: Readable<readonly unknown[]>;
   readonly waivers: Readable<readonly unknown[]>;
+  /**
+   * Whether the change touches a script that CI calls ({@link ScanReading}).
+   * Absent: nobody looked, which is never "no".
+   */
+  readonly scripts?: ScanInput;
 }
 
 /**
@@ -119,6 +124,8 @@ export interface GateFactSources {
    * approval. False saves reading the roles of approvers. Absent: true.
    */
   asksForApproval?(repo: RepoRef): boolean;
+  /** Whether an optional rule of the repository reads the changed files. False saves the request. Absent: true. */
+  rulesReadFiles?(repo: RepoRef): boolean;
   /** The branches Hail merges into besides the default branch, by exact name. */
   baseBranches(repo: RepoRef): readonly string[];
   /** Stable account ids whose reply answers a review thread. */
@@ -371,7 +378,8 @@ export async function readGateFacts(
       }),
       attempt(async () => {
         if (stages.internal === "off") return null;
-        return reviewAtHead(deps.verdicts, threadKey, head, writeModeOf(host, repo) === "shadow");
+        const shadow = writeModeOf(host, repo) === "shadow";
+        return reviewAtHead(deps.verdicts, scope, pull, threadKey, shadow);
       }),
       attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
@@ -401,7 +409,9 @@ export async function readGateFacts(
   const sources = deps.facts;
   const readRules = async (): Promise<GateRuleFacts> => {
     const [files, commits, waivers] = await Promise.all([
-      attempt(() => host.prs.files(ref)),
+      (sources.rulesReadFiles?.(repo) ?? true)
+        ? attempt(() => host.prs.files(ref))
+        : unreadable("unreadable", "not-asked"),
       wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
       wired(
         sources.ruleWaivers &&
@@ -410,10 +420,11 @@ export async function readGateFacts(
     ]);
     return { head, files, commits, waivers };
   };
-  const rules = kept?.rules ?? (await readRules());
   const readStored = () =>
     decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
   const scans = kept?.scans ?? (await readStored());
+  const { scripts } = scans;
+  const rules = kept?.rules ?? { ...(await readRules()), ...(scripts && { scripts }) };
 
   const [checksInput, news, pendingInstruction, verifiedFixes, settledReplies] = await Promise.all([
     deps.facts.checks(pull, checks),

@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { idListed, isBotIdentity } from "../../authz/roles.js";
 import type { Actor, ReviewThread, ThreadReply } from "../../forge/types.js";
 import { countsUnread, requestCounts } from "../gate/changeRequests.js";
+import { replyName } from "../gate/threadAnswers.js";
 import { accountRole } from "./accountRole.js";
 import type { KeptRoles } from "./accountRole.js";
 import { accountOf } from "./common.js";
@@ -62,7 +63,7 @@ async function weigh(
 }
 
 /**
- * The ids of the replies after Hail's first one in each thread by a person
+ * The names (`replyName`) of the replies after Hail's first one in each thread by a person
  * who is not in `trustedIds` and whose word counts all the same (`weigh`).
  * Such a comment objects like a trusted person's; it settles nothing.
  *
@@ -82,20 +83,50 @@ export async function readObjections(
   const { externalReviewerIds } = scope.settings;
   const objections: string[] = [];
   const failures: Error[] = [];
-  for (const { replies } of threads) {
+  for (const thread of threads) {
+    const { replies } = thread;
     const first = replies.findIndex(({ author }) => idListed(author?.id ?? "", selfIds));
-    for (const { id = "", author, body, published } of first < 0 ? [] : replies.slice(first + 1)) {
+    for (const reply of first < 0 ? [] : replies.slice(first + 1)) {
+      const { author, body, published } = reply;
       if (author === null || !published || body.trim() === "") continue;
       const by = author.id ?? "";
       if (idListed(by, [...selfIds, ...externalReviewerIds, ...trustedIds])) continue;
       const { counts, failure } = await weigh(deps, scope, author, kept);
-      if (counts) objections.push(id);
+      if (counts) objections.push(replyName(thread, reply));
       if (failure !== undefined) failures.push(failure);
     }
   }
   const [failure] = failures;
   if (failure !== undefined && failures.length === objections.length) throw failure;
   return objections;
+}
+
+/**
+ * Whether somebody whose word counts opened the thread or wrote in it: a
+ * configured external reviewer, a person (`weigh`), or an account the code
+ * host cannot name any more. Hail itself does not count.
+ *
+ * Invariant: when somebody counts only because of a failure that may pass, and
+ * nobody else does, that failure is thrown, so the caller reads again.
+ */
+export async function takesPart(
+  deps: HandlerDeps,
+  scope: Scope,
+  { author, replies }: ReviewThread,
+  kept?: KeptRoles,
+): Promise<boolean> {
+  const selfIds = deps.self(scope.repo.forgeId).accountIds;
+  let failed: Error | undefined;
+  const authors = replies.filter(({ published }) => published).map((reply) => reply.author);
+  for (const one of [author, ...authors]) {
+    if (one === null || idListed(one.id ?? "", scope.settings.externalReviewerIds)) return true;
+    if (idListed(one.id ?? "", selfIds)) continue;
+    const { counts, failure } = await weigh(deps, scope, one, kept);
+    if (counts && failure === undefined) return true;
+    failed ??= failure;
+  }
+  if (failed !== undefined) throw failed;
+  return false;
 }
 
 /**

@@ -242,6 +242,7 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.equal(winter.mode, "direct");
     assert.equal(winter.strategy, "squash");
     assert.equal(winter.deleteBranch, true);
+    assert.deepEqual(winter.protectedBranches, ["develop", "release/*"]);
     assert.equal(winter.titleTemplate, "{title} (#{number})");
     assert.deepEqual(winter.sync, { policy: "merge-base", requireUpToDate: true });
     assert.deepEqual(winter.windows, [
@@ -258,6 +259,7 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.equal(summer.windows[0]?.utcOffsetMinutes, 120);
     const manual = toMergeConfig(config, gadgets, new Date("2027-01-15T12:00:00Z"));
     assert.deepEqual([manual.mode, manual.deleteBranch], ["manual", false]);
+    assert.equal(manual.retryTag, gadgets.commands.retry);
     assert.equal(utcOffsetMinutes("UTC", new Date(0)), 0);
     assert.equal(utcOffsetMinutes("America/St_Johns", new Date("2027-01-15T12:00:00Z")), -210);
   });
