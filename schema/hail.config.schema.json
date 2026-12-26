@@ -1830,6 +1830,7 @@
         },
         "setup": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema75" } },
         "commands": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema75" } },
+        "recheck_timeout": { "default": "30m", "$ref": "#/$defs/__schema3" },
         "claim_tests": {
           "default": [],
           "type": "array",
