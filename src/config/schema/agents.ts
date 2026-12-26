@@ -1,6 +1,15 @@
 import { z } from "zod";
 import { DEFAULT_IDLE_TIMEOUT } from "../../util/idleTimeout.js";
-import { argv, count, duration, envName, httpUrl, positiveInt, text } from "./primitives.js";
+import {
+  argv,
+  count,
+  duration,
+  envName,
+  hostProgram,
+  httpUrl,
+  positiveInt,
+  text,
+} from "./primitives.js";
 
 /** How strongly a runner enforces a capability profile. Mirrors `Enforcement` in the runner contract. */
 export const ENFORCEMENT_LEVELS = ["sandboxed", "tool-policy", "prompt-only"] as const;
@@ -26,8 +35,9 @@ const common = {
   /** The last bound on one run, whatever it is doing: it ends a run that prints for ever. */
   timeout: duration.default("2h"),
   /**
-   * The normal end of a stuck run: this long without output. A run that keeps
-   * printing is alive. After the final answer a shorter limit of the host applies.
+   * The normal end of a stuck run: this long without output and without
+   * a process under the agent working. After the final answer a shorter limit of
+   * the host applies.
    */
   idle_timeout: duration.default(DEFAULT_IDLE_TIMEOUT),
   /** Other variables the runner may inherit (a proxy, a certificate bundle). Never a code-host credential. */
@@ -42,8 +52,8 @@ const cliAgent = z.strictObject({
   type: z.literal("cli"),
   /** The adapter: the id of a bundled adapter specification, or a path to one. */
   adapter: text,
-  /** The executable, when it is not the adapter's default. */
-  command: text.optional(),
+  /** The executable, when it is not the adapter's default: a name on `PATH`, or a full path. */
+  command: hostProgram.optional(),
   /** Extra arguments appended to the adapter's own. */
   extra_args: z.array(z.string()).default([]),
   /** A model id. Always configuration: no model name is built into Hail. */

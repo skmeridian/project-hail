@@ -1,9 +1,13 @@
 import type { CommandPolicy } from "../../authz/command.js";
-import { buildPermissionMatrix } from "../../authz/matrix.js";
+import { buildPermissionMatrix, higherRole } from "../../authz/matrix.js";
 import type { CommandRateLimits } from "../../authz/rateLimit.js";
+import { isBotIdentity } from "../../authz/roles.js";
 import type { OutsidePrPolicy, RoleSources, TeamGrant } from "../../authz/types.js";
 import { accountOf } from "../../config/types.js";
 import type { AccountEntry, ForgeConfig, HailConfig, RepoConfig } from "../../config/types.js";
+import { isListedBot } from "../../forge/types.js";
+import type { Actor, BotAccounts, PermissionLookup } from "../../forge/types.js";
+import type { OptInByRole } from "../../pipeline/consent/index.js";
 import type { TrustPolicy } from "../../pipeline/trust.js";
 import { parseDuration } from "../../util/duration.js";
 
@@ -51,6 +55,57 @@ export function botAccounts(forge: ForgeConfig): AccountEntry[] {
   return [own, ...forge.foreign_bots.map(accountOf)];
 }
 
+/** {@link botAccounts} as two plain lists. A login is there only where the operator wrote one. */
+export function listedBots(forge: ForgeConfig): BotAccounts {
+  const accounts = botAccounts(forge);
+  return { ids: ids(accounts), logins: accounts.flatMap(({ login }) => login ?? []) };
+}
+
+/**
+ * Who is a trusted person of a repository: the maintainers the operator
+ * lists, by account id, without any account that is also a listed bot. The
+ * same people whose pull requests may be opted in, who may opt one in, and
+ * whose reply answers a review thread.
+ */
+export function trustedPeople(config: HailConfig, repo: RepoConfig): (actor: Actor) => boolean {
+  const trusted = new Set(trustedPeopleIds(config, repo));
+  const bots = listedBots(forgeOf(config, repo));
+  return (actor) => trusted.has(actor.id ?? "") && !isListedBot(actor, bots);
+}
+
+/** The account ids behind {@link trustedPeople}. */
+export function trustedPeopleIds(config: HailConfig, repo: RepoConfig): string[] {
+  const bots = listedBots(forgeOf(config, repo));
+  return ids(repo.authz.roles.maintainer.users).filter((id) => !bots.ids.includes(id));
+}
+
+/**
+ * Who may opt a pull request in besides the listed maintainers: whoever the
+ * code host itself says, now, holds `maintain` or `admin` on the repository.
+ * Undefined unless `authz.forge_permission` is on and the host can be asked.
+ *
+ * Invariants:
+ * - `write` and less never opt in, whatever role the mapping gives them, and
+ *   a mapping or a permission matrix that asks for more takes the right away.
+ * - A listed bot and a blocked account never opt in, and are not asked about.
+ * - Whose pull requests Hail acts on is not decided here: the author has to
+ *   be a listed maintainer in every case.
+ * - A read that failed throws. It is never an answer.
+ */
+export function optInByRole(
+  { sources, matrix }: CommandPolicy,
+  lookup: PermissionLookup | undefined,
+): OptInByRole | undefined {
+  const roles = sources.forgePermission;
+  if (roles === null || lookup === undefined) return undefined;
+  return async (repo, actor) => {
+    if (isBotIdentity(actor, sources) || sources.blocked.includes(actor.id)) return false;
+    const level = await lookup.permissionOf(repo, actor);
+    if (level !== "maintain" && level !== "admin") return false;
+    return higherRole(roles[level], matrix["opt-in"]) === roles[level];
+  };
+}
+
 /**
  * Maps a repository's `authz` (with the `trust` shorthand already folded in)
  * onto the authorization module's options. Pure.
@@ -83,6 +138,7 @@ export function toAuthzOptions(config: HailConfig, repo: RepoConfig): AuthzOptio
         none: "none",
       }
     : null;
+  const bots = listedBots(forgeOf(config, repo));
   const sources: RoleSources = {
     users: {
       contributor: ids(authz.roles.contributor.users),
@@ -90,7 +146,8 @@ export function toAuthzOptions(config: HailConfig, repo: RepoConfig): AuthzOptio
       operator: ids(authz.roles.operator.users),
     },
     blocked: ids(authz.blocked),
-    botIds: ids(botAccounts(forgeOf(config, repo))),
+    botIds: bots.ids,
+    botLogins: bots.logins,
     forgePermission,
     teams,
   };

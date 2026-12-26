@@ -37,6 +37,8 @@ const executor = createAgentExecutor({
   ledger,
   runs: { touch: () => Promise.resolve(true), finish: () => Promise.resolve() },
   limits: { postFinalMs: 1_500 },
+  scrub: (text) => text,
+  transcriptMaxBytes: 1024 ** 2,
   hostName: "worker-a",
   clock: {
     now: () => new Date(),
