@@ -541,6 +541,75 @@ describe("the merge order", () => {
     assert.equal(await second(shadow, "a.ts"), "goes");
   });
 
+  describe("when the one in front cannot be looked at", () => {
+    /** `a` is in front of `b`, and each look at it fails in this way, until `works` is called. */
+    const failing = async (op: "prs.get" | "prs.files", kind: "transient" | "forbidden") => {
+      const s = scene();
+      const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+      const front = s.h.threadKey(a.ref);
+      await s.look(a);
+      // Its files have to be read again as well.
+      await s.h.mergeLine.forgetPaths(front);
+      const active = s.h.holds.active.bind(s.h.holds);
+      let broken = true;
+      // The look asks for its holds right before it reads it from the code host.
+      s.h.holds.active = (threadKey) => {
+        if (broken && threadKey === front) s.h.host.fail(op, kind, { times: 1 });
+        return active(threadKey);
+      };
+      const looksAgainIn = async (): Promise<number> => {
+        const [wait] = await s.h.waits.list(s.h.threadKey(b.ref));
+        return (wait?.expiresAt?.getTime() ?? NaN) - s.h.clock.now().getTime();
+      };
+      const works = (): void => {
+        broken = false;
+      };
+      return { s, a, b, looksAgainIn, works };
+    };
+
+    for (const op of ["prs.get", "prs.files"] as const) {
+      it(`waits and looks again soon after a fault that passes (${op})`, async () => {
+        const { s, a, b, looksAgainIn, works } = await failing(op, "transient");
+        assert.equal(await s.says(b), "merge-turn");
+        assert.equal(await looksAgainIn(), 5 * 60_000);
+        assert.ok(s.h.events().includes("merge-line.unreadable.warn"));
+        works();
+        await s.close(a);
+        assert.equal(await s.says(b), "goes");
+      });
+
+      it(`waits no longer than the time one may take when the fault stays (${op})`, async () => {
+        const { s, b, looksAgainIn } = await failing(op, "transient");
+        assert.equal(await s.says(b), "merge-turn");
+        s.h.clock.advance(HOUR - 60_000);
+        await s.h.waits.clear(s.h.threadKey(b.ref));
+        assert.equal(await s.says(b), "merge-turn");
+        assert.equal(await looksAgainIn(), 60_000, "never past the end of the turn");
+        s.h.clock.advance(60_000);
+        assert.equal(await s.says(b), "goes");
+      });
+    }
+
+    it("counts it as in front for its whole time when it cannot be read for good", async () => {
+      const { s, b, looksAgainIn } = await failing("prs.get", "forbidden");
+      assert.equal(await s.says(b), "merge-turn");
+      assert.equal(await looksAgainIn(), HOUR);
+      s.h.clock.advance(HOUR);
+      assert.equal(await s.says(b), "goes");
+    });
+
+    it("waits also when its own files cannot be read just now", async () => {
+      const s = scene();
+      const [a, b] = [s.open("a.ts"), s.open("b.ts")];
+      await s.look(a);
+      // No rule asks for the files, so the order reads them itself.
+      s.h.stage.facts.rulesRead = () => false;
+      s.h.host.fail("prs.files", "transient", { times: 1 });
+      assert.equal(await s.says(b), "merge-turn");
+      assert.equal(await s.says(b), "goes", "they share no file");
+    });
+  });
+
   it("goes ahead when the line cannot be read", async () => {
     const s = scene();
     s.h.mergeLine.join = () => Promise.reject(new Error("no database"));

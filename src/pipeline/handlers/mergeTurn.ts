@@ -1,5 +1,6 @@
 import type { Logger, NewJob } from "../../core/types.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
+import { isHostError } from "../../forge/types.js";
 import type { ChangedFile, PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { GateDecision } from "../gate/evaluate.js";
@@ -23,6 +24,9 @@ export const SKIPPED_REASON = "merge-turn-over";
 
 /** Ends the key of a look because the one in front changed, so that a later look already queued cannot hold it back. */
 const TURN_LOOK = ":turn";
+
+/** How soon to look again when the code host failed for the moment. */
+const FAULT_LOOK_MS = 5 * 60_000;
 
 /** What the gate knows when it asks for a turn. */
 export interface TurnRequest {
@@ -108,7 +112,9 @@ export async function skippedNote(
  * - The one in front is believed only after a fresh look ({@link lookAt}).
  *   When its time is over it is skipped, and the next one holds the rest.
  * - It is an order, not a safety rule: when the line cannot be read, the
- *   step goes ahead, with a log event.
+ *   step goes ahead, with a log event. A fault of the code host that passes
+ *   is no such case: it waits, looks again soon, and no longer than it would
+ *   have waited for the one in front anyway.
  * - An update or a conflict that ended in a notice at this commit takes the
  *   pull request out, although the gate still names the step: a new commit, or
  *   a person who asks for a retry, lets it join again.
@@ -142,13 +148,17 @@ export async function inTurn(
       return { decision, wake };
     }
     let paths = occupiedPaths(request.files);
+    let fault = false;
     const { baseBranch: base, headSha: head } = pull;
     const earlier = await line.join(threadKey, { base, head, paths });
     if (earlier.length > 0 && paths === null && order.order === "overlap") {
-      paths = occupiedPaths(await attempt(() => scope.host.prs.files(pull.ref)));
+      const own = await orFault(log, () => attempt(() => scope.host.prs.files(pull.ref)));
+      fault = own === FAULT;
+      paths = own === FAULT ? null : occupiedPaths(own);
     }
     for (const entry of earlier) {
-      const front = await lookAt(deps, request, order, paths, entry);
+      const seen = await orFault(log, () => lookAt(deps, request, order, paths, entry));
+      const front = seen === FAULT ? unseen(deps, entry) : seen;
       if (front.kind === "no-overlap") continue;
       if (front.kind === "gone" || !holds(entry, order)) {
         // One that waits itself and did not ask again held nobody up: it is only cleared away.
@@ -167,7 +177,8 @@ export async function inTurn(
       log.event("merge-line.waiting", { front: number, shared });
       // When its place stops counting ({@link holds}), so that the hours of a row do not add up.
       const left = (entry.waits ? 2 : 1) * order.maxWaitMs - entry.heldForMs;
-      return { decision: turnWait(new Date(deps.clock.now().getTime() + left)), wake };
+      const wait = fault || seen === FAULT ? Math.min(left, FAULT_LOOK_MS) : left;
+      return { decision: turnWait(new Date(deps.clock.now().getTime() + wait)), wake };
     }
   } catch (error) {
     unreadable(log, error);
@@ -186,11 +197,34 @@ type Front =
       readonly head: string;
     };
 
+/** The answer of {@link orFault} when the code host failed for the moment. */
+const FAULT = "fault";
+
+/** What `read` gives, or {@link FAULT}, with a log event, when the code host failed for the moment. */
+async function orFault<T>(log: Logger, read: () => Promise<T>): Promise<T | typeof FAULT> {
+  try {
+    return await read();
+  } catch (error) {
+    if (!isHostError(error, "transient")) throw error;
+    unreadable(log, error);
+    return FAULT;
+  }
+}
+
+/** One in front that could not be looked at just now: what the line says of it holds until the next look. */
+function unseen(deps: GateDeps, { threadKey, head }: LineEntry): Front {
+  const ref = prRefFromThreadKey(threadKey, deps.forges.defaultForgeId);
+  if (ref === null) return { kind: "gone", number: null };
+  return { kind: "in-front", number: ref.number, shared: false, head };
+}
+
 /**
  * A fresh look at a pull request that was ready earlier, because a place is
  * only a note and outlives a crash. `gone`: not opted in, on hold, not open
  * or on another base branch. What cannot be read counts as in front, because
  * the wait is bounded.
+ *
+ * @throws {HostError} `transient`, when the code host failed for the moment
  */
 async function lookAt(
   deps: GateDeps,

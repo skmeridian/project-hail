@@ -1,0 +1,1 @@
+Fixed: A short failure of the code host no longer lets a pull request go ahead of the one that was ready first; it keeps waiting and looks again after five minutes, for no longer than `queue.conflict_wait`.
