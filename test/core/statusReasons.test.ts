@@ -20,9 +20,9 @@ const NOT_STORED = [
   /^cli\/compose\/(claimTests|configNow|headScans)\.ts$/u,
 ];
 
-/** Why a branch stays after the merge, and whose repository it is: log events only, which get them through a variable. */
+/** Why a branch stays after the merge, whose repository it is, and why a check was not sent: log events only, which get them through a variable. */
 const LOGGED =
-  "dependents-unreadable fork-branch has-dependent-pull-requests is-base-branch not-listed not-merged protected-branch safe".split(
+  "dependents-unreadable forbidden fork-branch has-dependent-pull-requests is-base-branch not-listed not-merged not-supported protected-branch safe".split(
     " ",
   );
 
