@@ -18,7 +18,10 @@ describe("findFailingLine", () => {
     [
       "pytest, with the error on the line",
       "== short test summary info ==\nFAILED tests/test_cart.py::test_total - assert 3 == 4\n",
-      { test: "tests/test_cart.py::test_total", error: "assert 3 == 4" },
+      {
+        ...{ test: "tests/test_cart.py::test_total", error: "assert 3 == 4" },
+        file: "tests/test_cart.py",
+      },
     ],
     [
       "Go",
@@ -37,6 +40,31 @@ describe("findFailingLine", () => {
       "a compiler error, no test",
       "building\n##[error]src/cart.ts(3,1): error TS2304: Cannot find name 'x'.\n",
       { error: "src/cart.ts(3,1): error TS2304: Cannot find name 'x'." },
+    ],
+    [
+      "Jest, with the file above the failure",
+      "PASS test/a.test.ts\nFAIL test/cart.test.ts (5.2 s)\n● cart › adds the total\n",
+      { test: "cart › adds the total", file: "test/cart.test.ts" },
+    ],
+    [
+      "Jest, a file that did not load",
+      "FAIL test/cart.test.ts\n  ● Test suite failed to run\n\n    Cannot find module './x'\n    Error: no x\n",
+      { loadFailed: true, file: "test/cart.test.ts", error: "Error: no x" },
+    ],
+    [
+      "Vitest, a file that did not load",
+      " FAIL  test/cart.test.ts [ test/cart.test.ts ]\nError: Failed to resolve import\n",
+      { loadFailed: true, file: "test/cart.test.ts", error: "Error: Failed to resolve import" },
+    ],
+    [
+      "pytest, a file that did not load",
+      "ERROR tests/test_cart.py - ImportError: no module\n",
+      { loadFailed: true, file: "tests/test_cart.py", error: "ImportError: no module" },
+    ],
+    [
+      "Go, a package that did not build",
+      "./cart.go:3:1: undefined: total\nFAIL\texample.test/cart [build failed]\n",
+      { loadFailed: true, file: "example.test/cart" },
     ],
     ["a summary names no test", "3 tests failed\n✖ failing tests:\n", null],
     ["a count of nothing is no error", "Found 0 errors\nno errors\n", null],

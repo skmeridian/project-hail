@@ -10,6 +10,7 @@ import type { Finding } from "../../../src/pipeline/types.js";
 import { BOB } from "./harness.js";
 import { THREAD, answer, followUpKinds, listReviewer, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const COMMIT = "c".repeat(40);
 const SPEC = "Spec: keep the loop bound as it is";
@@ -63,7 +64,7 @@ function internal(w: World, findings: readonly Finding[]): Promise<void> {
     source: "internal",
     verdict: findings.length === 0 ? "pass" : "changes",
     cycle: 0,
-    detail: verdictDetail("Reviewed.", findings, false),
+    detail: { ...verdictDetail("Reviewed.", findings, false), ...ON_MAIN },
   });
 }
 
