@@ -331,6 +331,7 @@ async function runPrepared(
     isAlive: (pid) => deps.host.isAlive(pid),
   };
 
+  let processLeft = false;
   try {
     const exit = await withTrackedProcess(
       {
@@ -339,6 +340,10 @@ async function runPrepared(
         hostName: deps.hostName,
         log: deps.log,
         ...(deps.inspectProcess === undefined ? {} : { inspect: deps.inspectProcess }),
+        onLeft: () => {
+          processLeft = true;
+          request.onProcessLeft?.();
+        },
       },
       spec,
       {
@@ -398,7 +403,7 @@ async function runPrepared(
     const answer = Buffer.from(written.trim() !== "" ? written : printed);
     const tooLarge = answer.byteLength > maxFinalBytes;
     const decided = decideCliEnding({
-      exit,
+      exit: processLeft ? { ...exit, killFailed: true } : exit,
       finalMessage: (tooLarge ? answer.subarray(0, maxFinalBytes) : answer).toString("utf8"),
       finalMessageTruncated: tooLarge,
       ...(read.status === "refused" ? { resultRefused: read.reason } : {}),

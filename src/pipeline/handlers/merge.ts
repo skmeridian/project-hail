@@ -15,6 +15,7 @@ import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
+import { NEW_COMMENTS, readNewComments } from "./newComments.js";
 import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
@@ -269,9 +270,14 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
   if (withheld !== null) return withheld;
   // The description is read again for this: a hold may have been written since the facts were read.
-  const holds = await holdsInForce(deps, scope, threadKey, await scope.host.prs.get(scope.pr));
+  // The comments too, once for both: a command that nobody handled yet must not be overtaken.
+  const pull = await scope.host.prs.get(scope.pr);
+  const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
+  const holds = await holdsInForce(deps, scope, threadKey, pull, Promise.resolve(comments));
   // The gate owns the notice of a hold, so the head goes back to it.
   if (holds.byCommand.length + holds.inBody.length > 0) return replan(run, head, "hold");
+  const news = await readNewComments(deps, scope, threadKey, head, comments);
+  if (news.waits) return replan(run, head, NEW_COMMENTS);
   return plan;
 }
 
