@@ -171,10 +171,13 @@ A fix job may go through more than one round: when `checks.commands` fail on the
 
 A job can still take longer: when a second agent takes over because the first one's allowance ran out, when more than one command fails in the same round, or when many claimed tests run into their time-out. If the host then ends the process, what the agent did in that job is lost, and its tokens are spent. The job's lease runs out and another worker starts it again. Such a claim counts: after three of them for one step at one commit, the next one ends the job with one notice (`claims-abandoned`).
 
-Two notes on the agent worker:
+Three notes on the agent worker:
 
 - A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
 - The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. A worker cleans it by itself ([cleanup.md](cleanup.md#running-it)).
+- Install **git 2.38 or later**. Merging the base branch and checking a change before a push use `git merge-tree --write-tree`, which older versions do not have. With an older git a worker that takes agent jobs does not start, and says which version it found. When `git --version` names no version, it starts with a warning. A `short` worker, `hail serve` and `hail tick` do not need git.
+
+**Repositories with SHA-256 commit ids** (64 digits instead of 40) need no setting. The commit a job is about says which format the repository has, and Hail makes its mirror and its checkouts in that format. When a repository is replaced by one of the other format under the same name, the mirror is removed and made again. This was tried with real git against local repositories only, in both formats. It was not tried on any code host: not on GitHub, GitLab, Gitea, Forgejo, Bitbucket or Azure DevOps.
 
 ### A step that no worker starts
 
