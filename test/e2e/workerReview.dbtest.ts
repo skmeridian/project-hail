@@ -377,7 +377,8 @@ describe("hail worker with an agent, in shadow mode", () => {
       await writeFile(configFile, good);
       await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
       const back = await hail("worker", "--mode", "drain", "--capabilities", "agent");
-      assert.equal((await jobs())[1]?.reason, "review-changes", back.text);
+      const ended = (await jobs()) as { reason: string }[];
+      assert.equal(ended[1]?.reason, "review-changes", back.text);
       assertNothingWritten(back.text);
     } finally {
       await writeFile(helper, runner);
