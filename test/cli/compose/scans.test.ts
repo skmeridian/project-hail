@@ -188,7 +188,16 @@ describe("composeScans", () => {
     const answer = (await scans.runScans(merged, job()))["base-changes"];
     assert.deepEqual(answer, {
       ...{ head: merge, outcome: "blocked" },
-      baseChanges: [{ what: "lost", merge, path: "src/base.ts" }],
+      baseChanges: [
+        {
+          what: "lost",
+          merge,
+          path: "src/base.ts",
+          found: 0,
+          distinctive: 1,
+          missing: ["base"],
+        },
+      ],
     });
     assert.deepEqual((await scans.scans(merged))["base-changes"], answer);
     await nothingLeft();

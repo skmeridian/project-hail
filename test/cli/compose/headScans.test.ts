@@ -15,6 +15,7 @@ import { securitySettingsFromConfig } from "../../../src/security/fromConfig.js"
 import { DEFAULT_RISK_RULES } from "../../../src/security/riskyChanges.js";
 import type { Vulnerability, VulnScanOutcome } from "../../../src/security/vuln/types.js";
 import type { BaseMerges, JudgedMerge } from "../../../src/workspace/baseMerges.js";
+import type { MissingFile } from "../../../src/workspace/stillMissing.js";
 import type { CiFiles } from "../../../src/workspace/ciFiles.js";
 import { HeadMovedError } from "../../../src/workspace/types.js";
 import { FakeClock } from "../../fakes/clock.js";
@@ -361,14 +362,38 @@ describe("scanHead", () => {
         gone: ["old.ts"],
       },
     };
+    const LINE = "the base added this and the head has not";
+    const seenFile = (path: string): MissingFile => ({
+      path,
+      found: 1,
+      distinctive: 4,
+      missing: [`${LINE} ${path}`],
+    });
     const lost: BaseMerges = {
       ...{ merges: [], unjudged: [], judged: [JUDGED] },
-      found: [{ merge: MERGE, lost: ["src/a.ts"], unsure: ["b.ts"], gone: ["old.ts"] }],
+      found: [
+        {
+          merge: MERGE,
+          lost: [seenFile("src/a.ts")],
+          unsure: [seenFile("b.ts")],
+          gone: ["old.ts"],
+        },
+      ],
     };
     const LOST = [
-      { what: "lost", merge: MERGE, path: "src/a.ts" },
-      { what: "unsure", merge: MERGE, path: "b.ts" },
-      { what: "gone", merge: MERGE, path: "old.ts" },
+      {
+        ...{ what: "lost" as const, merge: MERGE, path: "src/a.ts", found: 1, distinctive: 4 },
+        missing: [`${LINE} src/a.ts`],
+      },
+      {
+        what: "unsure" as const,
+        merge: MERGE,
+        path: "b.ts",
+        found: 1,
+        distinctive: 4,
+        missing: [],
+      },
+      { what: "gone" as const, merge: MERGE, path: "old.ts" },
     ];
     const askMerges = async (overrides: Partial<HeadScanRequest> = {}) => {
       const hasNoMerge = () =>
@@ -424,7 +449,10 @@ describe("scanHead", () => {
     });
 
     it("keep a clean result, with its names, when the base moved and the merges are the same", async () => {
-      merges = { ...lost, found: [{ merge: MERGE, lost: [], unsure: ["b.ts"], gone: [] }] };
+      merges = {
+        ...lost,
+        found: [{ merge: MERGE, lost: [], unsure: [seenFile("b.ts")], gone: [] }],
+      };
       assert.equal((await askMerges())?.outcome, "clean");
       const base = "e".repeat(40);
       const moved = {
@@ -440,6 +468,50 @@ describe("scanHead", () => {
       sameMerges = true;
       merges = { ...lost, found: [] };
       assert.equal((await askMerges(moved))?.outcome, "clean", "what blocks is compared again");
+    });
+
+    it("never logs a line that was not found", async () => {
+      merges = lost;
+      await askMerges();
+      const text = JSON.stringify(log.events);
+      assert.equal(text.includes(LINE), false);
+      const finding = log.events.find(({ name }) => name === "scan.finding");
+      assert.equal(finding?.fields?.["found"], 1);
+      assert.equal(finding?.fields?.["distinctive"], 4);
+      assert.equal(finding?.fields?.["missing"], undefined);
+    });
+
+    it("does not store a run that ran out of time, and keeps merges it already knew", async () => {
+      const earlier = { ...JUDGED, merge: "2".repeat(40) };
+      const id = {
+        ...{ repoId: "https://forge.example#id:101", pr: 7, kind: "base-changes" as const },
+        configHash: "digest-1",
+      };
+      await store.keep("octo-org/widgets#7", id, [earlier]);
+      merges = {
+        ...{ merges: [], found: [], judged: [JUDGED] },
+        unjudged: [{ merge: MERGE, because: "too-long" }],
+      };
+      assert.equal((await askMerges())?.outcome, "unreadable");
+      assert.equal((await askMerges({ checkout: null }))?.outcome, "pending");
+      assert.deepEqual(await store.kept(id), [JUDGED, earlier]);
+      merges = {
+        ...lost,
+        unjudged: [{ merge: "3".repeat(40), because: "too-long" }],
+      };
+      const blocked = await askMerges();
+      assert.equal(blocked?.outcome, "blocked");
+      assert.equal(blocked?.baseChanges?.[0]?.what, "lost");
+      assert.equal((await askMerges({ checkout: null }))?.outcome, "pending", "not the answer");
+    });
+
+    it("stores a merge that cannot be judged again", async () => {
+      merges = {
+        ...{ merges: [], found: [], judged: [] },
+        unjudged: [{ merge: MERGE, because: "no-common-commit" }],
+      };
+      assert.equal((await askMerges())?.outcome, "blocked");
+      assert.equal((await askMerges({ checkout: null }))?.outcome, "blocked");
     });
   });
 

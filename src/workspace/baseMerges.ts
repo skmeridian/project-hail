@@ -23,7 +23,10 @@ import { mergeTrees } from "./treeMerge.js";
  */
 export const BASE_MERGE_LIMITS = { merges: 150, ms: 120_000 } as const;
 
-/** Why a merge could not be judged. Reading it again gives the same answer. */
+/**
+ * Why a merge could not be judged. `too-long`: the time for this head ran out,
+ * and another run can finish. The other causes are the same the next time.
+ */
 export type UnjudgedCause = "no-common-commit" | "too-many-merges" | "too-long";
 
 /** A merge of the base branch. */

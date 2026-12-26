@@ -27,8 +27,11 @@ export interface ScanSubject {
   readonly configHash: string;
 }
 
-/** One stored finding: names and numbers only. Never the text that matched. */
-export type StoredFinding = Readonly<Record<string, string | number | boolean>>;
+/**
+ * One stored finding: names and numbers. A base-changes finding may also carry
+ * the bounded text of lines that were not found. Matched secrets are never among it.
+ */
+export type StoredFinding = Readonly<Record<string, string | number | boolean | readonly string[]>>;
 
 /** A conclusive result. A scan that failed or saw only part has none. */
 export interface ScanResult {
@@ -75,6 +78,15 @@ export interface ScanResultStore {
   ): Promise<void>;
   /** What the newest scan of this kind and configuration kept, for any head and base; null when nothing. */
   kept(subject: Omit<ScanSubject, "head" | "base">): Promise<unknown>;
+  /**
+   * Remembers what a scan learned about single merges, without an answer for
+   * the head. A row that holds only this is not a result.
+   */
+  keep(
+    threadKey: string,
+    subject: Omit<ScanSubject, "head" | "base">,
+    kept: JsonValue,
+  ): Promise<void>;
 }
 
 /** Findings kept of one scan: only the newest facts matter, and a pull request can hold very many. */
@@ -116,6 +128,7 @@ export class PgScanResultStore implements ScanResultStore {
         `SELECT outcome, findings FROM scan_result
           WHERE repo_id = $1 AND pr = $2 AND kind = $3
             AND head_sha = $4 AND base_sha = $5 AND config_hash = $6
+            AND outcome IS NOT NULL
             AND ($7::float8 IS NULL
                  OR scanned_at > clock_timestamp() - $7::float8 * interval '1 millisecond')`,
         [...keyOf(subject), maxAgeMs ?? null],
@@ -130,7 +143,8 @@ export class PgScanResultStore implements ScanResultStore {
       this.db.query<{ at: string }>(
         `SELECT extract(epoch FROM scanned_at)::text AS at FROM scan_result
           WHERE repo_id = $1 AND pr = $2 AND kind = $3
-            AND head_sha = $4 AND base_sha = $5 AND config_hash = $6`,
+            AND head_sha = $4 AND base_sha = $5 AND config_hash = $6
+            AND outcome IS NOT NULL`,
         keyOf(subject),
       ),
     );
@@ -186,7 +200,8 @@ export class PgScanResultStore implements ScanResultStore {
                config_hash = EXCLUDED.config_hash, outcome = EXCLUDED.outcome,
                findings = EXCLUDED.findings, scanned_at = EXCLUDED.scanned_at,
                kept = EXCLUDED.kept
-           WHERE scan_result.scanned_at <= EXCLUDED.scanned_at`,
+           WHERE scan_result.outcome IS NULL
+              OR scan_result.scanned_at <= EXCLUDED.scanned_at`,
         [
           ...[...keyOf(subject), result.outcome, findings, Math.max(0, elapsedMs)],
           kept === undefined ? null : JSON.stringify(kept),
@@ -205,6 +220,31 @@ export class PgScanResultStore implements ScanResultStore {
       ),
     );
     return rows[0]?.kept ?? null;
+  }
+
+  async keep(
+    threadKey: string,
+    subject: Omit<ScanSubject, "head" | "base">,
+    kept: JsonValue,
+  ): Promise<void> {
+    const { repoId, pr, kind, configHash } = subject;
+    // The head column cannot be empty, and this row is not an answer: outcome stays null.
+    await fencedWrite(this.db, this.options.fence, threadKey, "replay-safe", (tx) =>
+      tx.query(
+        `INSERT INTO scan_result
+           (repo_id, pr, kind, head_sha, base_sha, config_hash, outcome, findings, scanned_at, kept)
+         VALUES ($1, $2, $3, $4, $4, $5, NULL, '[]'::jsonb, clock_timestamp(), $6::jsonb)
+         ON CONFLICT (repo_id, pr, kind) DO UPDATE
+           SET kept = EXCLUDED.kept,
+               config_hash = CASE
+                 WHEN scan_result.outcome IS NULL THEN EXCLUDED.config_hash
+                 ELSE scan_result.config_hash
+               END
+           WHERE scan_result.outcome IS NULL
+              OR scan_result.config_hash = EXCLUDED.config_hash`,
+        [repoId, pr, kind, "-", configHash, JSON.stringify(kept)],
+      ),
+    );
   }
 }
 

@@ -131,20 +131,33 @@ export interface ScanInput {
 
 /**
  * What a merge of the base branch, already in the pull request, did to a
- * change of the base. Paths are untrusted.
+ * change of the base. Paths and `missing` are untrusted.
  *
  * - `lost`: the change is plainly gone from the file, in that merge and in the
- *   head, and the base still has it.
+ *   head, and the base still has it. `found` and `distinctive` count its
+ *   distinctive added lines. `missing` is those that were not found, at most
+ *   ten lines of 200 characters.
  * - `unsure`: it was not found there, but it can have been moved, rewritten or
- *   settled by hand. It stops nothing.
+ *   settled by hand. It stops nothing. The same counts; the lines are not kept.
  * - `gone`: the branch had deleted the file, or moved and rewritten it, so
  *   nobody looked for the change in the new place. It stops nothing.
  * - `not-judged`: the merge could not be compared, and trying again gives the
- *   same answer.
+ *   same answer (`no-common-commit`, `too-many-merges`). A run that ran out of
+ *   time is not this and is not stored: with nothing lost it is asked again,
+ *   and with a lost change it blocks without being the answer for the head.
  * - `more`: there is more than can be named.
  */
 export type BaseChange =
-  | { readonly what: "lost" | "unsure" | "gone"; readonly merge: string; readonly path: string }
+  | {
+      readonly what: "lost" | "unsure";
+      readonly merge: string;
+      readonly path: string;
+      readonly found: number;
+      readonly distinctive: number;
+      /** Untrusted text. At most ten lines, each at most 200 characters. */
+      readonly missing: readonly string[];
+    }
+  | { readonly what: "gone"; readonly merge: string; readonly path: string }
   | { readonly what: "not-judged"; readonly merge: string; readonly because: string }
   | { readonly what: "more" };
 

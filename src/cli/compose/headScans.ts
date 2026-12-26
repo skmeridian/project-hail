@@ -45,7 +45,11 @@ export interface HeadScans {
   readonly vulnerabilities: ScanAnswer;
   /** `blocked`: the change touches a script that CI calls. Present only where a rule asks. */
   readonly scripts?: ScanAnswer;
-  /** `blocked`: a merge of the base left out a change of it, or could not be judged. Present only where it is asked for. */
+  /**
+   * `blocked`: a merge of the base left out a change of it, or could not be
+   * judged for a reason that will not change. A run that ran out of time is
+   * `unreadable` unless a change was lost. Present only where it is asked for.
+   */
   readonly "base-changes"?: ScanAnswer;
   /** What the answers depend on, as one text (`ScanReading.request`). Absent when that could not be told. */
   readonly request?: string;
@@ -110,7 +114,10 @@ export interface HeadScanDeps {
 
 const CLEAN = { outcome: "clean", findings: [] } as const;
 
-/** Logs a scan that ended, and its findings. */
+/**
+ * Logs a scan that ended, and its findings. The lines a base change lost are
+ * left out: they are untrusted text, and they are never logged.
+ */
 export function logScan(
   log: Logger,
   at: { readonly thread: string; readonly head: string; readonly kind: ScanKind },
@@ -118,9 +125,13 @@ export function logScan(
 ): void {
   log.event("scan.done", { ...at, outcome, findings: findings.length });
   for (const finding of findings.slice(0, MAX_LOGGED)) {
-    const { path, ...rest } = finding;
-    const file = typeof path === "string" ? { path: safePath(path) } : {};
-    log.event("scan.finding", { thread: at.thread, kind: at.kind, ...rest, ...file });
+    const fields: { [key: string]: JsonValue } = {};
+    for (const [name, value] of Object.entries(finding)) {
+      if (name === "missing") continue;
+      if (name === "path" && typeof value === "string") fields["path"] = safePath(value);
+      else if (name !== "path") fields[name] = value;
+    }
+    log.event("scan.finding", { thread: at.thread, kind: at.kind, ...fields });
   }
 }
 
@@ -174,13 +185,23 @@ async function scanBaseMerges(
   checkout: ScanCheckout,
   stored: unknown,
 ): Promise<JudgedScan & { readonly kept: JsonValue }> {
-  const { seen, ignored } = await checkout.baseMerges(knownMerges(stored));
+  const previous = knownMerges(stored);
+  const { seen, ignored } = await checkout.baseMerges(previous);
   if (ignored.length > 0) {
     const files = ignored.slice(0, MAX_LOGGED).map(safePath);
     const at = { thread: threadKey, head, count: ignored.length };
     log.event("scan.base-changes.lockfiles-left-out", { ...at, files });
   }
-  return { ...judgeBaseMerges(seen), kept: keptMerges(seen.judged) };
+  const judged = judgeBaseMerges(seen);
+  // A run that ran out of time did not reach every merge. Keep the ones it
+  // already knew, or the next run starts again at the same place.
+  const key = (one: Pick<JudgedMerge, "merge" | "fromBase">): string =>
+    [one.merge, ...one.fromBase].join(" ");
+  const reached = new Set(seen.judged.map(key));
+  const learned = judged.remember
+    ? seen.judged
+    : [...seen.judged, ...previous.filter((one) => !reached.has(key(one)))];
+  return { ...judged, kept: keptMerges(learned) };
 }
 
 export async function scanVulnerabilities(
@@ -222,7 +243,11 @@ export async function scanVulnerabilities(
  * Invariants:
  * - Fails closed. An error, a time limit, a missing tool, a text that is too
  *   long or incomplete, an unknown repository id and a worker that cannot
- *   check out are `unreadable`, never clean, and are not remembered.
+ *   check out are `unreadable`, never clean, and are not remembered. A
+ *   base-changes run that ran out of time is not remembered either: with
+ *   nothing lost it is `unreadable` and asked again, a limited number of
+ *   times; with a lost change it is `blocked`. What it learned about single
+ *   merges is kept.
  * - A scan the operator switched off is `not-scanned`.
  * - Every answer names the commit it is about. When the head has moved, the
  *   answer names another commit than the one asked for, and the gate plans
@@ -235,7 +260,8 @@ export async function scanVulnerabilities(
  *   scripts: the CI definitions are the base's.
  * - A pull request without any merge needs no checkout for the scan of the
  *   merges, when the code host's complete list of commits says so.
- * - Nothing that matched is logged or stored: rule, file, line and commit.
+ * - Nothing that matched a secret is logged or stored: rule, file, line and
+ *   commit. The lines a base change lost are stored, bounded, and never logged.
  */
 export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Promise<HeadScans> {
   const { store, clock, log } = deps;
@@ -305,7 +331,7 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
   const scan = async (kind: ScanKind, checkout: ScanCheckout): Promise<void> => {
     if (await keepsResult(kind, checkout)) return;
     const startedAt = clock.now().getTime();
-    let judged: JudgedScan & { readonly kept?: JsonValue };
+    let judged: JudgedScan & { readonly kept?: JsonValue; readonly remember?: boolean };
     try {
       if (kind === "secrets") judged = await scanSecrets(settings, checkout);
       else if (kind === "scripts") judged = await scanScripts(checkout);
@@ -319,12 +345,16 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
       return;
     }
     signal.throwIfAborted();
-    const { outcome, findings, kept } = judged;
+    const { outcome, findings, kept, remember } = judged;
     logScan(log, { thread: threadKey, head, kind }, judged);
-    if (outcome === "clean" || outcome === "blocked") {
+    const answered = (outcome === "clean" || outcome === "blocked") && remember !== false;
+    if (answered) {
       const elapsedMs = clock.now().getTime() - startedAt;
       const result = { outcome, findings };
       await store.save(threadKey, subject(kind, checkout.base), result, elapsedMs, kept);
+    } else if (remember === false && kept !== undefined) {
+      const { repoId: id, pr, configHash } = subject(kind, checkout.base);
+      await store.keep(threadKey, { repoId: id, pr, kind, configHash }, kept);
     }
     answers[kind] = answerFor(head, kind, judged);
   };

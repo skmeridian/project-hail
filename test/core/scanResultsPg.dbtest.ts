@@ -7,6 +7,7 @@ import { unfenced } from "../../src/core/ownershipFence.js";
 import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
 import type { ScanResult, ScanSubject } from "../../src/core/scanResultsPg.js";
 import { PgScanResultStore } from "../../src/core/scanResultsPg.js";
+import { scanResultContract } from "./scanResults.contract.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
@@ -154,3 +155,5 @@ describe("PgScanResultStore", () => {
     assert.equal(await rows(), 1);
   });
 });
+
+scanResultContract("postgres", () => Promise.resolve(store));

@@ -34,8 +34,9 @@ export interface ScanReading {
   readonly scripts?: ScanInput;
   /**
    * Whether a merge of the base branch in the pull request left out a change
-   * of the base: `blocked` when one did, or could not be judged. Absent when
-   * nobody asks.
+   * of the base: `blocked` when one did, or could not be judged for a reason
+   * that will not change. A run that ran out of time is `unreadable` unless a
+   * change was lost, and either way it is not stored. Absent when nobody asks.
    */
   readonly "base-changes"?: ScanInput;
   /**
