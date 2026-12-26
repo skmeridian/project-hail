@@ -10,6 +10,7 @@ import type {
   FixCheckoutPort,
   FixPushOutcome,
 } from "../../pipeline/handlers/fixPorts.js";
+import type { LoneRunPort } from "../../pipeline/handlers/loneRun.js";
 import type {
   Checkout,
   CheckoutPort,
@@ -50,10 +51,13 @@ import type {
   WorkspaceManager,
   WorkspacePolicy,
 } from "../../workspace/types.js";
-import { createClaimTestRunner } from "./claimTests.js";
+import { createClaimTestRunner, createTestRuns } from "./claimTests.js";
 import type { ClaimTestOptions } from "./claimTests.js";
 import { createFixChecks } from "./fixChecks.js";
 import type { FixCheckOptions, RunFixChecks } from "./fixChecks.js";
+import { createLoneRuns } from "./loneRuns.js";
+import type { LoneRunOptions } from "./loneRuns.js";
+import { isRepoPath } from "./repoPath.js";
 
 /** The message of the commit the host makes from what an agent left in its tree. Fixed: no agent text in it. */
 const LEFTOVERS_MESSAGE = "fix: address review findings";
@@ -101,6 +105,8 @@ export interface CheckoutPortOptions {
   readonly maxPatchBytes: number;
   /** Absent: claims are observed as `not-run`, so none is ever verified and no thread is resolved. */
   readonly runClaimedTest?: RunClaimedTest;
+  /** Runs one test in the files of a commit; see `createTestRuns`. Absent: no `loneRuns`. */
+  readonly testRuns?: LoneRunOptions["runsOf"];
   /** Runs `checks.commands` on the commit a push would send. Absent: asking for the checks fails. */
   readonly runFixChecks?: RunFixChecks;
 }
@@ -110,6 +116,8 @@ export interface CheckoutPorts {
   readonly checkouts: CheckoutPort;
   readonly fixCheckouts: FixCheckoutPort;
   readonly unpushedCheckouts: UnpushedCheckoutPort;
+  /** Null when no way to run tests is composed. */
+  readonly loneRuns: LoneRunPort | null;
 }
 
 /** The host's answer to a push in the handler's words. A changed git directory is not an ordinary refusal. */
@@ -122,24 +130,26 @@ function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
         ? { kind: "tampered" }
         : {
             kind: "refused",
-            violations: outcome.violations.map(({ rule, action, path, basis, importedBy }) => ({
-              ...{ rule, action },
-              // Paths are untrusted text: they go on only where the notice needs them.
-              ...(path === undefined || basis === undefined
-                ? {}
-                : { helper: { path, basis, ...(importedBy === undefined ? {} : { importedBy }) } }),
-            })),
+            violations: outcome.violations.map(
+              ({ rule, action, path, basis, data, importedBy }) => ({
+                ...{ rule, action },
+                // Paths are untrusted text: they go on only where the notice needs them.
+                ...(path === undefined || basis === undefined || data === undefined
+                  ? {}
+                  : {
+                      helper: {
+                        path,
+                        basis,
+                        data,
+                        ...(importedBy === undefined ? {} : { importedBy }),
+                      },
+                    }),
+              }),
+            ),
           };
     default:
       return outcome;
   }
-}
-
-/** A repository path a claim may name as its test. Anything else cannot be looked up. */
-function isRepoPath(text: string): boolean {
-  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
-  if (text === "" || /[\u0000-\u001f\u007f\\:]/u.test(text)) return false;
-  return text.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
 /**
@@ -163,7 +173,7 @@ function isRepoPath(text: string): boolean {
 export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts {
   const { forges, workspaces, git, artifacts, clock } = options;
 
-  const acquire = async (request: CheckoutRequest): Promise<WorkspaceLease> => {
+  const acquire = async (request: Omit<CheckoutRequest, "profile">): Promise<WorkspaceLease> => {
     const { pull } = request;
     const { repo } = pull.ref;
     const host = forges.get(repo.forgeId);
@@ -245,14 +255,14 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           pull: await measured({}),
         };
       },
-      runChecks: async (commit, signal) => {
+      runChecks: async (commit, proofs, signal) => {
         // Nothing was committed, so nothing would be pushed.
         if (commit === workspace.headSha) return { kind: "none" };
         const { jobId, onActivity } = request;
         const more = onActivity === undefined ? {} : { onActivity };
         const { runFixChecks } = options;
         if (runFixChecks === undefined) throw new Error("no runner of the checks is composed");
-        return runFixChecks({ workspace, commit, jobId, signal, ...more });
+        return runFixChecks({ workspace, commit, proofs, jobId, signal, ...more });
       },
       push: async (mode, commit) => {
         let outcome: PushOutcome;
@@ -399,8 +409,16 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       openStored(request, (lease, placed) => fixCheckout(request, lease, placed)),
   };
 
+  const { testRuns: runsOf, log } = options;
   return {
     unpushedCheckouts,
+    loneRuns:
+      runsOf === undefined
+        ? null
+        : createLoneRuns({
+            ...{ acquire, forges, runsOf, log },
+            hostGitFor: (repo) => options.hostGitFor(repo),
+          }),
     checkouts: { acquire: async (request) => directories(request, await acquire(request)) },
     fixCheckouts: {
       acquire: async (request) => {
@@ -495,6 +513,13 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
           ...{ git, layout, clock, log, hostname, hostEnv, identity },
           ...input.claimTests,
         });
+  const testRuns =
+    input.claimTests === undefined
+      ? undefined
+      : createTestRuns({
+          ...{ git, layout, clock, log, hostname, hostEnv, identity },
+          ...input.claimTests,
+        });
   const runFixChecks =
     input.fixChecks === undefined
       ? undefined
@@ -516,8 +541,10 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
       }),
     shadowCommits: input.shadowCommits,
     sizeExclusionsFor: (repo) => input.sizeExclusionsFor(repo),
-    ...{ git, clock, log, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
+    ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
+    log,
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
+    ...(testRuns === undefined ? {} : { testRuns }),
     ...(runFixChecks === undefined ? {} : { runFixChecks }),
   });
 }

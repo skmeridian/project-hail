@@ -312,6 +312,17 @@ export async function verifyGitHubReads(
       },
     ],
     [
+      "checks.annotations",
+      "GET .../check-runs/{id}/annotations",
+      async () => {
+        const id = (await host.checks.atCommit(repo, headSha)).find(
+          (check) => check.annotationsId !== undefined,
+        )?.annotationsId;
+        if (id === undefined) return "no check run at the head";
+        return count(await host.checks.annotations(repo, id), "annotations");
+      },
+    ],
+    [
       "checks.requiredFor",
       "GET .../branches/{branch} + .../rules/branches/{branch}",
       async () => {

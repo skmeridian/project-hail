@@ -15,6 +15,7 @@
 - **A command gets the working tree only when it is on a list,** `TREE_COMMANDS` in `treeCalls.ts`. A tree an agent or a dependency's install script has written to can hold other repositories, with settings of their own. `GitRunner` refuses any other command that names a working tree, and every fetch and push that does; `treeCalls.test.ts` runs every host operation on a tree full of such repositories, and fails when the list and the commands it saw differ. Settings of the machine are not read either, git-lfs among them.
 - **Work an agent left is staged file by file** (`stage.ts`): the host lists what differs and names each file to git. A repository inside the tree is left out, and a submodule entry stays as it was committed. Files that ignore rules hide are left out too. How many the change's own new rules hide, how many repositories were left out, and how many submodules are at another commit than the recorded one, is logged as `workspace.leftovers.skipped`. No filter runs, so a file of git-lfs that an agent replaces is committed as it lies there, not as a pointer.
 - **The host's git directory is sealed.** Replacement refs and grafts are switched off for every host git call. A digest of the directory's configuration, hooks (and what the `hooks` entry is), attributes, alternates, grafts, shallow file, replacement refs, and the `remotes`, `branches`, `worktrees` and `modules` directories is taken when the workspace is prepared and checked before every host git operation, not only before a push. A mismatch stops the operation before any git process starts.
+- **The object format follows the commit.** A head of 64 digits means a SHA-256 repository. The mirror, the host's git directory and the agent's repository are made in that format, which is never a setting. It is fixed for the life of a directory: a mirror or a kept checkout of the other format is removed, with its row in the ledger, and made again.
 - **Arguments are arrays;** branch names, refs and commit ids are validated before any process starts.
 - **A push is a guarded write.** `push` takes the write-guarded `CodeHost` of the repository and sends through `sendWhenLive`: in `live` the push runs, in `shadow` every local check still runs but the remote is not contacted, `effect.would` is logged and the outcome is `shadowed`, and with writes `off` (or a host that was never wrapped by `guardWrites`) it throws `WriteRefusedError` before any work. It requires the credential the guard itself issued for the repository (`isIssuedPushCredential`): no credential, a fetch credential, a copy or a hand-made object, and shadow mode's stand-in are refused. A remote URL that carries credentials of its own is refused in every mode.
 - **History only grows.** The host merges, never rebases, and pushes without any force flag. Before every push the diff policy runs (`evaluatePushPolicy`): the new head must descend from the head the run started on; changes to protected paths, deleted tests or removed test lines, added skip or only markers and early returns in tests, changed file modes, a lockfile change without a manifest change, secret-shaped added lines (binary files included) and oversized changes stop the push. A push is reported only after the remote was read back at the new head; a remote that moved is reported, never overwritten.
@@ -31,6 +32,8 @@
 | `manager.ts`          | `GitWorkspaceManager`: ephemeral and per-thread workspaces                                                                           |
 | `cache.ts`            | `MirrorCache`: the bounded shared object cache                                                                                       |
 | `git.ts`              | `GitRunner`: hardened, credential-safe `git` invocation; `GitError`                                                                  |
+| `gitVersion.ts`       | The oldest git a worker can make checkouts with, and what to say about an older one                                                  |
+| `objectFormat.ts`     | Which object format a commit id, a git directory and a new bare repository have                                                      |
 | `exec.ts`             | `Exec`: the process boundary, with process-tree kill on timeout or abort                                                             |
 | `lock.ts`             | `KeyedLock`: in-process queue per directory plus a required cross-process lock                                                       |
 | `paths.ts`            | Work root layout, safe directory names, containment check                                                                            |
@@ -44,6 +47,7 @@
 | `treeMerge.ts`        | `mergeTrees`: two commits merged without a working tree; moving the working tree to the result                                       |
 | `treeCalls.ts`        | Which git commands may be given a working tree, and what every call says about submodules                                            |
 | `stage.ts`            | `stageTree`: stages a working tree file by file; counts what new ignore rules hide                                                   |
+| `restoreTree.ts`      | `restoreTree`: puts a working tree back to its index, never through a link; ignored files stay                                       |
 | `submodules.ts`       | `countMovedSubmodules`: which submodules are at another commit, read as data                                                         |
 | `policy.ts`           | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                 |
 | `history.ts`          | `readHistory`: each commit object of a range (message, names, headers) and what each commit adds, as text                            |
@@ -81,7 +85,7 @@ Layout under the work root:
 <work root>/deps/<name>/      one bounded shared store per package manager
 ```
 
-Tests under `test/workspace` use real temporary git repositories and fail if a test leaves its temporary directory behind.
+Tests under `test/workspace` use real temporary git repositories and fail if a test leaves its temporary directory behind. `HAIL_TEST_OBJECT_FORMAT=sha256` runs them against SHA-256 repositories.
 
 **What isolates the host's repository, and when it does not.** The separation of the two roots is the only thing the host relies on. It isolates in two cases: the runner is `sandboxed` (it confines an agent's writes to the directories it was handed, and none of them is under the host root), or agents run as a different operating-system account that has no write permission on the host root.
 

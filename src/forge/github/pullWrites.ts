@@ -1,5 +1,6 @@
 import { HostError, isHostError } from "../types.js";
 import type { MergeOptions, PrRef, PullRequests, RepoRef, Sha } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import { repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { optBool, optSha } from "./json.js";
@@ -139,7 +140,7 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
 
     async merge(pr, options): Promise<GitHubMergeResult> {
       const expectedHead = options.expectedHead.toLowerCase();
-      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(expectedHead)) {
+      if (!isFullCommitId(expectedHead)) {
         throw new HostError("validation", "a merge names the full head commit it expects");
       }
       let mergeCommit: Sha | undefined;

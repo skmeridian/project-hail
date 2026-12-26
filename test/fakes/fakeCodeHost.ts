@@ -1,6 +1,6 @@
 import { RateLimited } from "../../src/forge/types.js";
 import type { Actor, EditState, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
-import type { Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
+import type { CheckAnnotation, Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
 import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
@@ -306,6 +306,7 @@ export class FakeCodeHost implements CodeHost {
       edited: seed.edited ?? false,
       ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
       ...(seed.minimized === undefined ? {} : { minimized: seed.minimized }),
+      ...(seed.resolvedBy === undefined ? {} : { resolvedBy: seed.resolvedBy }),
       ...(seed.outdated === undefined ? {} : { outdated: seed.outdated }),
       ...(seed.reviewId === undefined ? {} : { reviewId: seed.reviewId }),
       ...(seed.reviewCommit === undefined ? {} : { reviewCommit: seed.reviewCommit }),
@@ -314,11 +315,25 @@ export class FakeCodeHost implements CodeHost {
     return copy(thread);
   }
 
+  /** Changes a thread on the forge, as people there do: resolves it, opens it or adds replies. */
+  changeThread(pr: PrRef, id: string, change: Partial<Omit<ReviewThread, "id">>): void {
+    const { threads } = this.world.pr(pr);
+    const index = threads.findIndex((thread) => thread.id === id);
+    const current = threads[index];
+    if (current === undefined) throw new Error(`no thread ${id} to change`);
+    threads[index] = { ...current, ...change };
+  }
+
   /** Sets or replaces one check result at a commit (latest per name wins, as on a forge). */
   setCheck(repo: RepoRef, sha: Sha, run: CheckRun): void {
     const checks = this.world.repo(repo).checks;
     const others = (checks.get(sha) ?? []).filter((entry) => entry.name !== run.name);
     checks.set(sha, [...others, { headSha: sha, ...run }]);
+  }
+
+  /** Sets the remarks of the check result with this `CheckRun.annotationsId`. */
+  setAnnotations(repo: RepoRef, id: string, annotations: readonly CheckAnnotation[]): void {
+    this.world.repo(repo).annotations.set(id, annotations);
   }
 
   /** Sets what the forge answers when asked which checks a branch requires. */

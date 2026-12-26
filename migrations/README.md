@@ -22,6 +22,7 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `200`-`209` | Decisions of shadow mode                                     |
 | `210`-`219` | Presence of worker processes                                 |
 | `230`-`239` | Pauses after a rate limit                                    |
+| `240`-`249` | When an opt-in began                                         |
 
 The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
 
@@ -53,6 +54,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `006_hold.sql`                 | `hold`: durable merge holds                                                                                                                                      | `src/core/holds.ts`                                     |
 | `010_thread_cycle_op.sql`      | Adds `thread.cycle_op`: the call that last moved the cycle, for replay-safe cycle writes                                                                         | `src/core/threads.ts`                                   |
 | `011_agent_run.sql`            | `agent_run`: one supervised agent run, recorded before its process exists                                                                                        | `src/core/agentRunsPg.ts`                               |
+| `015_fair_claims.sql`          | Adds `job.repo_key` (generated from `thread_key`) and its index over queued jobs; creates `claim_turn`: when each repository was last served, per lane           | `src/core/claimSql.ts`                                  |
 | `017_thread_former_keys.sql`   | Adds `thread.former_keys`: the keys a thread had before a rename                                                                                                 | `src/core/threadNames.ts`                               |
 | `018_job_wait_reason.sql`      | Adds `job.wait_reason`: what a job waits for, or what it waited for when that ended it                                                                           | `src/core/queue.ts`, `src/core/breakerClear.ts`         |
 | `020_hold_said_at.sql`         | Adds `hold.said_at`: when the comment that asked for a hold was written, in the code host's time                                                                 | `src/core/holds.ts`                                     |
@@ -84,10 +86,12 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `180_installation.sql`         | `installation`: the id of the installation this database belongs to; written once                                                                                | `src/core/installation.ts`                              |
 | `181_scheduled_task.sql`       | `scheduled_task`: when each kind of scheduled work was last begun, per instance                                                                                  | `src/core/tickSchedule.ts`                              |
 | `182_drop_cleanup_job.sql`     | Removes queued jobs of the kind `run.cleanup-workspace`, which no longer exists. Later ones are ended by the queue (`RETIRED_JOB_KINDS`)                         | nothing                                                 |
+| `183_ownership_holders.sql`    | Adds `repo_ownership.holders`: the share each worker process of the instance has in the lease                                                                    | `src/core/ownershipPg.ts`                               |
 | `200_shadow_decision.sql`      | `shadow_decision`: what Hail would have done with a pull request in shadow mode, one row per pull request and head                                               | `src/core/shadowDecisions.ts`                           |
 | `210_worker_presence.sql`      | `worker_presence`: one row per worker process with its last sign of life, and the last two of each kind that are gone                                            | `src/core/workerPresence.ts`                            |
 | `220_agent_run_activity.sql`   | Adds `agent_run.tool`, `tool_since`, `idle_limit_ms` and `ended`: what an agent is doing now and why its run ended                                               | `src/core/agentRunsPg.ts`                               |
 | `230_forge_pause.sql`          | `forge_pause`: until when an account sends nothing, or no writes, to a code host after a rate limit                                                              | `src/core/forgePauses.ts`                               |
+| `240_opt_in_stated.sql`        | Adds `opt_in.at_stated`: whether the code host stated the time of the opt-in, or it is Hail's own clock                                                          | `src/pipeline/stores/optIns.ts`                         |
 
 ## Status
 

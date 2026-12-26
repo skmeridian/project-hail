@@ -9,5 +9,5 @@
     "test/cli/compose/scans.test.ts",
     "test/security/fromConfig.test.ts"
   ],
-  "limits": "The merge gate checks the rules with `require-approval`; a rule with `finding` raises nothing. The scan of the scripts that CI calls ran on real git repositories made by the tests, and its result is stored in Postgres in another test. Approvals and changed files were invented. It was not tried on a pull request of a real code host."
+  "limits": "The merge gate checks the rules with `require-approval`; a rule with `finding` raises nothing. The scan of the scripts that CI calls ran on real git repositories made by the tests, and its result is stored in Postgres in another test. An approving review of the current commit counts, `bot:approve` does not. Approvals and changed files were invented. It was not tried on a pull request of a real code host."
 }

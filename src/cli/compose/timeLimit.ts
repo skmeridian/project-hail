@@ -45,10 +45,14 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
       return repo.review.internal === "off" ? 0 : agentTime(config, repo.roles.review);
     case "run.fixer": {
       if (!repo.fix.enabled) return 0;
-      const { setup, commands, claim_tests: tests } = repo.checks;
-      // The checks before the push, then one claimed test with the fix and without it.
+      const { setup, commands, claim_tests: tests, recheck_timeout: again } = repo.checks;
+      // A failed command runs again, and then without the fix: the limit holds for each.
+      const rechecked =
+        repo.fix.verify_checks && commands.length > 0 ? 2 * parseDuration(again) : 0;
+      const checks = total(setup) + total(commands) + rechecked;
+      // After the checks, one claimed test with the fix and without it.
       const claimed = tests.length === 0 ? 0 : 2 * (total(setup) + longest(tests));
-      return agentTime(config, repo.roles.fix) + total(setup) + total(commands) + claimed;
+      return agentTime(config, repo.roles.fix) + checks + claimed;
     }
     case "run.scan":
       // Every audit runs on the head and on the commit the branch started from.
@@ -69,10 +73,15 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
  * The longest a job of each kind is expected to take with this configuration,
  * in milliseconds. Pure. It assumes every command runs into its own limit.
  *
+ * A fix job counts as one round. Before a correction it asks whether one more
+ * fits ({@link ClaimWindow.fits}).
+ *
  * Not counted: a second agent that takes over because the first one's
- * allowance ran out, and claimed tests after the first. A job that takes
- * longer for such a reason and is cut off by the host loses nothing: its
- * lease runs out and another worker takes it.
+ * allowance ran out, a second command that fails in the same round, and
+ * claimed tests after the first. A job that takes
+ * longer for such a reason and is cut off by the host loses what its agent did:
+ * its lease runs out, another worker starts it again, and the claim counts
+ * towards the limit of claims that nobody gave back.
  */
 export function jobBounds(config: HailConfig): ReadonlyMap<JobKind, number> {
   const repos = servedRepos(config).flatMap((slug) => config.repos[slug] ?? []);
@@ -93,6 +102,13 @@ export interface ClaimWindow {
   readonly claimUntil: Date;
   /** The kinds that no longer fit at `now`. */
   excluded(now: Date): JobKind[];
+  /**
+   * Whether a job of this kind that starts at `now` still fits. A fix job asks
+   * it again before each correction round, which takes no longer than a whole
+   * job. So a job that is given back for want of time is of a kind this
+   * worker no longer claims, and it cannot take the same job again.
+   */
+  fits(kind: JobKind, now: Date): boolean;
 }
 
 const minutes = (ms: number): string => formatDuration(Math.ceil(ms / 60_000) * 60_000);
@@ -125,10 +141,11 @@ export function claimWindow(
     );
   }
   const endsAt = startedAt.getTime() + limitMs;
+  const tooLate = (bound: number, now: Date): boolean => now.getTime() + bound > endsAt;
   return {
     endsAt: new Date(endsAt),
     claimUntil: new Date(endsAt - Math.min(...bounds.map(([, bound]) => bound))),
-    excluded: (now) =>
-      bounds.filter(([, bound]) => now.getTime() + bound > endsAt).map(([kind]) => kind),
+    excluded: (now) => bounds.filter(([, bound]) => tooLate(bound, now)).map(([kind]) => kind),
+    fits: (kind, now) => bounds.some(([known, bound]) => known === kind && !tooLate(bound, now)),
   };
 }

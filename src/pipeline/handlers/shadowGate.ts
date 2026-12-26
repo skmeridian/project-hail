@@ -156,10 +156,13 @@ async function factsAt(
 ): Promise<UnpushedFacts> {
   const { deps, scope, threadKey } = at;
   const { snapshot, inputs } = read;
-  const { verifiedFixes, ...replyAuthors } = inputs.replyAuthors;
+  const { verifiedFixes, settledReplies, ...replyAuthors } = inputs.replyAuthors;
   const missing = new Map([["external-review", NOT_AVAILABLE]]);
 
-  const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit);
+  // `requireFacts` ended the job when the pull request could not be read.
+  const history = snapshot.pr.ok ? await deps.verdicts.history(threadKey) : [];
+  const branch = snapshot.pr.ok ? snapshot.pr.value.baseBranch : "";
+  const review = newestUnpushedAt(history, commit, branch);
   const accepted = review !== null && (await acceptedAt(deps, scope, threadKey, commit));
   const internal = accepted
     ? { ...review, source: DECLINE_SOURCE, verdict: "pass" as const }
@@ -205,6 +208,11 @@ async function factsAt(
         ...(verifiedFixes === undefined
           ? {}
           : { verifiedFixes: verifiedFixes.map((fix) => ({ ...fix, at: "contained" as const })) }),
+        ...(settledReplies === undefined
+          ? {}
+          : {
+              settledReplies: settledReplies.map((one) => ({ ...one, at: "contained" as const })),
+            }),
       },
       checks: {
         ...(checksHold ? inputs.checks : { verdict: "unreadable" }),

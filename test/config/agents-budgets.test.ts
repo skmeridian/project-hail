@@ -156,6 +156,25 @@ describe("budgets and exhaustion", () => {
     assert.equal(config.budgets.limits.length, 6);
   });
 
+  it("refuses to forget usage that a budget still counts", () => {
+    const kept = (usage: string, window: string, over: object = {}) => ({
+      ...limits({ scope: "global", window, unit: "tokens", limit: 1, ...over }),
+      retention: { usage },
+    });
+    const shorter = /shorter than the window of budgets\.limits\[0\]/u;
+    assertIssue(kept("30d", "per_month"), "retention.usage", shorter);
+    assertIssue(kept("23h", "per_day"), "retention.usage", shorter);
+    assertIssue(kept("2d", "rolling", { hours: 49 }), "retention.usage", shorter);
+    for (const good of [
+      kept("31d", "per_month"),
+      kept("1d", "per_day"),
+      kept("2d", "rolling", { hours: 48 }),
+      kept("1d", "per_pr", { scope: "thread" }),
+    ]) {
+      parseConfig(good);
+    }
+  });
+
   it("rejects limits that cannot be evaluated", () => {
     const at = "budgets.limits[0]";
     assertIssue(
@@ -257,6 +276,14 @@ describe("budgets and exhaustion", () => {
 });
 
 describe("workspace, cleanup and retention", () => {
+  it("refuses the setting that is gone and names the one that does it", () => {
+    assertIssue(
+      minimal({ cleanup: { delete_merged_branches: true } }),
+      "cleanup.delete_merged_branches",
+      /merge\.delete_branch/u,
+    );
+  });
+
   it("is ephemeral with a disk budget by default", () => {
     const config = parseConfig(minimal());
     assert.deepEqual(config.workspace, {
@@ -268,7 +295,6 @@ describe("workspace, cleanup and retention", () => {
       cache: { enabled: true, max_size: "5GB" },
     });
     assert.equal(config.cleanup.on_worker_start, true);
-    assert.equal(config.cleanup.delete_merged_branches, false);
     assert.equal(config.retention.deliveries, "14d");
   });
 

@@ -54,7 +54,13 @@ describe("the longest a job may take", () => {
         },
       ],
     };
-    assert.equal(bound("run.fixer", { fix: { enabled: true }, checks }), 100 + 12 + 2 * (5 + 6));
+    const plain = 100 + 12 + 2 * (5 + 6);
+    const fixer = (fix: Raw, more: Raw = {}) =>
+      bound("run.fixer", { fix: { enabled: true, ...fix }, checks: { ...checks, ...more } });
+    assert.equal(fixer({}), plain + 2 * 30, "a failed command runs again, and without the fix");
+    assert.equal(fixer({}, { recheck_timeout: "8m" }), plain + 2 * 8);
+    assert.equal(fixer({ verify_checks: false }), plain, "nothing is run again");
+    assert.equal(fixer({}, { commands: [] }), plain - 7, "nothing to run again");
   });
 
   it("counts every audit twice for a scan: at the head and where the branch started", () => {
@@ -101,6 +107,20 @@ describe("claims under a time limit", () => {
     assert.ok(late.includes("run.internal-review") && !late.includes("run.scan"), late.join());
     assert.ok(!window.excluded(after(limit - SHORT_JOB_MS)).includes("run.notice"));
     assert.deepEqual(window.claimUntil, after(limit - SHORT_JOB_MS));
+  });
+
+  it("lets a fix job begin another round exactly as long as the worker would claim one", () => {
+    const limit = 5 * 60 * MIN;
+    const window = open(limit);
+    for (const [late, fits] of [
+      [0, true],
+      [1, false],
+    ] as const) {
+      const now = after(limit - fixer + late);
+      assert.equal(window.fits("run.fixer", now), fits);
+      assert.equal(window.excluded(now).includes("run.fixer"), !fits);
+    }
+    assert.equal(open(limit, new Set()).fits("run.fixer", startedAt), false, "not its work");
   });
 
   it("asks a worker for short jobs for two minutes only", () => {

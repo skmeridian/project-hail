@@ -9,6 +9,7 @@ import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 
+import { FULL_COMMIT_ID, isFullCommitId } from "../util/commitId.js";
 import type { GitRunner, GitRunOptions } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
 import { listPlain, openPlain } from "./plainFile.js";
@@ -50,7 +51,7 @@ class Refused extends Error {
 
 const LOOSE_DIR = /^[0-9a-f]{2}$/u;
 const LOOSE_FILE = /^(?:[0-9a-f]{38}|[0-9a-f]{62})$/u;
-const PACK = /^pack-[0-9a-f]{40,64}\.pack$/u;
+const PACK = new RegExp(`^pack-${FULL_COMMIT_ID}\\.pack$`, "u");
 /** Most paths that are given to git in one call. */
 const MAX_PATHS = 500;
 
@@ -217,7 +218,7 @@ async function transfer(
     ...copied,
     stdin: `${present.join("\n")}\n`,
   });
-  if (!/^[0-9a-f]{40,64}$/u.test(name)) throw new Refused("unreadable");
+  if (!isFullCommitId(name)) throw new Refused("unreadable");
   const from = path.join(dir, `new-${name}`);
   await rm(`${from}.idx`, { force: true });
   // Every object's id is computed from its content, and what it points at must be there.

@@ -7,8 +7,17 @@
 export interface FailingLine {
   /** The failing test as its runner printed it. Absent: no line names a test. */
   readonly test?: string;
-  /** The error: the one printed for `test`, or the first error line of the output. */
+  /** The error: the one printed for the failure, or the first error line of the output. */
   readonly error?: string;
+  /** The file it is in, as printed; for Go, the package. Whether it exists is not known. */
+  readonly file?: string;
+  readonly line?: number;
+  /**
+   * The file did not load, so none of its tests ran. This is how the output
+   * reads, which the code under test can fake: good for a notice, never for
+   * a decision.
+   */
+  readonly loadFailed?: true;
 }
 
 /** Most characters kept of a test name or an error. */
@@ -35,11 +44,23 @@ const FAILED_TEST: readonly RegExp[] = [
   // Runners with a mark in front of the name, and a duration behind it
   /^[✖✗✘×] (?!failing tests:?$)(\D.*?)(?: \(?\d+(?:\.\d+)? ?m?s\)?)?$/u,
   // Jest: ● cart › adds the total
-  /^● (?!Console$|Validation\b)(.+)$/u,
+  /^● (?!Console$|Validation\b|Test suite failed to run$)(.+)$/u,
   // JVM: CartTest > adds the total FAILED
   /^(\S+ > .+?) FAILED$/u,
   // .NET: Failed Shop.CartTests.Total [12 ms]
   /^Failed (\S.*?) \[[^\]]*\]$/u,
+];
+
+/** Jest prints the file above the failures in it. */
+const JEST_FILE = /^FAIL\s+(\S+\.\w+)(?: \([^)]*\))?$/u;
+/** How runners print a file that did not load. The first group is the file, the second the error. */
+const FAILED_LOAD: readonly RegExp[] = [
+  // Python: ERROR tests/test_cart.py - ImportError: ...
+  /^ERROR ([^\s:]+\.py)(?: - (.+))?$/u,
+  // Vitest: FAIL test/cart.test.ts [ test/cart.test.ts ]
+  /^FAIL\s+(\S+) \[ \1 \]$/u,
+  // Go: FAIL example.test/cart [build failed]
+  /^FAIL\s+(\S+) \[(?:build|setup) failed\]$/u,
 ];
 
 const ERROR_LINE =
@@ -64,9 +85,29 @@ function failedTest(line: string): { name: string; error?: string } | null {
   return null;
 }
 
+/** The failure a line reports; `jestFile` is the last file Jest named. */
+function failureOf(line: string, jestFile: string | undefined): FailingLine | null {
+  if (line === "● Test suite failed to run") {
+    return { loadFailed: true, ...(jestFile === undefined ? {} : { file: jestFile }) };
+  }
+  for (const pattern of FAILED_LOAD) {
+    const [, file, error] = pattern.exec(line) ?? [];
+    if (file !== undefined) return { loadFailed: true, file, ...(error ? { error } : {}) };
+  }
+  const found = failedTest(line);
+  if (found === null) return null;
+  const file =
+    /^(\S+?\.py)::/u.exec(found.name)?.[1] ?? (line.startsWith("● ") ? jestFile : undefined);
+  return {
+    test: found.name,
+    ...(found.error === undefined ? {} : { error: found.error }),
+    ...(file === undefined ? {} : { file }),
+  };
+}
+
 /**
- * The first failed test in `text` and its error, or the first error line when
- * no line names a test, or null when neither is there.
+ * The first failed test or unloaded file in `text` and its error, or the first
+ * error line when no line names either, or null when neither is there.
  *
  * Invariants:
  * - Only what the output says is returned: no guess, and null is "not found",
@@ -86,15 +127,23 @@ export function findFailingLine(text: string): FailingLine | null {
   );
   const isError = (line: string): boolean => ERROR_LINE.test(line) && !NOTHING_FAILED.test(line);
 
+  let jestFile: string | undefined;
   for (const [index, line] of lines.entries()) {
-    const test = failedTest(line);
-    if (test === null) continue;
-    let error = test.error;
+    jestFile = JEST_FILE.exec(line)?.[1] ?? jestFile;
+    const failure = failureOf(line, jestFile);
+    if (failure === null) continue;
+    let { error } = failure;
     for (const below of lines.slice(index + 1, index + 1 + ERROR_WITHIN)) {
-      if (error !== undefined || failedTest(below) !== null) break;
+      if (error !== undefined || failureOf(below, jestFile) !== null) break;
       if (isError(below)) error = below;
     }
-    return { test: cut(test.name), ...(error === undefined ? {} : { error: cut(error) }) };
+    const { test, file } = failure;
+    return {
+      ...failure,
+      ...(test === undefined ? {} : { test: cut(test) }),
+      ...(file === undefined ? {} : { file: cut(file) }),
+      ...(error === undefined ? {} : { error: cut(error) }),
+    };
   }
   const error = lines.find(isError);
   return error === undefined ? null : { error: cut(error) };

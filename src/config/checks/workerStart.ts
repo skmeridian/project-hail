@@ -84,6 +84,14 @@ export function workerStartProblems(config: HailConfig, agentJobs: boolean): Con
     add([], "this instance serves no repository (see routing.owned_repos and repos.*.mode)");
   }
   for (const [slug, route] of routes) {
+    const repo = config.repos[slug];
+    const kind = repo === undefined ? undefined : config.forges[repo.forge]?.kind;
+    if (route !== "drop" && repo?.instructions.file !== undefined && kind !== "github") {
+      add(
+        ["repos", slug, "instructions", "file"],
+        `is set, and Hail cannot read a file from ${String(kind)} yet. Take it out`,
+      );
+    }
     if (route !== "live") continue;
     add(
       ["repos", slug, "mode"],

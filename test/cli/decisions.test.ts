@@ -7,6 +7,7 @@ import {
   jsonOf,
   leftOut,
   parseSince,
+  pausesOf,
 } from "../../src/cli/commands/decisions.js";
 import { EXIT_USAGE, runCli } from "../../src/cli/run.js";
 import { openLine } from "../../src/cli/shadowWords.js";
@@ -104,9 +105,29 @@ describe("hail decisions", () => {
       text({ kind: "job", job: "run.merge", at: AT }),
       /next is run\.merge, due .* UTC/u,
     );
+    assert.match(
+      text({ kind: "job", job: "run.internal-review", at: AT, paused: true }),
+      /next is run\.internal-review, agents are paused, looks again .* UTC/u,
+    );
     assert.match(text({ kind: "wait", reason: "external-pending", until: AT }), /waits: .* UTC/u);
     assert.match(text({ kind: "ended", reason: "no-consent" }), /left: no-consent/u);
     assert.match(text({ kind: "nothing", lastJob: "run.fixer" }), /NOTHING IS DUE .*run\.fixer/u);
+  });
+
+  it("names every pause that can hold up what it lists, and until when", () => {
+    const pause = { openedAt: NOW, nextProbeAt: null, detail: {}, reason: "budget" };
+    const open = [
+      { ...pause, scope: "global", scopeId: "", until: AT },
+      { ...pause, scope: "repo", scopeId: "octo-org/other", until: null },
+    ] as const;
+    const all = pausesOf(open).split("\n");
+    assert.match(all[0] ?? "", /^paused: global \(budget\) until 2031-03-04 07:50 UTC; /u);
+    assert.match(
+      all[1] ?? "",
+      /^paused: repo:octo-org\/other \(budget\) until a person clears it; /u,
+    );
+    assert.equal(pausesOf(open, "octo-org/widgets").trim().split("\n").length, 1);
+    assert.equal(pausesOf([]), "");
   });
 
   it("a decision at an earlier head is never shown as the outcome of the current one", () => {

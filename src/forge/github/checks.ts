@@ -1,9 +1,16 @@
 import { HostError, isHostError } from "../types.js";
-import type { Checks, PrRef, RepoRef, Sha } from "../types.js";
+import type { CheckAnnotation, Checks, PrRef, RepoRef, Sha } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, optInt, optSha, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
-import { ACTOR_FIELDS, mapCheckRun, mapCommitStatus, mapRollupContext } from "./map.js";
+import {
+  ACTOR_FIELDS,
+  mapAnnotation,
+  mapCheckRun,
+  mapCommitStatus,
+  mapRollupContext,
+} from "./map.js";
 import type { WorkflowOrigin } from "./map.js";
 import { pullNode, pullVariables } from "./pulls.js";
 import { createRequiredChecks } from "./requiredChecks.js";
@@ -11,10 +18,9 @@ import type { MayWriteContents } from "./requiredChecks.js";
 import type { GitHubCheckRun } from "./types.js";
 
 const WHAT = "GitHub response";
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 /** The check read operations. */
-export interface GitHubChecks extends Required<Pick<Checks, "requiredFor">> {
+export interface GitHubChecks extends Required<Pick<Checks, "requiredFor" | "annotations">> {
   /**
    * The checks at a commit. `baseSha` is the commit a workflow file is
    * compared with (a pull request's base); without it the default branch's
@@ -196,9 +202,12 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
   /**
    * Marks each workflow check with whether its workflow file at `head` is
    * identical to the one at the base commit, and withholds the `sourceId` of
-   * one that is not. A pull request run uses the pull request's copy of the
-   * workflow, so a workflow that the pull request added or edited proves
-   * nothing: its result must not satisfy a requirement bound to a source.
+   * one that is not. As far as GitHub documents it, a pull request run takes
+   * the workflow from the merge commit of head and base, and so with the pull
+   * request's edits: a workflow it added or edited proves nothing, and its
+   * result must not satisfy a requirement bound to a source. That has not been
+   * tried on a real repository. What is compared is the file at the head, so a
+   * difference says which version the branch holds, not which one ran.
    * Without a base the default branch's head is used. That is the rule on
    * purpose, also for a pull request into another branch: everybody who may
    * push can change a feature branch, and a workflow with it.
@@ -272,13 +281,26 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
   return {
     requiredFor: createRequiredChecks(api, mayWriteContents),
 
+    async annotations(repo, id, signal): Promise<CheckAnnotation[]> {
+      if (!/^\d+$/u.test(id)) throw new HostError("validation", "not a check run id");
+      const page = await api.json({
+        method: "GET",
+        path: `${repoPath(repo)}/check-runs/${id}/annotations`,
+        repo,
+        query: { per_page: "100" },
+        ...(signal === undefined ? {} : { signal }),
+      });
+      if (!Array.isArray(page)) throw new HostError("transient", "GitHub listed no annotations");
+      return page.map(mapAnnotation);
+    },
+
     async atCommit(
       repo: RepoRef,
       sha: Sha,
       options: { readonly baseSha?: Sha } = {},
     ): Promise<GitHubCheckRun[]> {
       const commit = sha.toLowerCase();
-      if (!FULL_SHA.test(commit)) {
+      if (!isFullCommitId(commit)) {
         throw new HostError("validation", "checks are read at a full commit id");
       }
       const base = `${repoPath(repo)}/commits/${commit}`;
@@ -306,7 +328,7 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
       const workflowOf = (run: unknown): WorkflowOrigin | undefined =>
         workflows.get(optInt(run, "check_suite.id", WHAT) ?? -1);
       const baseSha = options.baseSha?.toLowerCase();
-      if (baseSha !== undefined && !FULL_SHA.test(baseSha)) {
+      if (baseSha !== undefined && !isFullCommitId(baseSha)) {
         throw new HostError("validation", "the base is a full commit id");
       }
       return [

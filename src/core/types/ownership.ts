@@ -1,4 +1,16 @@
 /**
+ * The part one process has in its instance's lease. A process that let it run
+ * out (it was paused, or could not reach the database) gets a new one with
+ * another `since`, so what it decided before is refused although the lease
+ * itself, kept by another process of the instance, has the same epoch.
+ */
+export interface OwnershipShare {
+  readonly process: string;
+  /** Opaque; compared, never parsed. */
+  readonly since: string;
+}
+
+/**
  * One row of the ownership table: which Hail instance may act on a
  * repository, and until when. Times are the store's clock, never a host's.
  */
@@ -17,10 +29,12 @@ export interface RepoOwnership {
   readonly claimedAt: Date;
   /** The lease is void from this moment unless renewed. */
   readonly expiresAt: Date;
+  /** The live share of the process that asks, or null when it has none. */
+  readonly share: OwnershipShare | null;
 }
 
-/** The holder and epoch a piece of work was decided under. A write is refused once either changed. */
-export type OwnershipFence = Pick<RepoOwnership, "repoId" | "instanceId" | "epoch">;
+/** What a piece of work was decided under. A write is refused once any of it changed. */
+export type OwnershipFence = Pick<RepoOwnership, "repoId" | "instanceId" | "epoch" | "share">;
 
 /**
  * Result of {@link RepoOwnershipStore.claim}. `held: false` names the current
@@ -48,8 +62,11 @@ export type OwnershipClaim =
  *   an instance does can shorten another instance's lease.
  * - Every newly taken lease has a higher epoch than any earlier lease of that
  *   repository, so work decided under an earlier lease can be told apart.
- * - `renew` and `release` are fenced by instance id: they change nothing and
- *   answer false when the caller is not the holder.
+ * - A store belongs to one process. Processes with the same instance id share
+ *   the lease: each has a share that runs out by itself, `release` gives up
+ *   the caller's own share only, and the lease ends with the last live one.
+ * - `renew` and `release` change nothing and answer false when the caller's
+ *   instance is not the holder or the calling process has no share.
  * - Expiry is judged by the store's own clock, so hosts with different
  *   clocks agree on who holds a lease.
  * - `ttlMs` must be a positive whole number of milliseconds; anything else
@@ -62,11 +79,15 @@ export interface RepoOwnershipStore {
    */
   claim(repoId: string, instanceId: string, ttlMs: number): Promise<OwnershipClaim>;
   /**
-   * Extends the caller's lease to `ttlMs` from now. @returns false when the
+   * Extends the caller's lease and share to `ttlMs` from now. @returns false when the
    * caller is not the holder; it must then stop acting on the repository.
    */
   renew(repoId: string, instanceId: string, ttlMs: number): Promise<boolean>;
-  /** Gives the lease up so another instance need not wait for expiry. @returns false when the caller did not hold it. */
+  /**
+   * Gives up the share of this process. When no other process of the instance
+   * has a live one, the lease ends, so another instance need not wait for expiry.
+   * @returns false when this process had no share to give up.
+   */
   release(repoId: string, instanceId: string): Promise<boolean>;
   /** The unexpired holder, or null. Throws when the store cannot be read; a caller treats that as "not mine". */
   owner(repoId: string): Promise<RepoOwnership | null>;
