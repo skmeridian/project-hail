@@ -50,10 +50,14 @@ function listedRole(id: string, { users }: RoleSources): Role {
   return roles.find((role) => idListed(id, users[role])) ?? "none";
 }
 
-async function attempt<T>(read: () => Promise<T>): Promise<Readable<T>> {
+async function attempt<T>(
+  read: () => Promise<T>,
+  onFailure?: (error: unknown) => void,
+): Promise<Readable<T>> {
   try {
     return { ok: true, value: await read() };
   } catch (error) {
+    onFailure?.(error);
     return { ok: false, why: isHostError(error, "rate_limited") ? "rate-limited" : "unreadable" };
   }
 }
@@ -69,11 +73,14 @@ async function attempt<T>(read: () => Promise<T>): Promise<Readable<T>> {
  * whose role is `none` whatever the forge says; and a source is not asked when
  * the account lists already grant as much as it could, so it is then neither
  * read nor unreadable.
+ *
+ * @param onFailure Told of each failed read, for a caller that has to know whether it may pass.
  */
 export async function readRoleFacts(
   lookup: PermissionLookup | undefined,
   sources: RoleSources,
   subject: Subject,
+  onFailure?: (error: unknown) => void,
 ): Promise<RoleFacts> {
   const { actor, repo } = subject;
   const settled =
@@ -89,7 +96,7 @@ export async function readRoleFacts(
       ? null
       : lookup === undefined
         ? missing
-        : await attempt(() => lookup.permissionOf(repo, actor));
+        : await attempt(() => lookup.permissionOf(repo, actor), onFailure);
 
   const teams: TeamMembershipRead[] = [];
   const grants = sources.teams.filter(({ role }) => couldRaise(role));
@@ -98,7 +105,9 @@ export async function readRoleFacts(
     teams.push({
       team,
       member:
-        isTeamMember === undefined ? missing : await attempt(() => isTeamMember(repo, team, actor)),
+        isTeamMember === undefined
+          ? missing
+          : await attempt(() => isTeamMember(repo, team, actor), onFailure),
     });
   }
   return { forgePermission, teams };
@@ -113,7 +122,8 @@ export async function readRole(
   lookup: PermissionLookup | undefined,
   sources: RoleSources,
   subject: Subject,
+  onFailure?: (error: unknown) => void,
 ): Promise<{ facts: RoleFacts; resolution: RoleResolution }> {
-  const facts = await readRoleFacts(lookup, sources, subject);
+  const facts = await readRoleFacts(lookup, sources, subject, onFailure);
   return { facts, resolution: resolveRole(subject.actor, sources, facts) };
 }

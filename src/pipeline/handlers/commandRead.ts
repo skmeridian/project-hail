@@ -9,7 +9,7 @@ import { mentionsTag } from "../../util/tags.js";
 import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet } from "./deps.js";
-import { asksToHold } from "./holds.js";
+import { asksToHold, holdTagsOf } from "./holds.js";
 
 /**
  * Which commands a comment carries, and whether they count. The handler of a
@@ -109,7 +109,7 @@ export function judgeCommand(
   return authorizeCommand({
     action: COMMAND_ACTIONS[name],
     tag: settings.tags[name],
-    holdTags: [settings.tags.hold, settings.holdMarker],
+    holdTags: holdTagsOf(settings),
     comment: {
       id: comment.id,
       author: accountOf(comment.author),

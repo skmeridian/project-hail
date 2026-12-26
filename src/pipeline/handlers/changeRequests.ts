@@ -1,8 +1,13 @@
 /** Reads which people's "Request changes" reviews stand, for the gate and for the command that clears one. */
 import { isBotIdentity } from "../../authz/roles.js";
 import type { ReviewDismissal } from "../../forge/types.js";
-import { isPersonsReview, requestCounts, standingReviews } from "../gate/changeRequests.js";
-import type { ChangeRequest } from "../gate/changeRequests.js";
+import {
+  countsUnread,
+  isPersonsReview,
+  requestCounts,
+  standingReviews,
+} from "../gate/changeRequests.js";
+import type { ChangeRequest, StandingRequests } from "../gate/changeRequests.js";
 import { accountRole } from "./accountRole.js";
 import type { KeptRoles } from "./accountRole.js";
 import { accountOf } from "./common.js";
@@ -17,19 +22,23 @@ export const REVIEW_CLEARED_EFFECT = "review-cleared";
  * The reviews by people that request changes and still stand on the pull
  * request, read fresh.
  *
- * Invariants: every review is judged by account id. Who dismissed one is asked
- * of the code host, and where that cannot be told the request stands. A read
- * that fails throws; it is never "no request". Whose request counts is decided
- * in one place, `requestCounts`.
+ * Invariants: every review is judged by account id. One by an account that the
+ * installation lists as a bot is no person's, like one the code host marks.
+ * Who dismissed a review is asked of the code host, and where that cannot be
+ * told the request stands. A read that fails throws; it is never "no request".
+ * Whose request counts is decided in one place, `requestCounts`; the others
+ * are returned apart, as `uncounted`. When every request that counts does so
+ * only because of a failure that may pass, while the role of its author or of
+ * who dismissed it was read, that failure is in `failure`.
  *
  * @param kept For a regular look at the merge queue: which entry it is about.
  */
-export async function readChangeRequests(
+export async function findChangeRequests(
   deps: HandlerDeps,
   scope: Scope,
   threadKey: string,
   kept?: KeptRoles,
-): Promise<ChangeRequest[]> {
+): Promise<StandingRequests & { readonly failure?: Error }> {
   const { host, pr } = scope;
   const selfIds = deps.self(scope.repo.forgeId).accountIds;
   const { sources } = scope.settings.authz;
@@ -40,29 +49,56 @@ export async function readChangeRequests(
   const asked = reviews.filter(
     ({ state }) => state === "dismissed" || state === "changes_requested",
   );
-  if (asked.length === 0) return [];
+  if (asked.length === 0) return { standing: [], uncounted: [] };
 
   const dismissals = asked.some(({ state }) => state === "dismissed")
     ? ((await host.reviews.dismissals?.(pr)) ?? [])
     : [];
   const authorised = new Set<ReviewDismissal>();
+  /** By review id: what kept Hail from knowing whether its dismissal counts. */
+  const undecided = new Map<string, Error>();
   for (const dismissal of dismissals) {
     if (dismissal.stale || dismissal.by === null || dismissal.by.isBot === true) continue;
     const { by: actor, reviewId } = dismissal;
-    const { mayLift } = await accountRole(deps, scope, { actor, reviewId, kept });
+    const { mayLift, failure } = await accountRole(deps, scope, { actor, reviewId, kept });
     if (mayLift) authorised.add(dismissal);
+    else if (failure !== undefined) undecided.set(reviewId, failure);
   }
   const cleared = new Set<string>();
   for (const { id } of asked) {
     if (await isDone(deps, scope, { threadKey, kind: REVIEW_CLEARED_EFFECT, key: id }))
       cleared.add(id);
   }
-  const standing = standingReviews({ reviews, dismissals, cleared, selfIds, authorised });
-  const out: ChangeRequest[] = [];
-  for (const { id: reviewId, author, submittedAt } of standing) {
+  const made = standingReviews({ reviews, dismissals, cleared, selfIds, authorised });
+  const standing: ChangeRequest[] = [];
+  const uncounted: ChangeRequest[] = [];
+  const failures: Error[] = [];
+  const from = scope.settings.requestsFrom;
+  for (const { id: reviewId, author, submittedAt } of made) {
     const accountId = author.id ?? null;
-    const role = await accountRole(deps, scope, { actor: author, reviewId, kept });
-    if (requestCounts(role)) out.push({ reviewId, accountId, submittedAt, ...role });
+    const asker = { actor: author, reviewId, kept };
+    const { failure, ...read } = await accountRole(deps, scope, asker);
+    const role = { ...read, writes: read.writes ?? "unread" };
+    const counts = requestCounts(role, from);
+    (counts ? standing : uncounted).push({ reviewId, accountId, submittedAt, ...role });
+    const cause = (countsUnread(role, from) ? failure : undefined) ?? undecided.get(reviewId);
+    if (counts && cause !== undefined) failures.push(cause);
   }
-  return out;
+  const [failure] = failures;
+  const unsure = failure !== undefined && failures.length === standing.length;
+  return { standing, uncounted, ...(unsure ? { failure } : {}) };
+}
+
+/**
+ * {@link findChangeRequests} for the gate, the merge and the merge queue.
+ *
+ * Invariant: a failure that may pass throws, as every failed read does, so the
+ * caller reads again. It is never taken for a request a person has to settle.
+ */
+export async function readChangeRequests(
+  ...args: Parameters<typeof findChangeRequests>
+): Promise<StandingRequests> {
+  const { standing, uncounted, failure } = await findChangeRequests(...args);
+  if (failure !== undefined) throw failure;
+  return { standing, uncounted };
 }

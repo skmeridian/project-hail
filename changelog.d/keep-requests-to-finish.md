@@ -1,0 +1,1 @@
+Changed: `forges.*.pacing.min_remaining` takes effect. When few requests of the hourly limit are left, no review, external review, fix or poll starts until the reset (`forge.budget-low.warn` in the log); results, holds, notices, the gate and merges go on.
