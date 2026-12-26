@@ -95,7 +95,11 @@ describe("contracts v2: forge", () => {
     assert.equal(commandAuthors(base), null);
     assert.equal(commandAuthors({ ...base, lastEditor: null }), null);
     assert.deepEqual(commandAuthors({ ...base, edited: false }), [alice]);
-    assert.deepEqual(commandAuthors({ ...base, lastEditor: alice }), [alice]);
+    const known = { login: "alice", id: "101" };
+    assert.deepEqual(commandAuthors({ ...base, author: known, lastEditor: known }), [known]);
+    // The same login without an account id proves nothing: the editor has to be trusted too.
+    assert.deepEqual(commandAuthors({ ...base, lastEditor: alice }), [alice, alice]);
+    assert.deepEqual(commandAuthors({ ...base, author: known, lastEditor: alice }), [known, alice]);
     assert.deepEqual(commandAuthors({ ...base, lastEditor: bob }), [alice, bob]);
     assert.equal(commandAuthors({ ...base, minimized: true }), null);
     assert.equal(commandAuthors({ ...base, updatedAt: "2026-01-02T00:00:00Z" }), null);

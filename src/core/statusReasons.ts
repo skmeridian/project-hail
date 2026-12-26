@@ -401,6 +401,7 @@ export const CONDITIONS: readonly string[] = [
   ...[
     "already-requested",
     "approval-at-head",
+    "base-branch",
     "budget",
     "checks-green",
     "consent",
