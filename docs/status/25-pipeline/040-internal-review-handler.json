@@ -5,6 +5,7 @@
   "date": "2026-12-25",
   "evidence": [
     "test/pipeline/handlers/review.test.ts",
+    "test/pipeline/handlers/runWatch.test.ts",
     "test/pipeline/handlers/distinctReviewer.test.ts",
     "test/pipeline/handlers/superseded.test.ts",
     "test/workspace/baseChanges.test.ts",

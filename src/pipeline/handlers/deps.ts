@@ -1,4 +1,5 @@
 import type { ShadowDecisionStore } from "../../core/shadowDecisions.js";
+import { COMMENT_HOLD_WORD } from "../../util/holdTag.js";
 import type { AuditStore } from "../../authz/audit.js";
 import type { CommandPolicy } from "../../authz/command.js";
 import type { DenialNoticeMode } from "../../authz/denialNotice.js";
@@ -17,6 +18,7 @@ import type {
   ConsentReader,
   OptInByRole,
 } from "../consent/index.js";
+import type { RequestsFrom } from "../gate/changeRequests.js";
 
 /**
  * Whether a review stage runs for a repository. `required`: it runs and its
@@ -204,6 +206,8 @@ export interface CommandTagSet {
   readonly extend: string;
   readonly hold: string;
   readonly unhold: string;
+  /** Clears one person's "Request changes" review: the tag, then the review id. */
+  readonly clearReview: string;
   readonly on: string;
   readonly off: string;
   readonly approve: string;
@@ -215,8 +219,9 @@ export const DEFAULT_COMMAND_TAG_SET: CommandTagSet = {
   fix: "bot:fix",
   retry: "bot:retry",
   extend: "bot:extend",
-  hold: "bot:hold",
+  hold: COMMENT_HOLD_WORD,
   unhold: "bot:unhold",
+  clearReview: "bot:clear-review",
   on: "bot:on",
   off: "bot:off",
   approve: "bot:approve",
@@ -244,10 +249,12 @@ export interface RepoSettings {
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;
-  /** Marker tag that holds the merge when it stands in the description. */
-  readonly holdMarker: string;
+  /** The words that hold the merge, in the description and in comments: the configured one first. */
+  readonly holdMarkers: readonly string[];
   /** False: nobody lifts a hold by editing the description (`trust.body_trust: none`). */
   readonly holdEndsWithLine: boolean;
+  /** Whose request for changes blocks a merge (`approval.change_requests`). */
+  readonly requestsFrom: RequestsFrom;
   /** Hidden-marker namespace, or null where the forge strips or shows HTML comments. */
   readonly markerNamespace: string | null;
   /** Who is mentioned when a notice waits for a person, as the operator wrote the names. Empty lists: nobody. */

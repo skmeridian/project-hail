@@ -124,8 +124,11 @@ export function reapStaleLeasesTask(store: Pick<JobStore, "reap">, staleSeconds:
   return {
     id: QUEUE_REAP_TASK_ID,
     needs: [],
-    async run() {
+    async run({ log }) {
       const result = await store.reap(staleSeconds);
+      for (const { jobId, kind } of result.retired ?? []) {
+        log.event("job.retired", { job_id: jobId, kind });
+      }
       const requeued = result.requeued.length;
       const superseded = result.superseded.length;
       return {
