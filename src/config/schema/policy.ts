@@ -177,10 +177,13 @@ export const fix = z
  * `user:<id>` for a status an account posted. Always the stable id: anyone
  * can report a check under any name.
  */
+export const CHECK_SOURCE_ID =
+  /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u;
+
 const checkSource = z
   .string()
   .regex(
-    /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u,
+    CHECK_SOURCE_ID,
     "must be the stable id of the producer: app:<id>, app:<id>:workflow:<path> or user:<id>, never a name",
   );
 
@@ -309,6 +312,8 @@ export const approval = z
     human_approvals: count.default(0),
     /** Keep an approval across a clean base merge whose files are disjoint from the pull request's. */
     carry_on_base_merge: z.boolean().default(true),
+    /** Whose "Request changes" review blocks the merge: `writers` (write access or a role in Hail) or `everyone`. */
+    change_requests: z.enum(["writers", "everyone"]).default("writers"),
   })
   .prefault({});
 

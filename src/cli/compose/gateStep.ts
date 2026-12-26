@@ -31,7 +31,12 @@ import { toCheckLogSettings } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
-import { failingQueueChecks, hiddenRules, requiredChecksOf } from "./requiredChecks.js";
+import {
+  failingQueueChecks,
+  hiddenRules,
+  requiredChecksOf,
+  unboundChecks,
+} from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -51,7 +56,7 @@ export interface GateStepInput {
   readonly clock: Clock;
   readonly log: Logger;
   /** Both scans of a pull request's head (`composeScans`). */
-  readonly scans: Pick<GateFactSources, "scans" | "runScans">;
+  readonly scans: Pick<GateFactSources, "scans" | "runScans" | "unpushedVulns">;
   /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
   /** Finds known credentials in the output of a check before a notice quotes it. */
@@ -123,12 +128,19 @@ export function checksInputOf(
   runs: Readable<readonly CheckRun[]>,
   host: Readable<RequiredChecks> | null = null,
 ): Omit<ChecksInput, "hostRules"> {
-  const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs, host);
+  const { head, verdict, reason, transient, absent } = requiredChecksOf(
+    repo,
+    pull.headSha,
+    runs,
+    host,
+  );
+  const unbound = reason === "required-unbound" ? unboundChecks(absent, runs, head) : null;
   const stated = host?.ok === true ? host.value : null;
   const unread = stated?.unread ?? null;
   const unevaluated = reason === "required-workflow" || reason === "unknown-rule";
   return {
     ...{ head, verdict, reason },
+    ...(unbound === null ? {} : { unbound }),
     ...(transient === true ? { transient } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
     ...(unevaluated ? { unevaluated: stated?.unevaluated ?? [] } : {}),

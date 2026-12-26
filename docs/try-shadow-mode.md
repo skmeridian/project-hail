@@ -217,6 +217,14 @@ export CLAUDE_CONFIG_DIR=~/.claude
 export CODEX_HOME=~/.codex
 ```
 
+Let Hail look at this machine, in the same terminal:
+
+```sh
+hail config check --here
+```
+
+It says when a directory is missing, or when it does not find an agent or its sign-in.
+
 Then one command is the whole installation. Run it in the same terminal, in `~/hail-trial`, and leave the terminal open:
 
 ```sh

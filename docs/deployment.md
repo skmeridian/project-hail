@@ -115,10 +115,10 @@ What it is not yet:
 - **No metrics export.** Metrics are recorded in memory.
 - **Cleaning needs no timer.** A worker removes what its own jobs made when they end. What a crashed worker left goes when a worker runs on that host again, or with `hail gc` there ([cleanup.md](cleanup.md#running-it)). In a container that means the same container or volume; the files of a container that is gone went with it.
 - A worker started with `--capabilities agent` needs `workspace.root` and `workspace.host_root` and reads every configured agent at start. It refuses to start, naming the agent, when an adapter file cannot be read or a setting cannot be honoured. A relative `adapter` path is relative to the configuration file.
-- It makes its directories in those two and marks each as this installation's (`.hail-root`). It refuses to start when one belongs to another installation or is itself a link ([cleanup.md](cleanup.md)).
+- It makes its directories in those two and marks each as this installation's (`.hail-root`). It refuses to start when one belongs to another installation or is itself a link ([cleanup.md](cleanup.md)). After you made the database anew, the old directories belong to another installation too: [what to do then](cleanup.md#a-new-database-with-old-directories).
 - It also checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
 
-Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`. The default is `short`. If no worker runs with `--capabilities agent`, review and fix jobs stay in the queue. `hail config check` says so when a repository has such jobs, and a `short` worker prints a warning when it starts; when you run both kinds of worker, that warning is expected. A repository that uses only an external review needs one worker with `--capabilities agent` too: each change is measured with git before a reviewer is asked.
+Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`. The default is `short`. If no worker runs with `--capabilities agent`, review and fix jobs stay in the queue, and after a while a running worker posts one message on the pull request ([a step that no worker starts](#a-step-that-no-worker-starts)). `hail config check` says so when a repository has such jobs, and a `short` worker prints a warning when it starts; when you run both kinds of worker, that warning is expected. A repository that uses only an external review needs one worker with `--capabilities agent` too: each change is measured with git before a reviewer is asked.
 
 | Capability | Jobs                                                                                       | Needs                                                                                 | Time                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -142,6 +142,22 @@ Two notes on the agent worker:
 
 - A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
 - The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. A worker cleans it by itself ([cleanup.md](cleanup.md#running-it)).
+
+### A step that no worker starts
+
+A step that needs an agent or a workspace waits in the queue until a worker takes it. When that takes too long, a running worker posts one message on the pull request, at most one per commit. The step stays queued and starts by itself later.
+
+| What Hail sees                                                                 | The message comes after                                                                |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| No worker that can take the step is running                                    | 30 minutes (`jobs.notify_no_worker_after`)                                             |
+| Such workers run, and none is free                                             | 2 hours (`jobs.notify_busy_after`)                                                     |
+| Workers take the step and find the sign-in of its agent in use by other runs   | 2 hours (`jobs.notify_busy_after`)                                                     |
+| Such workers come as scheduled `once` or `drain` runs, and none is running now | twice the time between the last two runs, and never less than `jobs.notify_busy_after` |
+| The same, and only one run is known so far                                     | 26 hours, or `jobs.notify_busy_after` when that is longer                              |
+
+For the operator the worker writes `step.waiting` to its log, first with the message and then at growing intervals of up to 6 hours, for as long as a step waits. Each worker does that for itself, and starts over after a restart. If no worker runs at all, there is neither a message nor a log line: watch the process itself.
+
+Hail knows its workers by the sign of life that each `hail worker` renews about once a minute. A worker of a version before that has none and counts as not running, so upgrade all workers together.
 
 ### A host name that stays
 
@@ -192,6 +208,10 @@ To set it up:
 What to know when running it:
 
 - **A lost delivery stays lost.** GitHub does not send a failed delivery again by itself. Run at least two copies, or set `polling.enabled` for the same forge as well: a running worker then finds what was lost. A change that arrives both ways is queued once.
+- **A repository you add to the file needs no restart of `hail serve`.** It looks a repository it does not know up in the file as it is then. While the file cannot be read or is not valid, a delivery for such a repository is answered with 503 and shows as failed on GitHub, where you can send it again. Everything else (a new code host, a secret, `default_forge`) is read at start only, and a configuration in `HAIL_CONFIG` cannot change while a process runs.
+- **A repository you remove from the file** may be taken in until `hail serve` restarts, because a known repository is not looked up again. That does no harm: a worker that does not serve it ends the job without doing anything.
+- **`hail worker` reads the file at start only.** Restart the workers first and then add the webhook: a worker that does not know a repository ends its jobs without doing anything.
+- **What was missed before a repository was in the file** comes back only through polling. With `polling.enabled` for its forge a worker looks at the open pull requests by itself. Without polling, the next event of each pull request brings it in.
 - **To change the secret,** set the new one as `webhook.secret` and the old one as `webhook.previous_secret`, and restart. Then change it on GitHub, and remove `previous_secret` at the next restart. Both are read at start only.
 - **Limits.** A body may have 5 MiB, a request may take 30 seconds, and 128 connections may be open at once.
 - **`GET /health`** answers 200 while the process runs. **`GET /ready`** answers 200 only while the database answers and no stop was requested.

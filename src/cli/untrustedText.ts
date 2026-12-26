@@ -56,3 +56,18 @@ export function quoted(text: string): string[] {
     .flatMap((line) => fold(line, COLUMNS - QUOTE.length))
     .map((line) => `${QUOTE}${line}`.trimEnd());
 }
+
+/**
+ * A document for `--json`: what {@link visible} would show as a code is
+ * escaped, so that it does nothing in a terminal and a parser still reads the
+ * same value. Pure.
+ */
+export function safeJson(value: unknown): string {
+  return JSON.stringify(value, null, 2).replace(/(?!\n)[\p{C}\p{Zl}\p{Zp}]/gu, (character) =>
+    // By UTF-16 unit: JSON writes a character outside the basic plane as two escapes.
+    character
+      .split("")
+      .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
+      .join(""),
+  );
+}

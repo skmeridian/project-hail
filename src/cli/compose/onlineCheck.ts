@@ -43,6 +43,10 @@ const SILENT: Logger = { event: () => undefined, child: () => SILENT };
 /** The kind of a failure. Never its text, which can come from the code host. */
 const why = (error: unknown): string => (isHostError(error) ? error.kind : "unexpected error");
 
+/** Whether the question got no answer. Then nothing is known, and no setting is to blame. */
+const noAnswer = (error: unknown): boolean =>
+  isHostError(error, "transient") || isHostError(error, "rate_limited");
+
 const UNREADABLE: Readonly<Record<Exclude<CloneAnswer, "readable">, string>> = {
   refused: "the code host refused git, or did not answer it",
   "no-answer": "git got no answer in time",
@@ -286,7 +290,9 @@ export async function trialFindings(
     } catch (error) {
       found.problems.push({
         path: formatPath(["repos", slug]),
-        message: `the code host does not show this repository to Hail (${why(error)}). Check the name, and that the bot account or the App has access to it`,
+        message: noAnswer(error)
+          ? `the code host did not answer (${why(error)}), so nothing is known about this repository. Try again later`
+          : `the code host does not show this repository to Hail (${why(error)}). Check the name, and that the bot account or the App has access to it`,
       });
       continue;
     }
@@ -347,16 +353,25 @@ export async function onlineFindings(
   };
 }
 
-/** The text `hail config check --online` adds to its report. */
-export function formatOnline({ problems, warnings, notes }: OnlineFindings): string {
+/** Findings under one heading, which says at once whether any of them is a problem. */
+export function formatFindings(what: string, found: OnlineFindings): string {
   const list = (title: string, issues: readonly ConfigIssue[]): string[] =>
     issues.length === 0 ? [] : [`${title} (${String(issues.length)}):`, issueLines(issues)];
+  const verdict =
+    found.problems.length === 0
+      ? "nothing found that keeps Hail from working"
+      : "Hail could not work like this";
   return [
     "",
-    `asked the code hosts: ${problems.length === 0 ? "nothing found that keeps Hail from working" : "Hail could not work like this"}`,
-    ...list("problems", problems),
-    ...list("warnings", warnings),
-    ...list("notes", notes),
+    `${what}: ${verdict}`,
+    ...list("problems", found.problems),
+    ...list("warnings", found.warnings),
+    ...list("notes", found.notes),
     "",
   ].join("\n");
+}
+
+/** The text `hail config check --online` adds to its report. */
+export function formatOnline({ problems, warnings, notes }: OnlineFindings): string {
+  return formatFindings("asked the code hosts", { problems, warnings, notes });
 }

@@ -32,6 +32,7 @@ import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shad
 import { stepJob } from "./stages.js";
 import { consentStop, gateMissing, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
+import { tellUncounted } from "./uncounted.js";
 
 const EVENT = "merge.skipped";
 /** Effect kind of the comment that marks a pull request ready for a person to merge: key = the head. */
@@ -159,6 +160,11 @@ async function mergeHead(
 
   const left = await foreignEntryLeft(run, fresh);
   if (left !== null) return left;
+  const { changeRequests } = fresh.snapshot;
+  if (changeRequests.ok) {
+    // One that came after the gate passed: people are told before the merge, or nothing is merged.
+    await tellUncounted(deps, ctx, scope, threadKey, changeRequests.value.uncounted);
+  }
   const plan = await decide(run, fresh);
   if (plan.kind !== "plan") return plan;
   if (plan.mode === "dry-run") {

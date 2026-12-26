@@ -20,6 +20,7 @@ const decision = (headSha: string, commitSha: string, at: number): StoredShadowD
 });
 const NONE: StoryRows = {
   ...{ currentHead: "new", decisions: [], reviews: [], rounds: [], patches: [], comments: [] },
+  writes: [],
 };
 const said = (rows: Partial<StoryRows>) =>
   storiesOf({ ...NONE, ...rows }).map(({ head, decision: made, steps, comments }) => ({
@@ -30,6 +31,36 @@ const said = (rows: Partial<StoryRows>) =>
   }));
 
 describe("the story of a pull request in shadow mode", () => {
+  it("puts each held-back write at its commit in the order of time, and a push for each stored fix", () => {
+    const stories = storiesOf({
+      ...NONE,
+      rounds: [
+        { from: "new", made: "fix1", at: minute(2) },
+        { from: "fix1", made: null, at: minute(5) },
+      ],
+      patches: [patch("fix1", "new", 2)],
+      writes: [
+        { kind: "resolve-thread", target: null, head: "fix1", at: minute(3) },
+        { kind: "ask-reviewer", target: "second-opinion", head: "new", at: minute(1) },
+        { kind: "merge", target: null, head: "old", at: minute(0) },
+      ],
+    });
+    assert.deepEqual(
+      stories.map(({ head, writes }) => [head, writes]),
+      [
+        [
+          "new",
+          [
+            { kind: "ask-reviewer", target: "second-opinion", at: minute(1) },
+            { kind: "push", target: "fix1", at: minute(2) },
+            { kind: "resolve-thread", target: null, at: minute(3) },
+          ],
+        ],
+        ["old", [{ kind: "merge", target: null, at: minute(0) }]],
+      ],
+    );
+  });
+
   it("follows each fix to its review, and gives a stored commit no story of its own", () => {
     const stories = said({
       decisions: [decision("new", "fix2", 9)],

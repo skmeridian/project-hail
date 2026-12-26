@@ -95,7 +95,8 @@ export const CONDITIONS: Readonly<Record<string, Condition>> = {
 /** Why a condition is open, where the reason says more than the condition. */
 const WHY: Readonly<Record<string, string>> = {
   "not-available-for-an-unpushed-commit": "cannot be known, because the fix was not pushed",
-  "not-run-for-an-unpushed-commit-yet": "Hail does not look at this for a stored fix yet",
+  "not-run-for-an-unpushed-commit-yet": "nothing here looks at this for a stored fix",
+  "vulnerability-check-failed": "the search was tried and did not finish",
   "push-permission-unknown":
     "cannot be known: nothing shows that Hail's credential may write, so it cannot tell whether a rule restricts who may push to the branch",
   "checks-pending": "they are still running",
