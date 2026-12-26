@@ -401,6 +401,17 @@ describe("the gate at a commit that was not pushed", () => {
         return s;
       },
       budget: () => scene((h) => (h.world.budgetStopped = true)),
+      "base-branch": async () => {
+        const s = await scene();
+        s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+        // The review on `main` does not count here, so the commit has one on this branch too.
+        await s.h.verdicts.record({
+          ...{ threadKey: s.key, headSha: COMMIT, source: UNPUSHED_SOURCE },
+          ...{ verdict: "pass", cycle: 1 },
+          detail: { shadow: true, base: { branch: "release", diff: null, tip: null } },
+        });
+        return s;
+      },
       "host-rules": () => scene((h) => (h.world.hostRules = rules({ rules: ["merge_queue"] }))),
     };
     for (const condition of DECIDED_CONDITIONS) {

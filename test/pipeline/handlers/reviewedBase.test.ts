@@ -145,6 +145,7 @@ describe("a review counts for its base as well as for its commit", () => {
 describe("the gate and the base of a review", () => {
   const passed = async (diff: string) => {
     const h = createStageHarness({ stages: { internal: "required", external: "off" } });
+    h.world.baseBranches = ["release"];
     h.gateConfig = { ...h.gateConfig, internalReview: "required" };
     const pr = h.addOptedInPr();
     h.host.setFiles(pr.ref, FILES, { diff });
