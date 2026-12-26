@@ -18,6 +18,25 @@ A review counts for the head commit it names **and** for the base it was made on
 - A base that changes while a review runs does not stop the review. Its result is kept for the diff it began with, without a branch name, and the pull request is reviewed again for the new base.
 - Requests for changes follow the same rule. They are not carried to a base they were not made on; the new review decides. Open review threads and a person's request for changes stay in force as before.
 
+## Approvals by people
+
+A person who approved saw one change, and a change of the base can make it another one. So the same rule holds for people, and it is stricter:
+
+- A change of the base branch voids every approval given before it, also when the pull request would change the same on the new branch. Hail says so once: the base changed from one branch to another after the approval, please approve again.
+- An approval on the code host names no base, so the time decides. It counts only when it was given after the moment Hail saw the change. One given between the change and that moment has to be given again.
+- Hail writes down the base branch per pull request, not per commit, because some code hosts keep an approval across commits. A change from before Hail first saw the pull request is not known.
+- The `approve` command records an approval, and no condition reads that record yet. When one does, the record needs the base branch and the hash of the diff, like a review.
+- What cannot be read does not count.
+- A person's request for changes stays. What stops a merge is not lifted by a change of the base.
+- While the base is the branch of another open pull request, Hail asks nobody for an approval.
+
+**Possible later, not decided here:** keeping an approval when the pull request changes exactly the same as before. It would need a pull request of its own and all of these conditions:
+
+- The change of the base and the merge of the new base into the pull request are judged as one step: the diff of the approved head against the old base equals the diff of the new head against the new base. After a squash merge of the parent the two are not equal at the moment the base changes, only after that merge.
+- The new head is a merge without conflicts that Hail made, or that Hail can make again with the same result.
+- The files that come in with the base do not overlap the files of the pull request.
+- A conflict that was resolved, a read that failed or any difference voids the approval.
+
 ## The second way to name both
 
 In shadow mode Hail cannot merge the base into a pull request. A review there can run on a trial merge instead: a merge commit that Hail makes locally from the head and the newest commit of the base, with the same id every time for the same two commits. Such a verdict names head and base by itself. It is kept in the same record (`detail.base`, with the base commit it was made on), so there is one place that says what a review was made on and one rule that decides whether it counts. This record comes first; the trial merge is built on it and is not part of this decision's first change.
@@ -33,4 +52,4 @@ The hash is stricter than git's patch id, which ignores line numbers and white s
 - Pull requests that were reviewed before this change are reviewed once more.
 - Keeping an approval when the base branch was merged into the pull request (`approval.carry_on_base_merge`) is a separate rule for a new head. It uses the same record, `detail.base`, and asks for the same branch name.
 - A diff that cannot be read proves nothing: nothing merges on it, and the read is tried again. It is needed only when a review of the same commit names another branch.
-- Built in two parts: Hail's own reviews first, then the answers of external reviewers and the fresh start after a change of the base.
+- Built in three parts: Hail's own reviews first, then the answers of external reviewers and the fresh start after a change of the base, then the approvals by people. Until the last part is in, an approval by a person still counts after a change of the base.
