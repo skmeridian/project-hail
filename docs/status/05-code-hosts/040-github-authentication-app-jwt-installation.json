@@ -2,7 +2,7 @@
   "item": "GitHub: authentication (app JWT, installation tokens, personal access token)",
   "level": "docs",
   "wired": "yes",
-  "date": "2026-12-26",
+  "date": "2026-12-24",
   "evidence": [
     "src/forge/README.md",
     "test/forge/github/auth.test.ts",
