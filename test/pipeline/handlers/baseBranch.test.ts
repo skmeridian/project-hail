@@ -110,6 +110,7 @@ describe("the base branch of a pull request", () => {
     const text = JSON.stringify(waiting);
     assert.doesNotMatch(text, /requires an approval/u);
     assert.match(text, /goes on by itself\. It asks for approvals only after that/u);
+    assert.match(text, /early approval is welcome, but it will not count after the change/u);
 
     s.h.host.editPr(s.pr.ref, { baseBranch: "main" });
     const after = told(await s.gate());
