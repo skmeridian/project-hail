@@ -25,9 +25,18 @@ export interface Resolver {
   match(from: string, specifier: string, file: string): Match;
   /** Whether a computed import, of which only these texts are known, may mean the file. */
   mayMatch(from: string, parts: readonly string[], file: string): boolean;
-  /** Whether a manifest names the file as an entry of its package. */
+  /**
+   * Whether a manifest shows that the file is used: a program or a script
+   * names it, or it is an entry of a package that is published. The entry of
+   * a private package is not enough: that package may be a kit for tests.
+   */
   isEntry(file: string): boolean;
+  /** Every import of the file contains one of these texts: its name, an alias of it, its package. */
+  textsOf(file: string): string[];
 }
+
+/** How an import writes "the index of this folder" without a name. */
+const INDEX_TEXTS = [".", "./", "..", "../"].flatMap((one) => [`"${one}"`, `'${one}'`]);
 
 interface Alias {
   /** The text before and after the `*`; `after` is null for an exact name. */
@@ -130,7 +139,11 @@ export function createResolver(
   const configs = new Map<string, Alias[]>();
   const packages = new Map<string, string>();
   const declared = new Set<string>();
-  const manifests: { readonly dir: string; readonly entries: readonly string[] }[] = [];
+  const manifests: {
+    readonly dir: string;
+    readonly entries: readonly string[];
+    readonly used: readonly string[];
+  }[] = [];
   const parsed = new Map<string, Readonly<Record<string, unknown>>>();
   const configOf = (file: string): Readonly<Record<string, unknown>> | null => {
     const text = settings.get(file);
@@ -156,12 +169,15 @@ export function createResolver(
     const words = strings(manifest["scripts"]).flatMap((command) =>
       command.split(/[\s"'=;&|()]+/u),
     );
+    const short = (entry: string): boolean => entry.length <= MAX_SPECIFIER;
+    const entries = named.flatMap((key) => strings(manifest[key])).filter(short);
+    const started = [
+      ...strings(manifest["bin"]),
+      ...words.filter((word) => /\.[cm]?[jt]sx?$/u.test(word)),
+    ].filter(short);
     manifests.push({
-      dir,
-      entries: [
-        ...named.flatMap((key) => strings(manifest[key])),
-        ...words.filter((word) => /\.[cm]?[jt]sx?$/u.test(word)),
-      ].filter((entry) => entry.length <= MAX_SPECIFIER),
+      ...{ dir, entries },
+      used: manifest["private"] === true ? started : [...entries, ...started],
     });
   }
 
@@ -241,12 +257,32 @@ export function createResolver(
     );
   };
 
+  /** Whether the bare name of the package in `home` means the module. */
+  const isNamedBy = (home: string, wanted: string): boolean =>
+    [home, path.posix.join(home, "src"), path.posix.join(home, "index")].includes(wanted) ||
+    manifests.some(
+      ({ dir, entries }) => dir === home && entries.some((one) => isEntryOf(home, one, wanted)),
+    );
+
   return {
     isEntry: (file) => {
       const wanted = moduleOf(file);
-      return manifests.some(({ dir, entries }) =>
-        entries.some((entry) => isEntryOf(dir, entry, wanted)),
-      );
+      return manifests.some(({ dir, used }) => used.some((entry) => isEntryOf(dir, entry, wanted)));
+    },
+    textsOf: (file) => {
+      const wanted = moduleOf(file);
+      const exact = [...configs.values()]
+        .flat()
+        .filter(
+          ({ after, targets }) => after === null && targets.some((one) => existing(one) === wanted),
+        );
+      const owned = [...packages].filter(([, home]) => isNamedBy(home, wanted));
+      return [
+        path.posix.basename(wanted),
+        ...exact.map(({ before }) => before),
+        ...owned.map(([name]) => name),
+        ...(/(?:^|\/)index\.[^/]+$/u.test(file) ? ["index", ...INDEX_TEXTS] : []),
+      ].filter((text) => text.length <= MAX_SPECIFIER);
     },
     match: (from, written, file) => {
       if (written.length > MAX_SPECIFIER) return "possible";
@@ -267,15 +303,7 @@ export function createResolver(
       const home = packages.get(name);
       if (home !== undefined) {
         const sub = specifier.slice(name.length + 1);
-        const entries = manifests.find(({ dir }) => dir === home)?.entries ?? [];
-        const isIndex = [
-          home,
-          path.posix.join(home, "src"),
-          path.posix.join(home, "index"),
-        ].includes(wanted);
-        if (sub === "") {
-          return isIndex || entries.some((entry) => isEntryOf(home, entry, wanted)) ? "sure" : "no";
-        }
+        if (sub === "") return isNamedBy(home, wanted) ? "sure" : "no";
         const target = existing(path.posix.join(home, sub)) ?? sourceOf(home, sub);
         if (target !== null) return target === wanted ? "sure" : "no";
       } else if (isBuiltin(specifier) || declared.has(name)) return "no";

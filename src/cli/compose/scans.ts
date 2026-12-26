@@ -20,12 +20,18 @@ import type { SecuritySettings } from "../../security/fromConfig.js";
 import { securitySettingsFromConfig } from "../../security/fromConfig.js";
 import { decidePush } from "../../security/gate.js";
 import type { PushDecision } from "../../security/gate.js";
+import { ROOT_MANIFEST } from "../../security/manifestChange.js";
 import { matchesPath } from "../../security/pathMatch.js";
-import { DEPENDENCY_LOCKFILES, DEPENDENCY_MANIFESTS } from "../../security/riskyChanges.js";
+import {
+  CI_DEFINITION_PATHS,
+  DEPENDENCY_LOCKFILES,
+  DEPENDENCY_MANIFESTS,
+} from "../../security/riskyChanges.js";
 import { scanDiff } from "../../security/scan.js";
 import { createCommandVulnSource } from "../../security/vuln/commandSource.js";
 import { isHostProgram } from "../../util/programPath.js";
 import { MirrorCache } from "../../workspace/cache.js";
+import { readCiFiles } from "../../workspace/ciFiles.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
@@ -54,7 +60,7 @@ export interface ScanJob {
   readonly signal: AbortSignal;
 }
 
-/** Both scans of a pull request's head: what is stored, and the making of it. */
+/** The scans of a pull request's head: what is stored, and the making of it. */
 export interface ScanSource {
   /** The stored outcomes. Scans nothing and needs no workspace: a missing result is `pending`. */
   scans(pull: PullRequest): Promise<HeadScans>;
@@ -255,6 +261,11 @@ async function composeScanCheckouts(
         // Without the commit messages: they are public already, and nobody can change one without a new history.
         history: () => readHistory(git, local, base, workspace.headSha, "diffs"),
         trees: () => treesOf(workspace, base, settings, signal),
+        ciFiles: () => {
+          const isDefinition = (file: string) => matchesAny(CI_DEFINITION_PATHS, file);
+          const range = { base, head: workspace.headSha };
+          return readCiFiles(git, local, range, isDefinition, ROOT_MANIFEST);
+        },
         sameInputSince: (from) =>
           sameScanInput(git, local, { from, to: base, head: workspace.headSha }, (file) =>
             matchesAny(settings.scannerConfigFiles, file),
@@ -267,7 +278,7 @@ async function composeScanCheckouts(
 }
 
 /**
- * Builds the source of the merge gate's two scan outcomes.
+ * Builds the source of the merge gate's scan outcomes.
  *
  * Invariants:
  * - Rules, allow-lists and audit commands come from the operator's
