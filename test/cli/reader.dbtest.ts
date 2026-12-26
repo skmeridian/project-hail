@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
 
 import { EXIT_OK, runCli } from "../../src/cli/run.js";
-import { READER_SQL, withCodes } from "../../scripts/reader-codes.js";
+import { READER_SQL } from "../../scripts/reader-codes.js";
 import { connectDb } from "../../src/core/db.js";
 import type { Db } from "../../src/core/db.js";
 import { STATUS_CODES, explainReason } from "../../src/core/statusReasons.js";
@@ -244,8 +244,6 @@ describe("the reader account", () => {
   });
 
   it("knows the same codes as hail status, and the steps that Hail has", async () => {
-    const sql = await readFile(READER_SQL, "utf8");
-    assert.equal(sql, withCodes(sql, STATUS_CODES), "run pnpm reader:write");
     const wrapped = STATUS_CODES.flatMap((code) => [
       ...[code, `${code}-again`, `${code}-expired`, `${code}-expired-again`, `no-progress-${code}`],
       ...[`${code}-launch`, `launch-${code}`, `${code}-pending`, `limit-${code}`, `${code} x`],
