@@ -41,6 +41,7 @@ export const APPROVAL_WAITS: readonly string[] = [
   "approvals-missing",
   "rule-human-approvals",
   "rule-dependency-added-needs-approval",
+  "risky-change-unapproved",
 ];
 
 /**

@@ -72,7 +72,7 @@ An account the forge marks as a bot, app or service account never holds a role, 
 | ------------------ | ------------------------------------------------------------------------------- | --------------- | ----------------------------- |
 | `opt-in`           | Opt a pull request in (label, reviewer, branch)                                 | maintainer      | no                            |
 | `consent.on`       | Opt in by command (`bot:on`)                                                    | maintainer      | no                            |
-| `consent.off`      | Opt out by command (`bot:off`)                                                  | maintainer      | yes                           |
+| `consent.off`      | Stop Hail on a pull request (`bot:off`), in every mode                          | maintainer      | yes                           |
 | `command.review`   | `bot:review`                                                                    | maintainer      | yes                           |
 | `command.fix`      | `bot:fix`                                                                       | maintainer      | yes                           |
 | `hold`             | Place a merge hold                                                              | maintainer      | yes                           |
@@ -118,7 +118,7 @@ Commands are plain-text tags such as `bot:fix`. A comment is a command only if a
 3. The author is not a bot.
 4. The forge positively reports that the comment was never edited. Fix a typo by posting a new comment. If the forge does not say whether or when the comment changed, or reports an edit without naming who made it, Hail assumes an unknown party edited it and ignores it. (An installation may instead accept an edited command when its last editor is named and holds the role too.)
 5. The author holds the required role **now**. Hail reads the role when it is about to act, not when the comment was written, so removing someone's access takes effect at once.
-6. The comment was posted after the pull request's current opt-in. A command left on a pull request before it was opted in does not wake up later. The command that itself opts in is an exception, and so is what only stops: `hold` and `off` count whenever they were written. (The newest `on` or `off` decides about consent, so an old `off` does not end what a newer `on` started.) A hold is recorded before the opt-in too, and is in force once the pull request is opted in. An `unhold` from before the opt-in does not count: give it again.
+6. The comment was posted after the pull request's current opt-in. A command left on a pull request before it was opted in does not wake up later. The command that itself opts in is an exception, and so is what only stops: `hold` and `off` count whenever they were written. (The newest `on` or `off` decides, so an old `off` does not end what a newer `on` or a newer opt-in started.) A hold is recorded before the opt-in too, and is in force once the pull request is opted in. An `unhold` from before the opt-in does not count: give it again.
 
 Anything that fails a rule is ignored and costs zero tokens. These rules are one function, `authorizeCommand`; no other part of Hail decides whether comment text is a command.
 
@@ -162,7 +162,7 @@ A comment can be handled long after it was written: polling, a worker that was d
 - `extend` counts for one commit too, and may name it in the same way. Without a commit it counts only when Hail knows that the pull request was at the current one before the comment was written; otherwise it is answered like an approval. It never lets a merge through.
 - `unhold` lifts only holds that are older than it. A newer hold stays, and so does one whose time is not known; one answer says so. A hold that Hail finds only after the `unhold` was handled follows the same rule: an older one is over, a newer one or one from the same second holds.
 - `retry`, `unhold` and `on` void the notice of a stop only at a commit that was there when they were written. At a newer commit they still start the next step when nothing else does.
-- With consent by command, the newest of `on` and `off` counts. An `off` that was edited counts from its edit, an `on` always from its creation: to start again after an `off`, write a new comment.
+- The newest of `on` and `off` counts, in every kind of consent. An `off` that was edited counts from its edit, an `on` always from its creation: to start again after an `off`, write a new comment.
 
 Hail learns since when a pull request is at a commit when it handles the push. When it was down, or polls, an `extend` without a commit that was written before it looked is asked for again.
 
