@@ -23,7 +23,6 @@ export interface SettingWithoutEffect {
  * the list against the schema, the code and the table.
  */
 export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
-  { path: "repos.*.approval.human_approvals", normal: 0, blocks: true },
   { path: "repos.*.gate.on_unreadable", normal: {}, blocks: true },
   { path: "forges.*.auth.installation_id" },
   { path: "forges.*.polling.lookback", normal: "1h" },
@@ -100,6 +99,12 @@ const served = (config: HailConfig): HailConfig => ({
 /** A setting in one repository, by its name and its place there. */
 type Setting = { readonly name: string; readonly at: readonly string[] };
 
+/**
+ * Rules whose facts this build does not read. While one is `required` the
+ * gate refuses every merge by its name, and an `advisory` one says nothing.
+ */
+export const UNREAD_RULES: readonly string[] = ["commit-signoff"];
+
 /** What {@link uncheckedRules} warns about: which settings, and what becomes of them. */
 const UNCHECKED: readonly {
   readonly of: (repo: RepoConfig, config: HailConfig) => readonly Setting[];
@@ -130,6 +135,7 @@ const UNCHECKED: readonly {
 
 function rulesIn({ rules }: RepoConfig, mode: "required" | "advisory"): Setting[] {
   return Object.entries(rules)
+    .filter(([id]) => UNREAD_RULES.includes(id))
     .filter(([, rule]) => (typeof rule === "string" ? rule : rule?.mode) === mode)
     .map(([name]) => ({ name, at: ["rules", name] }));
 }
