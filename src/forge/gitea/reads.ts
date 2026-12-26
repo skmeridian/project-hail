@@ -16,7 +16,7 @@ export interface GiteaReads {
   readonly labels: LabelReads;
   readonly reviews: ReviewReads;
   readonly threads: ThreadReads;
-  readonly checks: Required<Checks>;
+  readonly checks: Checks & Required<Pick<Checks, "requiredFor">>;
   readonly repo: RepoReads;
   readonly identity: IdentityReads;
 }

@@ -7,6 +7,7 @@ import { reviewCheckState } from "../../../src/pipeline/handlers/reviewCheck.js"
 import type { ChainVerdict } from "../../../src/reviewers/types.js";
 import { context, HEAD, passingSnapshot } from "../gate/fixtures.js";
 import { OWN_SOURCE } from "../../fakes/codeHost/repoServices.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -33,7 +34,7 @@ function scene(settings: { readonly reviewCheck?: string } = { reviewCheck: NAME
     verdict: (verdict) =>
       h.verdicts.record({
         ...{ threadKey: h.threadKey(pr.ref), headSha: pr.headSha, source: "internal", verdict },
-        ...{ cycle: (cycle += 1), detail: {} },
+        ...{ cycle: (cycle += 1), detail: ON_MAIN },
       }),
     gate: async () => {
       await h.store.supersedeQueued(h.threadKey(pr.ref), "test", ["run.merge"]);

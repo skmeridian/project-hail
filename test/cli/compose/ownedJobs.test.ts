@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { followRemovals } from "../../../src/cli/compose/configNow.js";
+import { followStops } from "../../../src/cli/compose/configNow.js";
 import { ownershipOf } from "../../../src/cli/compose/handlerDeps.js";
 import { ownedOrNotNow } from "../../../src/cli/compose/ownedJobs.js";
 import { parseConfig } from "../../../src/config/parse.js";
@@ -31,17 +31,18 @@ async function setup() {
   const config = parseConfig(SERVED);
   const input = {
     ...{ config, instanceId: "hail-a" },
-    configNow: followRemovals(
+    configNow: followStops(
       config,
       { origin: FILE, files: { readText: () => Promise.resolve(file.text) } },
       { log, warn: () => undefined },
-    ),
+    ).reread,
     forges: { defaultForgeId: "main", ids: () => ["main"], get: () => assert.fail("not asked") },
     identities: { leaseKeyOf: () => "repo:11" },
     ownership: {
       owner: () =>
         Promise.resolve({
           ...{ repoId: "repo:11", instanceId: "hail-a", epoch: 3 },
+          share: { process: "process-1", since: "then" },
           ...{ claimedAt: clock.now(), expiresAt: new Date(clock.now().getTime() + MINUTE) },
         }),
     },

@@ -108,6 +108,39 @@ export const LONG_KINDS: ReadonlySet<JobKind> = new Set(
   JOB_KINDS.filter((kind) => JOB_NEEDS[kind].includes("agent")),
 );
 
+/**
+ * Kinds that load the machine they run on for minutes: every agent run, and
+ * the work on a checkout that a pull request waits for. `run.scan` clones the
+ * repository afresh and runs the configured audit programs over two trees.
+ * `run.measure` fetches the repository, and clones it where no object cache
+ * is kept.
+ */
+export const HEAVY_KINDS: ReadonlySet<JobKind> = new Set([
+  ...LONG_KINDS,
+  "run.measure",
+  "run.scan",
+]);
+
+/**
+ * Which kinds compete with each other for a claim. Repositories take turns
+ * per lane, so one repository's flood of webhook events does not use up the
+ * turn of its own agent work, and the other way round.
+ *
+ * - `heavy`: what loads the machine for minutes ({@link HEAVY_KINDS}).
+ * - `sync`: background work nobody waits for: bringing a branch up to date
+ *   with its base, re-deriving a repository's state.
+ * - `short`: everything else.
+ */
+export type ClaimLane = "heavy" | "sync" | "short";
+
+const SYNC_KINDS: ReadonlySet<JobKind> = new Set(["run.update-branch", "reconcile.repo"]);
+
+/** The {@link ClaimLane} of a kind. */
+export function claimLane(kind: JobKind): ClaimLane {
+  if (HEAVY_KINDS.has(kind)) return "heavy";
+  return SYNC_KINDS.has(kind) ? "sync" : "short";
+}
+
 /** True when a worker offering `capabilities` can run `kind`: every need is offered. */
 export function canRun(kind: JobKind, capabilities: ReadonlySet<JobNeed>): boolean {
   return JOB_NEEDS[kind].every((need) => capabilities.has(need));

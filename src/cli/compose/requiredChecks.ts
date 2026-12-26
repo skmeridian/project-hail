@@ -170,12 +170,15 @@ export async function failingChecksAt(
   return verdict.failing.map(toFailing);
 }
 
-function toFailing(check: Pick<CheckRun, "name" | "url" | "pipelineId">): FailingCheck {
-  const { name, url, pipelineId } = check;
+function toFailing(
+  check: Pick<CheckRun, "name" | "url" | "pipelineId" | "annotationsId">,
+): FailingCheck {
+  const { name, url, pipelineId, annotationsId } = check;
   return {
     name,
     ...(url === undefined ? {} : { url }),
     ...(pipelineId === undefined ? {} : { pipelineId }),
+    ...(annotationsId === undefined ? {} : { annotationsId }),
   };
 }
 

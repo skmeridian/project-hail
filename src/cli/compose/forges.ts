@@ -273,7 +273,7 @@ async function githubHost(
  * - Only the guarded host leaves this function. The unguarded one is not
  *   returned, stored or logged, so no caller can write around shadow mode or
  *   around a repository that is off.
- * - The mode is decided per write from configuration ({@link writeModeFor}).
+ * - The mode is decided per write by `modeOf`; without it, from `config` ({@link writeModeFor}).
  * - API reads travel with a read-only credential; only the write transport
  *   holds one that can change anything. One read goes out with that one: the
  *   question whether it may push to a protected branch, which is about itself.
@@ -282,8 +282,11 @@ async function githubHost(
  *
  * @throws {ComposeError} for a forge kind that is not composed yet or a missing setting.
  */
-export async function composeForges(config: HailConfig, deps: ForgeDeps): Promise<ForgeRegistry> {
-  const decide = writeModeFor(config);
+export async function composeForges(
+  config: HailConfig,
+  deps: ForgeDeps,
+  modeOf: (repo: RepoRef) => WriteMode = writeModeFor(config),
+): Promise<ForgeRegistry> {
   const hosts = new Map<string, CodeHost>();
   const pauses = deps.pauses ?? new SharedPauses(deps);
   for (const forgeId of forgesInUse(config)) {
@@ -295,7 +298,7 @@ export async function composeForges(config: HailConfig, deps: ForgeDeps): Promis
       );
     }
     const host = await githubHost(forgeId, forge, config.default_forge, deps, pauses);
-    hosts.set(forgeId, guardWrites(host, decide, { log: deps.log, clock: deps.clock }));
+    hosts.set(forgeId, guardWrites(host, modeOf, { log: deps.log, clock: deps.clock }));
   }
   return {
     defaultForgeId: config.default_forge,

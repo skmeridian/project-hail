@@ -21,7 +21,7 @@ approved:
   in: [comment, review]
   match: "^no blocking issues found"
   # First capture group: the commit the reviewer read. Compared with the head as a prefix.
-  commit: "^reviewed commit:\\s*`?([0-9a-f]{7,40})`?"
+  commit: "^reviewed commit:\\s*`?([0-9a-f]{7,64})`?"
 changes:
   unresolved_threads: true
   changes_requested_reviews: true

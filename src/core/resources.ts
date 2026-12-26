@@ -401,6 +401,9 @@ export interface ResourceStore {
   /** Every known host. */
   listHosts(): Promise<HostRecord[]>;
 
+  /** The time on the clock that {@link heartbeatHost} notes. How long a host was silent is measured on it. */
+  hostClock(): Promise<Date>;
+
   /**
    * Sets or clears the "refusing agent jobs for lack of disk" flag of a host.
    * Returns true only when the value CHANGED, so the caller announces a

@@ -201,7 +201,10 @@ function requiredPredicate(
           const [first, ...rest] = judged.findings;
           const more = rest.length === 0 ? "" : ` (and ${String(rest.length)} more)`;
           const message = `${rule.notice.what} ${first?.message ?? ""}${more}`.trim();
-          return block(id, message, waits ? "park" : "refuse");
+          if (!waits) return block(id, message, "refuse");
+          const paths = judged.findings.flatMap((finding) => finding.paths ?? []);
+          const ask = { id, ...(paths.length === 0 ? {} : { paths }) };
+          return { ...block(id, message, "park"), asks: [ask] };
         }
       }
     },

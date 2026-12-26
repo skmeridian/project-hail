@@ -2,6 +2,7 @@ import type {
   Actor,
   ApprovalSummary,
   ChangedFile,
+  CheckAnnotation,
   CheckRun,
   Comment,
   ForgeIdentity,
@@ -280,6 +281,12 @@ export interface Checks {
    * Throws `rate_limited` and `transient`; anything lasting is in `unread`.
    */
   requiredFor?(repo: RepoRef, branch: string): Promise<RequiredChecks>;
+  /**
+   * The first remarks of one result (`id` is `CheckRun.annotationsId`), as
+   * many as the adapter reads at once. Optional: absent where the host has
+   * none. An empty list says nothing about why the check failed.
+   */
+  annotations?(repo: RepoRef, id: string, signal?: AbortSignal): Promise<CheckAnnotation[]>;
   /**
    * The `CheckRun.sourceId` of the checks this account publishes. Optional,
    * together with `publishOwn`: absent where the adapter cannot publish a

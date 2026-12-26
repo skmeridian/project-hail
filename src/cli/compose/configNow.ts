@@ -88,17 +88,23 @@ export function followConfig(
   };
 }
 
+/** The configuration of a process that does not follow its file. */
+export function fixedConfig(config: HailConfig): ConfigNow {
+  return { known: () => config, reread: () => Promise.resolve(config) };
+}
+
 /**
- * What the file says now, for the one question whether a repository is still
- * to be served. While the file cannot be used it is what was read last: a
- * typing mistake must not stop every repository. That keeps serving one that
- * was taken out in the same edit, so the warning says exactly this.
+ * What the file says now, for the two questions whether a repository is still
+ * to be served and whether it is still `live`. While the file cannot be used
+ * it is what was read last, and `reread` does not throw: a typing mistake must
+ * not stop every repository. That keeps serving one that was taken out in the
+ * same edit, so the warning says exactly this.
  */
-export function followRemovals(
+export function followStops(
   first: HailConfig,
   source: { readonly origin: ConfigOrigin; readonly files: ConfigFiles },
   { log, warn }: { readonly log: Logger; readonly warn: (text: string) => void },
-): () => Promise<HailConfig> {
+): ConfigNow {
   const current = followConfig(
     first,
     {
@@ -106,18 +112,14 @@ export function followRemovals(
       onUnusable: (reason) => {
         warn(
           `WARNING: the configuration file cannot be used (${reason}), so this worker goes on with ` +
-            "what it read before. A repository that you took out of the file in the same edit is " +
-            "STILL SERVED. Repair the file, or stop the worker.\n",
+            "what it read before. A repository that you took out of the file, or set to off or " +
+            "shadow, in the same edit is STILL SERVED as before. Repair the file, or stop the " +
+            "worker.\n",
         );
       },
     },
     log,
   );
-  return async () => {
-    try {
-      return await current.reread();
-    } catch {
-      return current.known();
-    }
-  };
+  const { known } = current;
+  return { known, reread: () => current.reread().catch(known) };
 }
