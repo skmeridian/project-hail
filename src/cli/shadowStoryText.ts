@@ -8,6 +8,7 @@ import { REVIEW_POST_EFFECT } from "../pipeline/handlers/reviewPost.js";
 import { UNPUSHED_SOURCE, INTERNAL_SOURCE } from "../pipeline/handlers/reviewAtHead.js";
 import { SHADOW_FIX_SUMMARY_EFFECT } from "../pipeline/handlers/shadowLoop.js";
 import type { HeadStory, StoryFix, StoryReview } from "../pipeline/stores/shadowStory.js";
+import type { StoryWrite, StoryWriteKind } from "../pipeline/stores/shadowWrites.js";
 import { againstLine, dueSentence, openLine, OUTCOME_SENTENCE } from "./shadowWords.js";
 import { quoted, visible } from "./untrustedText.js";
 
@@ -110,6 +111,27 @@ function fixLines({ commit, change, at }: StoryFix, hint: string): string[] {
   ];
 }
 
+const WRITE: Readonly<Record<StoryWriteKind, string>> = {
+  push: "push a fix",
+  "answer-thread": "answer a review thread",
+  "resolve-thread": "resolve a review thread",
+  "ask-reviewer": "ask an external reviewer",
+  merge: "merge",
+  enqueue: "put it into the merge queue",
+  dequeue: "take it out of the merge queue",
+  "delete-branch": "delete the branch",
+};
+
+/** What Hail would have done besides posting, each kind once with its count, in the order of time. */
+function writeLines(writes: readonly StoryWrite[]): string[] {
+  if (writes.length === 0) return [];
+  const done = [...new Set(writes.map(({ kind }) => kind))].map((kind) => {
+    const count = writes.filter((write) => write.kind === kind).length;
+    return count === 1 ? WRITE[kind] : `${WRITE[kind]} (${String(count)} times)`;
+  });
+  return [`HAIL WOULD ALSO HAVE done this, and did not: ${done.join(", ")}.`, ""];
+}
+
 /** The newest fix of a story that has a commit: with it come all fixes before it. */
 export function lastFix(story: HeadStory): StoryFix | null {
   const fixes = story.steps.flatMap((step) => (step.kind === "fix" ? [step] : []));
@@ -142,7 +164,7 @@ function headLines(
   legend: readonly string[],
   hint: string,
 ): string[] {
-  const { decision, steps, comments, head } = story;
+  const { decision, steps, comments, writes, head } = story;
   // One patch holds every fix since the pushed commit, so only the last one is written.
   const last = lastFix(story);
   return [
@@ -158,6 +180,7 @@ function headLines(
           : fixLines(step, step === last ? hint : "it is part of the last fix below");
       return [`${String(index + 1)}. ${lines[0] ?? ""}`, ...lines.slice(1), ""];
     }),
+    ...writeLines(writes),
     ...(comments.length === 0
       ? []
       : ["WHAT HAIL WOULD HAVE POSTED on the pull request. Nothing was posted.", ""]),

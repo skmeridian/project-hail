@@ -113,11 +113,21 @@ export function headerRatePolicy(names: RateHeaderNames = X_RATELIMIT_HEADERS): 
   };
 }
 
+/** Whether a request changes something. Only a write can be held back while reads go on. */
+export type RequestEffect = "read" | "write";
+
+/** The key of a block that holds every request, and of one that holds writes only. No bucket has such a name. */
+const EVERYTHING = "*";
+const WRITES = "* writes";
+
 /**
  * Remembers the request budget a forge last stated, per bucket, and any
  * limit still in force. The transport consults it before sending, so a
  * process that was told "not now" does not keep knocking (forges ban clients
  * that do). It is a cache: losing it costs one refused request, nothing else.
+ *
+ * One tracker belongs to one budget of the forge, which is an account or an
+ * installation and not a token: every transport that spends from it shares it.
  */
 export class RateBudgetTracker {
   private readonly budgets = new Map<string, RateBudget>();
@@ -128,9 +138,15 @@ export class RateBudgetTracker {
     if (budget !== null) this.budgets.set(budget.bucket, budget);
   }
 
-  /** Records a limit the forge enforced. A secondary limit blocks every bucket. */
-  block(signal: RateLimitSignal): void {
-    const key = signal.scope === "secondary" ? "*" : (signal.bucket ?? DEFAULT_BUCKET);
+  /**
+   * Records a limit the forge enforced on a request with this effect. A
+   * secondary limit is about pace and counts for every bucket. One that
+   * refused a write leaves reads free, so the read that finds out what became
+   * of a write is still sent; one that refused a read stops everything.
+   */
+  block(signal: RateLimitSignal, effect: RequestEffect): void {
+    const paced = effect === "write" ? WRITES : EVERYTHING;
+    const key = signal.scope === "secondary" ? paced : (signal.bucket ?? DEFAULT_BUCKET);
     const current = this.blocks.get(key);
     if (current === undefined || current.resetAt.getTime() < signal.resetAt.getTime()) {
       this.blocks.set(key, signal);
@@ -142,8 +158,8 @@ export class RateBudgetTracker {
    * may be sent. A bucket whose last stated remaining count is zero is
    * blocked until its reset even if no request was refused yet.
    */
-  blocked(bucket: string, now: Date): RateLimitSignal | null {
-    for (const key of ["*", bucket]) {
+  blocked(bucket: string, now: Date, effect: RequestEffect): RateLimitSignal | null {
+    for (const key of [EVERYTHING, ...(effect === "write" ? [WRITES] : []), bucket]) {
       const block = this.blocks.get(key);
       if (block === undefined) continue;
       if (block.resetAt.getTime() > now.getTime()) return block;
