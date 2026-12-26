@@ -1,0 +1,1 @@
+Fixed: with consent by command, a pull request goes on when a trusted person edits the `bot:off` out of a comment, or puts a `bot:on` back into one. Before, consent stood again and nothing ran. A `bot:on` that is edited out and put back at once no longer ends a running agent.

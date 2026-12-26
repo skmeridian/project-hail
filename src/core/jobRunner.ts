@@ -1,7 +1,7 @@
 import type { DecisionFence } from "./decisionFence.js";
 import { splitOutcome } from "./followUps.js";
 import { OwnershipLostError } from "./ownershipFence.js";
-import { DEFAULT_RETRY_POLICY, decideAfterError, errorText } from "./retry.js";
+import { DEFAULT_RETRY_POLICY, decideAfterError, errorText, isUncounted } from "./retry.js";
 import type { ErrorDisposition, RetryPolicy } from "./retry.js";
 import { LOG_LOST_FREE, logLostScope, resolveRetryScope } from "./retryBudget.js";
 import type { HeadReader, RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
@@ -23,6 +23,7 @@ import type {
   HandlerContext,
   HandlerRegistry,
   JobErrorHook,
+  JobKind,
   JobStore,
   Logger,
   NewJob,
@@ -90,6 +91,8 @@ export interface JobRunnerDeps {
    * on this call, because a crash right after the failure skips it.
    */
   readonly onJobError?: JobErrorHook;
+  /** Called once for every run of a job, whatever came of it. For metrics only, like `onJobError`. */
+  readonly onJobEnd?: JobEndHook;
   readonly heartbeatMs?: number;
   readonly retryPolicy?: RetryPolicy;
   /**
@@ -140,6 +143,17 @@ export type JobRunResult =
   | "lease-lost"
   | "write-error";
 
+/** One run of a job, as {@link JobRunnerDeps.onJobEnd} hears of it. */
+export interface JobEnd {
+  readonly kind: JobKind;
+  readonly result: JobRunResult;
+  /** From the start of the run to its recorded end. */
+  readonly durationMs: number;
+}
+
+/** Hears of every run of a job. A throw is logged and changes nothing. */
+export type JobEndHook = (end: JobEnd) => void;
+
 type Settled =
   | { readonly returned: true; readonly outcome: Outcome; readonly followUps: readonly NewJob[] }
   | { readonly returned: false; readonly error: unknown };
@@ -165,11 +179,19 @@ type Settled =
  *   repository now runs it again and plans the thread from fresh facts.
  * - No state survives the call: everything the next job needs is in the store.
  */
-export function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
-  const { decisions } = deps;
-  return decisions === undefined
+export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
+  const { decisions, clock, onJobEnd } = deps;
+  const startedMs = clock.now().getTime();
+  const result = await (decisions === undefined
     ? runClaimed(deps, claimed)
-    : decisions.run(() => runClaimed(deps, claimed));
+    : decisions.run(() => runClaimed(deps, claimed)));
+  try {
+    const { kind } = claimed.job;
+    onJobEnd?.({ kind, result, durationMs: clock.now().getTime() - startedMs });
+  } catch (err) {
+    deps.log.event("job.end-hook.failed", { error: errorText(err) });
+  }
+  return result;
 }
 
 async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
@@ -445,8 +467,12 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     if (before < LOG_LOST_FREE) lostLog = stops;
     else cause = new TransientError("interrupted again: its worker could not write its log");
   }
-  const retryClass = classifyError(cause).retryClass;
+  const classified = classifyError(cause);
+  const { retryClass } = classified;
+  const untilReset = classified.retryClass === "paused" && classified.untilReset === true;
   if (retryClass === "transient") counter = "attempt";
+  // Waiting for a budget to open again is not counted, or a long one would use up the later waits.
+  else if (untilReset || isUncounted(classified, clock.now())) counter = null;
   else if (retryClass === "rate-limited" || retryClass === "paused") counter = "not-now";
   if (deps.retryBudget !== undefined && deps.headReader !== undefined && counter !== null) {
     scope = await resolveRetryScope(job, deps.headReader);
@@ -572,8 +598,8 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     }
 
     case "requeue": {
-      const { availableAt, reason, error } = disposition;
-      const { written, ended } = await deferJob({ availableAt, reason }, settled.error);
+      const { availableAt, reason, error, uncounted = false } = disposition;
+      const { written, ended } = await deferJob({ availableAt, reason, uncounted }, settled.error);
       // After a shutdown nothing is spent, except the count of a lost log.
       await spend(written);
       if (written !== "ok") return written;

@@ -127,6 +127,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "limit-parked": "Parked at a limit",
   "runner-unavailable": "No agent runner available",
   "runner-paused": "Waiting: agent paused",
+  "approval-needed": "Waiting for an approval",
   "config-invalid": "Configuration invalid",
   "job-failed": "Job failed",
   "wait-expired": "Waiting ended without an answer",
@@ -202,6 +203,27 @@ export function retryAction(context: Pick<NoticeContext, "retryTag">): string {
   return `Comment ${tagHint(context.retryTag)} to try again at this commit, or push a new commit.`;
 }
 
+const sentences = (text: string): string[] => text.split(/(?<=[.!?])\s+/u);
+
+/** Whether an action recommends the retry command. Pure. */
+export function mentionsRetry(actions: readonly string[], retryTag: string): boolean {
+  return actions.some((action) => action.includes(tagHint(retryTag)));
+}
+
+/** The actions without the sentences that recommend the retry command, and `instead` as the last one. Pure. */
+export function withoutRetry(
+  actions: readonly string[],
+  retryTag: string,
+  instead: string,
+): string[] {
+  const kept = actions.map((action) =>
+    sentences(action)
+      .filter((sentence) => !sentence.includes(tagHint(retryTag)))
+      .join(" "),
+  );
+  return [...kept.filter((action) => action !== ""), instead];
+}
+
 /** The advice at a limit. A plain retry would only reach the limit again, so the reason names what helps. */
 export const LIMIT_ACTION = "Take one of the steps named in the reason above.";
 
@@ -209,6 +231,9 @@ export const LIMIT_ACTION = "Take one of the steps named in the reason above.";
 export function usualActions(kind: NoticeKind, retryTag: string): readonly string[] {
   if (INFORMATIONAL_NOTICES.includes(kind)) return [];
   if (kind === "limit-reached" || kind === "limit-parked") return [LIMIT_ACTION];
+  if (kind === "budget-exhausted") {
+    return [`Once the budget allows it, comment ${tagHint(retryTag)} to try again at this commit.`];
+  }
   return [retryAction({ retryTag })];
 }
 

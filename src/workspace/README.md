@@ -44,10 +44,12 @@
 | `treeMerge.ts`        | `mergeTrees`: two commits merged without a working tree; moving the working tree to the result                                       |
 | `treeCalls.ts`        | Which git commands may be given a working tree, and what every call says about submodules                                            |
 | `stage.ts`            | `stageTree`: stages a working tree file by file; counts what new ignore rules hide                                                   |
+| `restoreTree.ts`      | `restoreTree`: puts a working tree back to its index, never through a link; ignored files stay                                       |
 | `submodules.ts`       | `countMovedSubmodules`: which submodules are at another commit, read as data                                                         |
 | `policy.ts`           | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                 |
 | `history.ts`          | `readHistory`: each commit object of a range (message, names, headers) and what each commit adds, as text                            |
 | `scanTrees.ts`        | `writeScanTree`: the files of a commit for a scanner, without links, with scanner settings from the base branch only                 |
+| `ciFiles.ts`          | `readCiFiles`: the files a pull request changes and the CI definitions of the base branch, for the scan of the scripts that CI calls |
 | `scanBase.ts`         | `sameScanInput`: whether a scan against a moved base would be given nothing new, so that a clean result can be kept                  |
 | `inspect.ts`          | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                  |
 | `ownChange.ts`        | What a push is compared with (less what a merge of the base brought in), and what it does to the tests                               |
@@ -63,6 +65,7 @@
 | `carry.ts`            | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                                                  |
 | `store.ts`            | `DependencyStore`: bounded shared directories for package-manager stores                                                             |
 | `changeFacts.ts`      | `readChangeFacts`: lines, file lengths, base attributes and manifests of a change, for the size limits                               |
+| `baseChanges.ts`      | `readBaseChanges`: what the base branch did meanwhile to the files a pull request changes                                            |
 | `commitBundle.ts`     | `bundleCommit` and `unbundleCommit`: a commit that was never pushed, carried from one checkout to another and checked on arrival     |
 | `commitChange.ts`     | `commitChange`: what a commit that was never pushed changes, as a list of files and a patch a person can apply                       |
 | `unpushedCheckout.ts` | `placeCommit` and `changeAgainst`: a checkout moved to such a commit, and its change against the base branch                         |

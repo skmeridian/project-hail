@@ -1,17 +1,15 @@
 import type { JobKind } from "../../core/types.js";
-import { isListedBot } from "../../forge/types.js";
-import type { Actor, EditState, ReviewThread } from "../../forge/types.js";
+import type { ReviewThread } from "../../forge/types.js";
 import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
-import { decideThreadResolution } from "../protocol/claims.js";
-import type { ThreadResolutionInput } from "../protocol/claims.js";
 
 import { describeChangeRequests } from "./changeRequests.js";
 import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
 import { block, cleanName, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
+import { blockingThreads } from "./threadAnswers.js";
 
 export type { Predicate } from "./predicateKit.js";
 
@@ -300,87 +298,17 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
-const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,64})\b/iu;
-const NAMES_TEST = /\btests?\s*:\s*\S/iu;
-
-/** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
-export function namedFix(body: string): string | null {
-  return FIXED_IN.exec(body)?.[1]?.toLowerCase() ?? null;
-}
+const OPENED_AGAIN =
+  "Somebody commented after Hail's answer who is trusted, can write to the repository, or whose access Hail could not read, and Hail does not read whether a comment agrees. Resolve the thread to accept Hail's answer. Or leave it open, and the next fix round answers the comment. Only a maintainer named in Hail's configuration can settle it by resolving; when somebody else already resolved it, such a maintainer opens it and resolves it again.";
 
 /**
- * The claim a reply written by the bot rests on, for `decideThreadResolution`:
- * `Fixed in <sha>` naming a test (`Test: ...`) is `verified` when the commit
- * is one of `verifiedFixes` and `refuted` otherwise. Any other reply is
- * `accepted` when the host has it on record as a decline or a deferral
- * (`settled`), and rests on no claim (`null`) when it has not. Pure; accepts
- * `\n` and `\r\n`.
- *
- * Invariant: a claim stands by the host's own record, never by what the reply
- * says. An account with write access can change the bot's reply.
- */
-export function replyClaim(
-  body: string,
-  verifiedFixes: readonly string[],
-  settled: boolean,
-): ThreadResolutionInput["claim"] {
-  const named = namedFix(body);
-  if (named !== null) {
-    const verified =
-      NAMES_TEST.test(body) && verifiedFixes.some((sha) => sha.toLowerCase().startsWith(named));
-    return verified ? "verified" : "refuted";
-  }
-  return settled ? "accepted" : null;
-}
-
-/**
- * True when a reply written by the bot answers its thread: the same rule by
- * which the host resolves a thread (`decideThreadResolution`), so the gate
- * never counts a reply the host itself would not have resolved on.
- */
-export function isCanonicalReply(
-  body: string,
-  verifiedFixes: readonly string[],
-  settled: boolean,
-  published = true,
-): boolean {
-  return decideThreadResolution({
-    requested: true,
-    claim: replyClaim(body, verifiedFixes, settled),
-    replyPublished: published,
-  }).resolve;
-}
-
-/**
- * Whether a reply under a trusted person's name is still that person's word.
- * An account with write access can change another account's comment, and it
- * then still stands under the first name.
- *
- * Invariant: by account id. A hidden reply does not count, nor does one that
- * was changed last by an account that is not trusted, or by one the code host
- * cannot name any more (`lastEditor` null). A code host that never names an
- * editor leaves `lastEditor` out: a changed reply cannot be recognised there
- * and counts, which the page of each such code host says.
- */
-function isStillTheirs(reply: EditState, trusted: (editor: Actor) => boolean): boolean {
-  if (reply.minimized === true) return false;
-  if (reply.lastEditor === undefined || reply.edited === false) return true;
-  return reply.lastEditor !== null && trusted(reply.lastEditor);
-}
-
-/**
- * Every review thread is resolved, and every current thread was answered. A
- * thread is answered by a qualifying reply: published (visible to everyone,
- * not pending), with text, and written by the bot's own account or a
- * trusted account, matched by the code host's account id and never by
- * login. The bot's own reply must also be canonical ({@link isCanonicalReply}):
- * an agent's "done" is a claim, and only a verified fix, a decline against a
- * `Spec:` line or a deferral to an issue answers a thread, each by the host's
- * own record of it. A trusted
- * person's reply is that person's decision and needs no form, but it must still
- * be theirs ({@link isStillTheirs}). A reply from
- * anyone else, the thread's opener included, answers nothing; nor does a
- * thread somebody clicked "resolve" on without a word. A thread the forge
+ * Every review thread is resolved, and every current thread was answered:
+ * by a trusted person, or by Hail in the canonical form
+ * (`isCanonicalReply`) that the host has on record. An agent's "done" is
+ * a claim: only a verified fix, a decline against a `Spec:` line or a deferral
+ * to an issue answers a thread. `standOf` decides about each thread, also what
+ * a comment after Hail's answer does. A thread somebody clicked "resolve" on
+ * without a word is not answered. A thread the forge
  * marks as outdated (its code has since changed) needs no reply, only to be
  * resolved. An unreadable thread list counts as unresolved.
  */
@@ -389,55 +317,32 @@ export const threadsResolved: Predicate = {
   inputs: ["threads"],
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
-    const { botId, trustedIds, bots, verifiedFixes, settledThreads } = context.inputs.replyAuthors;
     // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
     const { internalReview: internal, externalReview: external } = context.config;
     const reviewed = internal === "required" || external === "required";
-    const known = (id: string | undefined): id is string => id !== undefined && id !== "";
-    const answers = (
-      thread: string,
-      reply: (typeof threads)[number]["replies"][number],
-    ): boolean => {
-      const id = reply.author?.id;
-      if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
-      const trusted = (account: Actor): boolean =>
-        known(account.id) &&
-        trustedIds.includes(account.id) &&
-        !(bots !== undefined && isListedBot(account, bots));
-      if (reply.author !== null && trusted(reply.author)) return isStillTheirs(reply, trusted);
-      const settled = settledThreads?.includes(thread) === true;
-      const verified = (verifiedFixes ?? []).filter(
-        (fix) => fix.thread === thread && (fix.at === "measured" || reviewed),
-      );
-      return (
-        id === botId &&
-        isCanonicalReply(
-          reply.body,
-          verified.map(({ sha }) => sha),
-          settled,
-          reply.published,
-        )
-      );
-    };
-    const open = threads.filter((thread) => !thread.resolved);
+    const by = context.inputs.replyAuthors;
+    const { open, objected, silent } = blockingThreads(threads, by, reviewed);
     if (open.length > 0) {
+      const how =
+        "Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.";
+      const again = objected.length === 0 ? [] : [`About ${placesOf(objected)}: ${OPENED_AGAIN}`];
       return block(
         "threads-resolved",
         "threads-unresolved",
-        `${String(open.length)} review thread(s) are unresolved: ${placesOf(open)}. Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.`,
+        [
+          `${String(open.length)} review thread(s) are unresolved: ${placesOf(open)}.`,
+          ...(open.length > objected.length ? [how] : []),
+          ...again,
+        ].join(" "),
         "refuse",
       );
     }
-    const silent = threads.filter(
-      (thread) =>
-        thread.outdated !== true && !thread.replies.some((reply) => answers(thread.id, reply)),
-    ).length;
-    return silent === 0
+    return silent.length === 0
       ? "pass"
       : block(
           "threads-resolved",
           "threads-unanswered",
-          `${String(silent)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account that is not hidden and that nobody else changed.`,
+          `${String(silent.length)} review thread(s) were resolved without a published answer that stands: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account that is not hidden and that nobody else changed. Hail's answer no longer stands when the external reviewer comments after it and gives no passing verdict on this commit. A reply by a trusted person in the thread settles it.`,
           "refuse",
         );
   },
@@ -512,10 +417,51 @@ function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string
   ].join(" ");
 }
 
+const MAX_WORKFLOWS = 3;
+
+/** The reason for each way a workflow file can differ, and what helps. */
+const WORKFLOW_DIFFERS = {
+  outdated: {
+    reason: "checks-workflow-outdated",
+    help: "The pull request does not change that file; the default branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
+  },
+  changed: {
+    reason: "checks-workflow-changed",
+    help: "The pull request itself changes that file, so its own checks cannot vouch for it. A person has to look at that change and merge this pull request.",
+  },
+  differs: {
+    reason: "checks-workflow-differs",
+    help: "Compare the file with the one on the default branch. Bring that version into this branch, or let a person merge this pull request.",
+  },
+} as const;
+
+/**
+ * A required check reported and does not count, because the branch holds another
+ * version of its workflow file. Nothing that is waited for changes that, so a person is
+ * told now. Pure.
+ */
+function otherWorkflowBlocker(
+  id: string,
+  { paths, branch, why }: NonNullable<ChecksInput["otherWorkflow"]>,
+): StrictBlocker {
+  const more =
+    paths.length > MAX_WORKFLOWS ? ` and ${String(paths.length - MAX_WORKFLOWS)} more` : "";
+  const files = `${paths.slice(0, MAX_WORKFLOWS).map(inlineName).join(", ")}${more}`;
+  const where = branch === undefined ? "" : ` (${inlineName(branch)})`;
+  const { reason, help } = WORKFLOW_DIFFERS[why];
+  return block(
+    id,
+    reason,
+    `A required check reported a result that does not count: the branch holds another version of this workflow file than the default branch${where} has now: ${files}. ${help}`,
+    "refuse",
+  );
+}
+
 /**
  * Required checks are green for exactly this head. Pending parks until a
  * check event; a missing required check is not success, and one that names
- * no producer can never be satisfied, so it refuses at once. A verdict for
+ * no producer can never be satisfied, so it refuses at once, and so does one
+ * whose workflow file the branch holds in another version. A verdict for
  * another commit, or one that failed transiently, is retried quietly.
  */
 export const checksGreen: Predicate = {
@@ -575,6 +521,9 @@ export const checksGreen: Predicate = {
         if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
           return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
         }
+        if (checks.otherWorkflow !== undefined) {
+          return otherWorkflowBlocker(id, checks.otherWorkflow);
+        }
         return block(
           id,
           "checks-missing",
@@ -596,14 +545,14 @@ export const checksGreen: Predicate = {
 
 /** Ends the reason of a wait for a scan that has no result yet. */
 const SCAN_PENDING = "-pending";
+/** Begins the reasons of the scan for changed scripts that CI calls. No predicate here has them. */
+const SCRIPTS = "ci-scripts";
+/** The reason of a wait for that scan's result. */
+export const SCRIPTS_PENDING = `${SCRIPTS}${SCAN_PENDING}`;
 
 /** Whether a gate stop waits for the scan job, which wakes the gate. */
-export function awaitsScan(blocker: Blocker): boolean {
-  const { predicate, reason } = blocker;
-  return (
-    (predicate === secretsClean.id || predicate === vulnsWithinPolicy.id) &&
-    reason === `${predicate}${SCAN_PENDING}`
-  );
+export function awaitsScan({ reason }: Blocker): boolean {
+  return scanReasons([SCAN_PENDING]).includes(reason);
 }
 
 /** Ends the reason of a wait for a scan whose outcome could not be read. */
@@ -612,9 +561,11 @@ const SCAN_UNREADABLE = "-unreadable";
 const SCAN_FAILED = "-failed";
 
 const scanReasons = (endings: readonly string[]): readonly string[] =>
-  [secretsClean.id, vulnsWithinPolicy.id].flatMap((id) => endings.map((end) => `${id}${end}`));
+  [secretsClean.id, vulnsWithinPolicy.id, SCRIPTS].flatMap((id) =>
+    endings.map((end) => `${id}${end}`),
+  );
 
-/** Whether a gate stop waits for a result of either security scan, for whatever reason there is none. */
+/** Whether a gate stop waits for a result of a security scan, for whatever reason there is none. */
 export function lacksScan({ reason }: Blocker): boolean {
   return scanReasons([SCAN_PENDING, SCAN_UNREADABLE]).includes(reason);
 }
@@ -626,6 +577,13 @@ export function lacksScan({ reason }: Blocker): boolean {
 export function unfinishedScan({ reason }: Blocker): readonly string[] {
   const all = scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
   return all.includes(reason) ? all : [];
+}
+
+/** Why a scan has no result, for the notice that ends the wait. */
+export function noResultYet(name: string, { tried }: Pick<ScanInput, "tried">): string {
+  return tried === true
+    ? `The ${name} of the current commit did not complete and is tried again.`
+    : `There is no result of the ${name} for the current commit and base branch: no worker with a workspace has completed it. Check that one is running (\`hail worker --capabilities agent\`), and whether the base branch moves faster than a scan takes.`;
 }
 
 function scanPredicate(
@@ -645,10 +603,7 @@ function scanPredicate(
         return block(id, `${id}-stale`, "The security scan is for another commit.", "retry");
       }
       if (scan.outcome === "pending") {
-        const why = scan.tried
-          ? `The ${name} of the current commit did not complete and is tried again.`
-          : `There is no result of the ${name} for the current commit and base branch: no worker with a workspace has completed it. Check that one is running (\`hail worker --capabilities agent\`), and whether the base branch moves faster than a scan takes.`;
-        return block(id, `${id}${SCAN_PENDING}`, why, "wait");
+        return block(id, `${id}${SCAN_PENDING}`, noResultYet(name, scan), "wait");
       }
       if (scan.outcome === "unreadable" && scan.tried === true) {
         const why = `The ${name} of the current commit failed every time it was tried.`;

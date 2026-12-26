@@ -376,6 +376,37 @@ describe("checks and merge", () => {
     parseConfig(inDefaults({ commands: { hold: "bot:hold", unhold: "own:go" } }));
   });
 
+  it("refuses a hold word that another word begins with", () => {
+    const own = { default_hold_words: false, hold: "x", unhold: "go" };
+    for (const [patch, other] of [
+      [{ commands: { ...own, fix: "x:fix" } }, "commands.fix"],
+      [{ commands: { ...own, retry: "X.retry" } }, "commands.retry"],
+      [{ commands: { ...own, require_evidence: "x:evidence" } }, "commands.require_evidence"],
+      [{ commands: own, consent: { mode: "command", on: "x:on" } }, "consent.on"],
+      [{ commands: { ...own, hold: "bot" } }, "consent.off"],
+      [{ commands: { ...own, hold: "hail" } }, "markers.prefix"],
+    ] as const) {
+      assertIssue(
+        inDefaults(patch),
+        "defaults.commands.hold",
+        new RegExp(`and ${other} begins`, "u"),
+      );
+    }
+    // Another word, not the same one with something behind it.
+    parseConfig(
+      inDefaults({ commands: { ...own, fix: "x-fix", review: "xreview", retry: "y:x" } }),
+    );
+
+    const behindDefault = { hold: "own:hold", unhold: "bot:hold:off" };
+    assertIssue(
+      inDefaults({ commands: behindDefault }),
+      "defaults.commands.unhold",
+      /while commands\.default_hold_words is true/u,
+    );
+    parseConfig(inDefaults({ commands: { ...behindDefault, default_hold_words: false } }));
+    parseConfig(inDefaults({}));
+  });
+
   it("switches the default hold words off only for a word of one's own", () => {
     for (const hold of [undefined, "bot:hold", "BOT:hold-merge"]) {
       assertIssue(

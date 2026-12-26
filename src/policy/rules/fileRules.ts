@@ -132,6 +132,7 @@ export const dependencyAddedNeedsApproval = defineRule({
   needs: ["pr", "approval", "approverRoles", "files"],
   fixable: false,
   waivableBy: "maintainer",
+  waitsForApproval: true,
   notice: {
     what: "A dependency manifest changed without a human approval of the current commit.",
     why: "This repository requires a person who may approve merges to approve every change to its dependencies.",

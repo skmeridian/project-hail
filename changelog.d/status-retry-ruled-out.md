@@ -1,0 +1,1 @@
+Changed: Where a limit would have stopped a retry at once, `hail status` names what lifts that limit instead of the `retry` command. The limit is stored with the notice of the stop; an `extend` given later at the same commit makes it void. With the account that only reads, run `deploy/postgres/reader.sql` again: `hail status` reads one more view.

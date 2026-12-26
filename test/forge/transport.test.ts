@@ -497,6 +497,69 @@ describe("FetchTransport rate limits", () => {
     await assert.rejects(transport.request(write), RateLimited);
     assert.equal(stub.sent.length, 2);
   });
+
+  describe("a write that must not wait for a pause of writes", () => {
+    const write = { method: "POST", path: "x", body: {} } as const;
+    const urgent = { ...write, pastWritePause: true } as const;
+    const read = { method: "GET", path: "x" } as const;
+    const paced = { status: 429, headers: { "retry-after": "120" } };
+
+    it("goes out during one, and other writes still wait", async () => {
+      const budget = new RateBudgetTracker();
+      const { stub, transport } = setup({ budgetFor: () => budget });
+      stub.reply(paced, { body: {} });
+      await assert.rejects(transport.request(write), RateLimited);
+      await transport.request(urgent);
+      await assert.rejects(transport.request(write), RateLimited);
+      assert.equal(stub.sent.length, 2);
+    });
+
+    it("waits during a pause of everything", async () => {
+      const budget = new RateBudgetTracker();
+      const { stub, transport } = setup({ budgetFor: () => budget });
+      stub.reply(paced);
+      await assert.rejects(transport.request(read), RateLimited);
+      await assert.rejects(transport.request(urgent), RateLimited);
+      assert.equal(stub.sent.length, 1);
+    });
+
+    it("waits while the hourly limit is spent, also when writes are paused as well", async () => {
+      for (const first of [[], [paced]]) {
+        const budget = new RateBudgetTracker();
+        const { stub, transport } = setup({ budgetFor: () => budget });
+        const reset = String(Date.parse("2026-01-01T00:30:00Z") / 1000);
+        const spent = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset };
+        stub.reply(...first, { status: 403, headers: spent });
+        if (first.length > 0) await assert.rejects(transport.request(write), RateLimited);
+        await assert.rejects(transport.request(read), RateLimited);
+        await assert.rejects(
+          transport.request(urgent),
+          (error) => error instanceof RateLimited && error.scope === "primary",
+        );
+        assert.equal(stub.sent.length, first.length + 1);
+      }
+    });
+
+    it("stops everything when it is refused during the pause, for the time stated", async () => {
+      const budget = new RateBudgetTracker();
+      const { stub, transport } = setup({ budgetFor: () => budget });
+      stub.reply(paced, paced);
+      await assert.rejects(transport.request(write), RateLimited);
+      await assert.rejects(transport.request(urgent), RateLimited);
+      await assert.rejects(transport.request(urgent), RateLimited);
+      await assert.rejects(transport.request(read), RateLimited);
+      assert.equal(stub.sent.length, 2);
+    });
+
+    it("leaves reads free when it is the first to be refused, like any write", async () => {
+      const budget = new RateBudgetTracker();
+      const { stub, transport } = setup({ budgetFor: () => budget });
+      stub.reply(paced, { body: [] });
+      await assert.rejects(transport.request(urgent), RateLimited);
+      await transport.request(read);
+      assert.equal(stub.sent.length, 2);
+    });
+  });
 });
 
 describe("FetchTransport conditional requests", () => {

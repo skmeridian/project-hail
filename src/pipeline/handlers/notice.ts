@@ -15,6 +15,7 @@ import { gateDepsOf } from "./gateFacts.js";
 import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
+import { withPossibleRetry } from "./retryAdvice.js";
 import { recordStop } from "./shadowDecision.js";
 
 /** How often a stop is tried again only because its row in the list of shadow decisions could not be written. */
@@ -35,6 +36,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "limit-parked": "The loop is parked at a limit and waits for a command.",
   "runner-unavailable": "No agent runner was available for this step.",
   "runner-paused": "The agents for the next step are paused.",
+  "approval-needed": "The pull request waits for the approval of a person.",
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
@@ -135,6 +137,8 @@ function invalid(ctx: HandlerContext): Outcome {
  *   outbound guard, and whom it mentions: see `postNotice`.
  * - A repository that is lost before the post goes out puts the job back in
  *   the queue; its owner then posts the notice, still only once.
+ * - It never recommends a retry that a limit would stop at once: see
+ *   `withPossibleRetry`.
  * - A stop is about one head. When the pull request has moved on, the
  *   notice is void and is not posted.
  * - A stop that was posted is recorded as the thread's terminal notice at
@@ -155,15 +159,18 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
   const { payload } = ctx.job;
   const head = text(payload, "headSha") ?? pr.headSha;
-  const notice = await noticeFor(deps, scope, threadKey, payload, head);
-  if (notice === null) return invalid(ctx);
-  const informational = INFORMATIONAL_NOTICES.includes(notice.kind);
-  if (pr.state !== "open" && notice.kind !== "merged") {
+  const asked = await noticeFor(deps, scope, threadKey, payload, head);
+  if (asked === null) return invalid(ctx);
+  const informational = INFORMATIONAL_NOTICES.includes(asked.kind);
+  if (pr.state !== "open" && asked.kind !== "merged") {
     return ignore(ctx, "notice.skipped", "pr-closed", "the pull request is not open");
   }
   if (!informational && head !== pr.headSha) {
     return ignore(ctx, "notice.skipped", "head-moved", "the stop was at a commit the head left");
   }
+  const advised = await withPossibleRetry({ deps, scope, log: ctx.log }, asked, payload);
+  const { notice } = advised;
+  const stopped = { kind: notice.kind, reason: notice.reason, ...advised.ruledOut };
   // A wait that runs out after a stop was announced at this head tells nobody anything new: the
   // human already has the next move, and one stop is one notice.
   const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
@@ -185,7 +192,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     if (!(await isDone(deps, scope, terminal))) {
       ctx.log.event("notice.withheld", { notice: notice.kind, reason: notice.reason, head });
       // Flagged whatever the mode is by now: nobody was told.
-      await recordShadow(deps, terminal, { kind: notice.kind, reason: notice.reason });
+      await recordShadow(deps, terminal, stopped);
     }
     return { kind: "done", summary: "writes are off: the notice was logged", reason: "writes-off" };
   }
@@ -207,7 +214,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     }
     // The same transition in shadow and live: a stop was announced at this head, so a human
     // has the next move. In shadow the row is flagged and nothing was posted.
-    await markDone(deps, scope, terminal, { kind: notice.kind, reason: notice.reason });
+    await markDone(deps, scope, terminal, stopped);
     if (lost && ctx.job.attempts < RECORD_TRIES) {
       throw new TransientError("the stop stands; its row in the list could not be written yet");
     }

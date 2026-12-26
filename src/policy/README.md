@@ -29,4 +29,4 @@
 | `list.ts`    | `formatPolicyList`, the text of `hail policy list`                                                                               |
 | `rules/`     | The optional rules catalogue: `RULE_PARAMS`, `RULE_CATALOGUE`, `evaluateRule`, `toRulePredicates`, `RuleWaiver`, `ruleReference` |
 
-Status: implemented as a library with unit tests. The catalogue is read from the `rules` section of the configuration and documented in [docs/rules.md](../../docs/rules.md), which a test compares with `ruleReference`; plugins are not yet configured anywhere, and neither is wired into the CLI or the pipeline handlers; see [docs/policy.md](../../docs/policy.md).
+Status: implemented as a library with unit tests. The catalogue is read from the `rules` section of the configuration and documented in [docs/rules.md](../../docs/rules.md), which a test compares with `ruleReference`; `hail worker` puts its rules in the merge gate. Plugins are not composed yet; see [docs/policy.md](../../docs/policy.md).

@@ -8,8 +8,11 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { runtimeOf } from "../../src/cli/commands/worker.js";
+import { composeWorker } from "../../src/cli/compose/root.js";
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { runCli } from "../../src/cli/run.js";
+import { loadConfig } from "../../src/config/load.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
 import { connectDb } from "../../src/core/db.js";
 import { readMigrations } from "../../src/core/migrate.js";
@@ -409,6 +412,93 @@ describe("hail worker with an agent, in shadow mode", () => {
     assertNothingWritten(text);
   });
 
+  it("a repository taken out of the file during its review is left alone until it is back", async () => {
+    const helper = path.join(root.dir, "helper.json");
+    const [good, runner] = [await readFile(configFile, "utf8"), await readFile(helper, "utf8")];
+    const without = path.join(root.dir, "without.yaml");
+    await writeFile(without, good.replace(`"${SLUG}"`, '"octo-org/gadgets"'));
+    const edits = JSON.stringify(["review", record, configFile, without]).slice(1);
+    assert.equal((await hail("poll", "--once")).code, 0);
+    try {
+      await writeFile(
+        helper,
+        runner.replace(/"review",.*?\]/u, () => edits),
+      );
+      const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      assert.equal((await agentRuns()).length, 1, text);
+      // The review finds the repository gone before it posts, and gives the job back. While the
+      // repository is gone it waits (test/cli/compose/ownedJobs.test.ts).
+      assert.deepEqual(
+        await jobs(),
+        [
+          { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+          { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+        ],
+        text,
+      );
+      // What it had noted before the agent started, and nothing of the review.
+      const effects = await scratch.db.query("SELECT kind FROM effect ORDER BY kind");
+      assert.deepEqual(effects.rows, [{ kind: "head-at" }, { kind: "size-measure" }]);
+      assert.doesNotMatch(text, /"event":"effect\.would"/u);
+      assertNothingWritten(text);
+
+      await writeFile(helper, runner);
+      await writeFile(configFile, good);
+      await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
+      const back = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      const ended = (await jobs()) as { reason: string }[];
+      assert.equal(ended[1]?.reason, "review-changes", back.text);
+      assertNothingWritten(back.text);
+    } finally {
+      await writeFile(helper, runner);
+      await writeFile(configFile, good);
+    }
+  });
+
+  it("near the end of its time limit it leaves a review in the queue, and a later worker runs it", async () => {
+    const drain = async (startedMinutesAgo: number) => {
+      const { context, out, err } = contextOf();
+      const startedAt = new Date(Date.now() - startedMinutesAgo * 60_000);
+      const argv = ["worker", "--mode", "drain", "--capabilities", "agent", "--time-limit", "24h"];
+      const where = ["--config", configFile, "--schema", scratch.schema];
+      const code = await runCli([...argv, ...where], { ...context, startedAt });
+      return { code, text: out() + err() };
+    };
+    assert.equal((await hail("poll", "--once")).code, 0);
+    const ending = await drain(24 * 60 - 10);
+    assert.equal(ending.code, 0, ending.text);
+    assert.deepEqual(await jobs(), [
+      { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+      { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+    ]);
+    assert.match(ending.text, /"event":"worker\.claim\.closing".*run\.internal-review/u);
+    assert.deepEqual(await agentRuns(), []);
+    const held = await scratch.db.query("SELECT 1 FROM job WHERE state = 'claimed'");
+    assert.equal(held.rowCount, 0);
+
+    const next = await drain(0);
+    assert.equal((await agentRuns()).length, 1, next.text);
+  });
+
+  it("tells the fixer whether another round fits, and only a worker with a time limit does", async () => {
+    const { config } = await loadConfig({ env: {}, files: nodeConfigFiles, path: configFile });
+    const { context } = contextOf();
+    const fits = async (minutesLeft: number | null): Promise<boolean | undefined> => {
+      const limitMs = 24 * 60 * 60_000;
+      const startedAt = new Date(Date.now() - limitMs + (minutesLeft ?? 0) * 60_000);
+      const worker = await composeWorker(config, runtimeOf(context), {
+        ...{ mode: "drain", capabilities: new Set(["workspace", "agent"] as const) },
+        ...{ warn: context.stderr, configDir: path.dirname(configFile), schema: scratch.schema },
+        ...(minutesLeft === null ? {} : { timeLimit: { startedAt, limitMs } }),
+      });
+      await worker.close();
+      return worker.deps.agentStep.anotherFixRoundFits?.();
+    };
+    assert.equal(await fits(60), true);
+    assert.equal(await fits(5), false);
+    assert.equal(await fits(null), undefined);
+  });
+
   describe("a private repository", () => {
     const review = async (): Promise<string> => {
       gitPassword = READER;
@@ -474,7 +564,8 @@ describe("hail worker with an agent, in shadow mode", () => {
 
   it("leaves what needs a checkout in the queue while the disk is too full, and says so once", async () => {
     const good = await readFile(configFile, "utf8");
-    const drain = () => hail("worker", "--mode", "drain", "--capabilities", "agent");
+    const drain = (...more: string[]) =>
+      hail("worker", "--mode", "drain", "--capabilities", "agent", ...more);
     try {
       await writeFile(configFile, good.replace('"min_free_disk":"1B"', '"min_free_disk":"8000TB"'));
       assert.equal((await hail("poll", "--once")).code, 0);
@@ -484,7 +575,8 @@ describe("hail worker with an agent, in shadow mode", () => {
         { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
         { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
       ]);
-      const again = await drain();
+      const again = await drain("--time-limit", "24h");
+      assert.equal(again.code, 0, again.text);
       const blocked = eventsOf(full.text + again.text).filter(
         (line) => line["event"] === "disk.blocked",
       );

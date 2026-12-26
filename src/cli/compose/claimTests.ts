@@ -187,8 +187,9 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
     if ((await runOne({ ...command, run }, cwd, env, claim, tree.leave)) === null) {
       return broken("the test did not finish");
     }
-    const tests = await readReport(command.report, report);
-    if (tests === null) return broken("the test runner wrote no readable report");
+    const written = await readReport(command.report, report);
+    if (written === null) return broken("the test runner wrote no readable report");
+    const { tests } = written;
     const ran = testsNamed(tests, claim.testName, file).filter(
       (test) => test.outcome !== "skipped",
     );

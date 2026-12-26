@@ -111,6 +111,13 @@ export interface RiskyChangeHit {
   readonly requires: RiskyChangeRule["requires"];
   /** True when the rule could not be evaluated and is counted as matching. */
   readonly assumed: boolean;
+  /** Changed files that made it match. Untrusted: they go into {@link Blocker.asks}, never into a message. */
+  readonly paths?: readonly string[];
+  /**
+   * Set while the answer is still on its way: what the gate then waits for.
+   * An approval of the commit makes the answer unnecessary.
+   */
+  readonly awaits?: Pick<Blocker, "reason" | "message" | "retryAt">;
 }
 
 /**
@@ -154,29 +161,65 @@ export const RISKY_CHANGE_PREDICATE_ID = "risky-change-approved";
  * only when a person who may approve a merge approved the current head. Whose
  * approval counts is decided by {@link humanApprovalsAtHead}, as for the
  * catalogue's rules. An unreadable approval state refuses; a role that could
- * not be read waits, and the gate looks again.
+ * not be read waits, and the gate looks again. A missing approval is a quiet
+ * wait for people, and names what they are asked about ({@link Blocker.asks}).
  * `bots` names Hail's own accounts and the other listed bots, for bots the forge
  * does not flag.
  * Re-checked at the merge point, because a push after the approval voids it.
+ * With `head`, the commit the hits were found at, the hits say nothing about
+ * another commit, and the gate reads again.
  */
 export function riskyChangePredicate(
   hits: readonly RiskyChangeHit[],
   bots: BotAccounts,
+  head?: string,
 ): GatePredicate {
-  const rules = hits.filter((hit) => hit.requires === "human-approval").map((hit) => hit.rule);
-  const block = (reason: string, message: string, stop: "refuse" | "wait"): Blocker => ({
+  const asking = hits.filter((hit) => hit.requires === "human-approval");
+  const names = (of: readonly RiskyChangeHit[]) => of.map(({ rule }) => rule).join(", ");
+  const block = (reason: string, message: string, stop: "park" | "wait"): Blocker => ({
     ...{ predicate: RISKY_CHANGE_PREDICATE_ID, reason, stop },
-    message: `${message} (required by ${rules.join(", ")}).`,
+    message: `${message} (required by ${names(asking)}).`,
   });
+  const unapproved = (): Blocker => {
+    const settled = asking.filter(({ awaits }) => awaits === undefined);
+    const [open] = asking.flatMap(({ awaits }) => awaits ?? []);
+    if (settled.length === 0 && open !== undefined) {
+      return { predicate: RISKY_CHANGE_PREDICATE_ID, stop: "wait", ...open };
+    }
+    const unknown = settled.filter(({ assumed }) => assumed);
+    const blocker = block(
+      "risky-change-unapproved",
+      "This change needs an approval of the current head commit by a person who may approve merges",
+      "park",
+    );
+    const doubt =
+      unknown.length === 0
+        ? ""
+        : ` Hail could not tell whether the change touches what ${names(unknown)} watches, so it counts as if it did.`;
+    return {
+      ...blocker,
+      message: `${blocker.message}${doubt}`,
+      asks: settled.map(({ rule, paths }) => ({
+        ...{ id: `risky-change:${rule}`, rule },
+        ...(paths === undefined || paths.length === 0 ? {} : { paths }),
+      })),
+    };
+  };
   return {
     id: RISKY_CHANGE_PREDICATE_ID,
-    inputs: rules.length === 0 ? [] : ["pr", "approval", "approverRoles"],
+    inputs: asking.length === 0 ? [] : ["pr", "approval", "approverRoles"],
     onUnreadable: "refuse",
-    onFail: "refuse",
+    onFail: "park",
     recheckAtMerge: true,
     check(snapshot: PrSnapshot): "pass" | Blocker {
-      if (rules.length === 0) return "pass";
       const { pr, approval, approverRoles } = snapshot;
+      if (head !== undefined && pr.ok && pr.value.headSha !== head) {
+        return {
+          ...{ predicate: RISKY_CHANGE_PREDICATE_ID, reason: "risky-change-stale", stop: "retry" },
+          message: "What makes this change risky was looked up for another commit.",
+        };
+      }
+      if (asking.length === 0) return "pass";
       const have =
         pr.ok && approval.ok && approverRoles.ok
           ? humanApprovalsAtHead(pr.value, approval.value, approverRoles.value, bots)
@@ -191,11 +234,7 @@ export function riskyChangePredicate(
             "wait",
           );
         case "missing":
-          return block(
-            "risky-change-unapproved",
-            "This change needs an approval of the current head commit by a person who may approve merges",
-            "refuse",
-          );
+          return unapproved();
       }
     },
   };

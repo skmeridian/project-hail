@@ -2,7 +2,13 @@
   "item": "Risky-change rules",
   "level": "unit",
   "wired": "no",
-  "date": "2026-12-24",
-  "evidence": ["test/security/gate.test.ts", "test/security/fromConfig.test.ts"],
-  "limits": ""
+  "date": "2026-12-26",
+  "evidence": [
+    "test/security/gate.test.ts",
+    "test/security/fromConfig.test.ts",
+    "test/workspace/ciFiles.test.ts",
+    "test/cli/compose/scans.test.ts",
+    "test/cli/compose/gateStep.test.ts"
+  ],
+  "limits": "The scan job finds the changed scripts that the CI definitions of the base branch call, on temporary git repositories only, and stores the result. The merge gate does not use it: in `hail worker` a rule with `require-approval` still blocks every merge, even after a person approved. The library accepts an approving review of the current commit; `bot:approve` does not count."
 }

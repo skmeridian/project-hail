@@ -48,6 +48,17 @@ describe("what hail config check says about the start of a worker", () => {
     assert.deepEqual(check({ workspace }, { roles: { fix } }).startProblems, []);
   });
 
+  it("refuses a rules file of the repository where the code host cannot give it", () => {
+    const instructions = { file: "AGENTS.md" };
+    assert.deepEqual(check({}, { instructions }).startProblems, []);
+    const { main } = minimal()["forges"] as { main: object };
+    const auth = { type: "token", token: "${env:HAIL_FORGE_TOKEN}" };
+    const forges = { main: { ...main, kind: "gitea", base_url: "https://git.example.com", auth } };
+    const setting = 'repos["octo-org/widgets"].instructions.file';
+    assert.ok(paths(check({ forges }, { instructions }).startProblems).includes(setting));
+    assert.ok(!paths(check({ forges }).startProblems).includes(setting));
+  });
+
   it("counts a repository without a mode as live, and only one that is served", () => {
     const off = { "octo-org/gears": { mode: "off" }, "octo-org/widgets": { mode: "shadow" } };
     assert.deepEqual(check({ repos: off }).startProblems, []);

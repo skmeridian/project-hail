@@ -412,6 +412,18 @@ describe("decideExhaustion: provider defaults", () => {
 });
 
 describe("decideExhaustion: budget defaults", () => {
+  it("stops the one pull request when a run needs more than the whole budget", () => {
+    for (const scope of ["global", "repo", "runner"] as const) {
+      const status = { ...line({ scope, window: { kind: "per_day" } }), used: 0 };
+      const empty = decideExhaustion({ kind: "budget", status }, state(), cfg({}));
+      assert.equal(empty.action.kind, "stop", scope);
+      assert.equal(empty.breaker, null, "nothing is paused: another run may fit");
+      const some = { ...status, used: 1 };
+      const spent = decideExhaustion({ kind: "budget", status: some }, state(), cfg({}));
+      assert.equal(spent.action.kind, "pause", scope);
+    }
+  });
+
   it("thread budget: stop with one thread notice keyed by scope and window", () => {
     assert.deepEqual(decideExhaustion(budget(), state({ roleFailover: ["local"] })), {
       action: {

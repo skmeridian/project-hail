@@ -23,20 +23,18 @@ export interface HostSigns {
   readonly openRuns: number;
   /** Its last cleaning pass, job, agent run or change of the ledger. Null: none is known. */
   readonly lastSeenAt: Date | null;
+  /** The database's clock when the signs were read. No host's clock decides, because hosts disagree. */
+  readonly now: Date;
 }
 
 /** Why a host is not given up, for a person; null when it may be. Pure. */
 export function whyNotGone(
   signs: HostSigns,
   names: { readonly host: string; readonly gone: string },
-  options: {
-    readonly now: Date;
-    /** How long it must have been silent: `hostSilentMs`. */
-    readonly silentMs: number;
-  },
+  /** How long it must have been silent: `hostSilentMs`. */
+  silentMs: number,
 ): string | null {
   const { host, gone } = names;
-  const { now, silentMs } = options;
   if (gone === host) return `${gone} is this host`;
   if (signs.claimedJobs > 0) {
     return `${gone} still holds ${String(signs.claimedJobs)} claimed jobs; a worker or \`hail tick\` takes them back once they were silent for jobs.lease`;
@@ -44,8 +42,8 @@ export function whyNotGone(
   if (signs.openRuns > 0) {
     return `${gone} still has ${String(signs.openRuns)} agent runs that have not ended; a cleaning pass ends them once they were silent for jobs.lease`;
   }
-  // A time ahead of this clock counts as just now.
-  if (signs.lastSeenAt !== null && now.getTime() - signs.lastSeenAt.getTime() < silentMs) {
+  // A time ahead of the database's clock counts as just now.
+  if (signs.lastSeenAt !== null && signs.now.getTime() - signs.lastSeenAt.getTime() < silentMs) {
     return `${gone} gave a sign of life at ${signs.lastSeenAt.toISOString()}; it must have been silent for ${String(Math.ceil(silentMs / 60_000))} minutes (cleanup.orphan_grace and half an hour)`;
   }
   return null;
@@ -64,15 +62,16 @@ async function readSigns(db: Queryable, gone: string): Promise<HostSigns> {
               (SELECT max(heartbeat_at) FROM worker_generation WHERE host = $1),
               (SELECT max(GREATEST(updated_at, last_used_at)) FROM resource
                 WHERE host = $1 AND state <> 'released')
-            ) AS seen`,
+            ) AS seen,
+            clock_timestamp() AS now`,
     [gone, workerIdPrefix(gone)],
   );
-  const row = found.rows[0] as { jobs?: unknown; runs?: unknown; seen?: unknown } | undefined;
-  if (typeof row?.jobs !== "number" || typeof row.runs !== "number") {
+  const { jobs, runs, seen, now } = (found.rows[0] ?? {}) as Record<string, unknown>;
+  if (typeof jobs !== "number" || typeof runs !== "number" || !(now instanceof Date)) {
     throw new TypeError("the signs of life of a host could not be read");
   }
-  const lastSeenAt = row.seen instanceof Date ? row.seen : null;
-  return { claimedJobs: row.jobs, openRuns: row.runs, lastSeenAt };
+  const lastSeenAt = seen instanceof Date ? seen : null;
+  return { claimedJobs: jobs, openRuns: runs, lastSeenAt, now };
 }
 
 /** What {@link forgetHost} did, or would do. */
@@ -100,12 +99,12 @@ export type GoneHostResult =
 export async function forgetHost(
   db: Queryable,
   names: { readonly host: string; readonly gone: string },
-  options: { readonly now: Date; readonly silentMs: number; readonly dryRun: boolean },
+  options: { readonly silentMs: number; readonly dryRun: boolean },
 ): Promise<GoneHostResult> {
   const signs = await readSigns(db, names.gone);
-  const why = whyNotGone(signs, names, options);
+  const why = whyNotGone(signs, names, options.silentMs);
   if (why !== null) return { kind: "refused", why };
-  const store = new PgResourceStore(db, () => options.now);
+  const store = new PgResourceStore(db, () => signs.now);
   const all = (await store.list({ host: names.gone })).filter(
     (row) => !HOSTLESS_KINDS.has(row.kind),
   );

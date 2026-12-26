@@ -25,6 +25,7 @@ import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { finishLostRound } from "./fixRecovery.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
+import { logRepoInstructions } from "./repoInstructions.js";
 import { waitNotices } from "./pausedNotice.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
@@ -32,7 +33,7 @@ import { readConsentOrRetry } from "./post.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { EXTERNAL_DECLINED_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
-import { baseDetailOf } from "./reviewedBase.js";
+import { baseDetailOf, presentBase } from "./reviewedBase.js";
 import type { Scene } from "./reviewPost.js";
 import { unpushedCommitOf } from "./reviewSubject.js";
 import {
@@ -82,7 +83,8 @@ const NO_WORK_EFFECT = "fix-no-work";
  * - Review text reaches the fixer only from an account that may use the fix
  *   command, or as a configured external reviewer's finding. A thread with
  *   text withheld is never resolved by the host.
- * - Threads are answered by the host and resolved only on verified claims.
+ * - Threads are answered by the host and resolved only on verified claims, and
+ *   never over a comment the fixer was not shown (`saysMoreThanShown`).
  * - A head whose blocking findings were all declined on a trusted
  *   instruction is recorded as passed (source `decline`), and is not handed
  *   to a model again. A deferred finding stays open and is a human's to decide.
@@ -155,7 +157,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       specLines: async () => (await deps.instructionsFor(pull)).specLines,
     });
     const history = await deps.verdicts.history(threadKey);
-    const recorded = internalAt(history, headSha).at(-1);
+    const present = await presentBase(scope, pull, history);
+    const recorded = internalAt(history, headSha, present).at(-1);
     if (recorded === undefined && settings.stages.internal !== "off") {
       // Nothing was found at this head yet: the thread goes to its first enabled stage.
       skipped("no-verdict-at-head");
@@ -186,7 +189,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const trust = fixTrust(kit, scope);
     const work = await readFixWork({
       trust,
-      ...{ scope, pull, history, shadow },
+      ...{ scope, pull, history, shadow, present },
       stages: settings.stages,
       fixSeverities: settings.fixSeverities,
       answeredBefore: await answeredAt(deps, scope, threadKey, headSha),
@@ -226,7 +229,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       );
       return stopWith(notice, "a declined check still fails; nothing was run");
     }
-    const newest = newestReviewAt(history, headSha, shadow);
+    const newest = newestReviewAt(history, headSha, shadow, present);
     if (findings.length === 0) {
       const answered = settings.stages.internal !== "off" && newest?.source === DECLINE_SOURCE;
       // Without a fixer the checks were not read, so this is not "nothing is open".
@@ -319,6 +322,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
+    logRepoInstructions(log, instructions, headSha);
     const threads = await readableThreads(
       (await host.threads.list(pr)).filter((thread) => !thread.resolved),
       kit.self(scope.repo.forgeId).accountIds,
@@ -362,6 +366,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       specLines: instructions.specLines,
       internalIds: work.internalIds,
       threadIds: readable.map((thread) => thread.id),
+      shown: Object.fromEntries(readable.map(({ id, shown }) => [id, shown])),
       lineAllowance: governed.lineAllowance,
     };
     const ended = await runFixRound(deps, scene, promptInput, turn, ticket, () =>
@@ -376,7 +381,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!("newHead" in ended)) return ended;
 
     // The round ended. What follows is outward text: consent is read once more.
-    const { newHead, result, judged, mode, unanswered, unstable } = ended;
+    const { newHead, result, judged, mode, unanswered, checks } = ended;
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
@@ -394,7 +399,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     await postFixSummary(
       deps,
       audience,
-      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed, unstable),
+      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed, checks),
       pushed,
     );
     const tally = `${String(resolvedThreads)} thread(s) resolved`;

@@ -8,12 +8,15 @@ import type { PullRequest } from "../../../src/forge/types.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { judge, STOP_OUTCOME } from "../../../src/pipeline/handlers/shadowDecision.js";
 import { INFORMATIONAL_NOTICES } from "../../../src/pipeline/notices.js";
 import type { NoticeKind } from "../../../src/pipeline/types.js";
+import type { FakeCodeHostOptions } from "../../fakes/fakeCodeHost.js";
 import { BOT } from "./harness.js";
 import type { StageHarness } from "./stageHarness.js";
-import { createStageHarness } from "./stageHarness.js";
+import { createStageHarness, PUSH_LEFT_OPEN } from "./stageHarness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 interface Scene {
   readonly h: StageHarness;
@@ -24,8 +27,11 @@ interface Scene {
   logged(): Record<string, unknown>[];
 }
 
-function scene(change: (h: StageHarness) => void = () => undefined): Scene {
-  const h = createStageHarness({ stages: { internal: "off", external: "off" } });
+function scene(
+  change: (h: StageHarness) => void = () => undefined,
+  host: FakeCodeHostOptions = {},
+): Scene {
+  const h = createStageHarness({ stages: { internal: "off", external: "off" }, host });
   h.mode = "shadow";
   change(h);
   const pr = h.addOptedInPr();
@@ -55,7 +61,7 @@ describe("the record of a shadow decision", () => {
     });
     const { headSha } = s.pr;
     const review = { threadKey: s.h.threadKey(s.pr.ref), headSha, source: "internal" };
-    await s.h.verdicts.record({ ...review, verdict: "pass", cycle: 1, detail: {} });
+    await s.h.verdicts.record({ ...review, verdict: "pass", cycle: 1, detail: ON_MAIN });
     assert.equal(await s.run(), "merge-shadowed");
     const row = await s.row();
     assert.equal(row?.outcome, "would-merge");
@@ -85,6 +91,25 @@ describe("the record of a shadow decision", () => {
     assert.ok(final.decidedAt > waiting.decidedAt);
   });
 
+  it("is no clean yes on a code host that cannot tell its rules about a merge", async () => {
+    const unchecked = { condition: "host-rules", reason: "unchecked-on-this-forge" };
+    const other = { capabilities: { requiredChecks: false } };
+    const s = scene((h) => (h.world.hostRules = { state: "not-asked" }), other);
+    assert.equal(await s.run(), "merge-shadowed", "the gate itself has nothing to ask for");
+    const row = await s.row();
+    assert.deepEqual([row?.outcome, row?.onlyIf], ["would-merge-if", [unchecked]]);
+
+    const waits = scene((h) => (h.world.checks = "pending"), other);
+    await waits.run();
+    const pending = { condition: "checks-green", reason: "checks-pending" };
+    assert.deepEqual((await waits.row())?.onlyIf, [pending, unchecked]);
+
+    const refused = scene((h) => (h.world.secrets = "blocked"), other);
+    await refused.run();
+    const no = await refused.row();
+    assert.deepEqual([no?.outcome, no?.onlyIf], ["would-not-merge", []], "a no stays a no");
+  });
+
   it("a wait that a notice announces stays an open condition, however late the notice job runs", async () => {
     const s = scene((h) => {
       const terms = {
@@ -101,11 +126,12 @@ describe("the record of a shadow decision", () => {
       };
     });
     await s.run();
-    const open = [{ condition: "host-rules", reason: "approvals-missing" }];
     const seen = async (when: string): Promise<void> => {
       const row = await s.row();
-      const found = [row?.outcome, row?.because, row?.onlyIf];
-      assert.deepEqual(found, ["would-merge-if", [], open], when);
+      const open = row?.onlyIf.map(({ condition, reason }) => `${condition}:${reason}`);
+      const found = [row?.outcome, row?.because, open];
+      assert.deepEqual(found, ["would-merge-if", [], ["host-rules:approvals-missing"]], when);
+      assert.match(row?.onlyIf[0]?.missing ?? "", /requires an approval that commit/u);
     };
     await seen("told once, as a live run would after Hail's own push");
     assert.equal((await s.row())?.notice?.reason, "approvals-missing");
@@ -314,6 +340,51 @@ describe("the record of a shadow decision", () => {
     }
   });
 
+  it("a right to push that nobody can know is an if, never a yes, and nothing is on record as merged", async () => {
+    const push = { condition: "host-rules", reason: "push-permission-unknown" };
+    const left = PUSH_LEFT_OPEN;
+    for (const mode of ["direct", "manual"] as const) {
+      const s = scene((h) => {
+        h.world.hostRules = left;
+        h.mergeConfig = { ...h.mergeConfig, mode };
+      });
+      for (let time = 0; time < 2; time += 1) {
+        assert.equal(await s.run(), push.reason);
+        const row = await s.row();
+        assert.equal(row?.outcome, "would-merge-if");
+        const byHand = mode === "manual" ? [{ condition: "merge-mode", reason: mode }] : [];
+        assert.deepEqual([row.because, row.onlyIf, row.notice], [[], [push, ...byHand], null]);
+      }
+      assert.equal(s.logged().length, 1);
+      const key = s.h.threadKey(s.pr.ref);
+      assert.equal(await s.h.effects.get(key, MERGE_EFFECT, s.pr.headSha), null);
+      assert.deepEqual(s.h.host.writes(), []);
+      assert.deepEqual(await s.h.store.list({ states: ["queued"], kinds: ["run.merge"] }), []);
+    }
+
+    // A yes from before does not stand once it is open.
+    const s = scene();
+    assert.equal(await s.run(), "merge-shadowed");
+    s.h.world.hostRules = left;
+    await s.run();
+    assert.deepEqual((await s.row())?.onlyIf, [push]);
+  });
+
+  it("facts read in shadow mode never merge once the repository is live", async () => {
+    const s = scene((h) => {
+      h.mode = "live";
+      h.world.hostRules = PUSH_LEFT_OPEN;
+    });
+    await s.run();
+    assert.deepEqual(
+      s.h.host.writes().filter(({ op }) => op === "prs.merge"),
+      [],
+    );
+    const again = await s.h.store.list({ states: ["queued"], kinds: ["run.merge"] });
+    assert.equal(again.length, 1, "the gate looks again");
+    assert.equal(again[0]?.payload["execute"], undefined);
+  });
+
   it("a fact that cannot be read leaves an undecided row at once, and a later try replaces it", async () => {
     const s = scene();
     s.h.host.fail("prs.mergeability", "transient", { times: 1 });
@@ -363,8 +434,8 @@ describe("a stop before the gate", () => {
       const s = scene();
       await stop(s, kind, "some-reason");
       const row = await s.row();
-      // While its agents are paused the pull request waits: no stop, though a person has to act.
-      const noStop = INFORMATIONAL_NOTICES.includes(kind) || kind === "runner-paused";
+      // While its agents are paused, or an approval is missing, it waits: no stop, though a person has to act.
+      const noStop = INFORMATIONAL_NOTICES.includes(kind) || STOP_OUTCOME[kind] === null;
       assert.equal(row === null, noStop, kind);
       if (row === null) continue;
       assert.equal(row.outcome, STOP_OUTCOME[kind]);
@@ -379,8 +450,10 @@ describe("a stop before the gate", () => {
     const callers = readdirSync(dir).filter((file) =>
       /(?<!function )\bpostNotice\(/u.test(readFileSync(new URL(file, dir), "utf8")),
     );
-    // The recovery of a lost answer and a paused agent are told, and the pull request goes on: no stop.
-    assert.deepEqual(callers, ["fixRecovery.ts", "notice.ts", "pausedNotice.ts"]);
+    // A missing approval, the recovery of a lost answer and a paused agent are told, and the pull
+    // request goes on: no stop.
+    const noStop = ["approvalNotice.ts", "fixRecovery.ts", "pausedNotice.ts"];
+    assert.deepEqual(callers, [...noStop, "notice.ts"].sort());
   });
 
   it("keeps the row of the gate, which knows every reason", async () => {
@@ -468,5 +541,14 @@ describe("judge", () => {
     assert.equal(mixed.outcome, "would-not-merge");
     assert.deepEqual(mixed.onlyIf, [{ condition: "p-a", reason: "a" }]);
     assert.equal(mixed.because.length, 2);
+  });
+
+  it("says of a wait for approvals what is missing, and of no other wait", () => {
+    const wait = blocker("rule-human-approvals", "park");
+    const { onlyIf } = judge([{ ...wait, message: "0 of 2 approvals." }, blocker("a", "park")]);
+    assert.deepEqual(
+      onlyIf.map(({ missing }) => missing),
+      ["0 of 2 approvals.", undefined],
+    );
   });
 });
