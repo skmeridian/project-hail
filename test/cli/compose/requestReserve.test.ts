@@ -78,6 +78,7 @@ describe("the requests kept for finishing what was begun", () => {
               : { allowed: false, reason: "not-listed" },
           ),
         retryAt: () => RESET,
+        now: () => new Date(),
         beforeStart: ({ kind }) => {
           asked.push(kind);
           return Promise.reject(new RateLimited("invented", "primary", RESET));

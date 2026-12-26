@@ -38,6 +38,17 @@ const CONFIG = parseConfig(
   }),
 );
 const REPO = { forgeId: "main", slug: "octo-org/widgets" };
+/** The answer to the question for the entry in the merge queue; the removal needs none of it. */
+const ENTRY = {
+  data: {
+    repository: {
+      pullRequest: {
+        ...{ id: "PR_node7", headRefOid: "a".repeat(40) },
+        mergeQueueEntry: { id: "MQE_1", state: "QUEUED", enqueuedAt: "2026-01-01T00:00:00Z" },
+      },
+    },
+  },
+};
 
 describe("a rate limit that one process met, against Postgres", () => {
   let scratch: TestDb;
@@ -59,11 +70,12 @@ describe("a rate limit that one process met, against Postgres", () => {
     const log = new MemoryLogger();
     const sent: string[] = [];
     const host: { refusal: Readonly<Record<string, string>> | null } = { refusal: null };
-    const fetch: FetchFn = (_url, { method }) => {
+    const fetch: FetchFn = (url, { method }) => {
       sent.push(method);
       const { refusal } = host;
       const headers = { "content-type": "application/json", ...refusal };
-      const body = method === "GET" ? { id: 5001, default_branch: "main" } : [];
+      const rest = method === "GET" ? { id: 5001, default_branch: "main" } : [];
+      const body = url.endsWith("/graphql") ? ENTRY : rest;
       return Promise.resolve({
         status: refusal === null ? 200 : 403,
         headers: {
@@ -90,7 +102,10 @@ describe("a rate limit that one process met, against Postgres", () => {
     const write = async () => {
       await main.labels?.add({ kind: "pr", repo: REPO, number: 7 }, ["hail:ready"]);
     };
-    return { clock, sent, host, read, write, log };
+    const dequeue = async () => {
+      await main.mergeQueue?.dequeue({ repo: REPO, number: 7 });
+    };
+    return { clock, sent, host, read, write, dequeue, log };
   }
   const minutesLeft = (error: unknown, clock: FakeClock): number => {
     assert.ok(error instanceof RateLimited, String(error));
@@ -128,6 +143,23 @@ describe("a rate limit that one process met, against Postgres", () => {
     await second;
     const gap = three.clock.now().getTime() - from;
     assert.ok(gap >= 4000 && gap < 5000, `twice the two seconds, not ${String(gap)} ms`);
+  });
+
+  it("lets the other take an entry out of the merge queue while writes are paused, and nothing else", async () => {
+    const one = await processAt("2026-01-01T00:00:00Z");
+    const two = await processAt("2026-01-01T00:00:00Z");
+    one.host.refusal = { "retry-after": "20" };
+    await assert.rejects(one.write(), RateLimited);
+    await two.dequeue();
+    assert.deepEqual(two.sent, ["POST", "POST"], "the question for the entry, and the removal");
+    // A process of its own, so that no gap after an earlier write has to pass.
+    await assert.rejects((await processAt("2026-01-01T00:00:00Z")).write(), RateLimited);
+
+    // A refused read pauses everything.
+    await assert.rejects(one.read(), RateLimited);
+    const three = await processAt("2026-01-01T00:00:00Z");
+    await assert.rejects(three.dequeue(), RateLimited);
+    assert.deepEqual(three.sent, []);
   });
 
   it("stops everything of the other until the reset of an hour that is spent", async () => {
