@@ -210,7 +210,7 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
 
   /** Why long kinds stay in the queue for now, or null when they may be claimed. */
   const longLaneClosed = (cap: number | null): HeavyClosed | null => {
-    if (cap === 0) return "paused";
+    if (cap === 0) return "worker_paused";
     if (cap !== null && longStarts.size >= cap) return "worker_limit";
     let hold: ClaimHold = { hold: false };
     if (longStarts.size > 0 && deps.holdLongClaims !== undefined) {

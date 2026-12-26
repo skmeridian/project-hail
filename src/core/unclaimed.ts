@@ -7,7 +7,7 @@ import { claimLane } from "./types.js";
 import type { ClaimLimits, Clock, DueJobs, JobKind, Logger } from "./types.js";
 
 /**
- * Due, busy and running jobs by repository and kind. Counts only; it takes
+ * Due, busy, running and paused jobs by repository and kind. Counts only; it takes
  * no lock and changes nothing, so claims are not held up by it.
  */
 const DUE_JOBS_SQL = `
@@ -15,17 +15,20 @@ const DUE_JOBS_SQL = `
     SELECT repo_key, kind, thread_key FROM job WHERE state = 'claimed'
   ),
   due AS (
-    SELECT q.repo_key, q.kind, count(*)::int AS due, count(c.thread_key)::int AS busy,
-           min(q.available_at) FILTER (WHERE c.thread_key IS NULL) AS since
-    FROM job q LEFT JOIN claimed c ON c.thread_key = q.thread_key
-    WHERE q.state = 'queued' AND q.kind = ANY($1::text[]) AND q.available_at <= now()
+    SELECT q.repo_key, q.kind, count(*) FILTER (WHERE q.ready)::int AS due,
+           count(c.thread_key) FILTER (WHERE q.ready)::int AS busy,
+           count(*) FILTER (WHERE NOT q.ready)::int AS agents_paused,
+           min(q.available_at) FILTER (WHERE q.ready AND c.thread_key IS NULL) AS since
+    FROM (SELECT *, available_at <= now() AS ready FROM job WHERE state = 'queued') q
+    LEFT JOIN claimed c ON c.thread_key = q.thread_key
+    WHERE q.kind = ANY($1::text[]) AND (q.ready OR q.wait_reason = 'runners-paused')
     GROUP BY q.repo_key, q.kind
   ),
   running AS (
     SELECT repo_key, kind, count(*)::int AS running FROM claimed GROUP BY repo_key, kind
   )
   SELECT repo_key, kind, COALESCE(due, 0) AS due, COALESCE(busy, 0) AS busy,
-         COALESCE(running, 0) AS running,
+         COALESCE(running, 0) AS running, COALESCE(agents_paused, 0) AS agents_paused,
          COALESCE(extract(epoch FROM now() - since), 0)::float8 AS waited_seconds
   FROM due FULL JOIN running USING (repo_key, kind)`;
 
@@ -35,6 +38,7 @@ interface DueRow extends Record<string, unknown> {
   readonly due: number;
   readonly busy: number;
   readonly running: number;
+  readonly agents_paused: number;
   readonly waited_seconds: number;
 }
 
@@ -44,14 +48,14 @@ export async function readDueJobs(
   kinds: readonly JobKind[],
 ): Promise<DueJobs[]> {
   const { rows } = await db.query<DueRow>(DUE_JOBS_SQL, [[...kinds]]);
-  return rows.map(({ repo_key, waited_seconds, kind, due, busy, running }) => ({
+  return rows.map(({ repo_key, kind, due, busy, running, agents_paused, waited_seconds }) => ({
     ...{ repo: repo_key, kind, due, busy, running },
-    waitedSeconds: waited_seconds,
+    ...{ agentsPaused: agents_paused, waitedSeconds: waited_seconds },
   }));
 }
 
 /** Why a worker leaves heavy kinds in the queue: its own places are taken, memory is short, or a cap of zero. */
-export type HeavyClosed = "worker_limit" | "memory" | "paused";
+export type HeavyClosed = "worker_limit" | "memory" | "worker_paused";
 
 /** What kept the worker itself from claiming some kinds at this look. */
 export interface ClaimLook {
@@ -64,12 +68,23 @@ export interface ClaimLook {
   readonly last: boolean;
 }
 
-/** How many due jobs each reason holds back. A job counts under every reason that applies to it. */
+/** What the last claim was made under, for every kind alike. */
+export interface ClaimRules {
+  readonly limits: ClaimLimits | null;
+  /** Repositories another instance serves. */
+  readonly excludeRepos: readonly string[];
+}
+
+/** How many jobs each reason holds back. A job counts under every reason that applies to it. */
 export interface HeldJobs {
   readonly overall_limit: number;
   readonly repository_limit: number;
+  /** Another instance serves the repository, or nobody holds it at the moment. */
+  readonly not_owned: number;
+  /** Put back because the agents, the repository or everything is paused; due again later. */
+  readonly agents_paused: number;
   readonly memory: number;
-  readonly paused: number;
+  readonly worker_paused: number;
   readonly excluded: number;
   /** The worker's own heavy places are taken. Ordinary, so not worth a line alone. */
   readonly worker_limit: number;
@@ -79,11 +94,11 @@ export interface HeldJobs {
   readonly unexplained: number;
 }
 
-/** The reasons, the repositories at their limit, and the longest wait of a job that is held back. */
+/** The reasons, the repositories at their limit or not owned, and the longest wait of a job that is held back. */
 export interface Unclaimed {
   readonly held: HeldJobs;
   readonly due: number;
-  readonly fullRepositories: readonly string[];
+  readonly repositories: readonly string[];
   readonly waitedSeconds: number;
 }
 
@@ -91,7 +106,7 @@ export interface Unclaimed {
 export function whyUnclaimed(
   jobs: readonly DueJobs[],
   look: Omit<ClaimLook, "last">,
-  limits: ClaimLimits | null,
+  { limits, excludeRepos }: ClaimRules,
 ): Unclaimed {
   const running = (lane: string, repo?: string): number =>
     jobs
@@ -99,21 +114,27 @@ export function whyUnclaimed(
       .reduce((sum, row) => sum + row.running, 0);
   const allHeavy = running("heavy");
   const held = {
-    ...{ overall_limit: 0, repository_limit: 0, memory: 0, paused: 0, excluded: 0 },
+    ...{ overall_limit: 0, repository_limit: 0, not_owned: 0, agents_paused: 0 },
+    ...{ memory: 0, worker_paused: 0, excluded: 0 },
     ...{ worker_limit: 0, pull_request_busy: 0, unexplained: 0 },
   };
-  const full = new Set<string>();
+  const named = new Set<string>();
   let due = 0;
   let waitedSeconds = 0;
   for (const row of jobs) {
     due += row.due;
     held.pull_request_busy += row.busy;
+    held.agents_paused += row.agentsPaused;
     const free = row.due - row.busy;
     if (free <= 0) continue;
     waitedSeconds = Math.max(waitedSeconds, row.waitedSeconds);
     const lane = claimLane(row.kind);
     const reasons = new Set<keyof HeldJobs>();
-    if (look.paused) reasons.add("paused");
+    if (look.paused) reasons.add("worker_paused");
+    if (excludeRepos.includes(row.repo)) {
+      reasons.add("not_owned");
+      named.add(row.repo);
+    }
     if (look.excluded.includes(row.kind)) reasons.add("excluded");
     if (lane === "heavy" && look.heavyClosed !== null) reasons.add(look.heavyClosed);
     if (limits !== null && lane !== "short") {
@@ -121,13 +142,13 @@ export function whyUnclaimed(
       const cap = (limits.perRepo[row.repo] ?? limits.defaultRepo)[lane];
       if (running(lane, row.repo) >= cap) {
         reasons.add("repository_limit");
-        full.add(row.repo);
+        named.add(row.repo);
       }
     }
     if (reasons.size === 0) reasons.add("unexplained");
     for (const reason of reasons) held[reason] += free;
   }
-  return { held, due, fullRepositories: [...full].sort(), waitedSeconds };
+  return { held, due, repositories: [...named].sort(), waitedSeconds };
 }
 
 /** The shortest time between two looks, and between the first line and the second. */
@@ -142,8 +163,10 @@ const NAMED_AT_MOST = 5;
 const TOLD: readonly (keyof HeldJobs)[] = [
   "overall_limit",
   "repository_limit",
+  "not_owned",
+  "agents_paused",
   "memory",
-  "paused",
+  "worker_paused",
   "excluded",
   "unexplained",
 ];
@@ -152,16 +175,15 @@ const TOLD: readonly (keyof HeldJobs)[] = [
 export interface UnclaimedLogDeps {
   /** The counts, for the kinds this worker can run. */
   readonly dueJobs: () => Promise<readonly DueJobs[]>;
-  /** The limits of the last claim, or null when there are none. */
-  readonly limits: () => ClaimLimits | null;
+  readonly rules: () => ClaimRules;
   readonly clock: Pick<Clock, "now">;
   readonly log: Logger;
 }
 
 /**
  * Builds what the claim loop calls when it had a free place and got no job.
- * It writes `worker.claim.waiting` when jobs are due and something holds
- * them back.
+ * It writes `worker.claim.waiting` when jobs wait and something holds them
+ * back.
  *
  * Invariants:
  * - An empty queue, and one whose jobs only wait for a running job of their
@@ -183,7 +205,7 @@ export function createUnclaimedLog(deps: UnclaimedLogDeps): (look: ClaimLook) =>
     const now = deps.clock.now().getTime();
     if (!look.last && now < lookAt) return;
     lookAt = now + LOOK_EVERY_MS;
-    const found = whyUnclaimed(await deps.dueJobs(), look, deps.limits());
+    const found = whyUnclaimed(await deps.dueJobs(), look, deps.rules());
     const { held } = found;
     // A job may have become free between the claim and this read, so one look proves nothing.
     const reasons = TOLD.filter(
@@ -204,7 +226,7 @@ export function createUnclaimedLog(deps: UnclaimedLogDeps): (look: ClaimLook) =>
     for (const reason of reasons) told.add(reason);
     deps.log.event("worker.claim.waiting", {
       ...{ due: found.due, reasons, ...held },
-      repositories: found.fullRepositories.slice(0, NAMED_AT_MOST),
+      repositories: found.repositories.slice(0, NAMED_AT_MOST),
       waited_seconds: Math.round(found.waitedSeconds),
     });
     repeat = {

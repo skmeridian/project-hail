@@ -334,13 +334,55 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
           [
             {
               ...{ repo: "octo-org/widgets", kind: "comment" },
-              ...{ due: 1, busy: 1, running: 0, waited: false },
+              ...{ due: 1, busy: 1, running: 0, agentsPaused: 0, waited: false },
             },
-            { repo: "octo-org/widgets", kind, due: 1, busy: 0, running: 1, waited: true },
+            {
+              ...{ repo: "octo-org/widgets", kind },
+              ...{ due: 1, busy: 0, running: 1, agentsPaused: 0, waited: true },
+            },
           ],
           "neither the kind that was not asked for nor the job of later",
         );
         assert.deepEqual(await store.list(), before);
+      }));
+
+    it("counts the jobs that were put back because their agents are paused", () =>
+      withStore(async (h) => {
+        const availableAt = new Date((await h.now()).getTime() + 3_600_000);
+        for (const [n, reason] of ["runners-paused", "rate-limited"].entries()) {
+          await h.store.enqueue(job("run.fixer", {}, `octo-org/widgets#${String(n)}`));
+          const claimed = await h.store.claim({ workerId: WORKER_A });
+          assert.ok(claimed !== null);
+          await h.store.requeueWithoutAttempt(claimed.lease, { availableAt, reason });
+        }
+        const [row, ...rest] = await h.store.dueJobs(["run.fixer"]);
+        assert.deepEqual([row?.due, row?.agentsPaused, rest.length], [0, 1, 0]);
+      }));
+
+    it("gives an excluded repository no turn, so it is served first once it may be", () =>
+      withStore(async ({ store }) => {
+        const ours = "octo-org/widgets";
+        const foreign = "octo-org/gadgets@forge-b";
+        for (const n of [1, 2, 3]) {
+          await store.enqueue(job("run.fixer", {}, `octo-org/gadgets#${String(n)}@forge-b`));
+          await store.enqueue(job("comment", {}, `octo-org/gadgets#${String(n + 10)}@forge-b`));
+          await store.enqueue(job("run.fixer", {}, `${ours}#${String(n)}`));
+        }
+        const next = async (excludeRepos: readonly string[]): Promise<string | undefined> =>
+          (await store.claim({ workerId: WORKER_A, excludeRepos }))?.job.threadKey;
+        assert.equal(await next([foreign]), `${ours}#1`);
+        assert.equal(await next([foreign]), `${ours}#2`);
+        const untouched = (await store.list()).filter((found) =>
+          found.threadKey.endsWith("@forge-b"),
+        );
+        assert.ok(untouched.every((found) => found.state === "queued" && found.attempts === 0));
+        const both = [await next([]), await next([])];
+        assert.ok(
+          both.every((thread) => thread?.endsWith("@forge-b")),
+          "both of its lanes kept their place in front",
+        );
+        assert.equal(await next([foreign]), `${ours}#3`);
+        assert.equal(await next([foreign]), undefined);
       }));
 
     it("serves the rest of a repository beside a priority thread that always has work", () =>

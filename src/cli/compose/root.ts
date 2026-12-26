@@ -40,6 +40,7 @@ import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
 import { expiredWaitsSweep } from "./expiredWaits.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
+import { foreignReposReader } from "./foreignRepos.js";
 import { toClaimLimits, toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { repoIdentities } from "./repoIdentity.js";
@@ -315,6 +316,10 @@ export async function composeWorker(
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
             claimLimits: { configured: toClaimLimits(config), store: runtimeConfig },
+            excludeRepos: foreignReposReader(db, {
+              ...{ config, instanceId },
+              leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
+            }),
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             ...(excludeKinds === undefined ? {} : { excludeKinds }),
             preflight: ownedOrNotNow({

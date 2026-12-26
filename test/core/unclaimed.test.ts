@@ -70,7 +70,8 @@ describe("worker.claim.waiting", () => {
     assert.equal(more.length, 0);
     assert.deepEqual(line?.fields, {
       ...{ worker_id: "host-a:1:a", due: 2, reasons: ["repository_limit"] },
-      ...{ overall_limit: 0, repository_limit: 2, memory: 0, paused: 0, excluded: 0 },
+      ...{ overall_limit: 0, repository_limit: 2, not_owned: 0, agents_paused: 0 },
+      ...{ memory: 0, worker_paused: 0, excluded: 0 },
       ...{ unexplained: 0, worker_limit: 0, pull_request_busy: 0 },
       ...{ repositories: ["octo-org/widgets"], waited_seconds: 0 },
     });
@@ -99,7 +100,7 @@ describe("worker.claim.waiting", () => {
     assert.deepEqual(r.lines(), []);
   });
 
-  it("names memory, excluded kinds and a pause", async () => {
+  it("names memory, excluded kinds and a paused worker", async () => {
     const two = [review("octo-org/widgets", 1), review("octo-org/widgets", 2)];
     const reasonsWith = async (deps: Partial<WorkerDeps>): Promise<unknown> => {
       const r = await rig(limits(8, 4), [], deps);
@@ -120,13 +121,48 @@ describe("worker.claim.waiting", () => {
       ["memory"],
     );
     assert.deepEqual(await reasonsWith({ excludeKinds: () => [REVIEW] }), ["excluded"]);
-    assert.deepEqual(await reasonsWith(await caps("worker.max_jobs", 0)), ["paused"]);
-    assert.deepEqual(await reasonsWith(await caps("worker.max_long_jobs", 0)), ["paused"]);
+    assert.deepEqual(await reasonsWith(await caps("worker.max_jobs", 0)), ["worker_paused"]);
+    assert.deepEqual(await reasonsWith(await caps("worker.max_long_jobs", 0)), ["worker_paused"]);
     assert.equal(
       await reasonsWith(await caps("worker.max_long_jobs", 1)),
       undefined,
       "a worker whose own places are taken is no news",
     );
+  });
+
+  it("names a repository of another instance, and never claims its job", async () => {
+    const r = await rig(limits(8, 4), [], {
+      excludeRepos: () => Promise.resolve(["octo-org/tools"]),
+    });
+    await r.store.enqueue(review("octo-org/tools", 1));
+    await r.start();
+    const fields = r.lines()[0]?.fields;
+    assert.deepEqual(fields?.["reasons"], ["not_owned"]);
+    assert.deepEqual([fields["not_owned"], fields["repositories"]], [1, ["octo-org/tools"]]);
+    assert.equal((await r.store.list())[0]?.attempts, 0);
+  });
+
+  it("names jobs that wait because their agents are paused", async () => {
+    const r = await rig(limits(8, 4), []);
+    await r.store.enqueue(review("octo-org/tools", 1));
+    const claimed = await r.store.claim({ workerId: "host-b:1:a" });
+    assert.ok(claimed !== null);
+    const availableAt = new Date(r.clock.now().getTime() + 10 * HOUR);
+    await r.store.requeueWithoutAttempt(claimed.lease, { availableAt, reason: "runners-paused" });
+    await r.start();
+    const fields = r.lines()[0]?.fields;
+    assert.deepEqual(fields?.["reasons"], ["agents_paused"]);
+    assert.deepEqual([fields["due"], fields["agents_paused"]], [0, 1]);
+  });
+
+  it("claims as before when it cannot read which repositories to leave", async () => {
+    const r = await rig(limits(8, 4), [], {
+      excludeRepos: () => Promise.reject(new Error("down")),
+    });
+    await r.store.enqueue({ ...review("octo-org/tools", 1), kind: "comment" });
+    await r.start();
+    assert.ok(r.log.names().includes("worker.claim.repos.error"));
+    assert.equal((await r.store.stats()).byState.done, 1);
   });
 
   it("repeats at growing intervals, and tells a new reason at once", async () => {

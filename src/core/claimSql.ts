@@ -44,6 +44,9 @@ const LIMITED_KINDS = JOB_KINDS.filter((kind) => claimLane(kind) !== "short")
  * - `running` counts the claimed jobs of every worker. A lane at its limit
  *   gets no turn, which leaves its jobs where they are in the queue. The
  *   claim lock is what makes the count and the claim one step.
+ * - An excluded repository gets no turn either: a claim that must be handed
+ *   back would take its turn, and hide the job from the instance that serves
+ *   it until the job is due again.
  * - Due is judged by the time this statement started. `now()` is when the
  *   transaction started, before it waited for the claim lock, and would miss
  *   a job queued during that wait.
@@ -81,13 +84,13 @@ export const CLAIM_SQL = `
     JOIN unnest($2::text[], $3::text[]) AS allowed(kind, lane) ON allowed.kind = pair.kind
     LEFT JOIN claim_turn t ON t.repo_key = pair.repo_key AND t.lane = allowed.lane
     LEFT JOIN running r ON r.repo_key = pair.repo_key AND r.lane = allowed.lane
-    WHERE $6::jsonb IS NULL OR allowed.lane = 'short' OR (
+    WHERE pair.repo_key <> ALL($7::text[]) AND ($6::jsonb IS NULL OR allowed.lane = 'short' OR (
       COALESCE(r.n, 0) < COALESCE(
         $6::jsonb -> 'perRepo' -> pair.repo_key ->> allowed.lane,
         $6::jsonb -> 'defaultRepo' ->> allowed.lane)::int
       AND (allowed.lane <> 'heavy' OR
         (SELECT COALESCE(sum(a.n), 0) FROM running a WHERE a.lane = 'heavy')
-          < ($6::jsonb ->> 'heavyTotal')::int))
+          < ($6::jsonb ->> 'heavyTotal')::int)))
     GROUP BY pair.repo_key, allowed.lane
   ),
   candidate AS (
@@ -155,6 +158,7 @@ export interface ClaimAttempt {
   readonly priorityThreads: readonly string[];
   readonly token: string;
   readonly limits?: ClaimLimits | undefined;
+  readonly excludeRepos: readonly string[];
 }
 
 /** The parameters of {@link CLAIM_SQL}. */
@@ -166,6 +170,7 @@ export function claimParams(attempt: ClaimAttempt): readonly SqlParam[] {
     [...attempt.priorityThreads],
     attempt.token,
     attempt.limits === undefined ? null : JSON.stringify(attempt.limits),
+    [...attempt.excludeRepos],
   ];
 }
 

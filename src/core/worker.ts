@@ -129,6 +129,12 @@ export interface WorkerDeps {
   /** Kinds to leave queued right now, decided outside core (for example while every runner is paused). */
   readonly excludeKinds?: () => readonly JobKind[] | Promise<readonly JobKind[]>;
   /**
+   * Repositories whose jobs this worker must leave queued right now, because
+   * another instance serves them; read before every claim. When the read
+   * fails, nothing is left out and `preflight` decides alone.
+   */
+  readonly excludeRepos?: () => Promise<readonly string[]>;
+  /**
    * Threads to serve first within their repository, read before every claim.
    * Default: {@link readPriorityThreads} from `runtimeConfig`, when given.
    */
@@ -344,20 +350,31 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
       return [];
     }
   };
+  const foreignRepos = async (): Promise<readonly string[]> => {
+    try {
+      return (await deps.excludeRepos?.()) ?? [];
+    } catch (err) {
+      log.event("worker.claim.repos.error", { error: errorText(err) });
+      return [];
+    }
+  };
   const claimLimits =
     deps.claimLimits === undefined
       ? null
       : await shareClaimLimits(deps.claimLimits, options.workerId, log);
   let limitsInForce: ClaimLimits | null = null;
+  let excludeRepos: readonly string[] = [];
   const loop = startClaimLoop(
     {
       claim: async (excludeKinds) => {
         const claim = async (): Promise<ClaimedJob | null> => {
           limitsInForce = claimLimits === null ? null : await claimLimits();
+          excludeRepos = await foreignRepos();
           return store.claim({
             workerId: options.workerId,
             includeKinds,
             excludeKinds,
+            excludeRepos,
             priorityThreads: await priorityThreads(),
             ...(limitsInForce === null ? {} : { limits: limitsInForce }),
           });
@@ -393,7 +410,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
         runtimeConfig === undefined ? fallbackCaps : readWorkerCaps(runtimeConfig, fallbackCaps),
       noteUnclaimed: createUnclaimedLog({
         dueJobs: () => store.dueJobs(includeKinds),
-        limits: () => limitsInForce,
+        rules: () => ({ limits: limitsInForce, excludeRepos }),
         ...{ clock, log },
       }),
       clock,

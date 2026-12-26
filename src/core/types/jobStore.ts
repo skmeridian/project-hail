@@ -46,6 +46,11 @@ export interface ClaimOptions {
   /** Never claim these kinds (applied after `includeKinds`). */
   readonly excludeKinds?: readonly JobKind[];
   /**
+   * Repositories whose jobs stay in the queue, as `job.repo_key` names them.
+   * They get no turn, so leaving them costs the others nothing.
+   */
+  readonly excludeRepos?: readonly string[];
+  /**
    * Threads to serve first within their repository; among equals the order is
    * first in, first out. Never across repositories: a priority thread does
    * not take another repository's turn. Every other turn of the repository is
@@ -131,6 +136,8 @@ export interface DueJobs {
   readonly busy: number;
   /** Claimed jobs, counted over every worker. */
   readonly running: number;
+  /** Queued jobs of later that were put back because their agents are paused; not part of `due`. */
+  readonly agentsPaused: number;
   /** How long the longest waiting due job that is not `busy` has been due; 0 without one. */
   readonly waitedSeconds: number;
 }
