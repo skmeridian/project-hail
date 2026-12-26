@@ -338,6 +338,15 @@ test("a command that passed only the second time is named in the summary and in 
   assert.deepEqual(row?.detail?.["unstable"], ["browser"]);
 });
 
+test("the summary names the tests of a command that passed only the second time, where it knows them", async () => {
+  const w = world();
+  const unstableTests = [{ command: "unit", names: ["slow", "@octocat"], count: 2 }];
+  await fix([{ kind: "passed", unstable: ["browser", "unit"], unstableTests }], {}, undefined, w);
+  const text = w.posted().join("\n");
+  assert.match(text, /not reliable: "browser", "unit"\n- "unit": 2 tests\. .*slow/u);
+  assert.doesNotMatch(text, /(?:^|\s|")@octocat/u);
+});
+
 test("a fix that adds no failure is pushed, and the summary names what fails without it too", async () => {
   const w = world();
   const head = w.head();
