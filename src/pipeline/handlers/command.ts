@@ -277,6 +277,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
  * - A command is refused only on facts that were read. While the role, the
  *   consent or the opt-in cannot be read, the job is tried again; nothing
  *   runs meanwhile. The last try answers that the role could not be read.
+ * - A hold is recorded on a pull request that is not opted in, too, and
+ *   nothing else happens there. Otherwise it would be lost at the opt-in.
  * - A refused command costs nothing: no agent job, and at most one terse
  *   answer per account per pull request, never on a pull request that is not
  *   opted in. Every decision but "not a command" is audited before acting.
@@ -506,8 +508,9 @@ async function runComment(
     }
     try {
       // Consent is re-read immediately before the command changes anything. `on` and `off`
-      // are the commands that decide consent and read it themselves.
-      if (name !== "on" && name !== "off") await allowed();
+      // are the commands that decide consent and read it themselves. A hold is only written
+      // down: a later opt-in must find it.
+      if (name !== "on" && name !== "off" && name !== "hold") await allowed();
       followUps.push(...(await act(name, a)));
     } catch (error) {
       if (!(error instanceof ConsentWithdrawnError)) throw error;
