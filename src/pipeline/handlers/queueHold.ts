@@ -93,7 +93,7 @@ interface Passed {
 async function holdNow(
   run: MergeJob,
   enqueuedAt: string,
-): Promise<OnHold | "requested" | "rebased" | "free" | "over" | Passed | { error: unknown }> {
+): Promise<OnHold | Exclude<Held, "held"> | "free" | "over" | Passed | { error: unknown }> {
   const { deps, scope, threadKey, head } = run;
   try {
     const pull = await scope.host.prs.get(scope.pr);
