@@ -130,7 +130,7 @@ A review with "Request changes" by any person blocks the merge. It stands until 
 - somebody who may use `bot:unhold` dismisses the review on the code host;
 - somebody who may use `bot:unhold` comments `bot:clear-review <review id>`. The command clears that one review and never a hold. It is audited. Write one line per review to clear several.
 
-New commits do not lift it. Neither does the code host when it dismisses the review by itself because of a push, nor a dismissal by anybody else. When Hail cannot tell who dismissed a review or what the review had said, it still stands. Hail never dismisses a review.
+New commits do not lift it. Neither does the code host when it dismisses the review by itself because of a push, nor a dismissal by anybody else. **An approval that was dismissed lifts nothing any more,** whether the code host dismissed it because of a push or a person did: the reviewer approves again, or somebody clears the request. When Hail cannot tell who dismissed a review or what the review had said, it still stands. Hail never dismisses a review.
 
 The notice names each such reviewer by account id (the first five), says whether the account is trusted and, when the code host told Hail, that it cannot write to the repository. It shows the command ready to copy. It never repeats what the review says.
 
