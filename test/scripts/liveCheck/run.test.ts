@@ -191,6 +191,15 @@ describe("live check: a run", () => {
     assert.doesNotMatch(text, /Our fake/u);
   });
 
+  it("does not write when the code host does not name its account, but still cleans up", async () => {
+    const nameless = { ...LEFT, "/graphql": { data: { viewer: { login: "hail-bot" } } } };
+    const { code, sent, text } = await run(nameless, { option: "--write" });
+    assert.equal(code, EXIT.refused);
+    assert.deepEqual(writes(sent), []);
+    assert.match(text, /does not name the App's own account/u);
+    assert.equal(writes((await run(nameless, { option: "--clean" })).sent).length, 2);
+  });
+
   it("writes nothing with --write in a repository that holds something foreign", async () => {
     const releases = { [`${base}/releases`]: [{ id: 1 }] };
     const { code, sent } = await run({ ...LEFT, ...releases }, { option: "--write" });

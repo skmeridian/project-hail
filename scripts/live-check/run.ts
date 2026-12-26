@@ -149,6 +149,10 @@ export async function runLiveCheck(io: LiveCheckIo): Promise<number> {
     for (const line of gate.refused) io.write(`refused before it was sent: ${line}`);
     return good && gate.refused.length === 0 ? EXIT.ok : EXIT.failed;
   };
+  if (request.mode === "write" && found.selfId === null) {
+    // Without it the cleanup may be unable to prove what is the tool's own, and would leave it.
+    return refuse("the code host does not name the App's own account");
+  }
   if (request.mode !== "read") {
     return ended(await writeAndClean(io, request, gate, live, found));
   }
