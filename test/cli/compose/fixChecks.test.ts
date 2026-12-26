@@ -127,6 +127,26 @@ describe("the checks before a push", () => {
     assert.deepEqual(run, { kind: "failed", name: "reads", output: "saw broken\n" });
   });
 
+  it("runs nothing on a commit with a link that leads out of its files", async () => {
+    const commitLink = (target: string) => async (cwd: string) => {
+      const at = { cwd, identity: TEST_IDENTITY };
+      const id = await root.git.text(["hash-object", "-w", "--stdin"], { ...at, stdin: target });
+      await root.git.run(["update-index", "--add", "--cacheinfo", `120000,${id},src/link`], at);
+      await root.git.run(["commit", "--quiet", "-m", "a link"], at);
+    };
+    const fixed = { "src/a.txt": "fixed\n" };
+    assert.deepEqual(await check({ commands: [READS] }, fixed, commitLink("../src/a.txt")), {
+      kind: "passed",
+    });
+    started = [];
+    for (const target of ["../../../host", root.dir]) {
+      const setup = [js("install", "0")];
+      const run = await check({ setup, commands: [READS] }, fixed, commitLink(target));
+      assert.deepEqual(run, { kind: "unknown", name: "install", why: "link-leads-out" });
+    }
+    assert.deepEqual(started, []);
+  });
+
   it("stops at the first command that fails and keeps the last whole lines of its output", async () => {
     const outputOf = async (code: string) => {
       const noisy = js("noisy", `console.log("x".repeat(5000)); ${code} process.exitCode = 1;`);

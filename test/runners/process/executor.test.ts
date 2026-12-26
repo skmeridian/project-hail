@@ -87,6 +87,8 @@ function setup(overrides: Partial<ExecutorDeps> = {}) {
     hostScratchRoot: HOST_ROOT,
     gitVersion: "git version 2.45.1\n",
     agentGitIdentity: BOT,
+    scrub: (text) => text,
+    transcriptMaxBytes: 1024 ** 2,
     preserveWork: (run) => {
       preserved.push(run);
       return Promise.resolve(work);
@@ -297,6 +299,17 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(preserved[0]?.reason, "loop");
     assert.deepEqual(host.livePids(), []);
     assert.ok(log.names().includes("agent.work-preserved"));
+  });
+
+  it("keeps no work of a process that could not be ended", async () => {
+    const { preserved, run } = setup();
+    const result = await run((child) =>
+      child.end({ exitCode: null, timedOut: true, killFailed: true }),
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.processLeft, true);
+    assert.equal(result.preservedWork, undefined);
+    assert.deepEqual(preserved, []);
   });
 
   it("keeps the run's result when the preserve hook fails", async () => {
@@ -617,6 +630,26 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(result.finalMessage, "still here");
     assert.equal(log.names().filter((name) => name === "agent.parser-error").length, 1);
     assert.equal(log.names().filter((name) => name === "agent.transcript-failed").length, 1);
+  });
+
+  it("finishes a run normally whose log hits a full disk half way, and goes on with the log after it", async () => {
+    const { fs, log, run } = setup();
+    const result = await run((child) => {
+      child.printOut("SAY before");
+      fs.failAppends = Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      child.printOut("SAY during", "TOOL read src/a.ts");
+      fs.failAppends = undefined;
+      child.printOut("SAY after", "FINAL done");
+      child.end({ exitCode: 0 });
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.finalMessage, "done");
+    assert.deepEqual(result.failure, { class: "none" });
+    assert.equal(log.names().filter((name) => name === "agent.transcript-failed").length, 1);
+    const text = fs.files.get(TRANSCRIPT) ?? "";
+    assert.match(text, /say +before\n\n\S+ # lines missing here [^\n]*: 2\n\S+ say +after\n/u);
+    assert.match(text, /# end ok=true .*\n$/u);
+    assert.doesNotMatch(text, /during/u);
   });
 
   it("logs refused variable names, never values", async () => {

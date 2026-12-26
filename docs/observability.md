@@ -228,9 +228,9 @@ A log without an `# end` line belongs to a run that is still going, or whose wor
 
 **Who can read it.** The files are created with access for the operating-system account of the worker only (on Windows the permissions of the directory apply), outside every directory an agent is given. An agent that runs without a sandbox under the same account can reach them; see [threat-model.md](threat-model.md). Nothing of a log is ever posted to the pull request.
 
-**How long it stays.** Three days, and all logs together at most 1 GB, oldest first: [`cleanup.transcripts`](configuration.md#cleanup). The log of a run that is still going is never removed. A log lives on the disk of the worker that ran the agent: when a container's disk goes, its logs go too.
+**How long it stays.** Three days, and all logs together at most 1 GB, oldest first: [`cleanup.transcripts`](configuration.md#cleanup). The log of a run that is still going is never removed. On each worker, the newest log of a pull request stays as long as the pull request is open, however old it is, but not beyond the total size, and not longer than the run is on record ([`retention.agent_runs`](configuration.md), 30 days). A log lives on the disk of the worker that ran the agent: when a container's disk goes, its logs go too.
 
-A log that cannot be written never stops a run. The worker then logs `agent.transcript-failed` once.
+A log that cannot be written never stops a run. The worker then logs `agent.transcript-failed` once. The lines are lost; when writing works again, for example after a full disk, the log goes on and says how many are missing.
 
 ## Dashboards, alerts and other backends
 
