@@ -80,8 +80,9 @@ describe("a pull request that is closed after its worker was killed", () => {
     const why = await running.trace(drain.text);
     assert.equal(drain.code, 0, why);
     assert.deepEqual(await left(), [], why);
-    // The object cache belongs to the repository and has an expiry of its own.
-    assert.deepEqual(await unreleased(), [{ kind: "cache" }], why);
+    // The object cache belongs to the repository and has an expiry of its own. The log of the run
+    // is kept on purpose, because it explains the end; `cleanup.transcripts` limits it.
+    assert.deepEqual(await unreleased(), [{ kind: "cache" }, { kind: "transcript" }], why);
     assert.ok(!alive(agent), "the agent of the killed worker still runs");
     const open = await db.query("SELECT kind, state FROM job WHERE state NOT IN ('done')");
     assert.deepEqual(open.rows, [], why);
