@@ -279,6 +279,8 @@ The merge gate looks at every review thread, also when the review is `advisory`.
 
 So a thread that the external reviewer resolved by itself still needs a reply from a trusted account when the fix is `unproven`. Without [`checks.claim_tests`](configuration.md#checks) every fix is. With it, Hail runs the test the fix names and answers the thread itself when the claim is `verified`, which avoids that step. The fixer must have answered the thread while it was still open, and named a test for it.
 
+A verified fix answers only the thread it was named for, at the head its test ran on. A later commit may undo the fix without the thread showing it. So after later commits the answer counts only when a review of the new head is `required` (Hail's own or the external one), because that review has to catch it, and the new head still contains the fix. When neither is required, a person has to reply. The host looks up what the head contains in a checkout of its own; a merge worker that has no workspace cannot, so there the answer counts only for the head the test ran on, and later a person has to reply.
+
 ## When the reviewer does not answer
 
 Silence, a refusal and an answer Hail does not recognise are never a pass.

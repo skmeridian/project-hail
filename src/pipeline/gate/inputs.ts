@@ -96,6 +96,19 @@ export interface BudgetInput {
   readonly stopped: boolean;
 }
 
+/** A fix the host verified, and what that says about the current head. */
+export interface VerifiedFixInput {
+  /** The id of the review thread the fix answers. */
+  readonly thread: string;
+  readonly sha: string;
+  /**
+   * `measured`: the test ran on this very head. `contained`: it ran on
+   * another one, and this head has the commit in its history. A later commit
+   * may have undone the fix, so the gate counts that only with a required review.
+   */
+  readonly at: "measured" | "contained";
+}
+
 /** Everything the gate reads besides the snapshot. */
 export interface GateInputs {
   readonly checks: ChecksInput;
@@ -125,11 +138,11 @@ export interface GateInputs {
     readonly botId: string | null;
     readonly trustedIds: readonly string[];
     /**
-     * Commits whose fix claim the host verified (the fixer's claim record).
-     * The bot's own "Fixed in <sha>" reply answers a thread only when it
-     * names one of these. Absent: none is verified, so no such reply counts.
+     * The fixes the host verified, each for one review thread. The bot's own
+     * "Fixed in <sha>" reply answers its thread only when it names one of
+     * these. Absent: none is verified, so no such reply counts.
      */
-    readonly verifiedFixes?: readonly string[];
+    readonly verifiedFixes?: readonly VerifiedFixInput[];
     /**
      * The threads for which the host recorded that the bot's reply declines or
      * defers the finding in the canonical form. Such a reply answers only

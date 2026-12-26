@@ -395,6 +395,7 @@ How long finished rows are kept in the database. All are durations.
 | `effects`        | `90d`   | Records of side effects already performed.                                                                    |
 | `audit`          | `365d`  | Audit rows.                                                                                                   |
 | `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
+| `shadow_patches` | `14d`   | What those commits change, for you to read, counted from the time the pull request closed.                    |
 | `usage`          | `400d`  | The usage ledger. **No effect yet.**                                                                          |
 
 ## `jobs`
@@ -482,6 +483,17 @@ Hot reload for long-lived hosts. Opt-in, and not for serverless functions or con
 
 An event for a repository that is not listed under `repos`, or is listed but not in `owned_repos`, is dropped before any work. This is how two instances, or Hail and another bot, share a forge without both acting on the same repository.
 
+The lease belongs to the repository's immutable id on the code host, not to its name. A worker reads the id at start and again every ten minutes, or at the next lease renewal when a pull request shows another id. An id that was contradicted and cannot be read again is not used: jobs for that repository wait in the queue until it can.
+
+#### When a repository name changes hands
+
+Hail stores which repository each listed name stood for when it first read it. If the name later belongs to another repository (the old one was deleted and made anew, or another one was renamed to it), **Hail holds the name**: it runs no job for the new repository and writes and posts nothing there, because nobody opted that repository in. This holds at a restart too.
+
+- **How you learn it:** the log says `ownership.identity-held` once per process, the gauge `hail_repositories_held` is above zero (where metrics are exported), and `hail repo list` shows the name with both ids.
+- **To serve the new repository,** run `hail repo confirm <forge>:<name> <id>` with the id from the list. A running worker takes it up at its next lease renewal, and what waited in the queue goes on. The audit table records who confirmed it.
+- **To stop serving it,** remove the name from `repos`.
+- A renamed or transferred repository keeps its id, so nothing is held as long as its old name still leads to it, or you list the new one.
+
 ## `repos`
 
 A map from a repository's path on its forge (`owner/name`, a nested `group/sub/project`, `org/project/repo`) to its entry. At least one is required. **Hail acts only on repositories listed here.**
@@ -523,10 +535,10 @@ Who may make Hail do work. Deny by default: an account holds a role only when a 
 | Key                        | Default    | Meaning                                                                                                                                                                                                                              |
 | -------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `roles.<role>.users`       | `[]`       | Accounts that hold the role (`roles.contributor`, `roles.maintainer`, `roles.operator`), each by its stable id. See [Accounts](#accounts). Each entry is an id, or a mapping with `id` and an optional `login` that is display only. |
-| `roles.<role>.teams`       | `[]`       | Forge teams or groups whose members hold the role, read live.                                                                                                                                                                        |
+| `roles.<role>.teams`       | `[]`       | Forge teams or groups whose members hold the role, read live. Not read on GitHub: give the team a role in the repository and use `forge_permission`, or list the accounts.                                                           |
 | `blocked`                  | `[]`       | Accounts, by stable id, that never hold a role, whatever another source says.                                                                                                                                                        |
 | `forge_permission.enabled` | `false`    | Use the forge's own permission level as a source, read live.                                                                                                                                                                         |
-| `forge_permission.<level>` | see text   | The role for `admin` and `maintain` (default `maintainer`), `write` (`contributor`), `triage` and `read` (`none`). No level makes an operator.                                                                                       |
+| `forge_permission.<level>` | see text   | The role for `admin` and `maintain` (default `maintainer`), `write` (`contributor`), `triage` (`none`). `read` accepts only `none`: on a public repository everybody has it. No level makes an operator.                             |
 | `permissions`              | see text   | The minimum role per action.                                                                                                                                                                                                         |
 | `edited_commands`          | `ignore`   | `ignore`: an edited comment is never a command. `trusted-editor`: it is when its last editor also holds the role.                                                                                                                    |
 | `fork_policy`              | `ignore`   | Pull requests from forks and from authors without a role: `ignore` or `review-only-after-maintainer-opt-in`.                                                                                                                         |
@@ -701,33 +713,33 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 
 Size limits and loop bounds. Every limit has a default and a hard ceiling; none can be set to zero or to "unbounded". The full table, with each ceiling and what a person can do at each stop, is in [limits.md](limits.md).
 
-A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and `action` is `stop`, `park` or, for size limits only, `warn`. `fix.max_growth` has a `percent` and a `floor_lines` in place of `max`.
+A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and `action` is `stop`, `park` or, for size limits only, `warn`. `fix.max_growth` has a `percent`, a `floor_lines` and a `max_lines` in place of `max`: the larger of the first two applies, and never more than the third.
 
-| Key                                 | Default                                           | Meaning                                                                                                                                      |
-| ----------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `excluded_paths`                    | `[]`                                              | Path patterns left out of the size limits.                                                                                                   |
-| `lockfiles`                         | built-in list                                     | Lockfiles left out when their manifest is in the same directory, in the base branch too: entries with a `lockfile` name and its `manifests`. |
-| `pr.max_changed_lines`              | `{ max: 1000, action: stop }`                     | Changed lines of the pull request.                                                                                                           |
-| `pr.max_files`                      | `{ max: 60, action: stop }`                       | Files changed by the pull request.                                                                                                           |
-| `file.max_lines`                    | `{ max: 1000, action: warn }`                     | Length of a file the pull request made too long, or longer.                                                                                  |
-| `fix.max_changed_lines_per_round`   | `{ max: 300, action: stop }`                      | Lines one fixer round may change.                                                                                                            |
-| `fix.max_growth`                    | `{ percent: 50, floor_lines: 200, action: stop }` | How far fixer pushes may grow the pull request beyond its size at opt-in.                                                                    |
-| `fix.max_rounds_per_head`           | `{ max: 2, action: stop }`                        | Fixer rounds at one commit.                                                                                                                  |
-| `fix.max_rounds_per_pr`             | `{ max: 8, action: park }`                        | Fixer rounds over the life of the pull request.                                                                                              |
-| `review.max_rounds_per_head`        | `{ max: 2, action: stop }`                        | Internal review rounds at one commit.                                                                                                        |
-| `review.max_rounds_per_pr`          | `{ max: 10, action: park }`                       | Internal review rounds over the life of the pull request.                                                                                    |
-| `external.max_rounds_per_head`      | `{ max: 3, action: stop }`                        | External review rounds at one commit.                                                                                                        |
-| `external.max_rounds_per_pr`        | `{ max: 8, action: park }`                        | External review rounds over the life of the pull request.                                                                                    |
-| `external.max_unanswered_per_head`  | `{ max: 3, action: stop }`                        | Requests to external reviewers at one commit that ended without a verdict.                                                                   |
-| `external.max_unanswered_per_pr`    | `{ max: 12, action: park }`                       | The same over the life of the pull request.                                                                                                  |
-| `update.max_attempts_per_file`      | `{ max: 2, action: stop }`                        | Attempts of a model at one conflicting file since the last confirmed success on it.                                                          |
-| `update.max_rounds_per_pr`          | `{ max: 5, action: park }`                        | Conflict resolutions by a model over the life of the pull request, plus base-branch updates that led to a new review.                        |
-| `max_elapsed`                       | `{ max: 12h, action: park }`                      | Time in which its jobs were running since the loop started.                                                                                  |
-| `no_progress.max_repeated_findings` | `3`                                               | Times a finding may come back after a fix round, whatever the fixer answered.                                                                |
-| `no_progress.stalled_rounds`        | `3`                                               | Rounds in a row without fewer findings, or with only findings that do not block.                                                             |
-| `no_progress.flip_flop_rounds`      | `3`                                               | Rounds in a row with a new, different finding on the same lines.                                                                             |
-| `no_progress.action`                | `park`                                            | What happens when the loop is not converging: `stop` or `park`.                                                                              |
-| `park_timeout`                      | `7d`                                              | How long a parked pull request waits for a command.                                                                                          |
+| Key                                 | Default                                                           | Meaning                                                                                                                                      |
+| ----------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `excluded_paths`                    | `[]`                                                              | Path patterns left out of the size limits.                                                                                                   |
+| `lockfiles`                         | built-in list                                                     | Lockfiles left out when their manifest is in the same directory, in the base branch too: entries with a `lockfile` name and its `manifests`. |
+| `pr.max_changed_lines`              | `{ max: 600, action: stop }`                                      | Changed lines of the pull request.                                                                                                           |
+| `pr.max_files`                      | `{ max: 60, action: stop }`                                       | Files changed by the pull request.                                                                                                           |
+| `file.max_lines`                    | `{ max: 1000, action: warn }`                                     | Length of a file the pull request made too long, or longer.                                                                                  |
+| `fix.max_changed_lines_per_round`   | `{ max: 300, action: stop }`                                      | Lines one fixer round may change.                                                                                                            |
+| `fix.max_growth`                    | `{ percent: 50, floor_lines: 200, max_lines: 500, action: stop }` | Lines all fixer pushes together may change, by the size of the pull request before the first fix.                                            |
+| `fix.max_rounds_per_head`           | `{ max: 2, action: stop }`                                        | Fixer rounds at one commit.                                                                                                                  |
+| `fix.max_rounds_per_pr`             | `{ max: 8, action: park }`                                        | Fixer rounds over the life of the pull request.                                                                                              |
+| `review.max_rounds_per_head`        | `{ max: 2, action: stop }`                                        | Internal review rounds at one commit.                                                                                                        |
+| `review.max_rounds_per_pr`          | `{ max: 10, action: park }`                                       | Internal review rounds over the life of the pull request.                                                                                    |
+| `external.max_rounds_per_head`      | `{ max: 3, action: stop }`                                        | External review rounds at one commit.                                                                                                        |
+| `external.max_rounds_per_pr`        | `{ max: 8, action: park }`                                        | External review rounds over the life of the pull request.                                                                                    |
+| `external.max_unanswered_per_head`  | `{ max: 3, action: stop }`                                        | Requests to external reviewers at one commit that ended without a verdict.                                                                   |
+| `external.max_unanswered_per_pr`    | `{ max: 12, action: park }`                                       | The same over the life of the pull request.                                                                                                  |
+| `update.max_attempts_per_file`      | `{ max: 2, action: stop }`                                        | Attempts of a model at one conflicting file since the last confirmed success on it.                                                          |
+| `update.max_rounds_per_pr`          | `{ max: 5, action: park }`                                        | Conflict resolutions by a model over the life of the pull request, plus base-branch updates that led to a new review.                        |
+| `max_elapsed`                       | `{ max: 12h, action: park }`                                      | Time in which its jobs were running since the loop started.                                                                                  |
+| `no_progress.max_repeated_findings` | `3`                                                               | Times a finding may come back after a fix round, whatever the fixer answered.                                                                |
+| `no_progress.stalled_rounds`        | `3`                                                               | Rounds in a row without fewer findings, or with only findings that do not block.                                                             |
+| `no_progress.flip_flop_rounds`      | `3`                                                               | Rounds in a row with a new, different finding on the same lines.                                                                             |
+| `no_progress.action`                | `park`                                                            | What happens when the loop is not converging: `stop` or `park`.                                                                              |
+| `park_timeout`                      | `7d`                                                              | How long a parked pull request waits for a command.                                                                                          |
 
 ### `external_review`
 

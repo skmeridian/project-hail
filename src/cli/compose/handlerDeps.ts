@@ -87,10 +87,9 @@ export async function ownershipOf(
  * - Consent is read fresh on every call, through the guarded code host.
  * - Identity is account ids: the trusted-author list, the bot's own accounts
  *   and who may opt in are compared by id, never by login.
- *
- * Not composed yet, and therefore closed: there is no live permission lookup
- * (`permissions` answers undefined, so a role comes only from the configured
- * account lists).
+ * - The permission lookup is the forge's own and is there whatever the
+ *   configuration says. Whether its answers grant a role is decided by
+ *   `authz.forge_permission` and the configured teams.
  */
 export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
   const { config, forges, stores, clock, log } = input;
@@ -132,7 +131,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
   return {
     forges,
     ...stores,
-    permissions: () => undefined,
+    permissions: (forgeId) => forges.get(forgeId).permissionLookup,
     readConsent: (pr) => {
       const settings = settingsFor(pr.repo);
       if (settings === null) {

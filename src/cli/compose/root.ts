@@ -16,6 +16,7 @@ import { holdOwnership, repoIdOfLease } from "../../core/ownership.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
 import { createRepoOwnershipStore } from "../../core/ownershipPg.js";
 import { PgJobStore } from "../../core/queue.js";
+import { agreeToRepoId } from "../../core/repoAgreements.js";
 import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
 import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
@@ -43,7 +44,7 @@ import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { checkReadTokens } from "./readTokens.js";
-import { repoIdentities } from "./repoIdentity.js";
+import { doubtingFence, repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeScans } from "./scans.js";
@@ -156,8 +157,8 @@ export async function composeWorker(
     throw new ComposeError(`the configuration does not allow it\n${issueLines(problems)}`);
   }
   const served = requireServed(config);
-  await assertRootIsolation(config, options);
   warnUncheckedFixes(config, options);
+  await assertRootIsolation(config, options);
 
   const base = await composeBase(config, runtime, options);
   const { log, forges, db, protect, secrets } = base;
@@ -178,7 +179,7 @@ export async function composeWorker(
 
   const lostNotices = watchLostNotices({ log, metrics });
   const decisions = new DecisionFence();
-  const fence = decisions.check;
+  const fence = doubtingFence(decisions.check, () => identities, forges.defaultForgeId);
   const jobs = new PgJobStore(db, {
     fence,
     onExhausted: lostNotices.onExhausted(exhaustedNotice),
@@ -189,7 +190,12 @@ export async function composeWorker(
     forgeId: config.repos[slug]?.forge ?? config.default_forge,
     slug,
   }));
-  const identities = repoIdentities(forges, repos, log);
+  const identities = repoIdentities(forges, repos, log, now, (name, key) =>
+    agreeToRepoId(db, name, key, `worker:${instanceId}`),
+  );
+  const noteHeld = (): void => {
+    metrics.set("hail_repositories_held", identities.held());
+  };
   const decide = (repo: RepoRef): Promise<OwnershipDecision> =>
     ownershipOf({ config, forges, ownership, identities, instanceId }, repo);
   const state = createStateStores(db, forges, fence);
@@ -281,6 +287,7 @@ export async function composeWorker(
         await checkReadTokens(config, base.forgeDeps, options);
         // An unreadable lease is not "nothing to do": the worker does not start, and says why.
         await identities.start();
+        noteHeld();
         const first = await holdOwnership(ownership, identities.leaseKeys(), lease, log);
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
@@ -293,6 +300,7 @@ export async function composeWorker(
             if (released) return;
             renewing = identities
               .resolve()
+              .then(noteHeld)
               .then(() => holdOwnership(ownership, identities.leaseKeys(), lease, log))
               .catch((error: unknown) => {
                 log.event("ownership.renew-failed", {

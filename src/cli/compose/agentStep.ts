@@ -48,6 +48,7 @@ import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
+import { toLoopLimits } from "./limits.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { failingChecksAt } from "./requiredChecks.js";
 import { runLogPath } from "./runLogs.js";
@@ -244,6 +245,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     const found = repoOf(repo);
     return found === null ? null : toAgentRepoSettings(config, found, reviewer);
   };
+  // The second line of defence behind `fixUnsupported` below, which ends the step with a notice.
+  // Whoever lets the fixer run in live mode changes both in the same pull request.
   const assertShadow = (repo: RepoRef): void => {
     if (routeRepo(config, repo.slug) !== "shadow") {
       throw new AgentPortUnavailableError(
@@ -329,6 +332,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");
       return toPushPolicy(found);
     },
+    sizeExclusionsFor: (repo) => {
+      const found = repoOf(repo);
+      if (found === null) throw new AgentPortUnavailableError("size limits for this repository");
+      return toLoopLimits(found).size;
+    },
     claimTests: { ...commands, settingsFor: (repo) => claimSettingsFor(config, repo) },
     fixChecks: { ...commands, settingsFor: (repo) => fixChecksFor(config, repo) },
   });
@@ -342,6 +350,12 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   return {
     settingsFor,
     fixSettingsFor,
+    // Goes in the same pull request as `assertShadow` above, once the fixer may run in live mode.
+    fixUnsupported: (repo) => {
+      const found = repoOf(repo);
+      const wanted = found !== null && fixSettingsOf(found) !== null;
+      return wanted && routeRepo(config, repo.slug) !== "shadow";
+    },
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
       if (repo === null) return { specLines: [] };

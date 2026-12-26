@@ -98,10 +98,12 @@ export function resolveRole(
 
   if (sources.forgePermission !== null && facts.forgePermission !== null) {
     if (facts.forgePermission.ok) {
+      const level = facts.forgePermission.value;
       const mapped: Role | undefined = (
         sources.forgePermission as Partial<Record<ForgePermission, Role>>
-      )[facts.forgePermission.value];
-      grant(mapped ?? "none", "forge-permission");
+      )[level];
+      // On a public repository every stranger may read, so reading never grants a role.
+      if (level !== "read" && level !== "none") grant(mapped ?? "none", "forge-permission");
     } else {
       unreadable.push("forge-permission");
     }

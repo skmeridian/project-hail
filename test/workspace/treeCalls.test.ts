@@ -10,6 +10,7 @@ import { readCarryFacts } from "../../src/workspace/carry.js";
 import { readChangeFacts } from "../../src/workspace/changeFacts.js";
 import { withCleanTree } from "../../src/workspace/cleanTree.js";
 import { bundleCommit, unbundleCommit } from "../../src/workspace/commitBundle.js";
+import { commitChange } from "../../src/workspace/commitChange.js";
 import { GitRunner } from "../../src/workspace/git.js";
 import { KeyedLock } from "../../src/workspace/lock.js";
 import { GitWorkspaceManager } from "../../src/workspace/manager.js";
@@ -325,6 +326,9 @@ describe("host git in a tree with other repositories in it", () => {
         bundleCommit(git, ws, { headSha: head, remoteSha: topic }, { maxBytes: 10_000_000 }),
       );
       assert.ok(bundled !== "too-large");
+      await quiet("change", () =>
+        commitChange(git, ws, { from: topic, to: head }, { maxBytes: 10_000_000 }),
+      );
       const other = await rig.checkout("topic", topic);
       try {
         await plant(other.workspace);

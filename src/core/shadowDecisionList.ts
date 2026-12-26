@@ -39,6 +39,8 @@ export interface ShadowListFilter {
   readonly since: Date;
   /** In any letter case. */
   readonly repo?: string;
+  /** Only this pull request. */
+  readonly threadKey?: string;
   /** Only those whose decision at the current head has this outcome. */
   readonly outcome?: ShadowOutcome;
   /** True: only those whose current head has no decision. */
@@ -179,6 +181,7 @@ export async function listShadowDecisions(
          ) f ON true
         WHERE (d.thread_key IS NOT NULL OR o.thread_key IS NOT NULL)
           AND ($2::text IS NULL OR lower(t.repo) = lower($2))
+          AND ($7::text IS NULL OR t.thread_key = $7)
           AND GREATEST(d.decided_at, t.updated_at) >= $1
      )
      SELECT *,
@@ -198,6 +201,7 @@ export async function listShadowDecisions(
     [
       ...[filter.since, filter.repo ?? null, LEFT],
       ...[filter.outcome ?? null, filter.missing ?? false, filter.limit],
+      filter.threadKey ?? null,
     ],
   );
   const [first] = rows;
