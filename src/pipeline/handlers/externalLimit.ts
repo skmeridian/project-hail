@@ -2,10 +2,10 @@ import type { Handler } from "../../core/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import { roundBrakeNotice } from "../notices.js";
 
-import { ignore, isOutcome } from "./common.js";
+import { ignore, isOutcome, stopJob } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { stepJob } from "./stages.js";
-import { consentStop, openStage, stopJob } from "./stageKit.js";
+import { consentStop, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Log event of a measuring job that ended without acting. */
