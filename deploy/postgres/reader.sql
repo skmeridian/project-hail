@@ -686,7 +686,11 @@ CREATE OR REPLACE VIEW hail_read.thread AS
   SELECT thread_key, repo, pr, forge, hail_read.sha(head_sha) AS head_sha, closed_at, updated_at FROM thread;
 
 CREATE OR REPLACE VIEW hail_read.opt_in AS
-  SELECT thread_key, shadow, opted_in_at, created_at FROM opt_in;
+  SELECT thread_key, shadow, opted_in_at, created_at, at_stated FROM opt_in;
+
+-- Whether the newest consent command says off, and when. Not who wrote it.
+CREATE OR REPLACE VIEW hail_read.command_consent AS
+  SELECT thread_key, shadow, state, commented_at, updated_at FROM command_consent;
 
 CREATE OR REPLACE VIEW hail_read.job AS
   SELECT id, CASE WHEN kind IN ('run.cleanup-workspace', 'run.external-agent', 'run.external-review',
@@ -739,7 +743,10 @@ CREATE OR REPLACE VIEW hail_read.limit_grant AS
   SELECT thread_key, shadow, hail_read.sha(head) AS head, granted_at FROM limit_grant;
 
 CREATE OR REPLACE VIEW hail_read.hold AS
-  SELECT thread_key, placed_at, lifted_at FROM hold;
+  SELECT thread_key, placed_at, lifted_at,
+         -- Whether it is a stop by `off`, and whether Hail knows who asked. Neither the id nor the account.
+         CASE WHEN starts_with(id, 'stop:') THEN 'stop:' ELSE '' END AS id, said_at,
+         CASE WHEN placed_by_id = '' THEN '' ELSE 'known' END AS placed_by_id FROM hold;
 
 -- The name of an external reviewer is the operator's own, so all of them are `external`.
 CREATE OR REPLACE VIEW hail_read.verdict AS

@@ -27,6 +27,8 @@ export interface ApprovalFacts {
   /** Every bot the installation lists, for bots the host does not flag. */
   readonly bots?: BotAccounts | undefined;
   readonly lastPusher: Actor;
+  /** Whether a change of the base branch voided an approval that the code host still counts. */
+  readonly voided?: boolean;
 }
 
 const known = (id: string | undefined): id is string => id !== undefined && id !== "";
@@ -329,6 +331,14 @@ function approvalBlocker(
         : "The code host still asks for a review.",
     );
   }
+  const asksHost = sources.some(
+    (source) =>
+      source.terms?.codeOwners === true || (isBound(source) && (source.terms?.approvals ?? 0) > 0),
+  );
+  if (facts.voided === true && asksHost) {
+    // The code host's own verdict still rests on it, and Hail cannot count in the host's place.
+    return missing("An approval that the code host counts is from before the base branch changed.");
+  }
   if (strict.length === 0) return null;
   if ("never" in pusher) return pusher.never;
   const { read } = pusher;
@@ -397,6 +407,7 @@ export const hostRules: Predicate = {
     const { selfIds, botId, bots } = context.inputs.replyAuthors;
     const facts = {
       approval: need(snapshot.approval),
+      voided: snapshot.voided !== undefined,
       pull,
       selfIds: selfIds ?? (botId === null ? [] : [botId]),
       bots,

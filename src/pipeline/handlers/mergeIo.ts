@@ -17,8 +17,10 @@ import { headSince } from "./stageKit.js";
 
 /**
  * Effect kind of the merge of one head: key = the head, bound to it. Detail
- * `{ mode, state, enqueuedAt?, absent? }`, with `state` one of `merged`,
- * `requested` (in the queue), `other-head`, `evicted`.
+ * `{ mode, state, enqueuedAt?, absent?, waitingSince?, why? }`, with `state` one of
+ * `merged`, `requested` (in the queue), `other-head`, `evicted`. An evicted
+ * head has `waitingSince` while its checks run again, then `why`, the text of
+ * its notice.
  */
 export const MERGE_EFFECT = "merge";
 /** Effect kind of the comment that marks a pull request ready for a person to merge: key = the head. */

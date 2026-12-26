@@ -191,6 +191,8 @@ async function factsAt(
   return {
     snapshot: {
       ...snapshot,
+      // Nobody approved this commit, so no change of the base voided an approval of it.
+      voided: undefined,
       pr: snapshot.pr.ok ? readable({ ...snapshot.pr.value, headSha: commit }) : snapshot.pr,
       approval: snapshot.approval.ok
         ? readable(approvalAt(snapshot.approval.value))

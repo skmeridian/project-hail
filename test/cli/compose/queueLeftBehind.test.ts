@@ -42,15 +42,19 @@ describe("entries left behind in a merge queue", () => {
       entry("gone", 6),
     ];
     assert.deepEqual(leftBehind(config, followed, []), [
-      { repo: "octo-org/gone", prs: [6] },
-      { repo: "octo-org/off", prs: [5, 11] },
+      { repo: "octo-org/gone", forgeId: "main", prs: [6], threadKeys: ["octo-org/gone#6"] },
+      {
+        ...{ repo: "octo-org/off", forgeId: "main", prs: [5, 11] },
+        threadKeys: ["octo-org/off#11", "octo-org/off#5"],
+      },
     ]);
   });
 
   it("leaves out a repository another instance serves", () => {
     const followed = [entry("gone", 6, "77"), entry("off", 5, "78"), entry("other", 7, "79")];
     const held = ["https://forge.example#id:77", "https://forge.example#id:78"];
-    assert.deepEqual(leftBehind(config, followed, held), [{ repo: "octo-org/other", prs: [7] }]);
+    const [found, ...others] = leftBehind(config, followed, held);
+    assert.deepEqual([found?.repo, found?.prs, others], ["octo-org/other", [7], []]);
   });
 
   it("logs one warning per repository, and a failed read stops nothing", async () => {
@@ -68,7 +72,7 @@ describe("entries left behind in a merge queue", () => {
     assert.equal(warning.fields["prs"], "5");
     assert.match(
       JSON.stringify(warning.fields["todo"]),
-      /A person must take them out.*shadow first/u,
+      /A person must take them out.*while a worker runs/u,
     );
     await warnLeftBehind(db, config, "one", log);
     assert.deepEqual(log.names(), [
@@ -77,11 +81,16 @@ describe("entries left behind in a merge queue", () => {
     ]);
   });
 
-  it("is said by a running worker when a repository goes, once until it is served again", async () => {
+  it("are taken out by a running worker when a repository goes: it says so once, until it is served again", async () => {
     const log = new MemoryLogger();
     let reads = 0;
     let broken = false;
-    const query = (text: string) => {
+    const woken: unknown[] = [];
+    const query = (text: string, params: readonly unknown[]) => {
+      if (text.startsWith("UPDATE job")) {
+        woken.push(params[1]);
+        return Promise.resolve({ rows: [], rowCount: 1 });
+      }
       reads += 1;
       if (broken) return Promise.reject(new Error("connection refused"));
       const rows = text.includes("FROM effect")
@@ -117,5 +126,16 @@ describe("entries left behind in a merge queue", () => {
     assert.deepEqual(await said("off", "off"), ["octo-org/two"], "the first is not repeated");
     assert.deepEqual(await said("live", "off"), []);
     assert.deepEqual(await said("off", "off"), ["octo-org/one"]);
+    assert.deepEqual(woken, [["octo-org/one#5"], ["octo-org/two#6"], ["octo-org/one#5"]]);
+    assert.ok(!log.names().includes("merge.queue_left_behind.warn"), "no person has to do it");
+
+    const late = new MemoryLogger();
+    await leftBehindWatch({ query } as unknown as Queryable, "one", late)(at("off", "live"));
+    assert.deepEqual(
+      late.names(),
+      ["merge.queue_left_behind.warn"],
+      "switched off before it began",
+    );
+    assert.equal(woken.length, 3);
   });
 });

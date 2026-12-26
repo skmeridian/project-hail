@@ -17,14 +17,14 @@ export interface StatusEffects {
 export interface StatusFilter {
   /**
    * The repositories the asker may see, in any letter case, applied in the SQL.
-   * With a list, only pull requests that are opted in or that Hail merged are
+   * With a list, only pull requests that are opted in, switched off or merged by Hail are
    * found: anything else looks like one that does not exist. Null: the
    * operator, who may see all.
    */
   readonly repos: readonly string[] | null;
   /** Only this repository of those, in any letter case. */
   readonly repo?: string;
-  /** One pull request by its thread key, whatever its state. Omitted: the open ones that are opted in. */
+  /** One pull request by its thread key, whatever its state. Omitted: the open ones that are opted in or switched off. */
   readonly threadKey?: string;
 }
 
@@ -75,6 +75,42 @@ const FOR_REAL = `e.thread_key = t.thread_key AND e.state = 'confirmed' AND COAL
 const MERGED = `${FOR_REAL} AND e.kind = $5 AND e.detail->>'state' = 'merged'`;
 
 /**
+ * The pull requests that a person switched off with a comment, one row each:
+ * a stop on record, or the `off` that consent by command keeps. Not one that a
+ * later opt-in answered, as consent itself reads it: a stop only by an opt-in
+ * whose time the code host stated.
+ */
+const SWITCHED_OFF = `
+SELECT s.thread_key, min(s.said_at) AS since, min(COALESCE(s.said_at, s.noted_at)) AS noted_at,
+    bool_and(s.by_known) AS by_known
+  FROM (SELECT h.thread_key, h.said_at, h.placed_at AS noted_at, h.placed_by_id <> '' AS by_known
+          FROM hold h WHERE h.lifted_at IS NULL AND starts_with(h.id, 'stop:')
+           AND NOT EXISTS (SELECT 1 FROM opt_in a WHERE a.thread_key = h.thread_key
+                             AND a.at_stated AND a.opted_in_at > h.said_at)
+        UNION ALL
+        SELECT c.thread_key, c.commented_at, c.commented_at, true
+          FROM command_consent c WHERE c.state = 'off'
+           AND NOT EXISTS (SELECT 1 FROM command_consent n WHERE n.thread_key = c.thread_key
+                             AND n.updated_at > c.updated_at)
+           AND NOT EXISTS (SELECT 1 FROM opt_in a WHERE a.thread_key = c.thread_key
+                             AND a.shadow = c.shadow AND a.opted_in_at > c.commented_at)) s
+ GROUP BY s.thread_key`;
+
+/**
+ * How many open pull requests have been switched off for longer than
+ * `seconds`. The same ones that {@link readStatus} calls `off`.
+ */
+export async function countLongOff(db: Pick<Db, "query">, seconds: number): Promise<number> {
+  const { rows } = await db.query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM (${SWITCHED_OFF}) f
+       JOIN thread t ON t.thread_key = f.thread_key AND t.closed_at IS NULL
+      WHERE f.noted_at < now() - make_interval(secs => $1)`,
+    [seconds],
+  );
+  return rows[0]?.count ?? 0;
+}
+
+/**
  * One row per pull request. `$1` repositories, `$2` thread key, `$3` most
  * rows, `$4` to `$7` {@link StatusEffects}, `$8` one repository, `$9`
  * {@link HOUSEKEEPING}; the jobs are ranked as `jobRank` does. The names in the JSON are those of
@@ -123,7 +159,10 @@ SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
         AND l.kind NOT IN ('run.notice', 'run.cleanup-workspace')
       ORDER BY l.finished_at DESC, l.id DESC LIMIT 1),
     'holds', (SELECT jsonb_build_object('count', count(*), 'since', min(h.placed_at))
-      FROM hold h WHERE h.thread_key = t.thread_key AND h.lifted_at IS NULL HAVING count(*) > 0),
+      FROM hold h WHERE h.thread_key = t.thread_key AND h.lifted_at IS NULL
+        AND NOT starts_with(h.id, 'stop:') HAVING count(*) > 0),
+    'off', CASE WHEN f.thread_key IS NOT NULL THEN
+      jsonb_build_object('since', f.since, 'notedAt', f.noted_at, 'byKnown', f.by_known) END,
     'reviews', COALESCE((SELECT jsonb_agg(to_jsonb(v)) FROM (
         SELECT DISTINCT ON (source) source, verdict, head_sha AS head, recorded_at AS at FROM verdict
         WHERE thread_key = t.thread_key AND shadow = o.shadow ORDER BY source, seq DESC) v), '[]'),
@@ -136,10 +175,11 @@ SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
 FROM thread t
 LEFT JOIN LATERAL (SELECT shadow, opted_in_at FROM opt_in WHERE opt_in.thread_key = t.thread_key
   ORDER BY created_at DESC, shadow LIMIT 1) o ON true
+LEFT JOIN (${SWITCHED_OFF}) f ON f.thread_key = t.thread_key
 WHERE ($1::text[] IS NULL OR (lower(t.repo) = ANY ($1)
-       AND (o.shadow IS NOT NULL OR EXISTS (SELECT 1 FROM effect e WHERE ${MERGED}))))
+       AND (o.shadow IS NOT NULL OR f.thread_key IS NOT NULL OR EXISTS (SELECT 1 FROM effect e WHERE ${MERGED}))))
   AND ($8::text IS NULL OR lower(t.repo) = lower($8))
-  AND CASE WHEN $2::text IS NULL THEN t.closed_at IS NULL AND o.shadow IS NOT NULL
+  AND CASE WHEN $2::text IS NULL THEN t.closed_at IS NULL AND (o.shadow IS NOT NULL OR f.thread_key IS NOT NULL)
            ELSE lower(t.thread_key) = lower($2) END
 ORDER BY t.updated_at DESC, t.thread_key LIMIT $3`;
 
