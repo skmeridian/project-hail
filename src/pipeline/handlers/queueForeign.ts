@@ -5,6 +5,7 @@ import { QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { RECHECK_MS, ended, followQueue, later, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { UNREADABLE_CLOCK, clockOf, stopClock } from "./queueEntry.js";
+import { evictionText, readEviction } from "./queueEviction.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Effect kind of the record that a head is in the merge queue by somebody else's hand. */
@@ -66,8 +67,9 @@ export async function followForeign(
  *   read again, and a missing entry counts only when it is still missing a
  *   minute later.
  * - An entry that is gone without a merge is recorded as a failure of this
- *   head, like an eviction of Hail's own: why it left is not known, so only a
- *   new commit or a person queues it again. People are told once.
+ *   head, like an eviction of Hail's own, whatever the reason: only a new
+ *   commit or a person queues it again. People are told once, with the reason
+ *   where the code host gives one.
  */
 export async function foreignEntryLeft(
   run: MergeRun,
@@ -89,19 +91,16 @@ export async function foreignEntryLeft(
     ]);
   }
   const reason = "queue-entry-gone";
+  const since = (await standingRow(deps, scope, recordKey(run)))?.detail?.["at"];
+  const why = evictionText(await readEviction(run, typeof since === "string" ? since : ""));
   ctx.log.event("merge.queue_foreign_gone", { head });
   await deps.effects.reserve(threadKey, QUEUE_FAILURE_EFFECT, head, head);
   await deps.effects.confirm(threadKey, QUEUE_FAILURE_EFFECT, head, { reason });
   await storeMergeState(run, "queue", "evicted");
   return ended(reason, "left the merge queue without a merge", [
-    tell(
-      run,
-      reason,
-      "The pull request was in the merge queue, not by a request on Hail's record, and left it without being merged. Hail does not know why.",
-      [
-        "If the queue rejected it, push a fix, or merge by hand.",
-        `Comment \`${scope.settings.tags.retry}\` to let Hail queue this commit.`,
-      ],
-    ),
+    tell(run, reason, `${why} No request on Hail's record had put it there.`, [
+      "If the queue rejected it, push a fix, or merge by hand.",
+      `Comment \`${scope.settings.tags.retry}\` to let Hail queue this commit.`,
+    ]),
   ]);
 }
