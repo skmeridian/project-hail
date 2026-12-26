@@ -10,6 +10,7 @@ import {
   pausesOf,
 } from "../../src/cli/commands/decisions.js";
 import { EXIT_USAGE, runCli } from "../../src/cli/run.js";
+import { openLine } from "../../src/cli/shadowWords.js";
 import type { ShadowListEntry } from "../../src/core/shadowDecisionList.js";
 import type { StoredShadowDecision } from "../../src/core/shadowDecisions.js";
 import { testContext } from "./support.js";
@@ -69,6 +70,21 @@ describe("hail decisions", () => {
       "open: checks-green: checks-pending, external-review: external-pending (second-reader)",
       "2031-03-04 07:50 UTC",
     ]);
+  });
+
+  it("says of a wait for approvals how many are missing and who can give them", () => {
+    const { decision } = entry();
+    assert.ok(decision);
+    const reason = "rule-human-approvals";
+    const missing = "0 of 2 required approval(s) by people who may approve merges.";
+    const waits = entry({
+      decision: { ...decision, onlyIf: [{ condition: reason, reason, missing }] },
+    });
+    assert.equal(columnsOf(waits)[4], `open: ${reason} (${missing})`);
+    assert.equal(
+      openLine({ condition: reason, reason, missing }),
+      `- one more condition of this repository holds (${missing.slice(0, -1)}) [${reason}]`,
+    );
   });
 
   it("tells a stored fix from the pushed head, in the line and in JSON", () => {

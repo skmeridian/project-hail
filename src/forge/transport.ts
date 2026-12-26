@@ -277,7 +277,10 @@ export class FetchTransport implements HttpTransport {
     const effect =
       this.options.effectOf?.(request) ?? (request.method === "GET" ? "read" : "write");
     const bucket = this.options.bucketOf?.(request) ?? DEFAULT_BUCKET;
-    const block = budget?.blocked(bucket, clock.now(), effect);
+    const paused = budget?.blocked(bucket, clock.now(), effect);
+    const past = effect === "write" && request.pastWritePause === true;
+    // A pause of writes lets reads through, and with them this one kind of write.
+    const block = past ? budget?.blocked(bucket, clock.now(), "read") : paused;
     if (block !== undefined && block !== null) {
       throw new RateLimited(
         `not sending ${request.method} ${url.pathname}: the ${block.scope} rate limit is in force`,
@@ -337,7 +340,9 @@ export class FetchTransport implements HttpTransport {
     const limit = this.policy.limitOf(raw.status, raw.headers, raw.text, clock.now());
     const what = `${request.method} ${url.pathname} answered ${String(raw.status)}`;
     if (limit !== null) {
-      budget?.block(limit, effect, clock.now());
+      // Refused although writes were paused: the code host wants quiet, so nothing more is sent.
+      const met = past && paused !== undefined && paused !== null ? "read" : effect;
+      budget?.block(limit, met, clock.now());
       await budget?.share();
       throw new RateLimited(`${what}: ${limit.scope} rate limit`, limit.scope, limit.resetAt);
     }
