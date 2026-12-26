@@ -178,6 +178,8 @@ describe("checkConfig", () => {
       [
         `${widgets}.security.risky_changes.lockfile-only`,
         `${widgets}.authz.roles.maintainer.teams`,
+        // A title for the merge commit, which Hail sends to GitHub only.
+        'repos["octo-group/tools/gears"].merge.title_template',
       ],
     );
     assert.deepEqual(
