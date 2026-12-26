@@ -5,6 +5,7 @@ import type { ConfigOrigin } from "../../config/load.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
 import { PgEffectLedger } from "../../core/effects.js";
+import { createHandlerRegistry } from "../../core/handlers.js";
 import { PgHoldStore } from "../../core/holds.js";
 import { PgResourceStore } from "../../core/resourcesPg.js";
 import { PgThreadStore } from "../../core/threads.js";
