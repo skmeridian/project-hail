@@ -50,6 +50,7 @@ describe("a claim while many jobs wait for a later time", () => {
   const claim = async (token: string): Promise<number> => {
     const attempt: ClaimAttempt = {
       ...{ workerId: "host-a:1", kinds: JOB_KINDS, priorityThreads: [], token },
+      excludeRepos: [],
     };
     const { rows } = await testDb.db.query<{ "QUERY PLAN": readonly { Plan: PlanNode }[] }>(
       `EXPLAIN (ANALYZE, FORMAT JSON) ${CLAIM_SQL}`,
