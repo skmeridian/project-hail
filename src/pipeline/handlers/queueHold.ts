@@ -19,7 +19,8 @@ import { threadsHoldNow } from "./queueThreads.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, replan } from "./mergeRun.js";
 import type { MergeJob } from "./mergeRun.js";
 import { HOLD_UNREAD_CLOCK, NOT_LEFT_CLOCK, TELL_AFTER_MS, clockOf } from "./queueEntry.js";
-import { isFollowed, queuedAt, readAgain, readOwner, stopClock } from "./queueEntry.js";
+import { isFollowed, mayHaveEntry, queuedAt, readAgain, readOwner } from "./queueEntry.js";
+import { stopClock } from "./queueEntry.js";
 import type { StageOutcome } from "./stageKit.js";
 import { tryTellUncounted } from "./uncounted.js";
 
@@ -58,9 +59,7 @@ export async function lookAtQueueNow(
   const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, key));
   // An unanswered request may have made an entry too; the look settles it.
   // An entry somebody else made has no such row, only the planned look.
-  if (planned === undefined && (row === null || (row.state !== "attempted" && !isFollowed(row)))) {
-    return [];
-  }
+  if (planned === undefined && !mayHaveEntry(row)) return [];
   await deps.jobs.supersedeQueued(threadKey, "queue-look", ["run.merge"]);
   return [executeJob(threadKey, at)];
 }

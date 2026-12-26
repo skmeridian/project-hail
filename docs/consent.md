@@ -108,6 +108,8 @@ Whether a changed `on` can count depends on what the code host tells Hail:
 
 The current state is stored by Hail, one row per pull request, so checking it does not mean re-reading every comment. It is recomputed from the full comment list whenever a comment on the pull request is created, edited or deleted. The row is marked stale before the comments are read and the mark is cleared only when the new state is written; a stale row reads as "no consent". If the refresh fails half-way, consent stays closed until a later refresh succeeds.
 
+Long after a pull request was closed, Hail forgets this row and most of what it knew about it. What that means for one that is opened again stands in [Closed pull requests](cleanup.md#closed-pull-requests).
+
 Limit: where a code host lets people other than the author edit a comment, such a person could edit a tag into a trusted author's comment. That requires write permission on the repository, which is already beyond what this policy defends against.
 
 ### `branch`

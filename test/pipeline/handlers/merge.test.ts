@@ -776,7 +776,10 @@ describe("run.merge handler: the merge executor", () => {
         Object.assign(s.h.stage.facts, {
           queueChecks: (_repo: unknown, commit: string) => {
             assert.equal(commit, BATCH, "the commit the queue tested, not the head");
-            return Promise.resolve([{ name: "unit", pipelineId: "77" }]);
+            return Promise.resolve({
+              failed: [{ name: "unit", pipelineId: "77" }],
+              running: false,
+            });
           },
           checkLog: () => ({ maxBytes: 32_768, locateSecrets: () => [] }),
         });
@@ -816,7 +819,10 @@ describe("run.merge handler: the merge executor", () => {
           const s = await dropped();
           Object.assign(s.h.stage.facts, {
             queueChecks: () =>
-              Promise.resolve([{ name: "unit", pipelineId: "77", annotationsId: "5" }]),
+              Promise.resolve({
+                failed: [{ name: "unit", pipelineId: "77", annotationsId: "5" }],
+                running: false,
+              }),
           });
           const path = "test/cart.test.ts";
           s.h.host.setAnnotations(s.pr.ref.repo, "5", [

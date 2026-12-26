@@ -13,6 +13,7 @@ import {
 import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js";
 import type { UnboundCheck } from "../../pipeline/gate/index.js";
 import type { FailingCheck } from "../../pipeline/handlers/fixPorts.js";
+import type { QueueChecks } from "../../pipeline/handlers/gateFacts.js";
 import type { Readable } from "../../pipeline/types.js";
 import { toChecksConfig } from "./loop.js";
 import { ownCheckOf, withoutOwnCheck } from "./ownCheck.js";
@@ -183,22 +184,23 @@ function toFailing(
 }
 
 /**
- * The checks that failed on a commit a merge queue built, read now.
+ * The checks on a commit a merge queue built, read now.
  *
- * Invariants: the required ones where one of them is known to have failed and
- * the rules of `baseBranch` could be read in full, otherwise every check that
- * failed or ran out of time. So a required check that failed is never left
- * out because a rule could not be seen. A cancelled check has not failed; a
- * queue that is rebuilt cancels them too. A commit without any result throws,
- * because a queue may test several entries on the commit of the last one.
+ * Invariants: `failed` names the required ones where one of them is known to
+ * have failed and the rules of `baseBranch` could be read in full, otherwise
+ * every check that failed or ran out of time. So a required check that failed
+ * is never left out because a rule could not be seen. A cancelled check has
+ * not failed; a queue that is rebuilt cancels them too. A commit without any
+ * result throws, because a queue may test several entries on the commit of
+ * the last one.
  */
-export async function failingQueueChecks(
+export async function queueChecksAt(
   host: Pick<CodeHost, "checks">,
   repo: RepoConfig,
   ref: RepoRef,
   commit: string,
   baseBranch: string,
-): Promise<readonly FailingCheck[]> {
+): Promise<QueueChecks> {
   const runs = currentChecks(await host.checks.atCommit(ref, commit), commit);
   if (runs.length === 0) throw new Error("no check reported at the commit of the merge queue");
   const stated = repo.checks.use_branch_protection
@@ -206,15 +208,18 @@ export async function failingQueueChecks(
     : undefined;
   const known = stated === undefined || (stated !== null && stated.unread === null);
   const rules = known && stated !== undefined ? ({ ok: true, value: stated } as const) : null;
-  // A review that asks for changes is no failed test.
+  // Hail's own check is no test: neither a failed one, nor one that still runs.
   const left = withoutOwnCheck(await ownCheckOf(host, repo), {
     ...{ repo, runs: { ok: true, value: runs }, host: rules },
   });
+  const others = left.runs.ok ? left.runs.value : [];
+  const running = others.some(({ status }) => status !== "completed");
   const required = requiredChecksOf(left.repo, commit, left.runs, left.host).failing.filter(
     ({ state }) => state !== "cancelled",
   );
-  if (known && required.length > 0) return required.map(toFailing);
-  return (left.runs.ok ? left.runs.value : [])
+  if (known && required.length > 0) return { failed: required.map(toFailing), running };
+  const failed = others
     .filter(({ conclusion }) => conclusion === "failure" || conclusion === "timed_out")
     .map(toFailing);
+  return { failed, running };
 }

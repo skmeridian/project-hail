@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { ownCheckOf, withoutOwnCheck } from "../../../src/cli/compose/ownCheck.js";
 import {
   failingChecksAt,
-  failingQueueChecks,
+  queueChecksAt,
   requiredChecksOf,
 } from "../../../src/cli/compose/requiredChecks.js";
 import { parseConfig } from "../../../src/config/parse.js";
@@ -81,18 +81,20 @@ describe("Hail's own check among the required ones", () => {
     assert.deepEqual(await failingChecksAt(host, repo, pull), []);
   });
 
-  it("is no failed test on the commit of a merge queue either", async () => {
+  it("is no test on the commit of a merge queue either, failed or not finished", async () => {
     const BUILT = "b".repeat(40);
     const at = (found: CheckRun): void => {
       host.setCheck(pull.ref.repo, BUILT, { ...found, headSha: BUILT });
     };
     at(run(NAME, OWN_SOURCE, "failure"));
-    const failed = () => failingQueueChecks(host, repo, pull.ref.repo, BUILT, "main");
-    assert.deepEqual(await failed(), []);
+    const read = () => queueChecksAt(host, repo, pull.ref.repo, BUILT, "main");
+    assert.deepEqual(await read(), { failed: [], running: false });
     at(run("unit", "app:15368", "failure"));
-    assert.deepEqual(
-      (await failed()).map(({ name }) => name),
-      ["unit"],
-    );
+    // Pending while something is in the way: nobody may wait for it to end.
+    host.setCheck(pull.ref.repo, BUILT, {
+      ...{ name: NAME, sourceId: OWN_SOURCE, status: "in_progress", headSha: BUILT },
+    });
+    const { failed, running } = await read();
+    assert.deepEqual([failed.map(({ name }) => name), running], [["unit"], false]);
   });
 });

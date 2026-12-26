@@ -32,6 +32,7 @@ import type { AtQueue } from "./queueCheck.js";
 import { QUEUE_CHECK_PENDING } from "./queueBlock.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
+import { resumeEviction } from "./queueRerun.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shadowDecision.js";
 import { stepJob } from "./stages.js";
@@ -210,6 +211,10 @@ async function mergeHead(
           queueLookMs(scope, shown),
         );
         return withJobs(outcome, [...lostComments(fresh), ...shown.told, ...shown.behind]);
+      }
+      const evicted = state === "evicted" ? row?.detail : undefined;
+      if (evicted?.["waitingSince"] !== undefined || evicted?.["why"] !== undefined) {
+        return resumeEviction(run, evicted, () => settle(run, "queue", { kind: "unknown" }));
       }
       return ended("merge-already-done", "this head was already handled");
     }

@@ -1,6 +1,6 @@
 import type { OwnershipDecision } from "../../core/ownership.js";
 import { REPOSITORY_NOT_LISTED, RepositoryNotListedError } from "../../core/types.js";
-import type { ClaimedJob, ClassifiedError, Logger, Outcome } from "../../core/types.js";
+import type { ClaimedJob, ClassifiedError, Job, Logger, Outcome } from "../../core/types.js";
 import type { OwnershipFence } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, repoRefFromKey } from "../../forge/types.js";
@@ -24,8 +24,8 @@ export class NotOwnedNowError extends Error implements ClassifiedError {
 /** What {@link ownedOrNotNow} is built from. */
 export interface OwnedJobsDeps {
   readonly defaultForgeId: string;
-  /** The ownership decision for a repository, read now. May throw. */
-  readonly decide: (repo: RepoRef) => Promise<OwnershipDecision>;
+  /** The ownership decision for a repository and the job about it, read now. May throw. */
+  readonly decide: (repo: RepoRef, job: Job) => Promise<OwnershipDecision>;
   /**
    * Told the lease a job is about to run under, before its handler starts. When it
    * rejects, the job goes back to the queue.
@@ -86,7 +86,7 @@ export function ownedOrNotNow(
     if (repo === null) return null;
     let reason: string | null;
     try {
-      const decision = await deps.decide(repo);
+      const decision = await deps.decide(repo, job);
       const dropped = !decision.allowed && decision.reason === "dropped";
       if (!dropped) droppedSince.delete(keyOf(repo));
       if (decision.allowed) {

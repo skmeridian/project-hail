@@ -1,0 +1,1 @@
+Added: when every check that failed in a merge queue failed for a reason outside the code, such as a lost runner, Hail can run the failed jobs again and tells the result in its one notice (library code; no code host is set up for it yet).

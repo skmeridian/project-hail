@@ -29,7 +29,8 @@ export const QUEUE_NOT_LEFT = "queue-not-left";
 
 const WHY: Readonly<Record<QueueStop, string>> = {
   "no-consent": "The pull request is no longer opted in",
-  shadow: "The repository was switched to shadow mode",
+  shadow:
+    "The repository was switched to shadow mode, switched off or taken out of Hail's configuration",
   "kill-switch": "An operator stopped all merging",
   unreadable: "Hail could not read whether it may still merge",
   lifted: "Hail had begun to take the pull request out of the merge queue",

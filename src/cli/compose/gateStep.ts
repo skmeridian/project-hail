@@ -29,18 +29,14 @@ import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
 import { listedBots, trustedPeopleIds } from "./access.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
+import { parseDuration } from "../../util/duration.js";
 import { toCheckLogSettings } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { gateRules, rulesRead } from "./gateRules.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
 import { ownCheckOf, withoutOwnCheck } from "./ownCheck.js";
-import {
-  failingQueueChecks,
-  hiddenRules,
-  requiredChecksOf,
-  unboundChecks,
-} from "./requiredChecks.js";
+import { hiddenRules, queueChecksAt, requiredChecksOf, unboundChecks } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 import { ruleCommits } from "./ruleCommits.js";
 
@@ -309,7 +305,11 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     trustedIds: (repo) => trustedPeopleIds(config, listed(repo)),
     bots,
     queueChecks: (repo, commit, baseBranch) =>
-      failingQueueChecks(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
+      queueChecksAt(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
+    queueRerun: (repo) => {
+      const { rerun, wait_timeout } = listed(repo).checks;
+      return { maxRounds: rerun.infrastructure, waitMs: parseDuration(wait_timeout) };
+    },
     checkLog: (repo) => toCheckLogSettings(listed(repo), input.registry),
     killSwitch: () => killSwitchOn(input.runtimeConfig),
   };
