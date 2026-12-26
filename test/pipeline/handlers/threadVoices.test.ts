@@ -86,9 +86,9 @@ describe("a comment written while a fix round runs", () => {
       it(`by ${name}, thread ${kind}: ${holds ? "is not overruled" : "changes nothing"}`, async () => {
         const s = await scene(kind);
         listReviewer(s.w, READER.id ?? "");
-        if (access === "write") s.w.permissions.setPermission(BOB.id ?? "", "write");
+        if (access === "write") s.w.harness.permissions.setPermission(BOB.id ?? "", "write");
         whileFixing(s.w, () => {
-          if (access === "unread") s.w.permissions.failTransiently();
+          if (access === "unread") s.w.harness.permissions.failTransiently();
           s.say(says(author, "No, wrong."));
         });
         await s.run();
@@ -117,17 +117,13 @@ describe("a comment written while a fix round runs", () => {
 
   it("leaves the thread open when it arrives between the reply and the resolve", async () => {
     const s = await scene();
-    const { threads } = s.w.host;
-    const list = threads.list.bind(threads);
-    let reads = 0;
-    Object.assign(threads, {
-      list: async (pr: Parameters<typeof list>[0]) => {
-        const read = await list(pr);
-        // The read that finds the reply is over; the next one is right before the resolve.
-        if (s.mine().length > 0 && (reads += 1) === 1) s.say(says(MONA, "No, wrong."));
-        return read;
-      },
-    });
+    const { effects } = s.w;
+    const confirm = effects.confirm.bind(effects);
+    // The reply was read back when its record is made; what follows is the resolve.
+    effects.confirm = (threadKey, kind, ...rest) => {
+      if (kind === "thread-settled") s.say(says(MONA, "No, wrong."));
+      return confirm(threadKey, kind, ...rest);
+    };
     await s.run();
     assert.equal(await s.recorded(), true, "the gate sees the comment after this answer");
     assert.equal(s.now().resolved, false);
@@ -169,7 +165,7 @@ describe("a comment written while a fix round runs", () => {
 
 it("a comment withheld from the fixer is not overruled when its author can write here", async () => {
   const s = await scene("declined", [says(BOB, "This breaks the callers.")]);
-  s.w.permissions.setPermission(BOB.id ?? "", "write");
+  s.w.harness.permissions.setPermission(BOB.id ?? "", "write");
   await s.run();
   assert.equal(await s.recorded(), false);
   assert.equal(s.now().resolved, false);

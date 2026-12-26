@@ -598,14 +598,15 @@ describe("run.merge handler: the gate", () => {
     await s.h.effects.record(s.key, THREAD_SETTLED_EFFECT, settled, { head: s.pr.headSha });
     const reason = async () => (await s.run()).job.outcome?.reason;
     assert.equal(await reason(), "gate-pass", "a stranger");
-    s.h.permissions.setPermission("u-eve", "write");
-    assert.equal(await reason(), "threads-unresolved");
-    s.h.permissions.failWith = new HostError("forbidden", "no access", 403);
-    assert.equal(await reason(), "threads-unresolved", "a failure that stays");
     s.h.permissions.failTransiently();
     const { job, queued } = await s.run();
     assert.notEqual(job.state, "done", "read again");
     assert.deepEqual(notices(queued), []);
+    s.h.permissions.failWith = null;
+    s.h.permissions.setPermission("u-eve", "write");
+    assert.equal(await reason(), "threads-unresolved");
+    s.h.permissions.failWith = new HostError("forbidden", "no access", 403);
+    assert.equal(await reason(), "threads-unresolved", "a failure that stays");
   });
 
   it("retry: a fix record that cannot be read now is read again, never taken for unverified", async () => {
