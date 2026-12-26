@@ -222,7 +222,8 @@ describe("what the code host says about a trial", () => {
     };
     const about = async (publishes: boolean, onLast: { readonly queueOnLast?: true }) => {
       const host = goodHost();
-      const source = { rules: [], terms: { ...terms, ...onLast }, mayBypass: false };
+      const asks = { ...terms, ...onLast };
+      const source = { rules: [], terms: asks, mayBypass: false, confirmable: true };
       host.setRequiredChecks(REPO, "main", { checks: [], unread: null, leftToHost: [source] });
       const checks = publishes ? { publish: { enabled: true } } : {};
       const repo = { review: { internal: "required" }, checks };
