@@ -36,6 +36,7 @@ Hail logs structured events, one JSON object per line, to standard output. Stand
 **A notice that could not be posted** gets no notice of its own, so the pull request stopped and says nothing. It is logged as `notice.failed` with `thread_key`, `job_id`, `reason` (why the notice job failed), `notice` and `stopped_because` (what it would have said), and counted in `hail_notices_failed_total`. Alert on that counter, and tell the people on that pull request yourself.
 
 **An entry that does not leave the merge queue** after a hold or a stop can still merge. Where Hail may post, a notice says so on the pull request. After withdrawn consent and in shadow mode it posts nothing, so the operator has to see it: each look that finds the entry is counted in `hail_merge_queue_not_left_total` with the `reason` (`hold`, `no-consent`, `shadow`, `kill-switch` and others), and logged as `merge.held` or `merge.queue_left.warn` with the pull request. The example alert `HailMergeQueueNotLeft` fires on the third look within 20 minutes. Then take the pull request out of the queue on the code host.
+| `hail_queue_checks_taken_back_total` | counter | `reason` | Times Hail set its own check on a merge queue's commit from success back to pending, by what was in the way. |
 
 Two optional sinks from this module plug into the same logger:
 
