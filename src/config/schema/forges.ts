@@ -77,7 +77,7 @@ const pacing = z
   .strictObject({
     /** Minimum gap between two writes. */
     write_spacing: duration.default("1s"),
-    /** Stop spending the rate limit on optional reads below this many remaining calls. */
+    /** Requests kept for finishing what was begun: with fewer left, no new work starts. */
     min_remaining: count.default(100),
   })
   .prefault({});

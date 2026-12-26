@@ -2,7 +2,7 @@ import { RateLimitedError } from "../../core/types.js";
 import type { Handler, HandlerContext, NewJob, WaitTrigger } from "../../core/types.js";
 import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
-import { awaitsScan, lacksScan, unfinishedScan } from "../gate/predicates.js";
+import { awaitsScan, BASE_STACKED, lacksScan, unfinishedScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import {
   buildNotice,
@@ -19,7 +19,7 @@ import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
-import { COMMENT_LOOK_MS, NEW_COMMENTS, commentWaitKey } from "./newComments.js";
+import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_UNREAD, commentWaitKey } from "./newComments.js";
 import { recordFailedScan } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
@@ -35,6 +35,7 @@ import { decideUnpushed } from "./shadowGate.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK } from "./stages.js";
 import { gateMissing, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
+import { tellUncounted } from "./uncounted.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
 export const GATE_WAIT_EFFECT = "gate-wait";
@@ -57,6 +58,12 @@ export const PARK_LOOK_MS = 60 * 60_000;
 
 /** The condition `host-rules` waits for people to approve the current head. */
 const APPROVALS_MISSING = "approvals-missing";
+
+/** Whether a park is told when it begins, because only a person can end it and may not know that Hail waits. */
+function announced(reason: string, on: Pick<ActOn, "pushedBySelf">): boolean {
+  // After Hail's own push people may have approved an earlier commit.
+  return reason === BASE_STACKED || (reason === APPROVALS_MISSING && on.pushedBySelf);
+}
 
 /** Whether the code host names Hail's own account as the last pusher of the head. */
 function pushedBySelf({ inputs }: GateFacts): boolean {
@@ -93,7 +100,8 @@ function triggersFor(reason: string): WaitTrigger[] {
   if (reason.startsWith("checks-")) return [...always, "checks"];
   if (reason.startsWith("external-")) return [...always, "review", "comment", "checks"];
   if (reason.startsWith("approvals-")) return [...always, "review"];
-  if (reason === "draft") return [...always, "label", "manual"];
+  // A changed base arrives as a change of the pull request itself.
+  if (reason === "draft" || reason === BASE_STACKED) return [...always, "label", "manual"];
   return [...always, "base-moved", "timer"];
 }
 
@@ -124,7 +132,7 @@ async function waitSince(
 ): Promise<Date> {
   const key = lacksScan(blocker)
     ? scanWaitKey(threadKey, head)
-    : blocker.reason === NEW_COMMENTS
+    : blocker.reason === NEW_COMMENTS || blocker.reason === ROLE_UNREAD
       ? commentWaitKey(threadKey, head)
       : { threadKey, kind: GATE_WAIT_EFFECT, key: `${head}:${blocker.reason}`, head };
   const stored = async (): Promise<Date | null> => {
@@ -185,8 +193,9 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * - A quiet stop's expiry is measured from the first time it was seen at
  *   this head and is never extended; evaluated past it, the stop comes back
  *   as a refusal and posts one notice.
- * - The gate's only write to the code host is an advisory rule's comment,
- *   once per (reason, head). Follow-ups are stored with the job's ending in
+ * - The gate writes two things to the code host: an advisory rule's comment,
+ *   once per (reason, head), and the comment about a request for changes that
+ *   does not block, once per account (`tellUncounted`). Follow-ups are stored with the job's ending in
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
@@ -250,6 +259,11 @@ async function evaluate(
   // One event per scan: a field named after secrets would be redacted.
   for (const scan of ["secrets", "vulnerabilities"] as const) {
     ctx.log.event("gate.scan", { head, scan, outcome: facts.inputs[scan].outcome });
+  }
+  if (decision.kind !== "skip" && facts.snapshot.changeRequests.ok) {
+    // Before the merge is queued: a comment that cannot be posted fails the job, and nothing is merged.
+    const { uncounted } = facts.snapshot.changeRequests.value;
+    await tellUncounted(deps, ctx, target, threadKey, uncounted);
   }
   if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
   let said: Notice | null = null;
@@ -444,13 +458,8 @@ async function act(
       const { ask } = on.scans;
       const scan = ask === null ? [] : [ask];
       if (scan.length > 0) ctx.log.event("gate.scan-asked", { head });
-      if (
-        blocker.reason === APPROVALS_MISSING &&
-        on.pushedBySelf &&
-        !(await on.noticeStands(APPROVALS_MISSING))
-      ) {
-        // People may have approved before Hail pushed. Said once at this head; the wait above
-        // stays, so an approval still wakes the gate.
+      if (announced(blocker.reason, on) && !(await on.noticeStands(blocker.reason))) {
+        // Said once at this head; the wait above stays, so the event still wakes the gate.
         const notice = on.notice(gateBlockedNotice(on, [blocker]));
         return done(`parked: ${blocker.reason}`, [...scan, stopJob(notice)]);
       }

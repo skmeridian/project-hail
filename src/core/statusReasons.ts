@@ -39,6 +39,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "ci-scripts-pending": "Hail waits for the scan of the scripts that CI runs.",
   clean: "The review found nothing.",
   "comment-gone": "The comment with the command was deleted.",
+  "command-role-unread":
+    "The role of an account that switched Hail on or off in a comment could not be read. Hail asks again.",
   "contains-base": "The branch already holds everything of its base branch.",
   "decline-rejected": "The fixer declined a finding without a reason that counts.",
   "drift-leave": "The rules of this repository leave the branch as it is.",
@@ -190,6 +192,9 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "changes-without-findings": "The review asked for changes without naming any.",
   "check-declined": "The fixer says that a failed check cannot be fixed in this pull request.",
   "check-failed": "A command of the project failed on the merge that an AI agent made.",
+  "check-fails-without-fix": "A command of the project fails with the fix and without it.",
+  "check-not-compared":
+    "A command of the project failed on the fix, and Hail could not find out whether it fails without the fix too.",
   "checks-head-mismatch": "The checks and the wait are for different commits.",
   "checks-need-human": "A required check waits for a person.",
   "checks-not-run": "The project's own checks could not run on the fix.",
@@ -396,6 +401,7 @@ export const CONDITIONS: readonly string[] = [
   ...[
     "already-requested",
     "approval-at-head",
+    "base-branch",
     "budget",
     "checks-green",
     "consent",

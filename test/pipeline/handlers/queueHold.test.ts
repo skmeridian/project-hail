@@ -130,8 +130,9 @@ describe("a hold on a pull request in the merge queue", () => {
     const told = (jobs: readonly Job[]) =>
       jobs.filter(({ kind }) => kind === "run.notice").map(({ payload }) => payload["reason"]);
 
-    it("also a stranger's: takes the entry out, and the same reviewer's approval lets it in again", async () => {
+    it("takes the entry out, and the same reviewer's approval lets it in again", async () => {
       const s = scene();
+      s.h.permissions.setPermission("u-bob", "write");
       await s.merge();
       review(s, "changes_requested");
       const { job } = await s.merge();
@@ -144,8 +145,52 @@ describe("a hold on a pull request in the merge queue", () => {
       assert.equal((await s.merge()).job.outcome?.reason, "merge-enqueued");
     });
 
+    it("by a stranger: the entry stays, and people are told once", async () => {
+      const s = scene();
+      await s.merge();
+      review(s, "changes_requested");
+      s.h.host.fail("comments.post", "transient", { times: 1 });
+      await s.merge();
+      assert.equal(s.sent("mergeQueue.dequeue"), 0, "a comment that fails changes nothing");
+      for (let look = 0; look < 3; look += 1) await s.merge();
+      assert.notEqual(await s.queue(), null);
+      const said = s.h.host.peekComments({ kind: "pr", ...s.pr.ref });
+      assert.equal(said.filter(({ body }) => body.includes("does NOT block")).length, 1);
+    });
+
+    it("the access of its author is read again before the entry comes out", async () => {
+      const s = scene();
+      await s.merge();
+      review(s, "changes_requested");
+      s.h.permissions.failTransiently();
+      const { job, queued } = await s.merge();
+      assert.equal(job.outcome?.reason, "hold-unreadable");
+      assert.deepEqual(told(queued), []);
+      assert.notEqual(await s.queue(), null, "one failed read empties no queue");
+      s.h.permissions.failWith = null;
+      await s.merge();
+      assert.notEqual(await s.queue(), null, "the author cannot write, so nothing holds it");
+      s.h.permissions.failTransiently();
+      await s.merge();
+      s.h.clock.advance(120_000);
+      await s.merge();
+      assert.equal(await s.queue(), null, "but not for ever");
+    });
+
+    it("counts from the next look on when its author has been given write access", async () => {
+      const s = scene();
+      await s.merge();
+      review(s, "changes_requested");
+      await s.merge();
+      assert.notEqual(await s.queue(), null);
+      s.h.permissions.setPermission("u-bob", "write");
+      assert.equal((await s.merge()).job.outcome?.reason, "changes-requested");
+      assert.equal(await s.queue(), null);
+    });
+
     it("leaves an entry by somebody else's hand and says so", async () => {
       const s = scene();
+      s.h.permissions.setPermission("u-bob", "write");
       await s.merge();
       s.h.host.editQueueEntry(s.pr.ref, { enqueuedBy: BOB });
       review(s, "changes_requested");
@@ -201,6 +246,68 @@ describe("a hold on a pull request in the merge queue", () => {
         (job) => job.kind === "run.merge" && job.availableAt.getTime() <= now,
       );
       assert.equal(due.length, 1);
+    });
+  });
+
+  describe("a base branch that changed", () => {
+    it("takes the entry out, also when Hail merges into the new branch", async () => {
+      for (const listed of [[], ["release"]]) {
+        const s = scene();
+        s.h.world.baseBranches = listed;
+        await s.merge();
+        s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+        const { job, queued } = await s.merge();
+        assert.equal(job.outcome?.reason, "base-changed");
+        assert.equal(await s.queue(), null);
+        assert.equal(s.sent("mergeQueue.dequeue"), 1);
+        assert.equal(merges(queued)[0]?.payload["execute"], undefined, "the gate decides again");
+        const next = await s.merge(false);
+        assert.equal(
+          next.job.outcome?.reason,
+          listed.length > 0 ? "gate-pass" : "base-not-allowed",
+        );
+      }
+    });
+
+    it("takes the entry out when the operator no longer lists the branch", async () => {
+      const s = scene();
+      s.h.world.baseBranches = ["release"];
+      s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+      s.h.host.enableMergeQueue(s.pr.ref.repo, "release");
+      await s.merge();
+      await s.merge();
+      assert.notEqual(await s.queue(), null);
+      s.h.world.baseBranches = [];
+      assert.equal((await s.merge()).job.outcome?.reason, "base-changed");
+      assert.equal(await s.queue(), null);
+    });
+
+    it("is read again before the entry comes out when it cannot be read", async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.fail("repo.defaultBranch", "transient");
+      assert.equal((await s.merge()).job.outcome?.reason, "hold-unreadable");
+      assert.notEqual(await s.queue(), null);
+      s.h.clock.advance(120_000);
+      await s.merge();
+      assert.equal(await s.queue(), null);
+    });
+
+    it("leaves an entry by somebody else's hand and says so", async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.editQueueEntry(s.pr.ref, { enqueuedBy: BOB });
+      s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+      const told = (await s.merge()).queued.filter(({ kind }) => kind === "run.notice");
+      assert.deepEqual(
+        told.map(({ payload }) => payload["reason"]),
+        ["held-in-queue"],
+      );
+      assert.match(
+        JSON.stringify(told[0]?.payload),
+        /no longer points at the branch it was queued/u,
+      );
+      assert.notEqual(await s.queue(), null);
     });
   });
 

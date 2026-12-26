@@ -54,6 +54,7 @@ const UNREAD_FACTS: GateFactSources = {
   runScans: () => Promise.reject(new Error("nothing to scan with")),
   budget: () => Promise.resolve({ stopped: false, statuses: [] }),
   body: () => Promise.reject(new Error("no body source")),
+  baseBranches: () => [],
   trustedIds: () => [],
   bots: () => ({ ids: [], logins: [] }),
   killSwitch: () => Promise.resolve(true),
@@ -188,8 +189,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       rateLimits: DEFAULT_COMMAND_RATE_LIMITS,
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,
-      holdMarker: "bot:hold-merge",
+      holdMarkers: ["bot:hold-merge"],
       holdEndsWithLine: true,
+      requestsFrom: "writers",
       markerNamespace: "hail",
       mentions: { people: [], teams: [] },
       ...options.settings,
@@ -268,6 +270,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         const policy = harness.settings?.consent ?? { mode: "label", label: "" };
         return createConsentReader({
           ...consentContext,
+          ...(harness.settings?.optInByRole === undefined
+            ? {}
+            : { optInByRole: harness.settings.optInByRole }),
           policy,
           getPr: (ref) => host.prs.get(ref),
           threadKeyOf: threadKey,

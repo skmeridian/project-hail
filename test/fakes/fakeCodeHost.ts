@@ -299,7 +299,10 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(seed.author ?? "bob"),
       body: seed.body ?? "Please rename this.",
       createdAt: seed.createdAt ?? this.world.now(),
-      replies: (seed.replies ?? []).map((reply) => ({ edited: false, ...reply })),
+      replies: (seed.replies ?? []).map((reply) => ({
+        ...{ id: this.world.nextId("reply"), edited: false },
+        ...reply,
+      })),
       edited: seed.edited ?? false,
       ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
       ...(seed.minimized === undefined ? {} : { minimized: seed.minimized }),
@@ -362,7 +365,7 @@ export class FakeCodeHost implements CodeHost {
     const record = this.world.pr(pr);
     const actor = editor === undefined ? record.pr.author : asActor(editor);
     if (patch.body !== undefined) {
-      record.bodies.unshift({ body: patch.body, editor: actor });
+      record.bodies.unshift({ body: patch.body, editor: actor, editedAt: this.world.now() });
     }
     if (patch.title !== undefined) record.titleEditor = actor;
     const at = this.world.now();

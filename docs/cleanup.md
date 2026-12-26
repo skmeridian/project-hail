@@ -78,7 +78,7 @@ The second way ends the agent as soon as a worker starts again. It is not used w
 
 A worker that runs keeps its agent, even when its claim ran out, for example because the database did not answer for some minutes. It learns that at its next heartbeat and stops the agent itself. The ledger row names that worker by process id and start time, and the cleaning pass keeps to the same rule: it leaves the process, and the files of ended jobs wait for the next pass. The protection ends with the expiry of the row, so a worker that hangs does not keep an agent for ever.
 
-The run is recorded as `lost` (`host-gone`), and its job is taken back when its lease is over. The log line is `process.orphan`, with the reason `worker-gone` or `owner-gone`. A process that would not end stays in the ledger and is tried again by the cleaning pass.
+The run is recorded as `lost` (`host-gone`), and its job is taken back when its lease is over. The log line is `process.orphan`, with the reason `worker-gone`, `owner-gone` or `expired`. `expired` is no crash: the worker still runs, but the time limit of the row has passed, for example because the worker hangs or the machine slept. The cleaning pass uses the same word for every row past its time limit. A process that would not end stays in the ledger and is tried again by the cleaning pass.
 
 The time limits of an agent (`timeout`, `idle_timeout`) are kept by its worker. **On a host where no worker starts again, nobody ends a left-over agent.** Run `hail gc` there once the lease is over.
 
@@ -97,6 +97,32 @@ The time limits of an agent (`timeout`, `idle_timeout`) are kept by its worker. 
 - **It never touches another installation's directory.** An installation is one database (`installation`, migration `180`). A worker refuses to start on a directory whose marker names another one, and the janitor neither lists nor deletes anything there, not even what its own ledger names (`root-foreign`). A restored copy of a database has the id of the original: give a copy directories of its own.
 - **It never acts on stale facts.** The ledger is read before the leases. A release is skipped if the row changed since the plan was made. An untracked path is re-checked against the ledger and for new writes immediately before it is deleted.
 - **It never hides a failure.** A removal that fails stays in the ledger as `releasing` with its error and attempt count, is logged as `gc.failed`, and is retried.
+
+### A new database with old directories
+
+An installation is its database, so a new database is a new installation. When the directories still carry the marker of the old one, a worker refuses to start: "belongs to another Hail installation". Hail cannot tell whether the old installation is gone or still works there, so it never takes the directories over by itself. If you made the database anew:
+
+1. Stop every worker that uses these directories, on every host that shares them, and check that no agent process of theirs is still running.
+2. Make sure that no other installation has the same `workspace.root` or `workspace.host_root` in its configuration. If one does, give this one directories of its own and leave the old ones alone.
+3. Empty both directories, with the hidden `.hail-root` files in their subdirectories, or name two new empty ones in the configuration.
+4. Start the workers. They make the directories they need and mark them as theirs.
+
+What you delete there is checkouts, caches, transcripts and scratch files. The decisions of the old installation were in its database, and no file can bring them back. Do not edit a marker by hand: the files under it are in no ledger of the new database, so an agent that is still running there would lose its checkout.
+
+If you have a backup of the old database, restore that instead: it has the same id, and the directories fit again.
+
+### A lost installation id
+
+There is no way back from migration `180`, and no migration has one ([migrations](../migrations/README.md#rules)). Whoever drops the table `installation` by hand drops the id. Running the migration again makes a new one, and then every directory reads as another installation's, although the database is the same.
+
+The old id is still in the marker files. Because the database is the same, its ledger still knows what lies in the directories, so put the id back instead of emptying them:
+
+1. Stop every worker.
+2. Read the line `installation: <id>` in one of the `.hail-root` files, for example `<workspace.root>/jobs/.hail-root`. Check that the other markers name the same id.
+3. If the table is missing, run the file `migrations/180_installation.sql` on the database by hand: `hail migrate` skips it while its name is still in `schema_migration`. Then run `UPDATE installation SET id = '<id>';`.
+4. Start the workers.
+
+Never do this with a new or a copied database: two databases with one id would each take the other's files for leftovers and delete them.
 
 Deletion itself (`src/util/fsRemove.ts`, with the confinement checks in `src/util/fsConfine.ts`) retries `EPERM`, `EBUSY` and `ENOTEMPTY` with bounded backoff, clears read-only bits before retrying, and works on paths longer than 260 characters on Windows.
 
@@ -150,6 +176,8 @@ The janitor is idempotent and safe to run late, twice, or on several machines at
 
 - In loop mode when it starts (`cleanup.on_worker_start`, on by default) and every 15 minutes after that, beside its jobs.
 - In run-once and drain mode after its last job, when 15 minutes have passed since the last pass on this host, and for at most a minute. What is left waits for the next pass.
+
+**A closed pull request needs no job of its own.** Every job removes its checkout and its directories when it ends, so a normal close leaves nothing on a disk. Only a worker that was killed leaves something, and only a worker on the same host can reach it. A job in the queue goes to any host, so it could not do this; the cleaning pass runs on each host, whether or not the pull request is closed. The shared object cache stays until it expires, because it belongs to the repository and not to one pull request.
 
 The time of the last pass stands in the database for each host name (`scheduled_task`), so several workers on one host share one pass. With `cleanup.on_worker_start: false` a starting worker cleans only when that is due. Database retention has its own schedule and does not wait for the disk.
 
