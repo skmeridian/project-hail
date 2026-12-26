@@ -81,6 +81,14 @@ const FORBIDDEN_LABELS: readonly string[] = [
   "user",
   "author",
   "branch",
+  "title",
+  "login",
+  "email",
+  "repo",
+  "repository",
+  "path",
+  "url",
+  "message",
 ];
 
 /**

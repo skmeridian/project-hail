@@ -1,0 +1,80 @@
+# Project Hail: a first trial on one machine. Hail reviews, fixes and decides,
+# and writes nothing to GitHub: no comment, no push, no merge.
+#
+# Change every line marked CHANGE. docs/try-shadow-mode.md explains each one.
+# All values here are invented placeholders. No secret belongs in this file.
+
+version: 1
+
+routing:
+  # Any name. Keep it the same from start to start.
+  instance_id: my-hail-trial
+
+secrets:
+  app_key: file:/home/you/hail-trial-key/app-key.pem # CHANGE: absolute path
+
+forges:
+  main:
+    kind: github
+    bot_id: "4000" # CHANGE: the id of your app's bot account. Never your own id.
+    auth:
+      type: app
+      app_id: 4242 # CHANGE: the App ID on your app's page
+      private_key: ${secret:app_key}
+    # Hail asks GitHub for changes. Nothing has to reach your machine.
+    webhook: { enabled: false }
+    polling: { enabled: true, interval: 1m }
+
+workspace:
+  # Two empty directories, next to each other and used for nothing else.
+  root: /home/you/hail-trial/work # CHANGE: absolute path
+  host_root: /home/you/hail-trial/host # CHANGE: absolute path
+
+agents:
+  # Two agents, so that no agent judges its own fix. Both must be signed in.
+  checker:
+    type: cli
+    adapter: claude-code
+    auth: { mode: subscription }
+    timeout: 20m
+  writer:
+    type: cli
+    adapter: codex
+    auth: { mode: subscription }
+    timeout: 20m
+
+# Shadow mode uses real tokens. One review or one fix is one agent run.
+budgets:
+  limits:
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 6 }
+    - { scope: global, window: per_day, unit: agent_runs, limit: 20 }
+
+# One agent at a time.
+jobs: { concurrency: 1 }
+
+defaults:
+  trust:
+    # You: only pull requests written by these people are touched, and only
+    # their label and their commands count.
+    maintainers:
+      - { id: "1001", login: alice } # CHANGE: your id and your login
+  roles:
+    review: { agents: [checker] }
+    # The fixer must be locked into its own directory.
+    fix: { agents: [writer], min_enforcement: sandboxed }
+  merge:
+    # Lets Hail say "would-merge". In shadow mode it merges nothing.
+    mode: direct
+  checks:
+    # Hail runs these on your machine, to test a fix. CHANGE: your project's commands.
+    setup:
+      - { name: install, run: [npm, ci] }
+    commands:
+      - { name: test, run: [npm, test] }
+    # Without a required check Hail never says "would-merge". CHANGE: name and source.
+    required:
+      - { name: test, source: "app:4242:workflow:.github/workflows/ci.yml" }
+
+repos:
+  octo-org/widgets: # CHANGE: owner/name of your repository
+    mode: shadow

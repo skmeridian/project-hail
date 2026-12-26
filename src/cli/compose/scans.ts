@@ -1,5 +1,4 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { platform } from "node:os";
 import path from "node:path";
 
 import type { ConfigEnv } from "../../config/load.js";
@@ -9,6 +8,7 @@ import type { Db } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import { PgScanResultStore } from "../../core/scanResultsPg.js";
 import type { ScanResultStore } from "../../core/scanResultsPg.js";
+import type { ShadowCommit, ShadowCommitStore } from "../../core/shadowCommits.js";
 import type { Clock, Logger, TwoPhaseResourceTracker } from "../../core/types.js";
 import type { ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { createNodeProcessHost } from "../../runners/process/nodeProcessHost.js";
@@ -24,6 +24,7 @@ import { matchesPath } from "../../security/pathMatch.js";
 import { DEPENDENCY_LOCKFILES, DEPENDENCY_MANIFESTS } from "../../security/riskyChanges.js";
 import { scanDiff } from "../../security/scan.js";
 import { createCommandVulnSource } from "../../security/vuln/commandSource.js";
+import { isHostProgram } from "../../util/programPath.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
@@ -36,12 +37,15 @@ import { resolveWorkRoot } from "../../workspace/paths.js";
 import { sameScanInput } from "../../workspace/scanBase.js";
 import { writeScanTree } from "../../workspace/scanTrees.js";
 import type { CommitIdentity, PushPolicy, Workspace } from "../../workspace/types.js";
-import { findAuditProgram, isHostProgram } from "./auditProgram.js";
+import { unbundleCommit } from "../../workspace/commitBundle.js";
+import { findAuditProgram } from "./auditProgram.js";
 import { createAuditRunner } from "./auditRunner.js";
 import type { AuditProcessDeps } from "./auditRunner.js";
 import { scanHead } from "./headScans.js";
 import type { HeadScanRequest, HeadScans, ScanCheckout } from "./headScans.js";
 import { ComposeError } from "./runtime.js";
+import { createUnpushedVulns } from "./unpushedVulns.js";
+import type { UnpushedVulnSource } from "../../pipeline/handlers/shadowVulns.js";
 
 /** The job a scan runs for: it owns the checkout and the processes, and its signal stops them. */
 export interface ScanJob {
@@ -56,6 +60,8 @@ export interface ScanSource {
   scans(pull: PullRequest): Promise<HeadScans>;
   /** Scans what has no stored result, and stores it. Rejects on a worker without a workspace. */
   runScans(pull: PullRequest, job: ScanJob): Promise<HeadScans>;
+  /** The vulnerability check of a stored fix of shadow mode. */
+  readonly unpushedVulns: UnpushedVulnSource;
 }
 
 /** What {@link composeScans} takes from the composition root. */
@@ -73,8 +79,12 @@ export interface ComposeScansInput {
   readonly hostname: string;
   /** The host's environment. Git and the audit commands each get their own allowlist of it. */
   readonly env: ConfigEnv;
+  /** The platform the audit commands run on. */
+  readonly platform: NodeJS.Platform;
   /** The bot, for the git settings of a child process. No commit is made. */
   readonly identity: CommitIdentity;
+  /** Where the commits of shadow mode are kept. */
+  readonly shadowCommits: Pick<ShadowCommitStore, "read">;
   /** Where checkouts live. Without both roots nothing can be scanned. */
   readonly roots?: { readonly workRoot: string; readonly hostRoot: string };
   /** Tests only: other boundaries than the operating system's. */
@@ -103,7 +113,10 @@ const NOTHING_LEAVES: PushPolicy = {
 };
 
 /** The security settings of every configured repository, by slug, checked at start. */
-function settingsBySlug(config: HailConfig): ReadonlyMap<string, SecuritySettings> {
+function settingsBySlug(
+  config: HailConfig,
+  platform: NodeJS.Platform,
+): ReadonlyMap<string, SecuritySettings> {
   const found = new Map<string, SecuritySettings>();
   for (const [slug, repo] of Object.entries(config.repos)) {
     let settings: SecuritySettings;
@@ -113,7 +126,9 @@ function settingsBySlug(config: HailConfig): ReadonlyMap<string, SecuritySetting
       // The message names a setting and never repeats a value.
       throw new ComposeError(`repos.${slug}: ${error instanceof Error ? error.message : "error"}`);
     }
-    const relative = settings.commands.find((spec) => !isHostProgram(spec.command[0] ?? ""));
+    const relative = settings.commands.find(
+      (spec) => !isHostProgram(spec.command[0] ?? "", platform),
+    );
     if (relative !== undefined) {
       throw new ComposeError(
         `repos.${slug}.security.vulnerabilities.sources: the program of "${relative.id}" is a ` +
@@ -125,17 +140,19 @@ function settingsBySlug(config: HailConfig): ReadonlyMap<string, SecuritySetting
   return found;
 }
 
-type Checkouts = (
+/** With `stored`, the checkout is of that commit, which was built on the pull request's head. */
+export type ScanCheckouts = (
   pull: PullRequest,
   job: ScanJob,
   settings: SecuritySettings,
+  stored?: ShadowCommit,
 ) => NonNullable<HeadScanRequest["checkout"]>;
 
 async function composeScanCheckouts(
   input: ComposeScansInput,
   roots: NonNullable<ComposeScansInput["roots"]>,
   commands: readonly string[],
-): Promise<Checkouts> {
+): Promise<ScanCheckouts> {
   const { clock, log, tracker, forges, env, identity, hostname } = input;
   const git = new GitRunner({ exec: input.boundaries?.exec ?? new NodeExec(), hostEnv: env });
   const layout = await resolveWorkRoot(roots.workRoot, roots.hostRoot);
@@ -151,7 +168,7 @@ async function composeScanCheckouts(
   const programs = new Map<string, string>();
   for (const command of new Set(commands)) {
     const untrusted = [layout.root, layout.hostRoot];
-    const file = findAuditProgram(command, { env, platform: platform(), untrusted });
+    const file = findAuditProgram(command, { env, platform: input.platform, untrusted });
     if (file === null) log.event("scan.program-missing", { program: command });
     else programs.set(command, file);
   }
@@ -166,7 +183,7 @@ async function composeScanCheckouts(
     log,
     now: () => clock.now().getTime(),
     hostEnv: env,
-    platform: platform(),
+    platform: input.platform,
     programs,
   };
 
@@ -201,7 +218,7 @@ async function composeScanCheckouts(
     };
   };
 
-  return (pull, job, settings) => async (use) => {
+  return (pull, job, settings, stored) => async (use) => {
     const { repo } = pull.ref;
     const { signal, threadKey } = job;
     const host = forges.get(repo.forgeId);
@@ -215,7 +232,9 @@ async function composeScanCheckouts(
       headSha: pull.headSha,
       headRef: pull.headIsFork ? host.repo.prHeadRefspec(pull.ref) : null,
     };
-    return workspaces.withWorkspace(request, async (workspace) => {
+    return workspaces.withWorkspace(request, async (placed, leave) => {
+      if (stored !== undefined) await unbundleCommit(git, placed, stored, signal);
+      const workspace = { ...placed, headSha: stored?.headSha ?? placed.headSha };
       const auth = { url: remoteUrl, ...(credentials === null ? {} : { credentials }) };
       const base = await hostGit.fetchBranch(workspace, pull.baseBranch, auth, signal);
       const local = { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal };
@@ -228,10 +247,13 @@ async function composeScanCheckouts(
           await mkdir(path.join(scratchDir, dir), { recursive: true });
         }
       }
-      const runner = createAuditRunner(processes, { owner, scratchDir, gitSafety, signal });
+      const runner = createAuditRunner(processes, {
+        ...{ owner, scratchDir, gitSafety, signal, onLeft: leave },
+      });
       const checkout: ScanCheckout = {
         base,
-        history: () => readHistory(git, local, base, workspace.headSha),
+        // Without the commit messages: they are public already, and nobody can change one without a new history.
+        history: () => readHistory(git, local, base, workspace.headSha, "diffs"),
         trees: () => treesOf(workspace, base, settings, signal),
         sameInputSince: (from) =>
           sameScanInput(git, local, { from, to: base, head: workspace.headSha }, (file) =>
@@ -253,24 +275,28 @@ async function composeScanCheckouts(
  *   chooses none of them.
  * - A repository that is not configured is `unreadable`.
  * - A scan runs in a checkout of its own, which the ledger knows before it
- *   exists and which is gone when the answer is given.
+ *   exists and which is gone when the answer is given. One in which a
+ *   command could not be ended is left to the janitor.
  * - Reading never scans, so the gate stays a short job on any worker.
  *
  * @throws {ComposeError} at start, for a security section that cannot be honoured
  */
 export async function composeScans(input: ComposeScansInput): Promise<ScanSource> {
   const { config, clock, log, forges } = input;
-  const bySlug = settingsBySlug(config);
+  const bySlug = settingsBySlug(config, input.platform);
   const store = input.boundaries?.store ?? new PgScanResultStore(input.db, { fence: input.fence });
   const commands = [...bySlug.values()].flatMap((settings) =>
     settings.commands.map((spec) => spec.command[0] ?? ""),
   );
   const checkouts =
     input.roots === undefined ? null : await composeScanCheckouts(input, input.roots, commands);
+  const settingsOf = (repo: RepoRef): SecuritySettings | undefined => {
+    const found = configFor(config, repo.slug);
+    return found?.forge === repo.forgeId ? bySlug.get(found.slug) : undefined;
+  };
   const answer = (pull: PullRequest, job: ScanJob | null): Promise<HeadScans> => {
     const { repo, number } = pull.ref;
-    const found = configFor(config, repo.slug);
-    const settings = found?.forge === repo.forgeId ? bySlug.get(found.slug) : undefined;
+    const settings = settingsOf(repo);
     if (settings === undefined) {
       const none = { head: pull.headSha, outcome: "unreadable" } as const;
       return Promise.resolve({ secrets: none, vulnerabilities: none });
@@ -286,6 +312,9 @@ export async function composeScans(input: ComposeScansInput): Promise<ScanSource
     );
   };
   return {
+    unpushedVulns: createUnpushedVulns({
+      ...{ db: input.db, shadowCommits: input.shadowCommits, log, checkouts, settingsOf },
+    }),
     scans: (pull) => answer(pull, null),
     runScans: (pull, job) =>
       checkouts === null
@@ -296,8 +325,9 @@ export async function composeScans(input: ComposeScansInput): Promise<ScanSource
 
 /**
  * The check of what Hail is about to push, for the fix role
- * (`FixSettings.scanPush`): `text` is the pending work commit by commit, and
- * the rules and allowances are those of the operator's configuration.
+ * (`FixSettings.scanPush`): `text` is the pending work commit by commit, with
+ * the commit objects. The names of new files are scanned too. The rules and
+ * allowances are those of the operator's configuration.
  *
  * Invariant: it cannot be switched off; `scan_pull_requests` does not touch it.
  *
@@ -307,5 +337,5 @@ export function scanPushFor(
   section: Parameters<typeof securitySettingsFromConfig>[0],
 ): (text: string) => PushDecision {
   const { secrets } = securitySettingsFromConfig(section);
-  return (text) => decidePush(scanDiff(text, secrets));
+  return (text) => decidePush(scanDiff(text, secrets, { fileNames: true }));
 }

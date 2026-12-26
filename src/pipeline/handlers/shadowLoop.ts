@@ -8,7 +8,15 @@ import type { NewJob, VerdictRecord } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone, recordFact, SHADOW_FLAG, standingRow } from "./effect.js";
+import {
+  isDone,
+  markDone,
+  recordFact,
+  recordShadow,
+  SHADOW_FLAG,
+  shadowText,
+  standingRow,
+} from "./effect.js";
 import { WOULD_RESOLVE_EFFECT } from "./fixAfter.js";
 import type { Pushed } from "./fixPush.js";
 import { gateDepsOf } from "./gateFacts.js";
@@ -25,6 +33,9 @@ import { nextStageKind, stopNotice, stopWith } from "./shared.js";
  * head: `{ commit }`, where null is a commit that was too large to store.
  */
 export const FIX_SHADOWED_EFFECT = "fix-shadowed";
+
+/** The effect row with the fixer's summary of a round on a commit of shadow mode. Keyed by the commit it started from. */
+export const SHADOW_FIX_SUMMARY_EFFECT = "shadow-fix-summary";
 /** The record that a person's instruction covers every blocking finding of a commit, keyed by that commit. */
 const SHADOW_ACCEPTED_EFFECT = "shadow-accepted";
 /** What the secret scan of the whole change found at a commit, keyed by that commit: `{ outcome }`. */
@@ -34,8 +45,8 @@ const SHADOW_SCAN_EFFECT = "shadow-scan";
  * A job about a commit of shadow mode. Its key names the commit, so it never
  * merges with an ordinary job or with one about another commit.
  */
-function unpushedJob(
-  kind: "run.internal-review" | "run.fixer" | "run.merge",
+export function unpushedJob(
+  kind: "run.internal-review" | "run.fixer" | "run.scan" | "run.merge",
   threadKey: string,
   remoteSha: string,
   commit: string,
@@ -133,11 +144,12 @@ export const COMMIT_GONE = {
 
 /** Ends the loop of shadow mode in one notice about the head a person can see. */
 export function shadowStop(
-  scene: Pick<Scene, "threadKey">,
+  scene: Pick<Scene, "scope" | "threadKey">,
   pull: PullRequest,
   why: typeof TOO_LARGE,
 ): OutcomeWithFollowUps {
-  const at = { threadKey: scene.threadKey, head: pull.headSha };
+  const { threadKey, scope } = scene;
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   return stopWith(stopNotice("fix-failed", at, why), `shadow mode: ${why.reason}`);
 }
 
@@ -190,7 +202,7 @@ export function afterShadowReview(
         followUps: [unpushedFixJob(threadKey, pull.headSha, review.headSha)],
       };
     case "size":
-      return sizeStop({ threadKey, head: pull.headSha }, findings);
+      return sizeStop({ threadKey, head: pull.headSha, retryTag: settings.retryTag }, findings);
     case "onward":
       return toShadowGate(scene, pull, review.headSha);
   }
@@ -224,6 +236,21 @@ const rowAt = (
 ) => ({
   ...{ threadKey, kind, key, head },
 });
+
+/**
+ * Keeps what the fixer said about `commit`. A live run would have posted it.
+ * Here nothing can be posted about a commit that nobody can see, not even as
+ * a write that is held back, so it has a row of its own.
+ */
+export async function keepFixSummary(
+  deps: AgentStepDeps,
+  scene: Scene,
+  commit: string,
+  summary: string,
+): Promise<void> {
+  const row = rowAt(scene, SHADOW_FIX_SUMMARY_EFFECT, commit);
+  await recordShadow(deps.kit, row, shadowText(summary));
+}
 
 /** Records that every blocking finding of the review of `commit` was declined on a trusted instruction. */
 export async function markAccepted(deps: AgentStepDeps, scene: Scene, commit: string) {

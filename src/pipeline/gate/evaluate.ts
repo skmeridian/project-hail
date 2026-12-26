@@ -3,7 +3,7 @@ import { retryAtOf } from "../types/snapshot.js";
 import type { Blocker, GatePredicate, GateResult, PrSnapshot, StopKind } from "../types.js";
 import { DEFAULT_GATE_CONFIG, DEFAULT_PARK_EXPIRY_MS, DEFAULT_WAIT_EXPIRY_MS } from "./inputs.js";
 import type { GateContext, GateInputs } from "./inputs.js";
-import { UNIVERSAL_PREDICATES } from "./predicates.js";
+import { BASE_STACKED, UNIVERSAL_PREDICATES } from "./predicates.js";
 
 type UnreadablePolicy = GatePredicate["onUnreadable"];
 const STRICTNESS: Readonly<Record<UnreadablePolicy, number>> = { pass: 0, wait: 1, refuse: 2 };
@@ -95,9 +95,10 @@ const HEAD_BOUND_WAITS: ReadonlySet<string> = new Set(["mergeability-unknown"]);
  * head). Other stops are returned unchanged.
  *
  * Invariant: no `park` or `wait` leaves the gate without an expiry, so
- * nothing waits unbounded and in silence. The one exception is a rate
- * limit, which carries the time to come back (`retryAt`) instead and never
- * turns into a refusal.
+ * nothing waits unbounded and in silence. Two never turn into a refusal. A
+ * rate limit carries the time to come back (`retryAt`) instead. The wait for
+ * the pull request this one is stacked on is counted anew at every look,
+ * because the predicate itself ends it when that pull request is not open.
  */
 export function boundStop(blocker: Blocker, snapshot: PrSnapshot, context: GateContext): Blocker {
   if (blocker.stop !== "park" && blocker.stop !== "wait") return blocker;
@@ -114,6 +115,10 @@ export function boundStop(blocker: Blocker, snapshot: PrSnapshot, context: GateC
   const limit = own !== undefined && Number.isFinite(own) ? own : general;
   const waiting = context.inputs.waitingSince;
   const taken = snapshot.takenAt.getTime();
+  if (blocker.reason === BASE_STACKED) {
+    const limitMs = Math.max(limit, 1);
+    return { ...blocker, expiresAt: new Date(taken + limitMs) };
+  }
   const recorded = waiting?.reason === blocker.reason ? waiting.since.getTime() : Number.NaN;
   // What is awaited is an event about this head, so the head's age bounds it; a failed read is bounded from now.
   const aboutHead = blocker.stop === "park" || HEAD_BOUND_WAITS.has(blocker.reason);

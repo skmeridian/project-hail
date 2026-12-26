@@ -86,21 +86,21 @@ Points that follow from the payload documentation:
 
 ## Capability table
 
-| Capability        | Value          | Why                                                                                                                                                               |
-| ----------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `labels`          | yes            | Pull requests carry labels through the issue routes.                                                                                                              |
-| `hiddenMarkers`   | no             | Neither reference says how an HTML comment in a body is displayed. _Unverified_, so the conservative value is declared.                                           |
-| `threadResolve`   | yes            | Both document resolve and unresolve for a review comment.                                                                                                         |
-| `drafts`          | `title-prefix` | Drafts are marked by a title prefix; the `draft` flag in a response is read-only.                                                                                 |
-| `mergeHeadGuard`  | `emulated`     | See [Merge](#merge).                                                                                                                                              |
-| `mergeQueue`      | no             | Gitea's reference lists merge-queue routes; Forgejo's does not. Not implemented.                                                                                  |
-| `checks`          | yes            | Commit statuses.                                                                                                                                                  |
-| `requiredChecks`  | no             | Not implemented yet. The branch response documents `status_check_contexts`, which can be patterns.                                                                |
-| `approvals`       | `commit-bound` | A review carries `commit_id`.                                                                                                                                     |
-| `webhookAuth`     | `hmac-sha256`  | See above.                                                                                                                                                        |
-| `editHistory`     | no             | No documented route reports who last edited a body. The `editHistory` member is still present, for label provenance only; its `lastEditors` throws `unsupported`. |
-| `reviewerRequest` | yes            | `requested_reviewers`.                                                                                                                                            |
-| `branchSync`      | yes            | `POST …/pulls/{index}/update?style=merge`.                                                                                                                        |
+| Capability        | Value          | Why                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `labels`          | yes            | Pull requests carry labels through the issue routes.                                                                                                                                                                                                                                                                                                                     |
+| `hiddenMarkers`   | no             | Neither reference says how an HTML comment in a body is displayed. _Unverified_, so the conservative value is declared.                                                                                                                                                                                                                                                  |
+| `threadResolve`   | yes            | Both document resolve and unresolve for a review comment.                                                                                                                                                                                                                                                                                                                |
+| `drafts`          | `title-prefix` | Drafts are marked by a title prefix; the `draft` flag in a response is read-only.                                                                                                                                                                                                                                                                                        |
+| `mergeHeadGuard`  | `emulated`     | See [Merge](#merge).                                                                                                                                                                                                                                                                                                                                                     |
+| `mergeQueue`      | no             | Gitea's reference lists merge-queue routes; Forgejo's does not. Not implemented.                                                                                                                                                                                                                                                                                         |
+| `checks`          | yes            | Commit statuses.                                                                                                                                                                                                                                                                                                                                                         |
+| `requiredChecks`  | no             | Not implemented yet. The branch response documents `status_check_contexts`, which can be patterns.                                                                                                                                                                                                                                                                       |
+| `approvals`       | `commit-bound` | A review carries `commit_id`.                                                                                                                                                                                                                                                                                                                                            |
+| `webhookAuth`     | `hmac-sha256`  | See above.                                                                                                                                                                                                                                                                                                                                                               |
+| `editHistory`     | no             | No documented route reports who last edited a body. The `editHistory` member is still present, for label provenance only; its `lastEditors` throws `unsupported`. Who changed a comment is not told either, so a reply in a review thread that somebody else changed cannot be recognised and still [answers the thread](../reviewers.md#a-reply-that-somebody-changed). |
+| `reviewerRequest` | yes            | `requested_reviewers`.                                                                                                                                                                                                                                                                                                                                                   |
+| `branchSync`      | yes            | `POST …/pulls/{index}/update?style=merge`.                                                                                                                                                                                                                                                                                                                               |
 
 ## Endpoints
 
@@ -218,7 +218,15 @@ Mapping to Hail's permission levels: `owner` and `admin` are `admin`, `write` is
 
 **Label consent.** The whole timeline is read (or the read fails with `truncated`), then the labels, so a label removed in between reads as absent. If the newest entry for the label is not an addition while the label is present, the read fails as `transient` and is repeated, not interpreted.
 
-The permission lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet).
+The permission lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup`.
+
+### Text that the fixer may read
+
+Hail passes a review comment to the fixer only when nobody but trusted accounts changed it ([rules](../authorization.md#whose-review-comments-the-fixer-reads)). On Gitea and Forgejo:
+
+- **Who changed a comment:** cannot be told. A comment with a newer `updated_at` is withheld, even when its author changed it. In Gitea's source code (read on 2026-12-25), neither resolving a conversation nor a push moves that time. This was not checked for Forgejo.
+- **The text of a review:** the API does not say whether it was changed. Hail never passes it to the fixer: when an external reviewer asks for changes there, Hail posts a notice and a person has to act.
+- **Hidden comments:** the API has no such state.
 
 ### Webhook events: author id and edit version
 

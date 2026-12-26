@@ -141,7 +141,7 @@ export interface AgentRunRecord {
   readonly state: AgentRunState;
   readonly startedAt: Date;
   readonly heartbeatAt: Date;
-  /** Last output from the agent; distinguishes a busy agent from a hung one. */
+  /** Last output of the agent, or work of a process under it; distinguishes a busy agent from a hung one. */
   readonly lastActivityAt: Date | null;
   readonly finishedAt: Date | null;
   /** Where the run writes its final answer, so a re-attached supervisor can read it. */
@@ -150,6 +150,18 @@ export interface AgentRunRecord {
   readonly exitCode: number | null;
   /** The runner's failure class as text, or null for a run that has not failed. */
   readonly failure: string | null;
+  /** The tool call the agent has waited for longest, or null when none is open. The name only. */
+  readonly tool: OpenToolCall | null;
+  /** How long the run may be silent before the host ends it; null when it has no such limit. */
+  readonly idleLimitMs: number | null;
+  /** Why the run ended, as a code such as `silent` or `time-limit`; null while it runs or when nobody could say. */
+  readonly ended: string | null;
+}
+
+/** A tool call whose result has not come yet. */
+export interface OpenToolCall {
+  readonly name: string;
+  readonly since: Date;
 }
 
 /** Input for {@link AgentRunStore.start}. */
@@ -158,11 +170,35 @@ export type NewAgentRun = Pick<
   "jobId" | "threadKey" | "role" | "runner" | "model" | "host" | "resultPath" | "transcriptPath"
 >;
 
+/**
+ * A place in an account: one vendor sign-in that several runs share.
+ * `account` names it and never holds a path or a credential.
+ */
+export interface AccountPlace {
+  readonly account: string;
+  /** How many of its runs may be unfinished at once. null: any number. */
+  readonly maxRuns: number | null;
+  /**
+   * True: the runs of every host count, because the operator gave the sign-in
+   * a name. False: only those of the run's own host, because nobody said that
+   * another host uses the same sign-in.
+   */
+  readonly everyHost: boolean;
+  /**
+   * How long a run may go without a sign of its worker and still count
+   * (`jobs.lease`). After that its worker is gone and the place is free.
+   */
+  readonly leaseMs: number;
+}
+
 /** Fields a supervisor may update while a run is alive. */
 export interface AgentRunProgress {
   readonly pid?: number;
   readonly state?: Extract<AgentRunState, "running">;
   readonly lastActivityAt?: Date;
+  /** Null: no tool call is open. Omitted: unchanged. */
+  readonly tool?: OpenToolCall | null;
+  readonly idleLimitMs?: number;
 }
 
 /** How a run ended. */
@@ -170,12 +206,20 @@ export interface AgentRunEnd {
   readonly state: Extract<AgentRunState, "exited" | "killed" | "lost">;
   readonly exitCode: number | null;
   readonly failure: string | null;
+  /** See {@link AgentRunRecord.ended}. */
+  readonly ended?: string;
 }
 
 /** Store for {@link AgentRunRecord} rows. The row is written before the process is created. */
 export interface AgentRunStore {
   /** Records a run in state `starting`, before anything is spawned. */
   start(run: NewAgentRun): Promise<AgentRunRecord>;
+  /**
+   * Like `start`, for a run that needs a place in an account. Counting and
+   * recording are one step, so two workers never take the last place both.
+   * @returns null, with nothing recorded, when every place is taken.
+   */
+  startWithin(run: NewAgentRun, place: AccountPlace): Promise<AgentRunRecord | null>;
   /** Heartbeats the run and applies progress. @returns false when the run is already finished. */
   touch(runId: string, progress?: AgentRunProgress): Promise<boolean>;
   /** Ends the run. Idempotent: the first terminal state wins. */

@@ -2,7 +2,9 @@ import type { HailConfig } from "../../config/types.js";
 import type { SqlParam } from "../../core/db.js";
 import { forgetHost } from "../../core/goneHost.js";
 import type { GoneHostResult } from "../../core/goneHost.js";
+import { hostSilentMs } from "../../core/janitorTypes.js";
 import { composeStore } from "./base.js";
+import { toJanitorPolicy } from "./host.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 
@@ -33,7 +35,7 @@ export async function runHostGone(
       forgetHost(
         { query: (text, values = []) => tx.query(text, values as readonly SqlParam[]) },
         { host, gone },
-        { now: clock.now(), dryRun },
+        { now: clock.now(), silentMs: hostSilentMs(toJanitorPolicy(config)), dryRun },
       ),
     );
     if (result.kind === "refused") throw new ComposeError(`${result.why}. Nothing was changed`);
