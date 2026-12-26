@@ -1,0 +1,1 @@
+Changed: When a pull request is pointed at another base branch, Hail starts over at the same commit: a stop that was posted there no longer stands, and external reviewers are asked again if the pull request would change something else on the new branch. Their earlier answers no longer count then. External answers that were recorded before this update are asked for once more

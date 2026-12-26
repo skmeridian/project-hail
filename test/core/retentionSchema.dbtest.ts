@@ -101,6 +101,8 @@ describe("what limits and earlier-work checks read about a pull request", () => 
                         (thread_key, head_sha, commit_sha, outcome, detail, first_at, decided_at)
                       SELECT $1, sha, sha, 'undecided', '{}', ${OLD}, ${OLD}
                       FROM (SELECT encode(sha256(convert_to($2, 'UTF8')), 'hex') AS sha) AS made`,
+    command_consent: `INSERT INTO command_consent (thread_key, shadow, stale, generation, updated_at)
+                      VALUES ($1, $2 = '', false, 1, ${OLD})`,
     shadow_patch: `INSERT INTO shadow_patch
                      (thread_key, head_sha, parent_sha, remote_sha, files, file_count, created_at)
                    SELECT $1, sha, sha, sha, '[]', 0, ${OLD}
@@ -130,6 +132,7 @@ describe("what limits and earlier-work checks read about a pull request", () => 
     const names = new Set(withThread.rows.map((row) => row["name"]));
     const byAge = rules
       .filter((rule) => names.has(rule.table) && rule.pullRequest === undefined)
+      .filter((rule) => rule.table !== "thread") // The pull request itself: retentionClosed.dbtest.ts.
       .map((rule) => rule.table);
     // Nothing decides from a run that has ended: usage is counted from `usage_ledger`.
     // A commit of shadow mode holds repository content; its reader takes a missing one for gone.
@@ -166,7 +169,8 @@ describe("what limits and earlier-work checks read about a pull request", () => 
 
     const dry = await runRetention(db, rules, { dryRun: true });
     const real = await runRetention(db, rules);
-    assert.deepEqual(real, dry, "a dry run counts what a real one deletes");
+    const others = (results: typeof real) => results.filter(({ table }) => table !== "thread");
+    assert.deepEqual(others(real), others(dry), "a dry run counts what a real one deletes");
 
     const open = ["octo-org/gadgets#1", "octo-org/widgets#1", "octo-org/widgets#2"];
     const unknown = "octo-org/widgets#99";
@@ -174,10 +178,17 @@ describe("what limits and earlier-work checks read about a pull request", () => 
       const rows = await testDb.db.query(`SELECT thread_key AS key FROM ${table} ORDER BY 1`);
       return rows.rows.map((row) => row["key"]);
     };
-    for (const table of ["effect", "work_log", "conflict_try", "shadow_decision"]) {
+    for (const table of ["effect", "shadow_decision"]) {
       assert.deepEqual(await left(table), [...open, unknown], table);
     }
+    // What a limit adds up stays as a sum, for a pull request that is opened again.
+    const all = [...open, "octo-org/widgets#3", unknown];
+    assert.deepEqual(await left("work_log WHERE kind <> 'sum'"), [...open, unknown]);
+    assert.deepEqual(await left("work_log"), all);
+    assert.deepEqual(await left("conflict_try WHERE head <> ''"), [...open, unknown]);
+    assert.deepEqual(await left("conflict_try"), all);
     assert.deepEqual(await left("job"), open);
+    assert.deepEqual(await left("command_consent"), open);
     assert.deepEqual(await left("usage_ledger"), open);
     assert.deepEqual(await left("processed_event"), [...open, null]);
   });
