@@ -279,11 +279,41 @@ grep '"agent.done"' hail.log | tail -1
 | `"failure":"auth"`, `Not logged in` | The agent is not signed in, and Hail starts it no more. Sign in with the agent's own program. If the two `export` lines of step 6 were missing, stop Hail, type them and start it again. Then run `hail breaker list` in the second terminal, and `hail breaker clear runner:checker` with the name it shows. The pull request goes on by itself. |
 | `spawn claude ENOENT`               | Hail does not find the program. Correct that, then comment `bot:retry` on the pull request.                                                                                                                                                                                                                                                       |
 
-To read what Hail would have written on GitHub, look for `effect.would` in the log. The text is in `detail`:
+To read what Hail found, what it fixed and what it would have written on GitHub, name the pull request:
 
 ```sh
-grep '"effect.would"' hail.log | tail -5
+hail decisions show octo-org/widgets#10
 ```
+
+```text
+octo-org/widgets#10, commit c07d5518e2ab
+Hail would merge this once these are true (it is not a yes yet): [would-merge-if]
+- the checks of the commit pass (cannot be known, because the fix was not pushed) [checks-green: not-available-for-an-unpushed-commit]
+This is about the fix 66ab09d1f3c4, which Hail stored and did not push. Decided 2031-03-04 07:05 UTC.
+
+Every line that begins with "  | " is text of an AI agent or of a comment, not a
+statement of Hail. Long lines are folded, and nothing is cut.
+
+1. REVIEW of c07d5518e2ab, the pushed commit by checker, 2031-03-04 06:41 UTC: changes requested, 1 finding
+  | The cache is new and works, but it never forgets an entry.
+  finding 1 of 1, BLOCKER
+  | F1  src/cache.ts:41
+  | The cache grows without a limit
+  | Every request adds an entry and nothing removes one.
+
+2. FIX 66ab09d1f3c4, stored and not pushed, 2031-03-04 06:52 UTC: 1 file changed since the pushed commit
+  | +12 -4     src/cache.ts
+  To read it: hail decisions show octo-org/widgets#10 --fix fix.patch
+
+3. REVIEW of 66ab09d1f3c4, the stored fix by checker, 2031-03-04 06:58 UTC: passed, 0 findings
+
+WHAT HAIL WOULD HAVE POSTED on the pull request. Nothing was posted.
+
+The review, 2031-03-04 06:41 UTC
+  | (the whole comment)
+```
+
+`--fix fix.patch` writes the fix to a new file and says first whether it may hold a secret. It changes nothing else. An AI agent wrote the fix and nobody has reviewed it, so read it before you apply it. The fix stays available until 14 days after the pull request was closed.
 
 [Shadow mode](coexistence.md#shadow-mode) explains every field, and how to compare Hail with what you did yourself.
 

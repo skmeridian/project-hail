@@ -193,6 +193,18 @@ describe("composeGateStep", () => {
     assert.throws(() => gateFor({ ...REPO, forgeId: "other" }, rules), GatePartUnavailableError);
   });
 
+  it("tells the gate which accounts are bots: Hail's own and the listed ones", () => {
+    const base = configured();
+    const main = { ...base.forges["main"], bot_login: "hail-bot" } as HailConfig["forges"][string];
+    const foreign_bots = ["9100", { id: "9200", login: "helper" }];
+    const { facts } = step({ ...base, forges: { main: { ...main, foreign_bots } } });
+    assert.deepEqual(facts.bots(REPO), {
+      ids: ["4000", "9100", "9200"],
+      logins: ["hail-bot", "helper"],
+    });
+    assert.deepEqual(facts.bots({ ...REPO, forgeId: "other" }), { ids: [], logins: [] });
+  });
+
   it("answers the configured external reviewers, and null when none is configured", () => {
     assert.equal(step(configured()).externalReview(REPO), null);
     const config = configured(

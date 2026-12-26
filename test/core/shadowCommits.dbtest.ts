@@ -35,8 +35,12 @@ let testDb: TestDb;
 let shadow: boolean;
 let store: PgShadowCommitStore;
 const fence = unfenced("the fence has a test of its own (storeFence.dbtest.ts)");
-const save = (key: string, commit: ShadowCommit, at: Date, change = CHANGE): Promise<void> =>
-  store.save(key, commit, change, at);
+const save = (
+  key: string,
+  commit: ShadowCommit,
+  at: Date,
+  change: ShadowChange | null = CHANGE,
+): Promise<void> => store.save(key, commit, change, at);
 const rows = async (): Promise<unknown[]> =>
   (await testDb.db.query("SELECT thread_key, head_sha FROM shadow_commit ORDER BY 1, 2")).rows;
 
@@ -221,6 +225,12 @@ describe("the patches beside the commits of shadow mode", () => {
     const other = { ...COMMIT, headSha: sha("d") };
     await assert.rejects(save(KEY, other, NOW, { files: [], patch }), RangeError);
     assert.equal((await rows()).length, 1, "the commit is not stored without its patch");
+  });
+
+  it("are left out when none could be made, and the commit is stored all the same", async () => {
+    await save(KEY, COMMIT, NOW, null);
+    assert.deepEqual(await store.read(KEY, COMMIT.headSha), COMMIT);
+    assert.deepEqual(await patches(), []);
   });
 
   it("outlive the commits: a new head, the closing and the age of the bundle", async () => {

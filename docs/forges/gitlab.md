@@ -242,7 +242,7 @@ Access levels map to Hail's permission levels as: Owner (50) `admin`, Maintainer
 
 **Label consent.** The events are read first and the merge request's labels second, so a label removed in between reads as absent. If the newest event for the label is a removal while the label is present, the two reads contradict each other and the read fails as `transient`; it is repeated, not interpreted. The read needs no more than the Reporter role the token already has for merge requests.
 
-The permission lookup is exported as `gitlabPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet). It answers for the account id only and never reads a username.
+The permission lookup is exported as `gitlabPermissionLookup` and is on the host object as `permissionLookup`. It answers for the account id only and never reads a username.
 
 ### Text that the fixer may read
 

@@ -251,7 +251,8 @@ describe("settings and instructions", () => {
       const read: PullRequest = { ...pull };
       if (editor === undefined) delete (read as { bodyLastEditor?: unknown }).bodyLastEditor;
       else Object.assign(read, { bodyLastEditor: editor });
-      const { specLines, ignoredSpecLines } = instructionsOf(config, repo, read);
+      const revisions = [{ body: pull.body, editor: editor ?? trusted }];
+      const { specLines, ignoredSpecLines } = instructionsOf(config, repo, read, null, revisions);
       return [specLines.length, ignoredSpecLines?.reason];
     };
     assert.deepEqual(lines(trusted), [1, undefined]);
@@ -269,27 +270,38 @@ describe("settings and instructions", () => {
     const read = async (
       editor: Actor | null | undefined,
       recorded: readonly (readonly string[] | undefined)[] = [],
+      before = "Adds a widget.",
     ) => {
-      const pull: PullRequest = {
-        ...new FakeCodeHost().addPr({ author, body: "Spec: Written by the last editor" }),
-      };
+      const body = "Spec: Written by the last editor";
+      const pull: PullRequest = { ...new FakeCodeHost().addPr({ author, body }) };
       delete (pull as { bodyLastEditor?: unknown }).bodyLastEditor;
       let asked = 0;
-      const bodyEditor = () => ((asked += 1), Promise.resolve(editor));
+      const revisions = [
+        { body, editor: editor ?? author },
+        { body: before, editor: STRANGER },
+      ];
+      const bodyHistory = () => ((asked += 1), Promise.resolve({ editor, revisions }));
       const history = recorded.map((specLines) => ({ specLines })) as VerdictRecord[];
       const instructions = await readInstructions(config, repo, pull, {
-        host: { editHistory: { bodyEditor } as unknown as NonNullable<CodeHost["editHistory"]> },
+        host: { editHistory: { bodyHistory } as unknown as NonNullable<CodeHost["editHistory"]> },
         history: () => Promise.resolve(history),
         defaultForgeId: "github",
       });
       assert.equal(asked, 1);
       return instructions;
     };
+    const STRANGER: Actor = { id: "9999", login: "mallory", isBot: false };
     const hail: Actor = { id: self?.id ?? "", login: self?.login ?? "", isBot: true };
 
     it("uses the text when its last editor is trusted", async () => {
       assert.deepEqual(await read(null), { specLines: ["Written by the last editor"] });
       assert.deepEqual(await read(author), { specLines: ["Written by the last editor"] });
+    });
+
+    it("uses no line that somebody else had brought in", async () => {
+      const ignoredSpecLines = { count: 1, reason: "line-not-trusted" };
+      const text = "Spec: Written by the last editor\nTypo.";
+      assert.deepEqual(await read(author, [], text), { specLines: [], ignoredSpecLines });
     });
 
     it("keeps the recorded lines, and adds none, when Hail edited the body", async () => {

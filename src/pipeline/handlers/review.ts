@@ -181,7 +181,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       return { kind: "ignored", reason: "pr-not-open", summary: "the pull request is not open" };
     }
     // What a person sees, and what a notice is about: the head on the code host.
-    const at = { threadKey, head: pull.headSha };
+    const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
     const skipped = (reason: string): void => {
       const event = aiSkippedEvent(REVIEW_STEP, threadKey, { run: false, reason });
       if (event !== null) log.event(event.name, event.fields);
@@ -289,7 +289,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const advisory = settings.stages.internal === "advisory";
     const unusableStop = (reason: string, detail: string): OutcomeWithFollowUps =>
       stopWith(
-        reviewUnusableNotice({ ...at, retryTag: settings.retryTag }, reason, detail),
+        reviewUnusableNotice(at, reason, detail),
         "the review produced no usable result within its retries",
       );
     if (unusable > settings.maxAutoRetries) {

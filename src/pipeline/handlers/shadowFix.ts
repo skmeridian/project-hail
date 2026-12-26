@@ -54,7 +54,7 @@ export async function runShadowFix(
   fix: FixSettings | null,
 ): Promise<OutcomeWithFollowUps> {
   const { ctx, scope, threadKey, settings } = scene;
-  const at = { threadKey, head: pull.headSha };
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   const resumed = await resumeShadowedFix(deps, scene, pull, commit);
   if (resumed !== null) return resumed;
 
