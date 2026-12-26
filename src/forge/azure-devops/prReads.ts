@@ -1,6 +1,7 @@
 import { HostError } from "../types.js";
 import type { ChangedFile, Mergeability, PrFilter, PrRef, PrSize } from "../types.js";
 import type { PullRequest, RepoRef, Sha } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import { repoWebUrl } from "./context.js";
 import type { AdoContext } from "./context.js";
 import { actorOf, changeStatusOf, labelNamesOf, mergeabilityOf, prStateOf } from "./mappers.js";
@@ -164,7 +165,7 @@ export class AdoPullRequestReads {
     const commit = newest.sourceRefCommit?.commitId.toLowerCase();
     return {
       id: newest.id,
-      ...(commit !== undefined && /^[0-9a-f]{40}$/u.test(commit) ? { commit } : {}),
+      ...(commit !== undefined && isFullCommitId(commit) ? { commit } : {}),
     };
   }
 
