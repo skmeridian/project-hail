@@ -41,6 +41,8 @@ export interface AuditJob {
   readonly scratchDir: string;
   readonly gitSafety: GitSafetyFiles;
   readonly signal: AbortSignal;
+  /** Called when a command could not be ended and may still write to its directories. */
+  onLeft(this: void): void;
 }
 
 /**
@@ -49,7 +51,7 @@ export interface AuditJob {
  * Invariants: only a program that was found outside every checkout before
  * any pull request was looked at; an argument array and no shell; an allowlisted environment
  * without any credential; the whole process tree is gone, and its ledger row
- * released, before a result is returned; a report past the size limit, a
+ * released, before a result is returned, or `onLeft` was called; a report past the size limit, a
  * program that cannot be started and one that was killed all have a null
  * exit code, which no source accepts as a report. The output is untrusted
  * and is never logged.
@@ -84,6 +86,7 @@ export function createAuditRunner(deps: AuditProcessDeps, job: AuditJob): AuditC
           ...{ host: deps.host, ledger: deps.ledger, hostName: deps.hostName, log: deps.log },
           ...(deps.inspect === undefined ? {} : { inspect: deps.inspect }),
           now: deps.now,
+          onLeft: job.onLeft,
         },
         {
           ...{ command, args, cwd, env },
@@ -103,8 +106,9 @@ export function createAuditRunner(deps: AuditProcessDeps, job: AuditJob): AuditC
           });
           child.onStderrLine(() => undefined);
           const exit = await child.exited;
+          const left = exit.killFailed === true;
           job.signal.throwIfAborted();
-          const whole = exit.launchError === undefined && !exit.stdoutTruncated;
+          const whole = exit.launchError === undefined && !exit.stdoutTruncated && !left;
           deps.log.event("scan.command", {
             exitCode: exit.exitCode,
             durationMs: exit.durationMs,
