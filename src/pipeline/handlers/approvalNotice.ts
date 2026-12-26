@@ -7,6 +7,7 @@ import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone } from "./effect.js";
 import { postNotice } from "./postNotice.js";
+import { SCANS } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 
 /** Effect kind: this pull request was told that an approval is needed, key the reason ({@link ApprovalAsk.id}). Not bound to a head. */
@@ -26,9 +27,7 @@ export function onlyApprovalsMissing(
   blockers: readonly Blocker[],
   scans: ScanFacts,
 ): readonly Blocker[] | null {
-  const outstanding = [scans.secrets, scans.vulnerabilities].some(
-    ({ outcome }) => outcome === "pending",
-  );
+  const outstanding = SCANS.some((scan) => scans[scan]?.outcome === "pending");
   const own = blockers.length > 0 && blockers.every(({ asks }) => (asks ?? []).length > 0);
   return own && !outstanding ? blockers : null;
 }
@@ -37,10 +36,10 @@ export function onlyApprovalsMissing(
 const asCode = (path: string): string =>
   `\`${quotedPath(path).slice(1, -1).replaceAll("`", "?")}\``;
 
-function pathsOf({ paths = [] }: ApprovalAsk): string {
+function pathsOf({ rule, paths = [] }: ApprovalAsk): string {
   if (paths.length === 0) return "";
   const named = paths.slice(0, MAX_PATHS).map(asCode).join(", ");
-  return ` Files: ${named}${paths.length > MAX_PATHS ? " and others" : ""}.`;
+  return ` Files${rule === undefined ? "" : ` for ${rule}`}: ${named}${paths.length > MAX_PATHS ? " and others" : ""}.`;
 }
 
 /**

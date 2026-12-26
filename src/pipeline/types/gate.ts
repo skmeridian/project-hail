@@ -50,6 +50,8 @@ export interface Blocker {
 export interface ApprovalAsk {
   /** Names the reason within a pull request, whatever the commit: the rule. */
   readonly id: string;
+  /** The operator's own name of the rule, where the paths need one to be told apart. */
+  readonly rule?: string;
   /** Changed paths behind it. Untrusted: quote and bound them before posting. */
   readonly paths?: readonly string[];
 }
