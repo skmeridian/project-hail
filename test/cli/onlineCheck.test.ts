@@ -97,6 +97,26 @@ describe("what the code host says about a trial", () => {
     assert.deepEqual(command.problems, []);
   });
 
+  it("says whether the repository's own rules file is on the default branch", async () => {
+    const repo = { instructions: { file: "AGENTS.md", max_size: "1KB" } };
+    const about = async (text: string | null, failure?: HostError) => {
+      const host = goodHost();
+      const head = await host.repo.branchHead(REPO, "main");
+      if (text !== null) host.setFile(REPO, head ?? "", "AGENTS.md", text);
+      if (failure !== undefined) host.fail("repo.fileAt", failure);
+      const { problems, warnings, notes } = await ask(host, { repo });
+      assert.deepEqual(problems, []);
+      return { warnings: texts(warnings), notes: texts(notes) };
+    };
+    const good = await about("Name every widget in lower case.");
+    assert.equal(good.warnings, "");
+    assert.match(good.notes, /instructions\.file: is on the default branch: 32 bytes/u);
+    assert.match((await about(null)).warnings, /instructions\.file: is not on the default branch/u);
+    assert.match((await about("x".repeat(1_025))).warnings, /larger than .*\(1KB\)/u);
+    const refused = await about("x", new HostError("forbidden", "no", 403));
+    assert.match(refused.warnings, /could not be read \(forbidden\)/u);
+  });
+
   it("names an account id that is no account: of a maintainer, a reviewer and Hail itself", async () => {
     const host = new FakeCodeHost({ forgeId: "main" });
     host.addLabel(host.addRepo(SLUG), "bot");

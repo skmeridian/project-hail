@@ -23,7 +23,7 @@ import type { StageOutcome } from "./stageKit.js";
 const EVENT = "scan.skipped";
 
 /**
- * The handler of `run.scan`: both security scans of the head, on a worker
+ * The handler of `run.scan`: the security scans of the head, on a worker
  * with a workspace. The gate is a short job and only reads what this stores.
  *
  * Invariants:
@@ -35,7 +35,7 @@ const EVENT = "scan.skipped";
  *   gate, which is woken, posts the one notice. A job that fails, or is used
  *   up, wakes it the same way (`failedScanWake`).
  * - The finished scan wakes the gate at once. A result that blocks does so
- *   without waiting for the other scan's next try.
+ *   without waiting for another scan's next try.
  * - A job that names a commit of shadow mode is done by `scanUnpushed`.
  * - Results are stored behind the ownership fence, by the scan itself; a job
  *   that is repeated finds them and scans nothing.
@@ -56,10 +56,8 @@ export function scanHandler(deps: GateDeps): Handler {
     const reading = await deps.facts.runScans(pull, {
       ...{ threadKey, jobId: ctx.job.id, signal: ctx.signal },
     });
-    if (reading.secrets.head !== head || reading.vulnerabilities.head !== head) {
-      return moved();
-    }
-    const outcomes = SCANS.map((scan) => reading[scan].outcome);
+    if (SCANS.some((scan) => (reading[scan]?.head ?? head) !== head)) return moved();
+    const outcomes = SCANS.map((scan) => reading[scan]?.outcome);
     const wake = stepJob("run.merge", threadKey, head);
     const failed = outcomes.includes("unreadable");
     if (failed) {
@@ -81,7 +79,7 @@ export function scanHandler(deps: GateDeps): Handler {
       await deps.effects.clearHead(threadKey, SCAN_ENDED_EFFECT, head);
     }
     const endedAs = (outcome: ScanInput["outcome"]) => {
-      const scans = SCANS.filter((scan) => reading[scan].outcome === outcome);
+      const scans = SCANS.filter((scan) => reading[scan]?.outcome === outcome);
       return scans.length === 0 ? null : Object.fromEntries(scans.map((scan) => [scan, outcome]));
     };
     const unreadable = endedAs("unreadable");

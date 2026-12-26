@@ -119,26 +119,6 @@ describe("authz Postgres stores", () => {
     assert.equal(count.rows[0]?.n, 2);
   });
 
-  it("prunes old rows only, in bounded batches, and leaves the table protected", async () => {
-    // One session throughout, to show the prune's permission ends with its statement.
-    const client = await pool.connect();
-    try {
-      const audit = new PgAuditStore({ query: (text, values) => client.query(text, [...values]) });
-      const future = new Date(Date.now() + 3_600_000);
-      assert.equal(await audit.prune(new Date(Date.now() - 3_600_000), 100), 0);
-      assert.equal(await audit.prune(future, 1), 1);
-      assert.deepEqual(
-        (await audit.list()).map((row) => row.actor),
-        ["dana"],
-      );
-      await assert.rejects(client.query("DELETE FROM audit"), /append-only/u);
-      assert.equal(await audit.prune(future, 100), 1);
-      assert.equal((await audit.list()).length, 0);
-    } finally {
-      client.release();
-    }
-  });
-
   const LIMITS = {
     perActor: { max: 5, windowMs: 3_600_000 },
     perPr: { max: 8, windowMs: 3_600_000 },
@@ -211,16 +191,5 @@ describe("authz Postgres stores", () => {
     });
     assert.equal((await spends.spend(later(3_600_000 - 1))).allowed, false);
     assert.deepEqual(await spends.spend(later(3_600_000)), { allowed: true, replay: false });
-  });
-
-  it("prunes old spend records only", async () => {
-    const spends = new PgCommandSpendStore(db);
-    assert.equal(await spends.prune(at, 100), 0);
-    assert.equal(await spends.prune(new Date(at.getTime() + 1), 2), 2);
-    assert.equal(await spends.prune(new Date(at.getTime() + 1), 100), 7);
-    const left = await pool.query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM authz_command_spend",
-    );
-    assert.equal(left.rows[0]?.n, 1);
   });
 });

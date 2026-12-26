@@ -28,6 +28,10 @@ describe("hail config check, on a code host whose rules Hail cannot read", () =>
     assert.match(note, /is on gitlab.*approvals.*not looked at.*checks\.required/u);
   });
 
+  it("says nothing on Gitea, where a protected branch refuses instead", () => {
+    assert.deepEqual(notes({ ...GITLAB, kind: "gitea" }), []);
+  });
+
   it("says nothing on GitHub or for a repository that is off", () => {
     assert.deepEqual(notes(null), []);
     assert.deepEqual(notes(GITLAB, "off"), []);

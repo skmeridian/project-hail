@@ -37,6 +37,20 @@ async function fixStart(
   return at;
 }
 
+/** Why a notice does not recommend to try again, as its terminal row keeps it for `hail status`. */
+export interface RuledOutRetry {
+  /** The code of the limit that would stop the retry. */
+  readonly retryLimit: string;
+  /** Set when no `extend` lifts that limit. */
+  readonly retryAtCeiling?: true;
+}
+
+/** A notice as it is posted, and what is stored with it where its retry was ruled out. */
+export interface AdvisedNotice {
+  readonly notice: Notice;
+  readonly ruledOut: RuledOutRetry | null;
+}
+
 function failedStep(payload: JsonObject): LoopStep | null {
   const kind = payload["failedKind"];
   return typeof kind === "string" ? loopStepOf(kind as JobKind) : null;
@@ -46,7 +60,8 @@ function failedStep(payload: JsonObject): LoopStep | null {
  * The notice without a recommendation to try again at a commit where a limit
  * would stop the retry at once. The governor is asked what the command and
  * the step behind it will ask, and what it says lifts the limit takes the
- * place of the advice.
+ * place of the advice. The limit is handed back as well, to be stored with
+ * the notice: it is a fact of that moment, and a later `extend` makes it void.
  *
  * Invariants:
  * - It only reads: no extension is spent on the question.
@@ -57,9 +72,10 @@ export async function withPossibleRetry(
   { deps, scope, log }: { deps: HandlerDeps; scope: Scope; log: Pick<Logger, "event"> },
   notice: Notice,
   payload: JsonObject,
-): Promise<Notice> {
+): Promise<AdvisedNotice> {
   const { retry } = scope.settings.tags;
-  if (!mentionsRetry(notice.actions, retry)) return notice;
+  const asItWas = { notice, ruledOut: null };
+  if (!mentionsRetry(notice.actions, retry)) return asItWas;
   const { threadKey, head, kind } = notice;
   const first = loopStepOf(firstStage(deps.stages(scope.repo)));
   const next = NEXT_STEP[kind] ?? failedStep(payload);
@@ -74,12 +90,18 @@ export async function withPossibleRetry(
       if (verdict.action === "continue") continue;
       log.event("notice.retry-ruled-out", { head, step, reason: verdict.reason });
       const instead = `Trying again at this commit would stop at a limit. ${verdict.detail}`;
-      return { ...notice, actions: withoutRetry(notice.actions, retry, instead) };
+      return {
+        notice: { ...notice, actions: withoutRetry(notice.actions, retry, instead) },
+        ruledOut: {
+          retryLimit: verdict.reason,
+          ...(verdict.atCeiling === true ? { retryAtCeiling: true } : {}),
+        },
+      };
     }
   } catch (error) {
     log.event("notice.limits-unread", {
       ...{ head, error: error instanceof Error ? error.name : "unknown" },
     });
   }
-  return notice;
+  return asItWas;
 }
