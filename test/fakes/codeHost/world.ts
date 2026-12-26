@@ -42,7 +42,7 @@ export type FakeOp =
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
   | "checks.requiredFor"
-  | `repo.${"stableId" | "defaultBranch" | "branchHead" | "deleteBranch"}`
+  | `repo.${"stableId" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
   | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
@@ -133,6 +133,8 @@ export interface RepoRecord {
   readonly slug: string;
   defaultBranch: string;
   readonly branches: Map<string, Sha>;
+  /** Texts by `<commit>:<path>`. */
+  readonly files: Map<string, string>;
   readonly labelDefs: Map<string, { color: string; description?: string }>;
   readonly prs: Map<number, PrRecord>;
   readonly issues: Map<number, IssueRecord>;
@@ -396,6 +398,7 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
     slug,
     defaultBranch,
     branches: new Map([[defaultBranch, head]]),
+    files: new Map(),
     labelDefs: new Map(),
     prs: new Map(),
     issues: new Map(),

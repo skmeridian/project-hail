@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { HostError, RateLimited } from "../../../src/forge/types.js";
 import { setup } from "./hostSetup.js";
 import { R, repo } from "./restFixtures.js";
+import { StubTransport } from "./stubTransport.js";
 import type { StubReply } from "./stubTransport.js";
 
 const RULES = `${R}/rules/branches/main?per_page=100`;
@@ -328,7 +329,6 @@ describe("rules of classic protection beyond the checks", () => {
       [{ requiresCodeOwnerReviews: true }, [], { codeOwners: true }],
       [{ requiresLinearHistory: true }, [], { methods: LINEAR }],
       [{ requiresSignatures: true }, [], { signed: true }],
-      [{ viewerCanPush: false }, ["restricted pushes"], {}],
     ] as const) {
       for (const [admin, mayBypass] of [
         ...([
@@ -375,5 +375,79 @@ describe("rules of classic protection beyond the checks", () => {
     );
     const later = new HostError("transient", "try again");
     await assert.rejects(left(later), later);
+  });
+});
+
+describe("whether classic protection restricts who may push", () => {
+  const RESTRICTED = {
+    ...{ rules: ["restricted pushes"], terms: NO_TERMS, mayBypass: null, confirmable: false },
+  };
+  const canPush = (viewerCanPush: boolean): StubReply => ({ json: details({ viewerCanPush }) });
+  const over = (transport: StubTransport, push: StubReply | Error): StubTransport =>
+    transport.onGraphql("refUpdateRule", () => push);
+
+  /**
+   * GitHub says no to the credential for reading. `writer` is what it says to
+   * the one that writes; without it the test fails when that one is used.
+   */
+  async function ask(writes: boolean | Error, writer?: StubReply | Error, reads = false) {
+    const readTransport = over(new StubTransport(), canPush(reads));
+    readTransport
+      .on("GET", BRANCH, { json: classic([]) })
+      .on("GET", RULES, { json: [] })
+      .on("GET", R, { json: { permissions: { admin: false } } });
+    const { transport, host } = setup("app", {
+      readTransport,
+      mayWriteContents: () =>
+        writes instanceof Error ? Promise.reject(writes) : Promise.resolve(writes),
+    });
+    if (writer !== undefined) over(transport, writer);
+    const { leftToHost, pushUnknown } = await host.checks.requiredFor(repo, "main");
+    assert.deepEqual(transport.writes, [], "asking changes nothing");
+    return { leftToHost, pushUnknown, asked: transport.calls.length };
+  }
+  const unknown = (asked: number) => ({ leftToHost: [], pushUnknown: true, asked });
+
+  it("is not known to an App that may only read, and no writing credential is asked for", async () => {
+    assert.deepEqual(await ask(false), unknown(0));
+  });
+
+  it("is what GitHub says to the credential that merges, for an App that may write", async () => {
+    const { leftToHost, pushUnknown, asked } = await ask(true, canPush(false));
+    assert.deepEqual([leftToHost, pushUnknown, asked], [[RESTRICTED], undefined, 1]);
+    const free = await ask(true, canPush(true));
+    assert.deepEqual([free.leftToHost, free.pushUnknown, free.asked], [[], undefined, 1]);
+    const read = await ask(new Error("not asked"), undefined, true);
+    assert.deepEqual([read.leftToHost, read.pushUnknown, read.asked], [[], undefined, 0]);
+  });
+
+  it("is not known without a usable answer, and never judged on one that may come later", async () => {
+    assert.deepEqual(await ask(forbidden), unknown(0));
+    for (const answer of [forbidden, { json: details(null) }]) {
+      assert.deepEqual(await ask(true, answer), unknown(1));
+    }
+    const later = new HostError("transient", "try again");
+    await assert.rejects(ask(later), later);
+    await assert.rejects(ask(true, later), later);
+  });
+
+  it("is a rule for a plain token only where GitHub shows that the token may write", async () => {
+    const plain = async (repository: Record<string, unknown>, readToken: boolean) => {
+      const reads = over(new StubTransport(), canPush(false));
+      const { transport, host } = setup("user", readToken ? { readTransport: reads } : {});
+      over(transport, canPush(false)).on("GET", R, { json: repository });
+      for (const each of [reads, transport]) {
+        each.on("GET", BRANCH, { json: classic([]) }).on("GET", RULES, { json: [] });
+      }
+      reads.on("GET", R, { json: {} });
+      const { leftToHost, pushUnknown } = await host.checks.requiredFor(repo, "main");
+      return [leftToHost, pushUnknown];
+    };
+    for (const readToken of [false, true]) {
+      const writes = { allow_squash_merge: true, permissions: { push: true } };
+      assert.deepEqual(await plain(writes, readToken), [[RESTRICTED], undefined]);
+      const reads = { permissions: { push: false, pull: false } };
+      assert.deepEqual(await plain(reads, readToken), [[], true]);
+    }
   });
 });
