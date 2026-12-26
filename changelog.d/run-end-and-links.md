@@ -1,0 +1,1 @@
+Security: Nothing is taken over from a run whose process could not be ended, `checks.commands` and claimed tests do not run on a commit with a symbolic link that leads out of the repository, and the fixer may not change `.gitattributes` or `.gitmodules` unless `fix.protected_paths` says otherwise. A merge whose lockfile rebuild throws or is aborted is put back.

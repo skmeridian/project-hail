@@ -40,6 +40,7 @@ export function toLoopLimits(repo: RepoConfig): LoopLimitsConfig {
         maxGrowth: {
           percent: limits.fix.max_growth.percent,
           floorLines: limits.fix.max_growth.floor_lines,
+          maxLines: limits.fix.max_growth.max_lines,
           action: limits.fix.max_growth.action,
         },
       },

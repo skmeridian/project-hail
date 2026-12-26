@@ -101,6 +101,40 @@ describe("runJanitor: processes, branches and other non-path kinds", () => {
     await world.destroy();
   });
 
+  it("leaves a process whose worker still runs, and the files of ended jobs with it", async () => {
+    const world = await makeWorld(temp);
+    const ws = await world.workspace("ws", job("41"));
+    const owner: OwnerRef = { kind: "run", id: "run-1" };
+    await world.store.register({ kind: "process", locator: "4242", host: HOST, owner });
+    world.advance(HOUR);
+    const killed: string[] = [];
+    const pass = (starterLives: () => Promise<boolean>) =>
+      runJanitor(
+        world.deps({
+          starterLives,
+          removers: {
+            process: ({ locator }) => {
+              killed.push(locator);
+              return Promise.resolve({ removed: true });
+            },
+          },
+        }),
+      );
+
+    for (const lives of [() => Promise.resolve(true), () => Promise.reject(new Error("no list"))]) {
+      assert.deepEqual(outcome(await pass(lives)), [
+        "skipped owner-gone 4242",
+        "skipped owner-gone ws",
+      ]);
+    }
+    assert.deepEqual([killed, await exists(ws.locator)], [[], true]);
+
+    const last = await pass(() => Promise.resolve(false));
+    assert.deepEqual(outcome(last), ["done owner-gone 4242", "done owner-gone ws"]);
+    assert.deepEqual([killed, await exists(ws.locator)], [["4242"], false]);
+    await world.destroy();
+  });
+
   it("does not delete a path whose process could not be stopped, and does the rest", async () => {
     const world = await makeWorld(temp);
     const ws = await world.workspace("ws", job("41"));
@@ -204,6 +238,18 @@ describe("runJanitor: pruning, stores and the disk budget", () => {
     assert.deepEqual(outcome(report), ["done prune-age emptied", "done prune-age old.jsonl"]);
     assert.equal(report.bytes, 300);
     assert.equal(await exists(recent), true);
+    await world.destroy();
+  });
+
+  it("removes the directory of a pull request some time after its last log", async () => {
+    const world = await makeWorld(temp);
+    const dir = path.join(world.transcripts, "pr-7");
+    await writeFile(path.join(dir, "run.log"), 300);
+    await age(path.join(dir, "run.log"), 20 * DAY);
+    assert.deepEqual(outcome(await runJanitor(world.deps())), ["done prune-age run.log"]);
+    world.advance(4 * DAY);
+    assert.deepEqual(outcome(await runJanitor(world.deps())), ["done prune-age pr-7"]);
+    assert.equal(await exists(dir), false);
     await world.destroy();
   });
 

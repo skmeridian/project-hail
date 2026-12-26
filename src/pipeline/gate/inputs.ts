@@ -1,4 +1,4 @@
-import type { Actor, RulesLeftToHost, UnreadRules } from "../../forge/types.js";
+import type { Actor, BotAccounts, RulesLeftToHost, UnreadRules } from "../../forge/types.js";
 import type { Readable, Unread } from "../types.js";
 
 /**
@@ -6,6 +6,12 @@ import type { Readable, Unread } from "../types.js";
  * to the commit it was computed for: the gate treats a result for any other
  * commit as not available, so a stale answer can never open it.
  */
+
+/** A required check nobody in particular may satisfy, and who reported it. */
+export interface UnboundCheck {
+  readonly name: string;
+  readonly reportedBy: readonly string[];
+}
 
 /**
  * What Hail knows of the code host's rules about a merge.
@@ -60,6 +66,13 @@ export interface ChecksInput {
    * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
+  /**
+   * With `required-unbound`: each required check that names no producer, and
+   * the ids that reported a result under its name at this commit. Names and
+   * ids come from the code host. The ids are for a person to look at: that
+   * somebody reported a check is no reason to trust them with it.
+   */
+  readonly unbound?: readonly UnboundCheck[];
   /** On an `unreadable` verdict: the cause passes by itself (a timeout, a server error), so retry quietly. */
   readonly transient?: boolean;
   /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
@@ -96,18 +109,50 @@ export interface BudgetInput {
   readonly stopped: boolean;
 }
 
+/** A fix the host verified, and what that says about the current head. */
+export interface VerifiedFixInput {
+  /** The id of the review thread the fix answers. */
+  readonly thread: string;
+  readonly sha: string;
+  /**
+   * `measured`: the test ran on this very head. `contained`: it ran on
+   * another one, and this head has the commit in its history. A later commit
+   * may have undone the fix, so the gate counts that only with a required review.
+   */
+  readonly at: "measured" | "contained";
+}
+
+/** The base branch of the pull request, read just now. */
+export interface BaseInput {
+  /** Its name. Untrusted text. */
+  readonly branch: string;
+  /** True for the default branch and for one the operator listed. */
+  readonly mergesInto: boolean;
+  /** The open pull request whose head is the base branch. Null: none is open, or `mergesInto`. */
+  readonly stackedOn: number | null;
+}
+
 /** Everything the gate reads besides the snapshot. */
 export interface GateInputs {
   readonly checks: ChecksInput;
   readonly secrets: ScanInput;
   readonly vulnerabilities: ScanInput;
   readonly budget: BudgetInput;
+  /** Whether Hail merges into the branch the pull request points at. */
+  readonly base: Readable<BaseInput>;
   /**
-   * True when a trusted instruction (a command, a new `Spec:` line) is newer
-   * than the review verdict, or fix work is still queued for this thread.
+   * True when a trusted instruction is newer than the review verdict: fix
+   * work is still queued for this thread.
    * Merging then would skip work a human asked for.
    */
   readonly pendingInstruction: Readable<boolean>;
+  /**
+   * True while a comment, or an event about the pull request, that nobody
+   * handled yet could change the decision. Merging then would overtake it.
+   * `role-unread` when only an `off` is left of which nobody can tell whether
+   * it counts, because a role could not be read.
+   */
+  readonly newComments: Readable<boolean | "role-unread">;
   /**
    * The wait already on record for this thread and head, from the wait
    * store: which blocker reason it is waiting on and since when. Null or
@@ -125,13 +170,22 @@ export interface GateInputs {
     readonly botId: string | null;
     readonly trustedIds: readonly string[];
     /**
-     * Commits whose fix claim the host verified (the fixer's claim record).
-     * The bot's own "Fixed in <sha>" reply answers a thread only when it
-     * names one of these. Absent: none is verified, so no such reply counts.
+     * The fixes the host verified, each for one review thread. The bot's own
+     * "Fixed in <sha>" reply answers its thread only when it names one of
+     * these. Absent: none is verified, so no such reply counts.
      */
-    readonly verifiedFixes?: readonly string[];
+    readonly verifiedFixes?: readonly VerifiedFixInput[];
+    /**
+     * The threads for which the host recorded that the bot's reply declines or
+     * defers the finding in the canonical form. Such a reply answers only
+     * these, whatever its text says now: an account with write access can
+     * change it. Absent: none.
+     */
+    readonly settledThreads?: readonly string[];
     /** Every account id that is Hail itself; its approvals never count. Absent: `botId` alone. */
     readonly selfIds?: readonly string[];
+    /** Hail and every other listed bot; none of them is a person whose approval counts. Absent: `selfIds` alone. */
+    readonly bots?: BotAccounts;
   };
   /**
    * When the current head was first seen. A park waits for an event about

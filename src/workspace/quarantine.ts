@@ -17,17 +17,23 @@ import { listPlain, openPlain } from "./plainFile.js";
 export interface QuarantineLimits {
   readonly maxFiles: number;
   readonly maxBytes: number;
+  /** How long git may list what commits are made of, each time it is asked. */
+  readonly listMs: number;
+  /** How much it may print then. An object takes 41 bytes, or 65 with SHA-256. */
+  readonly listBytes: number;
 }
 
 export const QUARANTINE_LIMITS: QuarantineLimits = {
   maxFiles: 100_000,
   maxBytes: 2 * 1024 * 1024 * 1024,
+  listMs: 60_000,
+  listBytes: 32 * 1024 * 1024,
 };
 
 /**
  * Why a commit was not taken over:
  * - `not-plain`: the object store, or a part of it, is no plain directory or file;
- * - `limit`: it holds more than {@link QuarantineLimits};
+ * - `limit`: it holds more, or looking through the history took more, than {@link QuarantineLimits};
  * - `unreadable`: an object is missing, damaged or not what its name says;
  * - `foreign-object`: the commits need an object that neither the agent made
  *   nor the history of a commit the host vouches for holds.
@@ -81,7 +87,7 @@ export async function importAgentCommit(
   git: GitRunner,
   commit: AgentCommit,
 ): Promise<RefusedObjects | null> {
-  const { host, sha, vouched } = commit;
+  const { host, sha, vouched, limits = QUARANTINE_LIMITS } = commit;
   const dir = path.join(commit.tempDir, `objects-${randomBytes(6).toString("hex")}`);
   try {
     await makeRepository(dir, vouched[0].length === 64);
@@ -97,18 +103,13 @@ export async function importAgentCommit(
     }
     const needs = async (env: Readonly<Record<string, string>>): Promise<Needed[]> =>
       neededObjects(
-        (
-          await git.run(["rev-list", "--objects", `${sha}^{commit}`, "--not", ...vouched], {
-            ...host,
-            env,
-          })
-        ).stdout,
+        await listObjects(git, { ...host, env }, [`${sha}^{commit}`, "--not", ...vouched], limits),
       );
     const wanted = await needs({ GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(dir, "objects") });
     const own = await transfer(git, commit, copied, dir, wanted);
     // Asked again without the copy: this is what the host has from now on.
     const left = (await needs({})).filter(({ id }) => !own.has(id));
-    if (!(await areInHistory(git, host, vouched, left))) return "foreign-object";
+    if (!(await areInHistory(git, host, vouched, left, limits))) return "foreign-object";
     return (await git.text(["cat-file", "-t", sha], host)) === "commit" ? null : "unreadable";
   } catch (error) {
     if (error instanceof Refused) return error.reason;
@@ -162,6 +163,23 @@ async function copyObjects(commit: AgentCommit, dir: string): Promise<void> {
     const names = await listPlain(commit.agentDir, ...store, folder);
     if (names === null) throw new Refused("not-plain");
     for (const name of names) if (wanted.test(name)) await copy(folder, name);
+  }
+}
+
+/** Runs `rev-list --objects` within the limits. What it reads can be as long as the longest history in the store. */
+async function listObjects(
+  git: GitRunner,
+  at: GitRunOptions,
+  args: readonly string[],
+  { listMs, listBytes }: QuarantineLimits,
+): Promise<string> {
+  try {
+    const options = { ...at, timeoutMs: listMs, maxOutputBytes: listBytes };
+    return (await git.run(["rev-list", "--objects", ...args], options)).stdout;
+  } catch (error) {
+    // Ended by the host. The same history takes as much the next time.
+    if (error instanceof GitError && error.exitCode === null) throw new Refused("limit");
+    throw error;
   }
 }
 
@@ -231,15 +249,21 @@ async function areInHistory(
   host: GitRunOptions,
   heads: readonly string[],
   objects: readonly Needed[],
+  limits: QuarantineLimits,
 ): Promise<boolean> {
   if (objects.some(({ at }) => at === undefined)) return false;
   const left = new Set(objects.map(({ id }) => id));
   const look = async (paths: readonly string[]): Promise<void> => {
-    const listed = await git.run(
-      ["rev-list", "--objects", ...heads, ...(paths.length === 0 ? [] : ["--", ...paths])],
-      { ...host, env: { GIT_LITERAL_PATHSPECS: "1" } },
-    );
-    for (const { id } of neededObjects(listed.stdout)) left.delete(id);
+    const at = { ...host, env: { GIT_LITERAL_PATHSPECS: "1" } };
+    const args = ["--no-object-names", ...heads, ...(paths.length === 0 ? [] : ["--", ...paths])];
+    const listed = await listObjects(git, at, args, limits);
+    // Looked through in place: a long history has a great many.
+    for (let from = 0; from < listed.length && left.size > 0;) {
+      const end = listed.indexOf("\n", from);
+      const next = end < 0 ? listed.length : end;
+      left.delete(listed.slice(from, next));
+      from = next + 1;
+    }
   };
   if (left.size === 0) return true;
   // An older version is nearly always taken up again at its own path, which is quick to look through.

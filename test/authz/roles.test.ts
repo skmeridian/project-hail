@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { HostError, RateLimited } from "../../src/forge/types.js";
-import { readRole, readRoleFacts } from "../../src/authz/roleReader.js";
-import { NO_ROLE_SOURCES, isBotIdentity, resolveRole } from "../../src/authz/roles.js";
+import { DEFAULT_PERMISSION_MATRIX, authorize } from "../../src/authz/matrix.js";
+import { askedOnce, readRole, readRoleFacts } from "../../src/authz/roleReader.js";
+import { DEFAULT_FORGE_PERMISSION_ROLES, NO_ROLE_SOURCES } from "../../src/authz/roles.js";
+import { isBotIdentity, resolveRole } from "../../src/authz/roles.js";
+import { ACTIONS } from "../../src/authz/types.js";
 import type { ForgePermission, Role, RoleFacts, RoleSources } from "../../src/authz/types.js";
 import { FakePermissionLookup } from "../fakes/permissionLookup.js";
 
@@ -193,6 +196,55 @@ describe("readRoleFacts", () => {
       (await readRole(lookup, LIVE_SOURCES, { actor: renamed, repo: REPO })).resolution.role,
       "maintainer",
     );
+  });
+
+  it("does not ask about a role the account lists already grant", async () => {
+    const lookup = new FakePermissionLookup();
+    lookup.failTransiently();
+    // Alice is a listed maintainer, and no configured source grants more than that.
+    const listed = await readRole(lookup, LIVE_SOURCES, { actor: alice, repo: REPO });
+    assert.deepEqual(listed.resolution, { role: "maintainer", source: "explicit", unreadable: [] });
+    assert.deepEqual(lookup.calls, []);
+    // Bob is a listed contributor, so both sources could still raise him.
+    await readRole(lookup, LIVE_SOURCES, { actor: bob, repo: REPO });
+    assert.equal(lookup.calls.length, 2);
+  });
+
+  it("asks once per account through askedOnce, and remembers a failure too", async () => {
+    const lookup = new FakePermissionLookup();
+    lookup.setPermission(mallory.id, "admin");
+    const once = askedOnce(lookup);
+    assert.equal(await once?.permissionOf(REPO, mallory), "admin");
+    lookup.setPermission(mallory.id, "none");
+    assert.equal(await once?.permissionOf(REPO, mallory), "admin");
+    assert.equal(await once?.isTeamMember?.(REPO, "widget-maintainers", mallory), false);
+    assert.equal(await once?.isTeamMember?.(REPO, "widget-maintainers", mallory), false);
+    assert.equal(lookup.calls.length, 2);
+
+    lookup.failTransiently();
+    await assert.rejects(async () => once?.permissionOf(REPO, bob));
+    await assert.rejects(async () => once?.permissionOf(REPO, bob));
+    assert.equal(lookup.calls.length, 3);
+    // The same login with another id is another account.
+    lookup.failWith = null;
+    assert.equal(await once?.permissionOf(REPO, { ...mallory, id: "u-780" }), "none");
+
+    assert.equal(askedOnce(undefined), undefined);
+    const noTeams = askedOnce({ permissionOf: () => Promise.resolve("read" as const) });
+    assert.equal(typeof noTeams?.isTeamMember, "undefined");
+  });
+
+  it("opens no action to read access, however the levels are mapped", () => {
+    const sources: RoleSources = {
+      ...LIVE_SOURCES,
+      forgePermission: { ...DEFAULT_FORGE_PERMISSION_ROLES, read: "operator", none: "operator" },
+    };
+    for (const level of ["read", "none"] as const) {
+      const { role } = resolveRole(mallory, sources, { ...NO_FACTS, forgePermission: ok(level) });
+      for (const action of ACTIONS) {
+        assert.equal(authorize(action, role, DEFAULT_PERMISSION_MATRIX).allowed, false, action);
+      }
+    }
   });
 
   it("turns a failed read into an unreadable fact", async () => {

@@ -75,6 +75,11 @@ describe("formatStatsdLines", () => {
     );
   });
 
+  it("puts the configured prefix in place of the leading name", () => {
+    const [line] = formatStatsdLines(sample("hail_plain_total", "inc", 1), "statsd", "bots.$&");
+    assert.equal(line, "bots.$&_plain_total:1|c");
+  });
+
   it("never writes exponent notation", () => {
     const [line] = formatStatsdLines(sample("hail_plain_total", "inc", 0.0000001234), "dogstatsd");
     assert.equal(line, "hail_plain_total:0|c");
@@ -124,6 +129,28 @@ describe("createStatsdExporter", () => {
 });
 
 describe("udpSender", () => {
+  it("delivers what was sent right before the close", async () => {
+    const receiver = createSocket("udp4");
+    try {
+      const port = await new Promise<number>((resolve) => {
+        receiver.bind(0, "127.0.0.1", () => {
+          resolve(receiver.address().port);
+        });
+      });
+      const received = new Promise<string>((resolve) => {
+        receiver.once("message", (message) => {
+          resolve(message.toString("utf8"));
+        });
+      });
+      const sender = udpSender("localhost", port);
+      sender.send(Buffer.from("last"));
+      await sender.close();
+      assert.equal(await received, "last");
+    } finally {
+      receiver.close();
+    }
+  });
+
   it("delivers a datagram on the loopback interface and closes cleanly", async () => {
     const receiver = createSocket("udp4");
     try {
