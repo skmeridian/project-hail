@@ -294,6 +294,8 @@ defaults:
     # Needed only to merge while no review stage is required.
     allow_unreviewed: false
     title_template: "{title} (#{number})"
+    # Merged into besides the default branch. A pull request on any other branch is only reviewed.
+    base_branches: [release/1.x]
     delete_branch: true
     timezone: Europe/Amsterdam
     windows:
