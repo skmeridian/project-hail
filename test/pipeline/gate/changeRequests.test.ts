@@ -127,7 +127,7 @@ test("the notice counts an account once, by its id and its latest request", () =
   };
   const later = { ...first, reviewId: "8", trusted: true, submittedAt: "2026-01-02T12:00:00Z" };
   const say = (standing: ChangeRequest[]): string =>
-    describeChangeRequests({ clearTag: "bot:clear-review", standing });
+    describeChangeRequests({ clearTag: "bot:clear-review", fixTag: "bot:fix", standing });
   const text = say([first, later]);
   assert.match(text, /^1 account\(s\)/u);
   assert.match(
