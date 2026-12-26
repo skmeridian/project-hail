@@ -182,10 +182,11 @@ export interface EffectLedger extends EffectStore {
   /**
    * Removes an `attempted` row whose caller promised to say when its request
    * leaves and never did ({@link neverLeft}). One statement, so of this and
-   * {@link markLeaving} only one can win. Needs no lease: whoever lost the row sends nothing.
+   * {@link markLeaving} only one can win. Only while the lease of the job that asks still matches:
+   * a job that lost its claim must not touch the attempt of the next holder.
    * @returns whether it was removed.
    */
-  takeBackNeverLeft(threadKey: string, kind: string, key: string): Promise<boolean>;
+  takeBackNeverLeft(threadKey: string, kind: string, key: string, lease: Lease): Promise<boolean>;
   /** -> `confirmed`, after the write returned or a read proved it. Idempotent. */
   confirm(threadKey: string, kind: string, key: string, detail?: JsonObject): Promise<void>;
   /**

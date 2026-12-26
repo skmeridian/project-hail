@@ -291,8 +291,8 @@ export class GitHubApi {
   /**
    * The error of an answer that lists errors. An error without a `type` says
    * nothing about a mutation: it may come after the change was made. So its
-   * outcome is unknown (`transient`), whatever else the list holds; for a
-   * query it is `validation`.
+   * outcome is unknown (`transient`), whatever else the list or the headers
+   * say, also about a rate limit; for a query it is `validation`.
    */
   private graphqlError(
     errors: readonly unknown[],
@@ -304,8 +304,9 @@ export class GitHubApi {
     const types = errors.map((error) =>
       isRecord(error) && typeof error["type"] === "string" ? error["type"] : "UNKNOWN",
     );
-    const unknown = !reads && types.includes("UNKNOWN");
     const summary = `GitHub GraphQL error: ${[...new Set(types)].join(", ")}`;
+    // First: a rate limit counts as proof that nothing was done.
+    if (!reads && types.includes("UNKNOWN")) return new HostError("transient", summary);
     // A GraphQL rate limit arrives as status 200 with an error list; the
     // headers say which limit it was and when to come back.
     const retryAfter = Number(response.headers["retry-after"]);
@@ -313,8 +314,7 @@ export class GitHubApi {
       const resetAt = pauseEnd(this.now().getTime() + retryAfter * 1000, this.now());
       return new RateLimited(summary, "secondary", resetAt);
     }
-    // That none are left is no proof that this request was refused: it may have been the last one.
-    const spent = !unknown && response.headers["x-ratelimit-remaining"] === "0";
+    const spent = response.headers["x-ratelimit-remaining"] === "0";
     if (types.includes("RATE_LIMITED") || spent) {
       const reset = Number(response.headers["x-ratelimit-reset"]);
       const resetAt =
@@ -323,7 +323,6 @@ export class GitHubApi {
           : new Date(this.now().getTime() + 60_000);
       return new RateLimited(summary, "primary", resetAt);
     }
-    if (unknown) return new HostError("transient", summary);
     if (types.includes("NOT_FOUND")) return new HostError("not_found", summary);
     if (types.includes("FORBIDDEN") || types.includes("INSUFFICIENT_SCOPES")) {
       return new HostError("forbidden", summary);

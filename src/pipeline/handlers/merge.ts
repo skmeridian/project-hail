@@ -125,13 +125,13 @@ export function mergeHandler(deps: GateDeps): Handler {
  */
 async function takeBack(
   { effects }: GateDeps,
-  { log }: HandlerContext,
+  { log, lease }: HandlerContext,
   threadKey: string,
   head: string,
 ): Promise<void> {
   const key = await liveKeyOf({ effects }, { threadKey, kind: MERGE_EFFECT, key: head });
   if (!neverLeft(await effects.get(threadKey, MERGE_EFFECT, key))) return;
-  if (await effects.takeBackNeverLeft(threadKey, MERGE_EFFECT, key)) {
+  if (await effects.takeBackNeverLeft(threadKey, MERGE_EFFECT, key, lease)) {
     await effects.clearHead(threadKey, MERGE_READ_EFFECT, head);
     log.event("merge.attempt-taken-back", { head });
   }
@@ -219,7 +219,7 @@ async function mergeHead(
   }
   const last = await lastLook(run, fresh);
   if (last.kind !== "plan") {
-    await deps.effects.release(threadKey, MERGE_EFFECT, rowKey);
+    await deps.effects.release(threadKey, MERGE_EFFECT, rowKey, false, ctx.lease);
     return last;
   }
   if (last.mode === "queue") {
@@ -419,8 +419,9 @@ type Answer = Exclude<Sent, { kind: "held-back" }>;
 async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<StageOutcome> {
   const { deps, ctx, threadKey, head, rowKey } = run;
   const mode = planned === "dry-run" || planned === "manual" ? "direct" : planned;
+  // The next holder may have taken the row over and sent its own request, so nothing goes without the claim.
   const release = async (): Promise<void> => {
-    await deps.effects.release(threadKey, MERGE_EFFECT, rowKey, true);
+    if (!(await deps.effects.release(threadKey, MERGE_EFFECT, rowKey, true, ctx.lease))) return;
     await deps.effects.clearHead(threadKey, MERGE_READ_EFFECT, head);
   };
   if (call.kind === "not-held") {

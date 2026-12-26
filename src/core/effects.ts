@@ -261,12 +261,20 @@ export class PgEffectLedger implements EffectLedger {
     return marked.rowCount > 0;
   }
 
-  async takeBackNeverLeft(threadKey: string, kind: string, key: string): Promise<boolean> {
+  async takeBackNeverLeft(
+    threadKey: string,
+    kind: string,
+    key: string,
+    lease: Lease,
+  ): Promise<boolean> {
+    const fence = fenceParams(lease);
+    if (fence === null) return false;
     const result = await this.write(threadKey, "replay-safe", (tx) =>
       tx.query(
-        `DELETE FROM effect WHERE thread_key = $1 AND kind = $2 AND key = $3
-           AND state = 'attempted' AND detail->'${LEFT_FIELD}' = 'false'`,
-        [threadKey, kind, key],
+        `DELETE FROM effect WHERE thread_key = $4 AND kind = $5 AND key = $6
+           AND state = 'attempted' AND detail->'${LEFT_FIELD}' = 'false'
+           AND EXISTS (SELECT 1 FROM job WHERE ${FENCE})`,
+        [...fence, threadKey, kind, key],
       ),
     );
     return result.rowCount > 0;

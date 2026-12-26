@@ -113,8 +113,11 @@ export class MemoryEffectLedger implements EffectLedger {
     return true;
   }
 
-  async takeBackNeverLeft(threadKey: string, kind: string, key: string): Promise<boolean> {
+  async takeBackNeverLeft(
+    ...[threadKey, kind, key]: Parameters<EffectLedger["takeBackNeverLeft"]>
+  ): Promise<boolean> {
     const row = await this.get(threadKey, kind, key);
+    if (this.leaseLost) return false;
     return neverLeft(row) && this.rows.delete(this.id(threadKey, kind, key));
   }
 

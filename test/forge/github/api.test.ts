@@ -143,6 +143,8 @@ describe("GitHubApi: GraphQL", () => {
       [[{ type: "NOT_FOUND" }], {}, "not_found"],
       [[{ type: "UNPROCESSABLE" }], {}, "validation"],
       [[{ type: "RATE_LIMITED" }], spent, "rate_limited"],
+      [[{ type: "RATE_LIMITED" }, { message: "secret text" }], spent, "transient"],
+      [[{ message: "secret text" }], { "retry-after": "120" }, "transient"],
     ] as const) {
       const { api, transport } = setup();
       transport.onGraphql("addStar", () => ({ json: { data: null, errors }, headers }));

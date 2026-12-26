@@ -294,9 +294,11 @@ export function effectLedgerSuite(
       const rows = await Promise.all(["stayed", "left", "old"].map((k) => ledger.get(T1, KIND, k)));
       assert.deepEqual(rows.map(neverLeft), [true, false, false]);
       assert.equal(await jobs.finish(lease, { kind: "done", summary: "ok" }), true);
-      assert.equal(await ledger.takeBackNeverLeft(T1, KIND, "stayed"), true);
-      assert.equal(await ledger.takeBackNeverLeft(T1, KIND, "left"), false);
-      assert.equal(await ledger.takeBackNeverLeft(T1, KIND, "old"), false);
+      assert.equal(await ledger.takeBackNeverLeft(T1, KIND, "stayed", lease), false, "a stale job");
+      const next = await claimLease(jobs);
+      assert.equal(await ledger.takeBackNeverLeft(T1, KIND, "stayed", next), true);
+      assert.equal(await ledger.takeBackNeverLeft(T1, KIND, "left", next), false);
+      assert.equal(await ledger.takeBackNeverLeft(T1, KIND, "old", next), false);
       assert.equal(await ledger.get(T1, KIND, "stayed"), null);
     });
 

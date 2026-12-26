@@ -24,6 +24,9 @@ import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
 const MINUTE = 60_000;
+/** The claim of the next holder. */
+const B: Lease = { jobId: "1", workerId: "host-b:1:g1", attempt: 1, token: "t" };
+type Scene = ReturnType<typeof scene>;
 
 interface Scene {
   readonly h: StageHarness;
@@ -681,6 +684,52 @@ describe("run.merge handler: the merge executor", () => {
       assert.ok(s.h.events().includes("merge.attempt-taken-back"));
     });
 
+    for (const [ending, stop] of [
+      ["is stopped", (s: Scene) => void (s.h.world.killSwitch = true)],
+      ["cannot be read", (s: Scene) => s.h.host.fail("prs.get", "transient", { times: 1 })],
+      ["finds shadow mode", (s: Scene) => void (s.h.mode = "shadow")],
+    ] as const) {
+      it(`live: a job that lost its claim while its last look ${ending} leaves the next holder's request alone`, async () => {
+        const s = scene();
+        const { effects } = s.h;
+        const mark = effects.markAttempted.bind(effects);
+        const release = effects.release.bind(effects);
+        effects.markAttempted = async (...args) => {
+          const marked = await mark(...args);
+          if (args[1] === MERGE_EFFECT) stop(s);
+          return marked;
+        };
+        let taken = 0;
+        effects.release = async (...args) => {
+          if (args[1] === MERGE_EFFECT && taken === 0) {
+            taken += 1;
+            // Now the next holder has taken the row back, made its own attempt and sent it.
+            await effects.takeBackNeverLeft(s.key, MERGE_EFFECT, s.pr.headSha, B);
+            await effects.reserve(s.key, MERGE_EFFECT, s.pr.headSha, s.pr.headSha);
+            await mark(s.key, MERGE_EFFECT, s.pr.headSha, B, true);
+            await effects.markLeaving(s.key, MERGE_EFFECT, s.pr.headSha, B);
+            effects.leaseLost = true;
+          }
+          return release(...args);
+        };
+        await s.merge();
+        assert.equal(taken, 1, "it came to give its attempt back");
+        assert.deepEqual(
+          (await s.row())?.detail,
+          { left: true },
+          "the row of the next holder stays",
+        );
+
+        Object.assign(effects, { markAttempted: mark, release, leaseLost: false });
+        Object.assign(s.h, { mode: "live" });
+        s.h.world.killSwitch = false;
+        s.h.clock.advance(10 * MINUTE);
+        await s.h.store.reap(300);
+        for (let n = 0; n < 4; n += 1) await s.merge();
+        assert.equal(s.sent("prs.merge"), 0, "the one request is that of the next holder");
+      });
+    }
+
     for (const [when, says] of [
       ["the mark is written, before the request", true],
       ["the attempt, by a version that writes no mark", false],
@@ -689,7 +738,7 @@ describe("run.merge handler: the merge executor", () => {
         const s = scene();
         const { effects } = s.h;
         await effects.reserve(s.key, MERGE_EFFECT, s.pr.headSha, s.pr.headSha);
-        const lease: Lease = { jobId: "1", workerId: "host-b:1:g1", attempt: 1, token: "t" };
+        const lease = B;
         await effects.markAttempted(s.key, MERGE_EFFECT, s.pr.headSha, lease, says);
         if (says) await effects.markLeaving(s.key, MERGE_EFFECT, s.pr.headSha, lease);
         for (let n = 0; n < 5; n += 1) await s.merge();

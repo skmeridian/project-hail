@@ -224,8 +224,11 @@ const CASES: Readonly<Record<string, Case>> = {
     write: (s) => s.effects.markLeaving(...EFFECT, claimed()),
   },
   "effects.takeBackNeverLeft": {
-    seed: attempted,
-    write: (s) => s.effects.takeBackNeverLeft(...EFFECT),
+    seed: async (s) => {
+      await claimedJob(s);
+      await attempted(s);
+    },
+    write: (s) => s.effects.takeBackNeverLeft(...EFFECT, claimed()),
   },
   "effects.confirm": { seed: reserved, write: (s) => s.effects.confirm(...EFFECT) },
   "effects.record": { write: (s) => s.effects.record(...EFFECT) },
