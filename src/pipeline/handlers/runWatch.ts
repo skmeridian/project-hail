@@ -58,7 +58,7 @@ async function consentNow(
   if (policy.mode === "command") {
     const { comments } = deps.forges.get(pr.repo.forgeId);
     const listed = await comments.list({ kind: "pr", ...pr });
-    if (deriveCommandConsent(policy, threadKey, listed, consentContext)?.state !== "on") {
+    if (deriveCommandConsent(policy, threadKey, listed, consentContext).record?.state !== "on") {
       await refreshCommandConsent(
         {
           ...{ ...consentContext, policy, store: deps.commandConsent },

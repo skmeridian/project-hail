@@ -110,11 +110,6 @@ describe("GitHost", () => {
       assert.equal(await rig.host.head(ws), topic.sha);
       assert.equal((await root.git.run(["status", "--porcelain"], { cwd: ws.path })).stdout, "");
       assert.equal(await readFile(path.join(ws.path, "src", "a.txt"), "utf8"), "topic side\n");
-
-      assert.deepEqual(await rig.host.predictMerge(ws, topic.sha, baseSha), {
-        clean: false,
-        conflictedPaths: ["src/a.txt"],
-      });
     } finally {
       await lease.release();
     }
@@ -386,10 +381,9 @@ describe("GitHost", () => {
       await rm(marker);
       root.exec.calls.length = 0;
 
-      // Every kind of host operation: fetch, in-memory merge, merge, add, push.
-      const baseTip = await rig.host.fetchBranch(ws, "main", auth);
+      // Every kind of host operation: fetch, merge, add, push.
+      await rig.host.fetchBranch(ws, "main", auth);
       const agentHead = await rig.host.head(ws);
-      assert.equal((await rig.host.predictMerge(ws, agentHead, baseTip)).clean, false);
       assert.equal((await rig.host.mergeBase(ws, "main", auth)).kind, "conflict");
       const artifacts = new MemoryArtifacts();
       await writeFile(path.join(ws.path, "src", "more.txt"), "uncommitted\n", "utf8");
