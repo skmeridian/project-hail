@@ -577,9 +577,10 @@ bot:hold-merge waiting for the release
 - Case does not matter, nor do spaces, list markers, task boxes, headings, emphasis and backticks before the tag. The hidden form may stand anywhere on a line.
 - **A sentence that begins with the tag holds,** even if it only explains the tag. Hail reads a hold generously, because one it missed would let the pull request merge.
 - **Not a hold:** the tag in a fenced code block or a `>` quote, in the middle of a sentence, or as the beginning of a longer word (`bot:hold-merge-later`). An indented line does count, because it may be a nested list item.
-- In the description a hold counts whoever wrote it, because it only stops. Remove the line to lift it.
-- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it. It counts from the moment Hail reads the comment, also when the pull request is opted in only later. So with polling, a comment takes up to one interval.
-- The notice says on which line of the description, or in which comment, the hold stands.
+- In the description a hold counts whoever wrote it, because it only stops. Hail records it at the first sight. **Removing the line lifts it only when a person who may `unhold` made the last change** to the description, by account id. Otherwise the hold stays, and `bot:unhold` lifts it: everybody who can edit the description could remove the line, its untrusted author included. That is always so where the code host does not say who edited the description: Bitbucket, GitLab, Gitea, Forgejo and Azure DevOps.
+- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it. A changed or hidden comment holds too, and so does one from before the opt-in.
+- **A hold in a comment counts from the moment Hail reads the comment.** Hail reads all comments again right before it starts or pushes a fix, merges, or puts a pull request into the merge queue. If it cannot read them, it does nothing. A comment that somebody deletes, or whose tag somebody edits out, before that is lost. When it must be certain, take the opt-in label off, or stop all merging with [`hail kill-switch on`](merging.md).
+- The notice says on which line of the description, or in which comment, the hold stands, and how to lift it.
 
 ### `markers`
 

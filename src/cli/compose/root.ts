@@ -156,8 +156,8 @@ export async function composeWorker(
     throw new ComposeError(`the configuration does not allow it\n${issueLines(problems)}`);
   }
   const served = requireServed(config);
-  await assertRootIsolation(config, options);
   warnUncheckedFixes(config, options);
+  await assertRootIsolation(config, options);
 
   const base = await composeBase(config, runtime, options);
   const { log, forges, db, protect, secrets } = base;

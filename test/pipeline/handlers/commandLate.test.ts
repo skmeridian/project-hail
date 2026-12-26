@@ -205,14 +205,13 @@ describe("a command that is handled late", () => {
   it("unhold compares when both were written, not when Hail handled them", async () => {
     const s = await late();
     const { comment, retry } = await s.sayUnread("bot:hold");
-    // Handled long before the hold is placed, yet written after it.
+    // Handled long before the job of the hold, yet written after it: it finds the hold and lifts it.
     await s.say(MONA, "bot:unhold");
-    await retry();
-    const [hold] = await s.h.holds.active(s.key);
+    const [hold] = await s.h.holds.history(s.key);
     assert.equal(hold?.saidAt?.toISOString(), new Date(comment.createdAt).toISOString());
     assert.ok(hold.placedAt.getTime() > Date.parse(comment.createdAt));
-    await s.say(MONA, "bot:unhold");
-    assert.deepEqual(await s.h.holds.active(s.key), []);
+    await retry();
+    assert.deepEqual(await s.h.holds.active(s.key), [], "the late job does not place it again");
   });
 
   it("a hold whose time nobody knows stays", async () => {
@@ -276,5 +275,24 @@ describe("a command that is handled late", () => {
     assert.deepEqual(again.queued, []);
     assert.equal(await h.optIns.get(key), null);
     assert.equal((await h.deps.readConsent(pr.ref)).granted, false);
+  });
+
+  it("an off that is read late does not undo a newer on", async () => {
+    const consent = { mode: "command", on: "bot:on", off: "bot:off" } as const;
+    const h = createHarness({ settings: { consent } });
+    const pr = h.host.addPr({ author: MONA });
+    const write = (body: string) => {
+      h.clock.advance(STEP);
+      const comment = h.host.addComment({ kind: "pr", ...pr.ref }, MONA, body);
+      return h.jobFor("comment", pr.ref, { commentId: comment.id }, comment.id);
+    };
+    const off = write("bot:off");
+    await h.run(write("bot:on"));
+    const optIn = await h.optIns.get(h.threadKey(pr.ref));
+    assert.notEqual(optIn, null);
+    const late = await h.run(off);
+    assert.equal(late.job.state, "done");
+    assert.deepEqual(await h.optIns.get(h.threadKey(pr.ref)), optIn);
+    assert.equal((await h.deps.readConsent(pr.ref)).granted, true);
   });
 });

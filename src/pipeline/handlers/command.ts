@@ -18,7 +18,6 @@ import { TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import type { Comment } from "../../forge/types.js";
-import { holdMarks } from "../../util/holdTag.js";
 import { mentionsTag } from "../../util/tags.js";
 import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
@@ -36,7 +35,8 @@ import {
 import type { Scope } from "./common.js";
 import { countsForHead, liftHolds, refuse } from "./commandAct.js";
 import type { Act } from "./commandAct.js";
-import { headBefore, writtenAt } from "./commandTime.js";
+import { headBefore, liftedAlready, writtenAt } from "./commandTime.js";
+import { asksToHold } from "./holds.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
@@ -233,6 +233,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       return tryAgain({ ...a, sawHead: true });
     }
     case "hold":
+      // An `unhold` that was written later and handled first has lifted it.
+      if (await liftedAlready(deps, threadKey, comment)) return [];
       await deps.holds.place(
         threadKey,
         `comment:${comment.id}`,
@@ -367,11 +369,10 @@ async function runComment(
   if (comment === null)
     return ignore(ctx, "command.ignored", "comment-gone", "the comment is gone");
   // People write the tag of the description in a comment too. Both hold, in every form.
-  const holdTags = [settings.tags.hold, settings.holdMarker];
-  const named = COMMAND_ORDER.filter(
-    (name) =>
-      mentionsTag(comment.body, settings.tags[name]) ||
-      (name === "hold" && holdTags.some((tag) => holdMarks(comment.body, tag).length > 0)),
+  const named = COMMAND_ORDER.filter((name) =>
+    name === "hold"
+      ? asksToHold(comment.body, settings)
+      : mentionsTag(comment.body, settings.tags[name]),
   );
   // Whatever else it is, the comment may be the answer that an external reviewer was asked for.
   const look = async (outcome: Outcome): Promise<OutcomeWithFollowUps> => ({
@@ -434,7 +435,7 @@ async function runComment(
     let decision: Decision = authorizeCommand({
       action,
       tag: settings.tags[name],
-      holdTags,
+      holdTags: [settings.tags.hold, settings.holdMarker],
       comment: {
         id: comment.id,
         author: actor,
@@ -462,7 +463,8 @@ async function runComment(
         subject,
         settings.rateLimits,
       );
-      if (!rate.allowed) {
+      // A hold counts against the rate, and is never refused for it: the next look would find it.
+      if (!rate.allowed && name !== "hold") {
         decision = { allowed: false, action, role: decision.role, reason: rate.reason };
       }
     }
