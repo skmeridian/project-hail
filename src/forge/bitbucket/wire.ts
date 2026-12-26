@@ -1,5 +1,6 @@
 import { HostError } from "../types.js";
 import type { Actor, CheckRun, Comment, PrState } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 
 /** A JSON object as it came off the wire: nothing about it is trusted until narrowed. */
 export type Wire = Readonly<Record<string, unknown>>;
@@ -150,7 +151,7 @@ export function statusCommitOf(raw: Wire): string | undefined {
   if (href === null) return undefined;
   const path = href.split(/[?#]/u)[0] ?? "";
   const last = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
-  return /^[0-9a-f]{40}$/u.test(last) ? last : undefined;
+  return isFullCommitId(last) ? last : undefined;
 }
 
 /**

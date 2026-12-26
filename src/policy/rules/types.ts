@@ -81,6 +81,11 @@ export interface RuleDefinition<Id extends RuleId = RuleId> {
   /** True when the fixer could address a finding by changing files. A rule about the title, labels, approvals or history is never fixable: agents do not touch those. */
   readonly fixable: boolean;
   readonly waivableBy: RuleWaivableBy;
+  /**
+   * True when only the approval of a person can meet the rule. Its finding is
+   * then a quiet wait that an approval ends, not a stop. Absent: a stop.
+   */
+  readonly waitsForApproval?: true;
   readonly notice: RuleNoticeText;
   check(context: RuleContext, params: RuleParams<Id>): readonly RuleFinding[] | RuleUnread;
 }

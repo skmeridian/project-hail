@@ -99,7 +99,11 @@ SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
     'wait', (SELECT jsonb_build_object('reason', w.reason, 'since', w.created_at, 'until', w.expires_at)
       FROM thread_wait w WHERE w.thread_key = t.thread_key
       ORDER BY COALESCE(w.expires_at <= now(), false), w.expires_at NULLS LAST LIMIT 1),
-    'stop', (SELECT jsonb_build_object('reason', COALESCE(e.detail->>'reason', ''), 'at', e.updated_at)
+    'stop', (SELECT jsonb_build_object('reason', COALESCE(e.detail->>'reason', ''), 'at', e.updated_at,
+        'retryLimit', e.detail->>'retryLimit',
+        'retryAtCeiling', COALESCE(e.detail->>'retryAtCeiling' = 'true', false),
+        'extendedAt', (SELECT max(l.granted_at) FROM limit_grant l
+          WHERE l.thread_key = t.thread_key AND l.shadow = o.shadow AND l.head = t.head_sha))
       FROM effect e WHERE e.thread_key = t.thread_key AND e.kind = $4 AND e.state = 'confirmed'
         AND e.head = t.head_sha AND COALESCE(e.detail->>$7 = 'true', false) = o.shadow
       ORDER BY e.updated_at DESC LIMIT 1),

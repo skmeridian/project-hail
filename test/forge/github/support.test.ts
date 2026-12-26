@@ -95,6 +95,24 @@ describe("write pacer", () => {
     await pacer.run("bot", () => Promise.resolve());
   });
 
+  it("lets a write past the back-off that must not wait, until that one is refused", async () => {
+    const clock = instantClock();
+    const pacer = createWritePacer({ clock });
+    const past = { pastWritePause: true } as const;
+    const refuse = (ms: number) => () =>
+      Promise.reject(
+        new RateLimited("slow down", "secondary", new Date(clock.now().getTime() + ms)),
+      );
+    const done = () => Promise.resolve("sent");
+    await assert.rejects(pacer.run("bot", refuse(5_000)), RateLimited);
+    assert.equal(await pacer.run("bot", done, past), "sent");
+    await assert.rejects(pacer.run("bot", done), RateLimited, "any other write waits");
+    await assert.rejects(pacer.run("bot", refuse(60_000), past), RateLimited);
+    await assert.rejects(pacer.run("bot", done, past), RateLimited);
+    clock.advance(60_000);
+    assert.equal(await pacer.run("bot", done, past), "sent", "the stated time, not three minutes");
+  });
+
   it("keeps twice the gap for ten minutes after the back-off", async () => {
     const clock = instantClock();
     const pacer = createWritePacer({ clock, minIntervalMs: 1500 });

@@ -20,6 +20,15 @@ function facts(over: Partial<StatusFacts> = {}): StatusFacts {
     ...over,
   };
 }
+/** A stop as the notice of it is stored. */
+const stopAt = (
+  reason: string,
+  at: Date,
+  over: Partial<NonNullable<StatusFacts["stop"]>> = {},
+): NonNullable<StatusFacts["stop"]> => ({
+  ...{ reason, at, retryLimit: null, retryAtCeiling: false, extendedAt: null },
+  ...over,
+});
 const job = (over: Partial<NonNullable<StatusFacts["job"]>> = {}) => ({
   ...{ kind: "run.internal-review", claimed: true, since: ago(5), dueAt: ago(6) },
   ...{ lastSign: ago(0), waitReason: null },
@@ -46,7 +55,7 @@ const short = (over: Partial<StatusFacts>) => {
 
 describe("statusOf", () => {
   it("says who must act and since when, for each state", () => {
-    const stop = { reason: "limit-pr-max-files", at: ago(90) };
+    const stop = stopAt("limit-pr-max-files", ago(90));
     const wait = { reason: "external-pending", since: ago(30), until: ago(-30) };
     assert.deepEqual(short({ stop }), ["needs-you", "maintainer", "fact", 90]);
     assert.deepEqual(short({ stop: { ...stop, reason: "kill-switch" } }).slice(0, 2), [
@@ -82,7 +91,7 @@ describe("statusOf", () => {
   });
 
   it("takes a stop as over once a step was asked for after it", () => {
-    const stop = { reason: "limit-pr-max-files", at: ago(90) };
+    const stop = stopAt("limit-pr-max-files", ago(90));
     const queued = (kind: string, since: Date) =>
       short({ stop, job: job({ kind, claimed: false, since, dueAt: ago(1) }) })[0];
     assert.equal(queued("run.fixer", ago(2)), "queued", "bot:fix leaves the stop standing");
@@ -202,16 +211,34 @@ describe("statusOf", () => {
 
   it("offers the command that moves it", () => {
     const command = (reason: string) =>
-      statusOf(facts({ stop: { reason, at: ago(1) } }), NOW).command;
+      statusOf(facts({ stop: stopAt(reason, ago(1)) }), NOW).command;
     assert.match(command("limit-pr-max-files") ?? "", /bot:extend$/u);
     assert.match(command("no-result") ?? "", /bot:retry$/u);
     assert.match(command("kill-switch") ?? "", /hail kill-switch off$/u);
     assert.equal(statusOf(facts({ job: job() }), NOW).command, null);
   });
 
+  it("names what lifts the limit that ruled a retry out, until an extension came after the notice", () => {
+    const command = (over: Partial<NonNullable<StatusFacts["stop"]>>, reason = "no-result") =>
+      statusOf(facts({ stop: stopAt(reason, ago(10), over) }), NOW).command ?? "";
+    const perHead = { retryLimit: "limit-fix-max-rounds-per-head" };
+    assert.match(command(perHead), /bot:extend$/u);
+    assert.match(command({ ...perHead, extendedAt: ago(20) }), /bot:extend$/u, "an older one");
+    assert.match(command({ ...perHead, extendedAt: ago(5) }), /bot:retry$/u);
+    const ceiling = (retryLimit: string) => command({ retryLimit, retryAtCeiling: true });
+    assert.match(ceiling("limit-fix-max-rounds-per-head"), /^push a new commit/u);
+    assert.match(ceiling("limit-pr-max-changed-lines"), /^make the change smaller/u);
+    assert.match(ceiling("limit-max-elapsed"), /^finish it by hand/u);
+    assert.match(
+      command(perHead, "kill-switch"),
+      /kill-switch off$/u,
+      "a retry was not its way out",
+    );
+  });
+
   it("names the repository's own words, and says when it has only the default ones", () => {
     const words = { retry: "/again", extend: "/more", unhold: "/go", clearReview: "/clear" };
-    const stopped = (reason: string) => facts({ stop: { reason, at: ago(1) } });
+    const stopped = (reason: string) => facts({ stop: stopAt(reason, ago(1)) });
     const held = facts({ holds: { count: 1, since: ago(1) } });
     for (const [given, word] of [
       ...([[stopped("no-result"), "/again"] as const, [stopped("size-limit"), "/more"]] as const),

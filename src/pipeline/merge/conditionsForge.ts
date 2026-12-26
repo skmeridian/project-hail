@@ -5,6 +5,7 @@
  * decision; see `eligibility.ts`.
  */
 import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import { tagHint } from "../notices.js";
 import type { MergePrecondition } from "./refusal.js";
 import { need, NOT_MERGED, refusal } from "./refusal.js";
 import type { MergeRefusal } from "./types.js";
@@ -162,7 +163,7 @@ export const queue: MergePrecondition = {
             what: NOT_MERGED,
             why: "The merge queue already removed this commit once, and Hail does not enqueue the same commit again by itself.",
             actions: [
-              "Push a fix, or ask for a retry if the queue failure had nothing to do with this change.",
+              `Push a fix. If the queue failure had nothing to do with this change, comment ${tagHint(ctx.config.retryTag)} instead.`,
             ],
           },
         });
