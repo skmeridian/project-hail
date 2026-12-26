@@ -24,6 +24,8 @@ export interface ReviewedBase {
   readonly diff: string | null;
   /** The newest commit of that branch, or null when it could not be read. */
   readonly tip: string | null;
+  /** Set when the answer is about what the branch holds, not only about the diff: the same diff on another branch proves nothing then. */
+  readonly branchOnly?: true;
 }
 
 /** The base of a pull request now, for {@link countsOnBase}. */
@@ -108,27 +110,34 @@ export function reviewedBaseOf(record: Pick<VerdictRecord, "detail">): ReviewedB
   const text = (value: unknown): string | null =>
     typeof value === "string" && value !== "" ? value : null;
   const { branch, diff, tip } = base as JsonObject;
-  return { branch: text(branch), diff: text(diff), tip: text(tip) };
+  return {
+    ...{ branch: text(branch), diff: text(diff), tip: text(tip) },
+    ...(base["branchOnly"] === true ? { branchOnly: true as const } : {}),
+  };
 }
 
 /**
  * Whether a verdict was given on the base the pull request has now. Pure.
  *
- * Invariant: the same branch, or the very same diff. A verdict that names
- * neither counts for no base, so the review is made again.
+ * Invariant: the same branch, or the very same diff unless the verdict is
+ * about its branch only. A verdict that names neither counts for no base, so
+ * the review is made again.
  */
 export function countsOnBase(record: Pick<VerdictRecord, "detail">, present: PresentBase): boolean {
   const base = reviewedBaseOf(record);
   if (base === null) return false;
   if (base.branch === present.branch) return true;
-  return base.diff !== null && base.diff === present.diff;
+  return base.branchOnly !== true && base.diff !== null && base.diff === present.diff;
 }
 
 /**
  * The base of `pull` now. The diff is read only when one of `records` was
  * given at this head on another base, because only then can it decide.
  *
- * Invariant: a diff that cannot be read throws. It is never "the same".
+ * Invariants:
+ * - A diff that cannot be read throws. It is never "the same".
+ * - While this branch has a verdict about its own content, only its own
+ *   verdicts count: a pass from another branch does not outrank that one.
  */
 export async function presentBase(
   scope: Pick<Scope, "host" | "pr">,
@@ -136,9 +145,13 @@ export async function presentBase(
   records: readonly Pick<VerdictRecord, "headSha" | "detail">[],
 ): Promise<PresentBase> {
   const branch = pull.baseBranch;
-  const elsewhere = records.some((record) => {
-    const base = record.headSha === pull.headSha ? reviewedBaseOf(record) : null;
-    return base !== null && base.diff !== null && base.branch !== branch;
-  });
+  const bases = records
+    .filter((record) => record.headSha === pull.headSha)
+    .map(reviewedBaseOf)
+    .filter((base) => base !== null);
+  const own = bases.some((base) => base.branchOnly === true && base.branch === branch);
+  const elsewhere =
+    !own &&
+    bases.some((base) => base.branchOnly !== true && base.diff !== null && base.branch !== branch);
   return { branch, diff: elsewhere ? diffHash(await scope.host.prs.diff(scope.pr)) : null };
 }

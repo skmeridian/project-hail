@@ -41,6 +41,7 @@ import {
   governRound,
   INTERNAL_SOURCE,
   internalAt,
+  isSuperseded,
   nextStageKind,
   refusalStop,
   stopWith,
@@ -472,12 +473,14 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const findings = [...decision.blocking, ...decision.minor];
     // The diff of a commit of shadow mode is made here, so only the branch can differ.
     const rebased = unpushed ? retargeted : await baseLeft(scope, pull, fresh, base);
+    // That the base does the work already is true of this branch only, whatever the diff is elsewhere.
+    const madeOn = findings.some(isSuperseded) ? { ...base, branchOnly: true as const } : base;
     const detail = {
       ...verdictDetail(summary, findings, advisory),
       // After a change during the run it is not certain which branch was compared; the diff is.
       // Nor which base the answer about the need for the change is about: that is asked again.
       ...(rebased ? {} : stillNeededDetail(baseChanges, findings)),
-      ...baseDetail(rebased ? { ...base, branch: null } : base),
+      ...baseDetail(rebased ? { ...madeOn, branch: null } : madeOn),
       ...(unpushed ? { [SHADOW_FLAG]: true, builtOn: pull.headSha } : {}),
     };
     await deps.verdicts.record({
@@ -505,7 +508,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     if (unpushed) {
       return afterShadowReview(scene, pull, { headSha, verdict: decision.verdict, detail });
     }
-    return publish(deps, scene, { headSha, base }, decision.verdict, summary, findings);
+    return publish(deps, scene, { headSha, base: madeOn }, decision.verdict, summary, findings);
   };
   return async (ctx) => {
     let held: ReviewSubject | undefined;

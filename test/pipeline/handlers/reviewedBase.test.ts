@@ -108,6 +108,37 @@ describe("a review counts for its base as well as for its commit", () => {
     assert.equal(w.posted().length, 1);
   });
 
+  it("a change found superseded: that counts on its own branch only, also for the same diff", async () => {
+    const superseded = answer((request) => ({
+      ...{ verdict: "changes", head: request.headSha, summary: "The base does it." },
+      findings: [
+        {
+          ...{ id: "F1", severity: "MAJOR", title: "Done already", body: "See the base." },
+          category: "superseded",
+        },
+      ],
+    }));
+    const w = world();
+    w.host.setFiles(w.pr, FILES, { diff: OWN });
+    const file = { path: "src/widget.ts", blob: null, diff: null, partial: false };
+    w.checkouts.baseChanges = {
+      ...{ mergeBase: "a".repeat(40), baseTip: "b".repeat(40), files: [file] },
+    };
+    w.agents.script(superseded, review("pass"));
+    assert.equal((await run(w)).reason, "change-superseded");
+
+    retarget(w, "release", OWN);
+    assert.equal((await run(w)).reason, "review-pass");
+    assert.equal(w.agents.calls.length, 2);
+    assert.equal(w.posted().length, 2, "the second review is posted too");
+    assert.equal((await run(w)).reason, "review-pass");
+
+    retarget(w, "main", OWN);
+    assert.equal((await run(w)).reason, "change-superseded", "the pass is not about this branch");
+    assert.equal(w.agents.calls.length, 2, "nothing is reviewed twice on one branch");
+    assert.equal(w.posted().length, 2);
+  });
+
   it("a base that changes during the review: the result counts for the reviewed diff only", async () => {
     const w = world();
     w.host.setFiles(w.pr, FILES, { diff: OWN });
