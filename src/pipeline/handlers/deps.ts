@@ -1,4 +1,5 @@
 import type { ShadowDecisionStore } from "../../core/shadowDecisions.js";
+import { COMMENT_HOLD_WORD } from "../../util/holdTag.js";
 import type { AuditStore } from "../../authz/audit.js";
 import type { CommandPolicy } from "../../authz/command.js";
 import type { DenialNoticeMode } from "../../authz/denialNotice.js";
@@ -218,7 +219,7 @@ export const DEFAULT_COMMAND_TAG_SET: CommandTagSet = {
   fix: "bot:fix",
   retry: "bot:retry",
   extend: "bot:extend",
-  hold: "bot:hold",
+  hold: COMMENT_HOLD_WORD,
   unhold: "bot:unhold",
   clearReview: "bot:clear-review",
   on: "bot:on",
@@ -248,7 +249,7 @@ export interface RepoSettings {
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;
-  /** Marker tag that holds the merge when it stands in the description. */
+  /** The configured word that holds the merge, in the description and in comments. The default word holds as well. */
   readonly holdMarker: string;
   /** False: nobody lifts a hold by editing the description (`trust.body_trust: none`). */
   readonly holdEndsWithLine: boolean;

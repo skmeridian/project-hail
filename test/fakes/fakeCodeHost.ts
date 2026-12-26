@@ -362,7 +362,7 @@ export class FakeCodeHost implements CodeHost {
     const record = this.world.pr(pr);
     const actor = editor === undefined ? record.pr.author : asActor(editor);
     if (patch.body !== undefined) {
-      record.bodies.unshift({ body: patch.body, editor: actor });
+      record.bodies.unshift({ body: patch.body, editor: actor, editedAt: this.world.now() });
     }
     if (patch.title !== undefined) record.titleEditor = actor;
     const at = this.world.now();
