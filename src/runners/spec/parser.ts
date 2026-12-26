@@ -53,11 +53,13 @@ function build(rule: EventRule, source: unknown, state: ParseState): AgentEvent 
     case "tool-result": {
       const id = asText(field("id"));
       const ok = field("ok");
+      const exitCode = field("exitCode");
       const output = field("output");
       return {
         kind: "tool-result",
         ...(id === undefined ? {} : { id }),
         ...(typeof ok === "boolean" ? { ok } : {}),
+        ...(typeof exitCode === "number" ? { exitCode } : {}),
         ...(output === undefined ? {} : { output }),
       };
     }

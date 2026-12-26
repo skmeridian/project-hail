@@ -180,11 +180,11 @@ describe("node process host", () => {
     // The table is invented: under the real child, a process that works during ten looks.
     const list: TreeKiller["list"] = () => {
       looks += 1;
-      const own = { pid: root, ppid: 1, startedAtMs: startedAt };
+      const own = { pid: root, ppid: 1, startedAtMs: startedAt, name: "agent" };
       const cpuMs = Math.min(looks, 10) * 5_000;
       return Promise.resolve([
         own,
-        { pid: 999_999_999, ppid: root, startedAtMs: startedAt, cpuMs },
+        { pid: 999_999_999, ppid: root, startedAtMs: startedAt, cpuMs, name: "tests" },
       ]);
     };
     const invented = { ...killer, list, killPids: () => Promise.resolve() };
@@ -196,6 +196,10 @@ describe("node process host", () => {
     const exit = await child.exited;
     assert.equal(exit.idleKilled, true);
     assert.equal(signs, 10);
+    assert.deepEqual(exit.processes, [
+      { name: "agent", cpuMs: null, depth: 0 },
+      { name: "tests", cpuMs: 50_000, depth: 1 },
+    ]);
     assert.ok(exit.durationMs >= 1_400, `ended after ${String(exit.durationMs)} ms`);
   });
 
@@ -208,7 +212,8 @@ describe("node process host", () => {
       openCallSince: () => Date.now(),
     });
     note(child.pid);
-    assert.equal((await child.exited).killReason, "timeout");
+    const exit = await child.exited;
+    assert.deepEqual([exit.killReason, exit.processes], ["timeout", undefined]);
   });
 
   it("lets a run that keeps printing go on past 30 minutes, and ends it at the wall clock", async () => {
