@@ -103,4 +103,9 @@ export type AssignmentDecision =
       /** The breakers that pause the role; absent when they could not be read. */
       readonly held?: readonly Breaker[];
     }
-  | { readonly kind: "halt"; readonly reason: string };
+  | {
+      readonly kind: "halt";
+      readonly reason: string;
+      /** Set when independence is the cause: agents could take the role, and a bar keeps each of them away. */
+      readonly barred?: true;
+    };

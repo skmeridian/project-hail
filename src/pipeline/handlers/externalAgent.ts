@@ -83,10 +83,13 @@ const declined = (reason: string, retryable: boolean): StoredAgentReview["outcom
 });
 
 /** Why no run could start, as a result: no review happened. */
-function refused(refusal: TicketRefusal, bars: TurnInput["bars"]): StoredAgentReview["outcome"] {
+function refused(refusal: TicketRefusal): StoredAgentReview["outcome"] {
   return refusal.kind === "budget"
     ? declined(AGENT_REASONS.budget, true)
-    : { kind: "unavailable", reason: bars.length > 0 ? AGENT_REASONS.barred : AGENT_REASONS.none };
+    : {
+        kind: "unavailable",
+        reason: refusal.barred === true ? AGENT_REASONS.barred : AGENT_REASONS.none,
+      };
 }
 
 /**
@@ -106,7 +109,7 @@ async function runOnce(
   try {
     const ticket = await openTicket(deps, turn);
     const ran = "kind" in ticket ? ticket : await run(ticket);
-    return "kind" in ran ? refused(ran, turn.bars) : ran;
+    return "kind" in ran ? refused(ran) : ran;
   } catch (error) {
     if (!(error instanceof NoAgentNowError)) throw error;
     return declined(AGENT_REASONS.paused, true);

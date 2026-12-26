@@ -49,6 +49,8 @@ interface Options {
   readonly shared?: boolean;
   /** Whether there is evidence that a person pushed the head. Default true. */
   readonly person?: boolean;
+  /** Whether the agents can work read-only, which a review needs. Default true. */
+  readonly readOnly?: boolean;
   readonly rules?: Partial<Pick<ExternalAgentSettings, "notFixer" | "notReviewer">>;
 }
 
@@ -59,7 +61,12 @@ function scene(options: Options = {}) {
     {
       stages: { internal: "off", external: stage },
       agent: {
-        ...{ runners: runners.map((id) => fakeRunner(id)), failover: runners.slice(1) },
+        ...{
+          runners: runners.map((id) =>
+            fakeRunner(id, options.readOnly === false ? { readOnly: null } : {}),
+          ),
+          failover: runners.slice(1),
+        },
         ...(options.shared === true
           ? { accounts: Object.fromEntries(runners.map((id) => [id, TEAM])) }
           : {}),
@@ -246,6 +253,12 @@ describe("run.external-agent handler", () => {
     const ended = await alone.external();
     assert.equal(ended.job.outcome?.reason, "external-stalled");
     assert.match(s.notice(ended), /wrote the change under review/u);
+
+    // Another reason is not put on the author, also when an agent is barred.
+    const unable = scene({ readOnly: false });
+    await unable.wroteHead("alpha");
+    assert.equal((await unable.ask()).job.outcome?.reason, "external-agent-unavailable");
+    assert.match(unable.notice(await unable.external()), /no agent that may do this review/u);
   });
 
   it("a head whose author is not known is not taken for a person's", async () => {
