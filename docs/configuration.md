@@ -404,7 +404,7 @@ How long finished rows are kept in the database. All are durations.
 | `deliveries`     | `14d`   | Received webhook deliveries.                                                                                  |
 | `jobs`           | `30d`   | Finished jobs, and the generations of supervised workers.                                                     |
 | `agent_runs`     | `30d`   | Finished agent runs.                                                                                          |
-| `effects`        | `90d`   | Records of side effects already performed.                                                                    |
+| `effects`        | `90d`   | Records of side effects already performed. One whose outcome is not known stays.                              |
 | `audit`          | `365d`  | Audit rows.                                                                                                   |
 | `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
 | `shadow_patches` | `14d`   | What those commits change, for you to read, counted from the time the pull request closed.                    |

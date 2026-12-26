@@ -38,6 +38,11 @@ export interface RetentionRule {
    * with it, not even what follows in a transaction of the caller.
    */
   readonly lift?: string;
+  /**
+   * SQL condition for rows that stay however old they are. Those past the
+   * limit are counted in {@link RetentionResult.kept}, so that they are seen.
+   */
+  readonly keep?: string;
   /** Rows older than this many days are deleted. `null` keeps everything. */
   readonly keepDays: number | null;
 }
@@ -116,6 +121,8 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
     {
       table: "effect",
       timeColumn: "created_at",
+      // Nobody knows whether the act happened. Without the row Hail could do it a second time.
+      keep: "state = 'attempted'",
       pullRequest: "must-be-closed",
       keepDays: days.effect,
     },
@@ -225,6 +232,8 @@ export interface RetentionResult {
    *   not exist, so nothing would ever be deleted; see `error` and `code`.
    */
   readonly status: "done" | "more" | "off" | "skipped" | "failed";
+  /** Rows past the limit that stay because of {@link RetentionRule.keep}. Absent when there is none. */
+  readonly kept?: number;
   readonly error?: string;
   /** For `skipped` and `failed`: the SQLSTATE, or the error's class. Safe to log; `error` may not be. */
   readonly code?: string;
@@ -266,17 +275,19 @@ async function prune(
 ): Promise<RetentionResult> {
   const { table, timeColumn } = rule;
   const cutoff = new Date((options.now ?? (() => new Date()))().getTime() - rule.keepDays * DAY_MS);
-  const condition = [
+  const past = [
     `${timeColumn} < $1`,
     ...(rule.where === undefined ? [] : [`(${rule.where})`]),
     ...(rule.pullRequest === undefined ? [] : [pullRequestEnded(table, rule.pullRequest)]),
   ].join(" AND ");
-  if (options.dryRun === true) {
-    const result = await db.query(`SELECT count(*) AS n FROM ${table} WHERE ${condition}`, [
-      cutoff,
-    ]);
-    return { table, rows: countIn(result.rows), status: "done" };
-  }
+  const condition = rule.keep === undefined ? past : `${past} AND NOT (${rule.keep})`;
+  const count = async (which: string): Promise<number> =>
+    countIn((await db.query(`SELECT count(*) AS n FROM ${table} WHERE ${which}`, [cutoff])).rows);
+  const ended = async (rows: number, status: "done" | "more"): Promise<RetentionResult> => {
+    const kept = rule.keep === undefined ? 0 : await count(`${past} AND (${rule.keep})`);
+    return { table, rows, status, ...(kept === 0 ? {} : { kept }) };
+  };
+  if (options.dryRun === true) return ended(await count(condition), "done");
   const batchSize = options.batchSize ?? 1000;
   const doomed = `doomed AS (
          SELECT ctid FROM ${table} WHERE ${condition}
@@ -299,9 +310,9 @@ async function prune(
     const result = await db.query(statement, [cutoff, batchSize]);
     const deleted = rule.lift === undefined ? (result.rowCount ?? 0) : countIn(result.rows);
     rows += deleted;
-    if (deleted < batchSize) return { table, rows, status: "done" };
+    if (deleted < batchSize) return ended(rows, "done");
   }
-  return { table, rows, status: "more" };
+  return ended(rows, "more");
 }
 
 /**
@@ -354,6 +365,7 @@ export async function runRetention(
       rows: result.rows,
       status: result.status,
       dryRun: options.dryRun === true,
+      ...(result.kept === undefined ? {} : { kept: result.kept }),
       ...(result.code === undefined ? {} : { code: result.code }),
     });
   }
