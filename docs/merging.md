@@ -171,9 +171,9 @@ Reviews by bot accounts, also by one listed in [`foreign_bots`](configuration.md
 While the request of an account that may use `bot:fix` stands, every run of the fixer gets it: the text of the review, and each open comment that the same account made in it. All of it is quoted as data, and the fixer has to answer each point. A comment is answered in its thread, the review's text in the summary of the round.
 
 - The request alone does not start the fixer. `bot:fix` does, and the notice says so.
-- A point that a round settled goes along as context only. It is work again when the reviewer replies in that thread, or when somebody comments `bot:fix`.
+- A point that a round settled goes along as context only. It is work again when the reviewer replies in that thread or changes the text, or when somebody comments `bot:fix`.
 - The fixer's answer does not lift the request. Only the ways above do.
-- A review by anybody else does not reach the fixer, whoever starts it, and an account whose role cannot be read counts as a stranger here. The findings of a configured [external reviewer](reviewers.md) reach it on their own way.
+- A review by anybody else does not reach the fixer, whoever starts it, and an account whose role cannot be read counts as a stranger here. After a fault that may pass, the round waits and reads the role again. The findings of a configured [external reviewer](reviewers.md) reach it on their own way.
 - In shadow mode only the first round gets the request, because the later ones work on a commit that is not on the code host.
 
 ## Strategy and mode

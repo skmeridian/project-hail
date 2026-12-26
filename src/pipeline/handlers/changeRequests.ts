@@ -71,7 +71,6 @@ async function readStanding(
     if (await isDone(deps, scope, { threadKey, kind: REVIEW_CLEARED_EFFECT, key: id }))
       cleared.add(id);
   }
-  const made = standingReviews({ reviews, dismissals, cleared, selfIds, authorised });
   const out: StandingReview[] = [];
   for (const review of standingReviews({ reviews, dismissals, cleared, selfIds, authorised })) {
     const { author: actor, id: reviewId } = review;

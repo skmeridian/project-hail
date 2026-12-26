@@ -2,6 +2,8 @@
  * What trusted people who requested changes ask the fixer for: the text of
  * their reviews and their open comments, as findings to answer.
  */
+import { createHash } from "node:crypto";
+
 import { answerIsAsked } from "./fixAnswer.js";
 import { readTrustedRequests } from "./changeRequests.js";
 import type { Scope } from "./common.js";
@@ -17,8 +19,9 @@ import type { Actor } from "../../forge/types.js";
 
 /**
  * The record that a fix round settled what a reviewer asked, keyed by the
- * finding's id and how often the reviewer had replied in that thread. It is
- * no approval: the request goes on blocking the merge.
+ * finding's id, how often the reviewer had replied in that thread, and a hash
+ * of the text, so an answer does not cover what the text says later. It is no
+ * approval: the request goes on blocking the merge.
  */
 export const REQUEST_ANSWERED_EFFECT = "fix-request-answered";
 
@@ -55,7 +58,8 @@ export interface RequestedWorkInput {
  * - A request alone starts no model run. It goes along when the round has
  *   other findings, or when a person asked for the fix by command.
  * - What an earlier round settled goes along as MINOR, for context: it needs
- *   no second answer until the reviewer replies there or a person asks again.
+ *   no second answer until the reviewer replies there or changes the text, or a person
+ *   asks again.
  * - A read that fails throws; it is never "nobody asks for anything".
  */
 export async function readRequestedWork(input: RequestedWorkInput): Promise<RequestedWork[]> {
@@ -78,7 +82,8 @@ export async function readRequestedWork(input: RequestedWorkInput): Promise<Requ
     const id = externalFindingId(ref);
     if (text.trim() === "" || taken.has(id)) return;
     taken.add(id);
-    const answerKey = `${id}:${String(replies)}`;
+    const words = createHash("sha256").update(text).digest("hex").slice(0, 16);
+    const answerKey = `${id}:${String(replies)}:${words}`;
     const row = { threadKey, kind: REQUEST_ANSWERED_EFFECT, key: answerKey };
     const settled = !byCommand && (await isDone(deps, scope, row));
     const finding = quotedFinding(ref, text);

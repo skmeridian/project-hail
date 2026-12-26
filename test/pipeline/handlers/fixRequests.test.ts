@@ -95,7 +95,7 @@ describe("a trusted person's request for changes", () => {
     assert.ok((await round(w, [`review:${review.id}`], BY_COMMAND))?.includes("Handle zero."));
   });
 
-  it("once settled goes along as context only, until the reviewer replies or a person asks again", async () => {
+  it("once settled goes along as context only, until the reviewer replies or edits, or a person asks again", async () => {
     const w = world();
     await reviewed(w, "F1");
     const { review, thread } = request(w, MONA, "Handle zero.", "Rename this.");
@@ -110,6 +110,12 @@ describe("a trusted person's request for changes", () => {
     w.host.changeThread(w.pr, comment, {
       replies: [{ author: MONA, body: "Not that name.", published: true }],
     });
+    assert.deepEqual(await severities(), ["MINOR", "MAJOR"]);
+    assert.deepEqual(await severities(), ["MINOR", "MINOR"]);
+    // What its own author changed since is not what the round answered.
+    w.host.editReview(w.pr, review.id, { edited: true, lastEditor: MONA, body: "Handle one." });
+    assert.deepEqual(await severities(), ["MAJOR", "MINOR"]);
+    w.host.changeThread(w.pr, comment, { edited: true, lastEditor: MONA, body: "Drop this." });
     assert.deepEqual(await severities(), ["MINOR", "MAJOR"]);
     assert.deepEqual(await severities(BY_COMMAND), ["MAJOR", "MAJOR"]);
   });
