@@ -5,6 +5,7 @@ import type {
   BotAccounts,
   ChangedFile,
   CheckRun,
+  CodeHost,
   Mergeability,
   PullRequest,
   RepoRef,

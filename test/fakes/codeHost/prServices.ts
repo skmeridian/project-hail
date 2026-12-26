@@ -349,8 +349,8 @@ export function fakeBranchSync(world: World): BranchSync {
       repo.branches.set(record.pr.headBranch, head);
       record.pr = { ...record.pr, headSha: head, updatedAt: at };
       record.behindBase = false;
-      const { behindBase: _updated, ...rest } = record.mergeability;
-      record.mergeability = rest;
+      const { behindBase, ...rest } = record.mergeability;
+      if (behindBase !== undefined) record.mergeability = rest;
       return Promise.resolve();
     },
   });
