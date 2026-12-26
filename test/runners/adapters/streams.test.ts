@@ -285,6 +285,12 @@ describe("codex output", () => {
       id: "item-1",
       input: "git diff --stat",
     });
+    assert.deepEqual(run.events[3], {
+      kind: "tool-result",
+      id: "item-1",
+      exitCode: 0,
+      output: " src/widget.ts | 4 ++--",
+    });
     assert.deepEqual(run.events[6], {
       kind: "usage",
       inputTokens: 2400,
