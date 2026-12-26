@@ -33,7 +33,7 @@ import { noticeOf, stopNotice, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
 import { claimUnanswered, entryIdentity, isFollowed } from "./queueEntry.js";
-import { isHostFailure, queueLookMs, showAtQueue } from "./queueCheck.js";
+import { isHostFailure, publishes, queueLookMs, showAtQueue } from "./queueCheck.js";
 import { takeBackAtQueue, tellOnce } from "./queueCheck.js";
 import type { AtQueue } from "./queueCheck.js";
 import { QUEUE_CHECK_PENDING } from "./queueBlock.js";
@@ -567,13 +567,19 @@ async function refusedAt(
   const { blocked, unheard, off, success, explained, told } = shown;
   // While a success stands somebody looks whether it must go, also when Hail does nothing else here.
   const watch = success ? [watchQueue(run)] : [];
+  const { pr } = snapshot;
+  const queued = pr.ok && pr.value.inMergeQueue === true;
   // Still open and somebody else requested the auto-merge. The other skips (closed, no consent) can be undone.
-  if (reason === "already-armed" && !success) {
-    await markFinished(run.deps, run.scope, run.threadKey, run.head);
-  }
-  if (stop === "skip") {
-    const next = success ? { followUps: watch } : {};
-    return { kind: "ignored", reason, summary: "nothing to merge", ...next };
+  const armed = reason === "already-armed";
+  // In a queue that waits for Hail's check it is not over, whatever the check says now.
+  const follows = armed && (success || (queued && publishes(run.scope)));
+  if (armed && !follows) await markFinished(run.deps, run.scope, run.threadKey, run.head);
+  if (stop === "skip" && !(follows && blocked)) {
+    const next = follows ? [watchQueue(run, queueLookMs(run.scope, shown))] : watch;
+    return {
+      ...{ kind: "ignored", reason, summary: "nothing to merge" },
+      ...(next.length === 0 ? {} : { followUps: next }),
+    };
   }
   const said = noticeOf(
     run,
@@ -600,7 +606,6 @@ async function refusedAt(
   }
   if (byGate && isForGate(run.ctx)) {
     // The gate knows already: its wait or its notice stands, and only the entry is looked at.
-    const queued = snapshot.pr.ok && snapshot.pr.value.inMergeQueue === true;
     return ended(reason, "the gate does not pass; only the merge queue was looked at", [
       ...lostComments(facts),
       ...(queued ? [watchQueue(run, queueLookMs(run.scope, shown))] : watch),

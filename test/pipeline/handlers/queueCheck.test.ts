@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { COMMAND_EFFECT_KIND, commandEffectKey } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { THREAD_SETTLED_EFFECT } from "../../../src/pipeline/handlers/threadRecord.js";
+import { finishedAt } from "../../../src/pipeline/handlers/finished.js";
 import { QUEUE_POLL_MS, RECHECK_MS, followQueue } from "../../../src/pipeline/handlers/mergeRun.js";
 import { COMMENT_LOOK_MS } from "../../../src/pipeline/handlers/newComments.js";
 import { REVIEW_CHECK_EFFECT } from "../../../src/pipeline/handlers/reviewCheck.js";
@@ -402,6 +403,34 @@ describe("Hail's own check on the commit of a merge queue", () => {
     assert.equal(due(await event("other-base")).length, 1);
     await s.look();
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+  });
+
+  it("is still followed when it goes back for a pull request with somebody else's auto-merge", async () => {
+    for (const unread of [false, true]) {
+      const s = await succeeded();
+      const { h, pr } = s;
+      h.mergeConfig = { ...h.mergeConfig, mode: "auto-merge" };
+      h.host.editPr(pr.ref, { autoMerge: true });
+      const { facts } = h.stage;
+      const killSwitch = () => Promise.resolve(false);
+      const reads = h.host.callsTo("mergeQueue.line").length;
+      // An operator stops all merging after the plan was made, and before the check is looked at.
+      const late = () => {
+        if (h.host.callsTo("mergeQueue.line").length === reads) return killSwitch();
+        return unread ? Promise.reject(new Error("no answer")) : Promise.resolve(true);
+      };
+      Object.assign(facts, { killSwitch: late });
+      const report = await s.look();
+      assert.equal(report.job.outcome?.reason, unread ? "already-armed" : "queue-check-pending");
+      assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+      assert.equal(nextLook(s, report), RECHECK_MS);
+      const at = { host: h.deps.forges.get("main"), repo: pr.ref.repo };
+      assert.equal(await finishedAt(h.deps, at, h.threadKey(pr.ref), pr.headSha), false);
+      // It ends, and the same commit gets its success again.
+      Object.assign(facts, { killSwitch });
+      await s.look();
+      assert.equal(s.atQueue().at(-1), "success@built");
+    }
   });
 
   it("is no success while the list of the queue is cut off", async () => {

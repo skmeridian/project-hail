@@ -193,7 +193,7 @@ function toFailing(
  * every check that failed or ran out of time. So a required check that failed
  * is never left out because a rule could not be seen. A cancelled check has
  * not failed; a queue that is rebuilt cancels them too. A commit without any
- * result throws, because a queue may test several entries on the commit of
+ * result but Hail's own throws, because a queue may test several entries on the commit of
  * the last one.
  */
 export async function queueChecksAt(
@@ -205,7 +205,6 @@ export async function queueChecksAt(
 ): Promise<QueueChecks> {
   const compared = comparedBase(baseBranch, repo.merge.base_branches);
   const runs = currentChecks(await host.checks.atCommit(ref, commit, compared), commit);
-  if (runs.length === 0) throw new Error("no check reported at the commit of the merge queue");
   const stated = repo.checks.use_branch_protection
     ? await host.checks.requiredFor?.(ref, baseBranch).catch(() => null)
     : undefined;
@@ -216,6 +215,7 @@ export async function queueChecksAt(
     ...{ repo, runs: { ok: true, value: runs }, host: rules },
   });
   const others = left.runs.ok ? left.runs.value : [];
+  if (others.length === 0) throw new Error("no check reported at the commit of the merge queue");
   const running = others.some(({ status }) => status !== "completed");
   const required = requiredChecksOf(left.repo, commit, left.runs, left.host).failing.filter(
     ({ state }) => state !== "cancelled",
