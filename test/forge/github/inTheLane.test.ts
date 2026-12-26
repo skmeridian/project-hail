@@ -233,7 +233,7 @@ describe("a request that is not answered", () => {
       clock.advance(REQUEST_TIMEOUT_MS);
       const result = await sent;
       assert.deepEqual(hung, ["PUT", "GET"]);
-      if (merged) assert.equal((result as { mergeCommit?: string }).mergeCommit, MERGE);
+      if (merged) assert.deepEqual(result, {}, "merged; the read does not say by which commit");
       else assert.ok(isHostError(result));
     }
   });

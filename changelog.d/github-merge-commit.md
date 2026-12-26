@@ -1,0 +1,1 @@
+Fixed: On GitHub, Hail read the merge commit of a merged pull request from a field that GitHub no longer sends in the API version Hail asks for. Hail no longer pretends to know it: only the answer to a merge names that commit. No decision depended on it.

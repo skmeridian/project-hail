@@ -61,7 +61,7 @@ function setup(refuses = false) {
 describe("live check: a merge whose answer is lost", () => {
   it("ends as merged when the adapter can read afterwards", async () => {
     const { loser, merge, merges } = setup();
-    assert.deepEqual(await merge("work"), { mergeCommit: MERGED });
+    assert.deepEqual(await merge("work"), {});
     assert.equal(loser.end(), 1);
     assert.equal(merges(), 1);
   });
