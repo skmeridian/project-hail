@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { GitHubApi, encodeRefPath, repoPath } from "../../../src/forge/github/api.js";
+import { FetchTransport } from "../../../src/forge/transport.js";
 import { RateLimited, isHostError } from "../../../src/forge/types.js";
+import { FakeClock } from "../../fakes/clock.js";
+import { StubFetch } from "../stubFetch.js";
+import { tokens } from "./hostSetup.js";
 import { API, StubTransport, data } from "./stubTransport.js";
 
 const repo = { forgeId: "github", slug: "octo-org/widgets" };
@@ -159,6 +163,20 @@ describe("GitHubApi: GraphQL", () => {
     await assert.rejects(api.graphql("query { viewer { login } }", {}), (err) =>
       isHostError(err, "validation"),
     );
+  });
+
+  it("does not let the transport take the untyped error of a mutation for a rate limit", async () => {
+    const headers = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1767230000" };
+    const ask = (query: string) => {
+      const { fetch } = new StubFetch().reply({ status: 200, headers, body: { errors: [{}] } });
+      const clock = new FakeClock(now());
+      const transport = new FetchTransport({ baseUrl: API, fetch, tokens, clock });
+      return new GitHubApi({ transport, apiUrl: `${API}/`, now }).graphql(query, {});
+    };
+    await assert.rejects(ask("mutation { addStar { id } }"), (err) =>
+      isHostError(err, "transient"),
+    );
+    await assert.rejects(ask("query { viewer { login } }"), (err) => err instanceof RateLimited);
   });
 
   it("reports a primary rate limit with the reset time from the headers", async () => {

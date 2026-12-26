@@ -252,7 +252,7 @@ export class GitHubApi {
       limitIn: (answer) => {
         const errors = isRecord(answer.json) ? answer.json["errors"] : undefined;
         if (!Array.isArray(errors) || errors.length === 0) return null;
-        const error = this.graphqlError(errors, answer);
+        const error = this.graphqlError(errors, answer, reads);
         return error instanceof RateLimited ? error : null;
       },
     });
