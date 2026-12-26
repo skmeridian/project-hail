@@ -1,5 +1,6 @@
 import type { HailConfig } from "../../config/types.js";
 import { createAdvisoryLock } from "../../core/advisoryLock.js";
+import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import { PgResourceStore } from "../../core/resourcesPg.js";
@@ -65,7 +66,11 @@ export async function composeSteps(input: StepsInput): Promise<ComposedSteps> {
   const bounds = { ...{ config, forges, db, effects, clock, log }, stores: state };
   if (!input.capabilities.has("agent")) {
     return {
-      agentStep: unavailableAgentStep(hostname, state),
+      agentStep: unavailableAgentStep(
+        hostname,
+        state,
+        createBreakerStore(db, () => clock.now()),
+      ),
       loopGovernor: await composeLoopGovernor(bounds),
     };
   }

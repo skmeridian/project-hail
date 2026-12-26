@@ -22,6 +22,7 @@ import {
   createUnseenTask,
   takeUnseen,
 } from "../../pipeline/poll/index.js";
+import { createReconcileTask } from "../../pipeline/reconcileTask.js";
 import { createHoldReminderTask, dueReminders } from "../../pipeline/holdReminderTask.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
@@ -34,6 +35,7 @@ import { composeMetrics } from "./metrics.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { requestReserve } from "./requestReserve.js";
+import { stopReminderMs } from "./stopReminder.js";
 
 /** The processed-event record on the core database type; the store's own type is wider, its values are text and dates. */
 export function processedEventsOn(db: Db): ProcessedEventStore {
@@ -106,14 +108,26 @@ export function unseenTaskOf(config: HailConfig, { forges, db }: TaskBase): Tick
 }
 
 /**
+ * Looks for open, opted-in pull requests nobody works on, in every served
+ * repository; nothing while `reconcile.enabled` is off. The look itself is a
+ * job, done by whichever worker holds the repository.
+ */
+export function reconcileTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {
+  if (!config.reconcile.enabled) return [];
+  const { defaultForgeId } = forges;
+  const jobs = ingestQueueOf(config, db);
+  return [createReconcileTask({ repos: servedRefs(config), jobs, defaultForgeId })];
+}
+
+/**
  * The look for a hold by comment that was forgotten: one reminder after
  * `notices.stop_reminder`, and no task when that is `0`.
  */
 export function holdReminderTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {
-  const { stop_reminder: after } = config.notices;
-  if (after === 0 || after === "0") return [];
+  const after = stopReminderMs(config);
+  if (after === null) return [];
   const { defaultForgeId } = forges;
-  const seconds = Math.ceil(parseDuration(after) / 1000);
+  const seconds = Math.ceil(after / 1000);
   const modeOf = writeModeFor(config);
   const repos = servedRefs(config).map((ref) => ({ ref, shadow: modeOf(ref) !== "live" }));
   return [
@@ -224,7 +238,8 @@ export async function runPollOnce(
 /**
  * `hail tick`: everything that needs a schedule, once, then everything is
  * closed: polling where a forge has it enabled, queue upkeep, the look for
- * closings nobody saw, reminders of a hold, and database retention. A new kind of scheduled work is added here.
+ * closings nobody saw and for lost work, reminders of a hold, and database
+ * retention. A new kind of scheduled work is added here.
  *
  * Invariant: every task is idempotent and safe to run at the same time on
  * several hosts, so a tick may come late, twice or not at all.
@@ -241,6 +256,7 @@ export async function runScheduled(
     ...pollTasksOf(config, base).map(({ task }) => task),
     ...queueTasksOf(config, base),
     unseenTaskOf(config, base),
+    ...reconcileTasksOf(config, base),
     ...holdReminderTasksOf(config, base),
     retentionTaskOf(config, base),
   ]);
@@ -256,6 +272,7 @@ export function dueTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] 
   return [
     ...pollTasksOf(config, base),
     { task: unseenTaskOf(config, base), everyMs: HOUR_MS },
+    ...reconcileTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
     ...holdReminderTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
     { task: retentionTaskOf(config, base), everyMs: HOUR_MS },
   ];

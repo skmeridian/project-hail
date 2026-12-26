@@ -4,7 +4,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import type { CliContext } from "../../src/cli/commands.js";
 import { EXIT_OK, EXIT_USAGE, runCli } from "../../src/cli/run.js";
 import { connectDb } from "../../src/core/db.js";
-import { readStatus } from "../../src/core/statusRead.js";
+import { countLongOff, readStatus } from "../../src/core/statusRead.js";
 import { minimal } from "../config/fixtures.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
@@ -17,6 +17,7 @@ const EFFECTS = {
   terminal: "notice.terminal",
   merge: "merge",
   fixPush: "fix-push",
+  onRefused: "command.on-refused",
   shadowFlag: "shadow",
 };
 
@@ -49,7 +50,7 @@ describe("hail status against Postgres", () => {
   });
   beforeEach(async () => {
     await scratch.db.query(
-      "TRUNCATE job, thread, thread_wait, opt_in, shadow_decision, effect, hold, verdict, agent_run, poll_cursor, worker_presence, limit_grant",
+      "TRUNCATE job, thread, thread_wait, opt_in, shadow_decision, effect, hold, command_consent, verdict, agent_run, poll_cursor, worker_presence, limit_grant",
     );
   });
   const sql = (text: string, ...params: (string | number | boolean | null)[]) =>
@@ -93,6 +94,13 @@ describe("hail status against Postgres", () => {
        VALUES ($1, $2, $3 || $4, 'confirmed', $3, $4::jsonb)`,
       ...[key, kind, head, JSON.stringify(detail)],
     );
+  /** A stop by `off`; without `said`, one of which neither the time nor the account is known. */
+  const off = (key: string, said: string | null) =>
+    sql(
+      `INSERT INTO hold (thread_key, id, reason, placed_by_id, placed_by_login, said_at)
+       VALUES ($1, 'stop:41', 'off by command', $2, $3, now() + $4::interval)`,
+      ...[key, said === null ? "" : "1001", FORBIDDEN.person, said],
+    );
   const gate = (key: string, head: string, blockers: object[]) =>
     sql(
       `INSERT INTO job (kind, dedupe_key, thread_key, state, payload, outcome, finished_at)
@@ -134,6 +142,75 @@ describe("hail status against Postgres", () => {
       /^3 open pull request\(s\): 1 needs-you, 1 ready, 1 working\. Read .* UTC\.\n/u,
     );
     assert.match(text, /#2 {2}needs-you, for 0 min: a maintainer must act\. The change is larger/u);
+  });
+
+  it("says that a person switched Hail off, and not that a merge hold stands", async () => {
+    await off(await thread(21), "-4 days");
+    await off(await thread(22, { shadow: null }), "-1 day");
+    await off(await thread(23), null);
+    await off(await thread(24), "-1 day");
+    await sql("UPDATE opt_in SET at_stated = true WHERE thread_key = $1", `${REPO}#24`);
+    await off(await thread(25), "-4 days");
+    await sql("UPDATE thread SET closed_at = now() WHERE thread_key = $1", `${REPO}#25`);
+    await off(await thread(26), "-4 days");
+    await sql(
+      "UPDATE hold SET lifted_at = now(), lifted_by_id = '1001' WHERE thread_key = $1",
+      `${REPO}#26`,
+    );
+    const answer = await json();
+    assert.deepEqual(
+      answer.pullRequests.map(({ pr, state, holds }) => [pr, state, holds]),
+      [
+        ...[24, 26].map((pr) => [`${REPO}#${String(pr)}`, "stuck", 0]),
+        ...[23, 21, 22].map((pr) => [`${REPO}#${String(pr)}`, "off", 0]),
+      ],
+    );
+    assert.equal(answer["offForLong"], 1, "one is younger, one was noted just now");
+    assert.equal(await countLongOff(scratch.db, 3 * 86_400), 1);
+    assert.equal(await countLongOff(scratch.db, 86_000), 2);
+    for (const [pr, ago] of [
+      [21, "1 hour"],
+      [22, "3 days"],
+    ] as const) {
+      const key = `${REPO}#${String(pr)}`;
+      await effect(key, EFFECTS.onRefused, HEAD, { reason: "on-role-too-low" });
+      await sql(
+        "UPDATE effect SET updated_at = now() - $2::interval WHERE thread_key = $1",
+        ...[key, ago],
+      );
+    }
+    assert.match(
+      (await hail(`${REPO}#21`)).text,
+      /^Since then .*: A comment switched Hail on, but/mu,
+    );
+    assert.doesNotMatch((await hail(`${REPO}#22`)).text, /Since then/u, "older than the off");
+    const { text } = await hail();
+    assert.match(text, /^5 open .* 3 off\. Switched off for more than 3 d 0 h: 1\. Read /u);
+    assert.ok(!text.includes(FORBIDDEN.person));
+    assert.match((await hail(`${REPO}#23`)).text, /Not known: when it was switched off/u);
+  });
+
+  it("reads the off of consent by command too, until a newer opt-in or an on", async () => {
+    const key = await thread(27, { shadow: null });
+    const say = (state: "on" | "off", shadow: boolean, when: string) =>
+      sql(
+        `INSERT INTO command_consent (thread_key, shadow, stale, generation, state, by_id, by_login, comment_id, commented_at, updated_at)
+         VALUES ($1, $2, false, 1, $3, '1001', $4, '9', now() + $5::interval, now() + $5::interval)
+         ON CONFLICT (thread_key, shadow) DO UPDATE SET state = $3, commented_at = EXCLUDED.commented_at, updated_at = EXCLUDED.updated_at`,
+        ...[key, shadow, state, FORBIDDEN.person, when],
+      );
+    const states = async () => (await json()).pullRequests.map(({ state }) => state);
+    await say("off", true, "-4 days");
+    assert.deepEqual(await states(), ["off"]);
+    await say("on", false, "-3 days");
+    assert.deepEqual(await states(), [], "the other mode has the newer word");
+    await say("off", false, "-2 days");
+    assert.deepEqual(await states(), ["off"]);
+    await sql(
+      "INSERT INTO opt_in (thread_key, shadow, opted_in_at) VALUES ($1, false, now())",
+      key,
+    );
+    assert.deepEqual(await states(), ["stuck"]);
   });
 
   it("names what lifts the limit that ruled a retry out, until an extension at this commit came later", async () => {

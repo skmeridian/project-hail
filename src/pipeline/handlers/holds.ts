@@ -38,7 +38,7 @@ export interface HoldsInForce {
 /** A hold asked for in a comment is stored under this and the comment's id. */
 const COMMENT = "comment:";
 /** A hold in the description is stored under this and a number: the first one, the second one after that was lifted. */
-const DESCRIPTION = "description:";
+export const DESCRIPTION = "description:";
 /** Effect kind: the line of a hold was taken out, and not surely by a person who may lift it. Key = the hold's id. */
 export const HOLD_LINE_GONE_EFFECT = "hold-line-gone";
 

@@ -28,6 +28,8 @@ export interface ExternalReviewSetup {
    * again by itself. Absent: every answer arrives as an event.
    */
   readonly unreported?: readonly string[];
+  /** The branches Hail merges into besides the default branch (`merge.base_branches`). Absent: none. */
+  readonly baseBranches?: readonly string[];
 }
 
 /**

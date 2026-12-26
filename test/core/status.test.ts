@@ -15,7 +15,7 @@ function facts(over: Partial<StatusFacts> = {}): StatusFacts {
   return {
     ...{ threadKey: "octo-org/widgets#12", repo: "octo-org/widgets", number: 12, head: HEAD },
     ...{ closedAt: null, shadow: false, optedInAt: ago(600), job: null, agent: null, wait: null },
-    ...{ stop: null, gate: null, decision: null, lastJob: null, holds: null },
+    ...{ stop: null, gate: null, decision: null, lastJob: null, holds: null, off: null },
     ...{ reviews: [], done: [], polled: null, workerRunning: null },
     ...over,
   };
@@ -54,6 +54,35 @@ const short = (over: Partial<StatusFacts>) => {
 };
 
 describe("statusOf", () => {
+  it("calls a pull request that a person switched off `off`, before everything but its end", () => {
+    const off = { since: ago(90), notedAt: ago(80), byKnown: true, refusedOn: null };
+    const rest = { job: job(), holds: { count: 1, since: ago(7) }, stop: stopAt("hold", ago(5)) };
+    for (const shadow of [null, true, false]) {
+      assert.deepEqual(short({ off, shadow, ...rest }), ["off", "nobody", "fact", 90]);
+    }
+    assert.equal(short({ off, closedAt: ago(1) })[0], "closed");
+    const words = { retry: "", extend: "", unhold: "", clearReview: "", on: "/start" };
+    const own = statusOf(facts({ off }), NOW, words);
+    assert.equal(own.command, "comment on the pull request: /start");
+    assert.equal(statusOf(facts({ off }), NOW).command, "comment on the pull request: bot:on");
+  });
+
+  it("says why a later `on` did not count, and only while the pull request is off", () => {
+    const refusedOn = { reason: "on-hidden", at: ago(5) };
+    const off = { since: ago(90), notedAt: ago(80), byKnown: true, refusedOn };
+    const said = statusOf(facts({ off }), NOW).refusedOn;
+    assert.deepEqual([said?.code, said?.at], ["on-hidden", ago(5)]);
+    assert.match(said?.sentence ?? "", /hidden\. Write a new comment\.$/u);
+    assert.equal(statusOf(facts({ off, closedAt: ago(1) }), NOW).refusedOn, null);
+  });
+
+  it("says what is not known about an `off`, and lists it all the same", () => {
+    const off = { since: null, notedAt: ago(80), byKnown: false, refusedOn: null };
+    const { state, since, unknown } = statusOf(facts({ off }), NOW);
+    assert.deepEqual([state, since], ["off", null]);
+    assert.deepEqual(unknown.slice(0, 2), ["when it was switched off", "who switched it off"]);
+  });
+
   it("says who must act and since when, for each state", () => {
     const stop = stopAt("limit-pr-max-files", ago(90));
     const wait = { reason: "external-pending", since: ago(30), until: ago(-30) };
@@ -240,7 +269,13 @@ describe("statusOf", () => {
   });
 
   it("names the repository's own words, and says when it has only the default ones", () => {
-    const words = { retry: "/again", extend: "/more", unhold: "/go", clearReview: "/clear" };
+    const words = {
+      retry: "/again",
+      extend: "/more",
+      unhold: "/go",
+      clearReview: "/clear",
+      on: "/start",
+    };
     const stopped = (reason: string) => facts({ stop: stopAt(reason, ago(1)) });
     const held = facts({ holds: { count: 1, since: ago(1) } });
     for (const [given, word] of [
