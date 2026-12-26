@@ -199,7 +199,7 @@ describe("a configuration file that changes while hail worker runs", () => {
         const { file, warned, said, decide } = deciding(LIVE);
         file.text = broken({ "Octo-Org/Widgets": entry, "octo-org/gadgets": { mode: "live" } });
         assert.deepEqual([await decide(), await decide(GADGETS)], [mode, "live"]);
-        const none = { off: [], shadow: [] };
+        const none = { off: [], shadow: [], handedOver: [] };
         assert.deepEqual(said(), [
           [
             "config.reread-failed.warn",
@@ -209,6 +209,30 @@ describe("a configuration file that changes while hail worker runs", () => {
         assert.equal(warned.length, 1);
         assert.match(warned[0] ?? "", /except for what the file stops: octo-org\/widgets: s/u);
         assert.match(warned[0] ?? "", /Every other repository is STILL SERVED as before/u);
+      }
+    });
+
+    it("leaves a repository to another instance when `owned_repos` no longer names it", async () => {
+      const text = (owned: unknown): string =>
+        JSON.stringify({ ...LIVE, routing: { owned_repos: owned }, agents: "none" });
+      const { file, warned, said, decide } = deciding(LIVE);
+      file.text = text(["Octo-Org/Gadgets"]);
+      const broken = [await decide(), await decide(GADGETS)];
+      assert.deepEqual(said()[0]?.[1], {
+        ...{ reason: "invalid", off: [], shadow: [], handedOver: ["octo-org/widgets"] },
+      });
+      assert.match(warned[0] ?? "", /octo-org\/widgets: left to another instance/u);
+      const usable = deciding(LIVE);
+      usable.file.text = JSON.stringify({
+        ...LIVE,
+        routing: { owned_repos: ["octo-org/gadgets"] },
+      });
+      assert.deepEqual([await usable.decide(), await usable.decide(GADGETS)], broken, "as usual");
+      assert.deepEqual([broken, usable.warned], [["not-routed-here", "live"], []]);
+      for (const none of ["octo-org/gadgets", [1], null]) {
+        const { file: next, decide: ask } = deciding(LIVE);
+        next.text = text(none);
+        assert.equal(await ask(), "live", "no list of names is no stop");
       }
     });
 
@@ -230,7 +254,7 @@ describe("a configuration file that changes while hail worker runs", () => {
       });
       assert.deepEqual([await decide(), await decide(GADGETS)], ["shadow", "off"]);
       assert.deepEqual(modes(), ["shadow", "off"], "and nothing new");
-      const taken = { off: ["octo-org/gadgets"], shadow: ["octo-org/widgets"] };
+      const taken = { off: ["octo-org/gadgets"], shadow: ["octo-org/widgets"], handedOver: [] };
       assert.deepEqual(said(), [
         ["config.reread-failed.warn", { reason: "default-forge-changed", ...taken }],
       ]);
@@ -266,11 +290,16 @@ describe("a configuration file that changes while hail worker runs", () => {
     });
 
     it("is read a second time first, because an editor may be writing it", async () => {
-      const { file, warned, decide } = deciding(LIVE);
-      file.text = "version: 1\nrepos: {}\n";
-      file.whileWaiting = () => void (file.text = JSON.stringify(LIVE));
-      assert.equal(await decide(), "live");
-      assert.deepEqual(warned, []);
+      const { main } = LIVE["forges"] as { main: object };
+      const short = { ...LIVE, repos: { "octo-org/gears": { mode: "live" } } };
+      const moved = { ...short, default_forge: "other", forges: { main, other: main } };
+      for (const text of ["version: 1\nrepos: {}\n", JSON.stringify(moved)]) {
+        const { file, warned, decide } = deciding(LIVE);
+        file.text = text;
+        file.whileWaiting = () => void (file.text = JSON.stringify(LIVE));
+        assert.equal(await decide(), "live", text);
+        assert.deepEqual(warned, []);
+      }
     });
   });
 });

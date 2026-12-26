@@ -64,21 +64,27 @@ export function followConfig(
     seen = { text, reason };
     throw new ComposeError(`the configuration file cannot be used (${reason})`);
   };
+  /** The configuration in a text, or why it cannot be used. */
+  const judge = (text: string | null): HailConfig | string => {
+    if (text === null) return "unreadable";
+    try {
+      const next = parseConfigText(text);
+      return next.default_forge === first.default_forge ? next : "default-forge-changed";
+    } catch {
+      return "invalid";
+    }
+  };
   const read = async (path: string): Promise<HailConfig> => {
     const text = await files.readText(path).catch(() => null);
-    if (text === null) return refuse(null, "unreadable");
     if (seen !== undefined && text === seen.text) {
       return seen.reason === undefined ? config : refuse(text, seen.reason);
     }
-    let next: HailConfig;
-    try {
-      next = parseConfigText(text);
-    } catch {
+    const next = judge(text);
+    if (typeof next === "string") {
       await clock.sleep(SETTLE_MS);
       const again = await files.readText(path).catch(() => null);
-      return again === text ? refuse(text, "invalid") : read(path);
+      return again === text ? refuse(text, next) : read(path);
     }
-    if (next.default_forge !== first.default_forge) return refuse(text, "default-forge-changed");
     const names = (of: HailConfig): string => Object.keys(of.repos).sort().join("\n");
     if (names(next) !== names(config)) {
       log.event("config.reread", { repos: Object.keys(next.repos).length });
@@ -106,10 +112,11 @@ export function fixedConfig(config: HailConfig): ConfigNow {
 }
 
 /** The warning about a file that cannot be used. It names repositories of the configuration in use only. */
-function unusable(reason: string, { off, shadow }: Stops): string {
+function unusable(reason: string, { off, shadow, handedOver }: Stops): string {
   const taken = [
     ...(off.length === 0 ? [] : [`${off.join(", ")}: stopped`]),
     ...(shadow.length === 0 ? [] : [`${shadow.join(", ")}: shadow mode only`]),
+    ...(handedOver.length === 0 ? [] : [`${handedOver.join(", ")}: left to another instance`]),
   ];
   const start = `WARNING: the configuration file cannot be used (${reason}), so this worker goes on with what it read before`;
   return taken.length === 0
@@ -141,7 +148,8 @@ export function followStops(
     const stops = stopsIn(text ?? "", known());
     stopped = withStops(known(), stops);
     warn(unusable(reason, stops));
-    return { off: [...stops.off], shadow: [...stops.shadow] };
+    const { off, shadow, handedOver } = stops;
+    return { off: [...off], shadow: [...shadow], handedOver: [...handedOver] };
   };
   const current = followConfig(first, { ...source, onUnusable }, log);
   const reread = async (): Promise<HailConfig> => {
