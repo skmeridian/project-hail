@@ -187,6 +187,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         edited: "ignore",
       },
       externalReviewerIds: [],
+      fixOnChangeRequest: false,
       rateLimits: DEFAULT_COMMAND_RATE_LIMITS,
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,

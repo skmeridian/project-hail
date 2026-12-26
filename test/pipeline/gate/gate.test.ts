@@ -127,6 +127,7 @@ describe("universalGate", () => {
         changeRequests: readable({
           clearTag: "bot:clear-review",
           fixTag: "bot:fix",
+          startsFixer: false,
           standing: [
             {
               reviewId: "7",

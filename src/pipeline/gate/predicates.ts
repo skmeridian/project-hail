@@ -154,8 +154,14 @@ export const noHumanChangesRequested: Predicate = {
   inputs: ["changeRequests"],
   check: (snapshot) => {
     const requests = need(snapshot.changeRequests);
-    return requests.standing.length === 0
-      ? "pass"
+    if (requests.standing.length === 0) return "pass";
+    return requests.startsFixer
+      ? route(
+          "human-review",
+          "changes-requested",
+          "A trusted account requests changes, and the fixer has not been given them yet.",
+          "run.fixer",
+        )
       : block("human-review", "changes-requested", describeChangeRequests(requests), "refuse");
   },
   onUnreadable: "wait",

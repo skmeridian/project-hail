@@ -63,6 +63,8 @@ export interface ChangeRequests extends StandingRequests {
   readonly clearTag: string;
   /** The command that starts the fixer. */
   readonly fixTag: string;
+  /** Whether one of them may start the fixer by itself now (`fix.on_change_request`). */
+  readonly startsFixer: boolean;
 }
 
 /** What {@link standingReviews} decides from. */
@@ -171,7 +173,9 @@ export function describeChangeRequests({
     ...named,
     ...(more > 0 ? [`${String(more)} more do.`] : []),
     ...(standing.some(({ trusted }) => trusted)
-      ? [`\`${fixTag}\` hands the requests of trusted accounts to the fixer, if there is one.`]
+      ? [
+          `\`${fixTag}\` hands the requests of trusted accounts to the fixer, if there is one. With the setting \`fix.on_change_request\`, a new one starts it once by itself.`,
+        ]
       : []),
     "A request stands until the same reviewer approves, or somebody who may lift a hold clears it with that command or dismisses the review. New commits do not lift it, nor an approval that was dismissed, and neither does the code host when it dismisses a review as stale.",
   ].join(" ");

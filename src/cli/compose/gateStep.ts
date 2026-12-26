@@ -57,7 +57,7 @@ export interface GateStepInput {
   readonly db: Db;
   readonly clock: Clock;
   readonly log: Logger;
-  /** Both scans of a pull request's head (`composeScans`). */
+  /** The scans of a pull request's head (`composeScans`). */
   readonly scans: Pick<GateFactSources, "scans" | "runScans" | "unpushedVulns">;
   /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
@@ -78,9 +78,6 @@ export function uncomposedConditions(config: HailConfig, repo: RepoConfig): stri
     ...(config.policy.plugins.length > 0 ? ["policy.plugins"] : []),
     ...required.sort(),
     ...(unreadableRefusals(repo.gate.on_unreadable).length > 0 ? ["gate.on_unreadable"] : []),
-    ...(repo.security.risky_changes.some((rule) => rule.action === "require-approval")
-      ? ["security.risky_changes"]
-      : []),
   ];
 }
 
@@ -90,11 +87,7 @@ export function uncomposedConditions(config: HailConfig, repo: RepoConfig): stri
  * reads approvals, the approval count, or a risky change. Pure.
  */
 export function asksForApproval(config: HailConfig, repo: RepoConfig): boolean {
-  return (
-    rulesRead(repo, "approval") ||
-    config.policy.plugins.length > 0 ||
-    repo.security.risky_changes.some((rule) => rule.action === "require-approval")
-  );
+  return rulesRead(repo, "approval") || config.policy.plugins.length > 0;
 }
 
 /** Blocks while the configuration asks for a condition nobody evaluates. */
@@ -221,8 +214,8 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  *
  * Invariants:
  * - A fact is read now or reported as unreadable. A configured condition
- *   that is not composed (a policy plugin, a rule about commits, a
- *   risky-change approval) blocks with a notice that names the setting.
+ *   that is not composed (a policy plugin, a rule about commits) blocks
+ *   with a notice that names the setting.
  * - The optional rules judge the facts read for this one decision, after
  *   every condition that is always on.
  * - The external reviewers are built here, so a definition that cannot work
