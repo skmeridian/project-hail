@@ -1,0 +1,1 @@
+Changed: **Behaviour change:** a review, a fix, an external review or a conflict resolution that is still running ends within seconds once its pull request is merged or closed, and within about five minutes when that event got lost. Nothing is posted or pushed after that, and the tokens used up to the stop are counted.
