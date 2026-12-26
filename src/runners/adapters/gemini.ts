@@ -106,7 +106,7 @@ export const gemini: AdapterSpecInput = {
       detail:
         "Gemini CLI did not start: the setting security.folderTrust.enabled is missing or not false in " +
         ".gemini/settings.json of the worker's GEMINI_CLI_HOME. Do not trust the checkout instead: " +
-        "that would run programs a pull request names",
+        "that would run programs a pull request names.",
     },
     {
       class: "usage-exhausted",
