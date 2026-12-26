@@ -325,22 +325,22 @@ Tried on 2026-12-25 on Linux, in the write profile, with an invented file outsid
 
 The home directory that Hail gives an agent is an empty one of its own, so a tool that looks for a sign-in in `$HOME` finds nothing, and no code-host token is in its environment. The files of the worker's user are still at their usual path. Two of the three tools can open them there, a `gh` sign-in or the private key of a GitHub App included, and Claude Code can copy one into a commit message. Before a push Hail looks for secrets in the whole commit, its message and its names included, and refuses the push when it finds one (see [security-gate.md](security-gate.md)). It knows secrets by their shape, so any other text of such a file, or a secret that is written in another form, is not recognised. So run the worker as a user of its own, keep other sign-ins out of that user's reach, and give the App's key to Hail in a way that the agent's user cannot read, where your system offers one.
 
-Every adapter states this per profile as `reads_outside`, and `no` only where it was seen:
+Every adapter states this per profile as `reads_outside`, and `no` only where it was seen. A `no` names the platforms and the version from which on it was tried (`refusal_tried_on`). On another platform, with an older version, or when the version cannot be read, it counts as `unknown`, and `unknown` counts as `yes`:
 
-| Adapter                       | `read-only`                                  | `workspace-write`                                       |
-| ----------------------------- | -------------------------------------------- | ------------------------------------------------------- |
-| `claude-code`                 | `no`, with the options as they come          | `yes`                                                   |
-| `codex`                       | `yes`                                        | `yes`                                                   |
-| `gemini`, `opencode`, `aider` | `unknown`                                    | `unknown`                                               |
-| Direct runner                 | `no`: Hail's own file tools check every path | `no` without `tools.commands`, `unknown` with a command |
-| `examples/adapters/grok.yaml` | `unknown`                                    | `yes`                                                   |
+| Adapter                       | `read-only`                                                  | `workspace-write`                                       |
+| ----------------------------- | ------------------------------------------------------------ | ------------------------------------------------------- |
+| `claude-code`                 | `no` on Linux from 2.1.358 on, with the options as they come | `yes`                                                   |
+| `codex`                       | `yes`                                                        | `yes`                                                   |
+| `gemini`, `opencode`, `aider` | `unknown`                                                    | `unknown`                                               |
+| Direct runner                 | `no`: Hail's own file tools check every path                 | `no` without `tools.commands`, `unknown` with a command |
+| `examples/adapters/grok.yaml` | `unknown`                                                    | `yes`                                                   |
 
-The `no` of `claude-code` was tried on 2026-12-26 with version 2.1.358 on Linux, once, with an invented file: its three tools `Read`, `Grep` and `Glob` refused the file and its directory, by path and through a link in the checkout. It comes from `--restricted`, so an agent with that option off is `unknown`. Another version was not tried.
+The `no` of `claude-code` was tried on 2026-12-26 with version 2.1.358 on Linux, once, with an invented file: its three tools `Read`, `Grep` and `Glob` refused the file and its directory, by path and through a link in the checkout. It comes from `--restricted`, so an agent with that option off is `unknown`. No other version was tried, nor macOS, nor Windows. A worker asks the CLI for its version at the start; an exchange of the CLI under a running worker is not noticed.
 
-**What Hail does with it.** In shadow mode nothing. For a `live` repository a worker refuses to start when the agent of a role is `yes` or `unknown`, and names the agent. `hail config check --here` says the same beforehand, but does not ask the code host.
+**What Hail does with it.** In shadow mode nothing. For a `live` repository a worker refuses to start when the agent of a role is `yes` or `unknown`, and names the agent. `hail config check --here` says the same beforehand, but asks neither the code host nor the CLI, and says so.
 
 - **Public repository:** no setting changes that. A repository whose visibility cannot be read counts as public. Only the GitHub adapter reads it.
-- **Private repository:** [`accept_agents_read_worker_files`](configuration.md) accepts it, for each repository and each role. Even then the start is refused while the worker's user can read a sign-in of another program in its home directory (a code host's command line, SSH, a cloud, a package registry). Hail asks only whether it may read the place and names it; it opens nothing. The list of places is not complete, and an agent's own sign-in stays readable to it. On Windows Node cannot tell who may read a file, so there it is a warning.
+- **Private repository:** [`accept_agents_read_worker_files`](configuration.md) accepts it, for each repository and each role. Even then the start is refused while the worker's user can read a sign-in of another program in its home directory (a code host's command line, SSH, a cloud, a package registry). Hail asks only whether it may open the files and names the program; it opens nothing. The list of programs is not complete, and an agent's own sign-in stays readable to it. On Windows Node cannot tell who may read a file, so there it is a warning.
 - The visibility is read at the start. A repository that becomes public later is noticed at the next start.
 
 **The allowlist of authors does not cover this.** A branch of a trusted author can carry text from elsewhere: a dependency, a fixture, a pasted log. An agent reads that text too.

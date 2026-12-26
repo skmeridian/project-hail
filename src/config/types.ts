@@ -8,6 +8,7 @@
  * and secrets appear only as references.
  */
 import type { z } from "zod";
+import type { AGENT_ROLES } from "./schema/agents.js";
 import type { AUTHZ_ACTIONS, GrantableRole } from "./schema/access.js";
 import type { REPO_MODES } from "./schema/platform.js";
 import type { repoSettings, root } from "./schema/root.js";
@@ -102,7 +103,7 @@ export type RepoConfig = DeepReadonly<Omit<Settings, "trust" | "authz">> & {
   /** The id of the forge instance it lives on; always a key of `forges`. */
   readonly forge: string;
   /** The roles whose agents may read the files of the worker's user. Never from `defaults`. */
-  readonly accept_agents_read_worker_files: readonly ("review" | "fix" | "resolve")[];
+  readonly accept_agents_read_worker_files: readonly (typeof AGENT_ROLES)[number][];
   /** False exactly when `mode` is `off`. */
   readonly enabled: boolean;
   /** `live`: act. `shadow`: decide and log every effect, write nothing. `off`: ignore. */

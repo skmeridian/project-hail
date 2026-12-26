@@ -37,9 +37,17 @@ const profileSchema = z.strictObject({
   /**
    * Whether the CLI, started with these arguments and the spec's default
    * options, can read files outside the checkout. `no` only when it was seen
-   * to refuse; what nobody has tried stays `unknown`.
+   * to refuse, and then `refusal_tried_on` says where: on another platform or
+   * with an older version it counts as `unknown`.
    */
   reads_outside: z.enum(["no", "yes", "unknown"]).default("unknown"),
+  refusal_tried_on: z
+    .strictObject({
+      /** As Node names them: `linux`, `darwin`, `win32`. */
+      platforms: z.array(z.string().min(1)).min(1),
+      from_version: z.string().regex(/^\d{1,9}(\.\d{1,9})+$/u, "not a version such as 1.2.3"),
+    })
+    .optional(),
   /** Arguments spliced in where the argument list says `{profile}`. */
   args: z.array(z.string()).default([]),
   /** Fixed child environment values for this profile. Never credentials. `{scratch}` and `{scratch:<path>}` expand. */
@@ -233,6 +241,15 @@ export const adapterSpecSchema = z
     }
     if (spec.auth.subscription === undefined && spec.auth["api-key"] === undefined) {
       fail("an adapter must offer at least one auth mode");
+    }
+    for (const profile of Object.values(spec.profiles)) {
+      const refuses = profile?.reads_outside === "no";
+      if (refuses !== (profile?.refusal_tried_on !== undefined)) {
+        fail("`reads_outside: no` needs `refusal_tried_on`, and nothing else may have it");
+      }
+      if (refuses && spec.version_args === undefined) {
+        fail("`reads_outside: no` needs `version_args`: it holds from a version on");
+      }
     }
     for (const mode of [spec.auth.subscription, spec.auth["api-key"]]) {
       if (mode?.isolate_config_home === true && spec.auth.config_home_env === undefined) {

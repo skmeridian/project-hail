@@ -167,6 +167,7 @@ export const claudeCode: AdapterSpecInput = {
       enforcement: "tool-policy",
       // Tried: `--restricted` refused each of the three tools, also through a link in the checkout.
       reads_outside: "no",
+      refusal_tried_on: { platforms: ["linux"], from_version: "2.1.358" },
       args: ["--tools", "Read,Grep,Glob", "--disallowedTools", ...CLAUDE_CODE_GIT_DIR_DENY],
     },
     "workspace-write": {

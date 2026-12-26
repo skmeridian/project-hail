@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -16,11 +16,15 @@ import { createRunnerRegistry } from "../../../src/runners/registry.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 
-const registry = createRunnerRegistry([
-  { id: "claude", adapter: "claude-code" },
-  { id: "codex", adapter: "codex" },
-  { id: "gemini", adapter: "gemini" },
-]);
+/** The three agents. Every CLI answers with this version, or not at all. */
+const registryWith = (version: string | null) => {
+  const probe = () => Promise.resolve(version === null ? { ok: false } : { ok: true, version });
+  return createRunnerRegistry([
+    { id: "claude", adapter: "claude-code", probe },
+    { id: "codex", adapter: "codex", probe },
+    { id: "gemini", adapter: "gemini", probe },
+  ]);
+};
 const cli = (adapter: string): Raw => ({ type: "cli", adapter, auth: { mode: "subscription" } });
 
 /** The one repository, with one agent for each of the two roles. */
@@ -43,12 +47,20 @@ const forgesWith = (isPublic?: RepoMeta["isPublic"]): ForgeRegistry =>
 const PRIVATE = forgesWith(() => Promise.resolve(false));
 const BOTH = { accept_agents_read_worker_files: ["fix", "resolve"] };
 
+const TRIED = "2.1.358 (Claude Code)";
+interface Look {
+  readonly forges?: ForgeRegistry;
+  readonly places?: readonly string[];
+  readonly platform?: NodeJS.Platform;
+  readonly version?: string | null;
+}
+
 const look = (
   config: ReturnType<typeof configOf>,
-  { forges = PRIVATE, places = [] as string[], platform = "linux" as NodeJS.Platform } = {},
+  { forges = PRIVATE, places = [], platform = "linux", version = TRIED }: Look = {},
 ) =>
   agentReadingFindings({
-    ...{ config, registry, platform, forges },
+    ...{ config, registry: registryWith(version), platform, forges },
     signIns: () => Promise.resolve(places),
   });
 const text = (issues: readonly { path: string; message: string }[]): string =>
@@ -66,7 +78,29 @@ describe("agents that read outside their checkout, in a live repository", () => 
 
   it("takes an agent that nobody has tried like one that reads, a stand-in included", async () => {
     const { problems } = await look(configOf(BOTH, "claude", "codex", { failover: ["gemini"] }));
-    assert.match(text(problems), /roles\.review: nobody has seen the agent gemini/u);
+    assert.match(
+      text(problems),
+      /roles\.review: whether the agent gemini can read .* is unknown: not tried/u,
+    );
+  });
+
+  it("counts a refusal only where it was tried: the platform, and from which version on", async () => {
+    const said = async (more: Look): Promise<string> => {
+      const { problems } = await look(configOf(BOTH), more);
+      return text(problems);
+    };
+    for (const version of [TRIED, "2.1.359", "2.2.0", "3.0"]) {
+      assert.equal(await said({ version }), "");
+    }
+    assert.match(
+      await said({ version: "2.1.99" }),
+      /claude .*not tried on this version \(2\.1\.99/u,
+    );
+    assert.match(
+      await said({ version: null }),
+      /not tried on this version \(it could not be read/u,
+    );
+    assert.match(await said({ platform: "darwin" }), /not tried on this platform \(darwin\)/u);
   });
 
   it("accepts per role, and says at every start what that means", async () => {
@@ -91,16 +125,20 @@ describe("agents that read outside their checkout, in a live repository", () => 
   });
 
   it("refuses while a sign-in of another program is readable, and only warns on Windows", async () => {
-    const places = ["~/.config/gh"];
+    const places = ["the GitHub command line"];
     const posix = await look(configOf(BOTH), { places });
-    assert.match(text(posix.problems), /can read sign-ins of other programs \(~\/\.config\/gh\)/u);
-    const windows = await look(configOf(BOTH), { places, platform: "win32" });
+    assert.match(
+      text(posix.problems),
+      /can read sign-ins of other programs \(the GitHub command line\)/u,
+    );
+    const all = { accept_agents_read_worker_files: ["review", "fix", "resolve"] };
+    const windows = await look(configOf(all), { places, platform: "win32" });
     assert.deepEqual(windows.problems, []);
     assert.match(text(windows.warnings), /cannot be told on Windows/u);
   });
 
   it("does not look at a repository in shadow mode", async () => {
-    const { problems, warnings } = await look(configOf({ mode: "shadow" }), { places: ["~/.ssh"] });
+    const { problems, warnings } = await look(configOf({ mode: "shadow" }), { places: ["SSH"] });
     assert.deepEqual([...problems, ...warnings], []);
   });
 
@@ -109,7 +147,12 @@ describe("agents that read outside their checkout, in a live repository", () => 
     const start = (entry: Raw): Promise<void> =>
       assertAgentReading(
         {
-          ...{ config: configOf(entry), registry, platform: "linux", forges: PRIVATE },
+          ...{
+            config: configOf(entry),
+            registry: registryWith(TRIED),
+            platform: "linux",
+            forges: PRIVATE,
+          },
           signIns: () => Promise.resolve([]),
         },
         (issue) => warned.push(issue.path),
@@ -121,14 +164,14 @@ describe("agents that read outside their checkout, in a live repository", () => 
 });
 
 describe("the look for sign-ins of other programs", () => {
-  it("names the places that are there and readable, and no others", async () => {
+  it("names the programs whose sign-in may be opened, and no path", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "hail-home-"));
     try {
       assert.deepEqual(await readableSignIns(home), []);
       await mkdir(path.join(home, ".config", "gh"), { recursive: true });
+      await writeFile(path.join(home, ".config", "gh", "hosts.yml"), "an invented line\n");
       await writeFile(path.join(home, ".npmrc"), "an invented line\n");
-      await access(path.join(home, ".npmrc"));
-      assert.deepEqual(await readableSignIns(home), ["~/.config/gh", "~/.npmrc"]);
+      assert.deepEqual(await readableSignIns(home), ["the GitHub command line", "npm"]);
     } finally {
       await rm(home, { recursive: true, force: true });
     }

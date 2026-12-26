@@ -127,6 +127,12 @@ export async function machineFindings(
   });
   problems.push(...reading.problems);
   warnings.push(...reading.warnings);
+  if (servedRepos(config).some((slug) => config.repos[slug]?.mode === "live")) {
+    const message =
+      "for a live repository, the start of a worker also asks the code host whether it is public, " +
+      "and an agent for its version. That was not asked here";
+    warnings.push({ path: "", message });
+  }
   const present = Object.fromEntries(
     Object.entries(env).flatMap(([name, value]) => (value === undefined ? [] : [[name, value]])),
   );
