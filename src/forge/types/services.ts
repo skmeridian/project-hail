@@ -355,6 +355,12 @@ export interface RepoMeta {
    * be owned, and an instance that serves them refuses to start.
    */
   stableId?(repo: RepoRef): Promise<string>;
+  /**
+   * Whether anybody can read the repository, read now. False only when the
+   * forge says that it is not public. Absent on an adapter that cannot tell;
+   * a caller then takes the repository for public.
+   */
+  isPublic?(repo: RepoRef): Promise<boolean>;
   defaultBranch(repo: RepoRef): Promise<string>;
   /** Head commit of a branch, or null when the branch does not exist. */
   branchHead(repo: RepoRef, branch: string): Promise<Sha | null>;

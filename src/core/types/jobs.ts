@@ -28,6 +28,7 @@ export const JOB_KINDS = [
   "run.update-branch",
   "reconcile.repo",
   "run.notice",
+  "run.external-agent",
 ] as const;
 
 /** One of {@link JOB_KINDS}. */
@@ -94,6 +95,8 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "reconcile.repo": [],
   // Posting the one notice of a stop needs only the store and the code host.
   "run.notice": [],
+  // A review by a local agent on behalf of an external reviewer.
+  "run.external-agent": ["workspace", "agent"],
 };
 
 /**

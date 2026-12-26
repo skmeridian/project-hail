@@ -1,6 +1,7 @@
 import type { JobKind } from "../../../src/core/types.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKit.js";
+import { externalAgentHandler } from "../../../src/pipeline/handlers/externalAgent.js";
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
@@ -96,6 +97,7 @@ export interface StageHarness extends Harness {
 function lazy(stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> {
   return {
     "run.external-review": () => externalReviewHandler(stage()),
+    "run.external-agent": () => externalAgentHandler(stage()),
     "run.scan": () => scanHandler(stage()),
     "run.merge": () => gateHandler(stage(), mergeHandler(stage())),
   };
