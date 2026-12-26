@@ -452,15 +452,15 @@ Everything Hail posts also passes through its secret redactor.
 
 Structured JSON lines on stdout always work and are the default. Everything else is optional and uses no vendor library.
 
-| Key                   | Default              | Meaning                                                                                                                                   |
-| --------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `logs.level`          | `info`               | `debug`, `info`, `warn` or `error`. **No effect yet.**                                                                                    |
-| `logs.sinks`          | `[{ type: stdout }]` | Where log lines go; at least one. Each has a `type`: `stdout`, `file` or `otlp`. **No effect yet.**                                       |
-| `metrics.exporter`    | `none`               | `none`, `prometheus`, `otlp` or `statsd`. Each exporter accepts only its own options. See [observability.md](observability.md#exporters). |
-| `traces.enabled`      | `false`              | Record one trace per job and export it over OTLP/HTTP. **No effect yet.**                                                                 |
-| `traces.endpoint`     | none                 | Required while traces are enabled. **No effect yet.**                                                                                     |
-| `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference. **No effect yet.**                                                              |
-| `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1. **No effect yet.**                                                                |
+| Key                   | Default              | Meaning                                                                                                             |
+| --------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `logs.level`          | `info`               | `debug`, `info`, `warn` or `error`. **No effect yet.**                                                              |
+| `logs.sinks`          | `[{ type: stdout }]` | Where log lines go; at least one. Each has a `type`: `stdout`, `file` or `otlp`. **No effect yet.**                 |
+| `metrics.exporter`    | `none`               | `none`, `prometheus`, `otlp` or `statsd`. Each exporter accepts only its own options. See [metrics.md](metrics.md). |
+| `traces.enabled`      | `false`              | Record one trace per job and export it over OTLP/HTTP. **No effect yet.**                                           |
+| `traces.endpoint`     | none                 | Required while traces are enabled. **No effect yet.**                                                               |
+| `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference. **No effect yet.**                                        |
+| `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1. **No effect yet.**                                          |
 
 A header whose name says that it carries a credential (`authorization`, `x-api-key` and the like) must be a secret reference. Text in its place stops loading.
 
@@ -990,11 +990,13 @@ Templates may use the placeholders `{number}`, `{repo}`, `{title}`, `{author}` a
 
 What to do when the base branch has moved. An update is always a merge of the base into the pull request's branch: never a rebase, never a force-push.
 
-| Key                  | Default      | Meaning                                                                                                                                |
-| -------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human`: one notice asks a human. `never`: leave it.                                    |
-| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                            |
-| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role. **No effect yet.**                                                                 |
-| `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice.                                                                           |
-| `backoff`            | `10m`        | The delay between those attempts. **No effect yet.**                                                                                   |
-| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). |
+| Key                  | Default      | Meaning                                                                                                                                                   |
+| -------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy`             | `merge-base` | `merge-base`: Hail updates the branch; not built yet, see below. `require-human` and `never`: a person updates it, and one notice says so.                |
+| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                               |
+| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role. **No effect yet.**                                                                                    |
+| `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice. **No effect yet.**                                                                           |
+| `backoff`            | `10m`        | The delay between those attempts. **No effect yet.**                                                                                                      |
+| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). **No effect yet.** |
+
+**Hail updates no branch yet.** The merge gate looks at `policy` only when the branch has to contain the tip of the base (`require_up_to_date: true`, or the `fast-forward` strategy) and does not. With `merge-base` the step that would update the branch then fails with one notice, and so does the step that would resolve a conflict. Update the branch yourself; Hail then reviews the new commit. Nothing looks for a conflict before a review.

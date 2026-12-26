@@ -63,6 +63,7 @@ const code = await runCli(argv, {
   fetch: (url, init) => fetch(url, init),
   probeClone: gitCloneProbe({ exec: new NodeExec(), hostEnv: process.env, cwd: tmpdir() }),
   clock: systemClock,
+  startedAt: new Date(performance.timeOrigin),
   hostname: hostname(),
   pid: process.pid,
   platform: process.platform,
