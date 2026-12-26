@@ -183,15 +183,19 @@ export function judgeTests(first: CommandRun, again: CommandRun, without: Comman
   return missing ? { kind: "missing" } : { kind: "old", old };
 }
 
-/** Whether a report puts a test in exactly this file; null when it does not say so for sure. */
+/**
+ * Whether a report puts a test in exactly this file; null when it does not say
+ * so for sure. The report went through {@link withoutCopy}.
+ */
 function isIn({ places, path }: ReportedTest, file: string): boolean | null {
   const extension = file.slice(file.lastIndexOf("."));
   const files = [...places, ...path.slice(0, -1)]
     .map((place) => place.replace(/\\/gu, "/").replace(/^\.\//u, ""))
     .filter((place) => place.endsWith(extension));
   if (files.includes(file)) return true;
-  // Another package can have a file of that name too, so the end of a path is no answer.
-  const maybe = files.some((at) => at.endsWith(`/${file}`) || file.endsWith(`/${at}`));
+  // A shorter path may start at the directory of a package, of this one or of another.
+  // A longer one starts at the repository too, so it is another file.
+  const maybe = files.some((at) => file.endsWith(`/${at}`));
   return files.length === 0 || maybe ? null : false;
 }
 

@@ -44,6 +44,7 @@
 | `treeMerge.ts`        | `mergeTrees`: two commits merged without a working tree; moving the working tree to the result                                       |
 | `treeCalls.ts`        | Which git commands may be given a working tree, and what every call says about submodules                                            |
 | `stage.ts`            | `stageTree`: stages a working tree file by file; counts what new ignore rules hide                                                   |
+| `restoreTree.ts`      | `restoreTree`: puts a working tree back to its index, never through a link; ignored files stay                                       |
 | `submodules.ts`       | `countMovedSubmodules`: which submodules are at another commit, read as data                                                         |
 | `policy.ts`           | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                 |
 | `history.ts`          | `readHistory`: each commit object of a range (message, names, headers) and what each commit adds, as text                            |

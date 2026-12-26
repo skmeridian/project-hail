@@ -22,7 +22,7 @@ import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
 import { isHostFault, noAnswerStop } from "./fixCheckStop.js";
-import type { FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
+import type { CheckNotes, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
 import { keepAnswer } from "./fixRecovery.js";
 import type { ShownText } from "./threadVoices.js";
@@ -103,8 +103,8 @@ export interface Pushed {
   readonly mode: "pushed" | "shadow" | "answered";
   /** `shadow` only: whether the commit was stored, or was too large for it. */
   readonly kept?: "kept" | "too-large";
-  /** Configured commands that failed first and passed when they ran again on the same commit. */
-  readonly unstable?: readonly string[];
+  /** What failed in the host's checks and did not hold the fix back. */
+  readonly checks?: CheckNotes;
 }
 
 /** A configured check failed on the fixer's commits: nothing was pushed, and the fixer may correct them. */
@@ -317,8 +317,12 @@ export async function finishInCheckout(
     return stopWith(notice, "the secret scan refused the push");
   }
 
+  const proofs = result.dispositions.filter((one) => one.kind === "fixed");
   // The commands may take minutes, so a stop ends them. Nothing below them gets that signal.
-  const watched = await watchRuns(deps.kit, ctx)((signal) => checkout.runChecks(commit, signal));
+  const watched = await watchRuns(
+    deps.kit,
+    ctx,
+  )((signal) => checkout.runChecks(commit, proofs, signal));
   if (watched.stopped !== null) throw watched.stopped;
   const checks = watched.value;
   if (checks.kind !== "none") {
@@ -336,7 +340,7 @@ export async function finishInCheckout(
     }
     return noAnswerStop(checks, at);
   }
-  const unstable = checks.kind === "passed" ? (checks.unstable ?? []) : [];
+  const notes: CheckNotes = checks.kind === "passed" ? checks : {};
 
   const size = commit === headSha ? null : await judgeFixSize(deps, scene, checkout, commit);
   if (size !== null && "stopped" in size) return size.stopped;
@@ -387,13 +391,20 @@ export async function finishInCheckout(
       await size?.record(true);
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
-      return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept, unstable };
+      return {
+        newHead: push.head,
+        result,
+        judged: await judge(),
+        mode: "shadow",
+        kept,
+        checks: notes,
+      };
     }
     case "pushed": {
       keep.work = false;
       if (!live) throw new Error("a dry-run push reported that it sent commits");
       await pushed(push.head, push.files);
-      return { newHead: push.head, result, judged: await judge(), mode: "pushed", unstable };
+      return { newHead: push.head, result, judged: await judge(), mode: "pushed", checks: notes };
     }
     case "nothing-to-push": {
       keep.work = false;
