@@ -22,7 +22,7 @@ import type { HandlerDeps } from "./deps.js";
 import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
-import { announcePause } from "./pausedNotice.js";
+import { waitNotices } from "./pausedNotice.js";
 import { finishLostRound } from "./fixRecovery.js";
 import type { AgentStepDeps, StepHandler } from "./ports.js";
 import { publish } from "./reviewPost.js";
@@ -83,6 +83,7 @@ async function runReview(
     await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
     throw error;
   }
+  let processLeft = false;
   try {
     await ctx.heartbeat();
     const run = {
@@ -90,9 +91,13 @@ async function runReview(
       nonce,
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
+      workspaceId: checkout.workspaceId,
       headSha: subject.headSha,
       signal: ctx.signal,
       onActivity: () => ctx.activity(),
+      onProcessLeft: () => {
+        processLeft = true;
+      },
     };
     const first = await runTurn(deps, turn, run, ticket);
     if (first.kind !== "ran") return first;
@@ -125,7 +130,7 @@ async function runReview(
     }
     return { parsed, result, ticket: used };
   } finally {
-    await checkout.release();
+    await checkout.release({ processLeft });
   }
 }
 
@@ -176,7 +181,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       return { kind: "ignored", reason: "pr-not-open", summary: "the pull request is not open" };
     }
     // What a person sees, and what a notice is about: the head on the code host.
-    const at = { threadKey, head: pull.headSha };
+    const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
     const skipped = (reason: string): void => {
       const event = aiSkippedEvent(REVIEW_STEP, threadKey, { run: false, reason });
       if (event !== null) log.event(event.name, event.fields);
@@ -284,7 +289,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const advisory = settings.stages.internal === "advisory";
     const unusableStop = (reason: string, detail: string): OutcomeWithFollowUps =>
       stopWith(
-        reviewUnusableNotice({ ...at, retryTag: settings.retryTag }, reason, detail),
+        reviewUnusableNotice(at, reason, detail),
         "the review produced no usable result within its retries",
       );
     if (unusable > settings.maxAutoRetries) {
@@ -319,7 +324,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
       exclude: authors,
       excludeIsPreference: settings.distinctFromFixer === "prefer",
-      onHeld: (held) => announcePause(kit, ctx, scope, at, held),
+      ...waitNotices(kit, ctx, scope, at),
       now: clock.now(),
       queuedAt: job.createdAt,
       log,

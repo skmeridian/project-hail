@@ -3,8 +3,9 @@
  * is claimed or an agent run it started is, an agent run while it has not
  * finished.
  */
-import type { LeaseReader } from "./janitorRun.js";
+import type { ClaimReader } from "./orphanProcesses.js";
 import type { OwnerRef } from "./resources.js";
+import { ownerKey } from "./resources.js";
 import type { Queryable } from "./resourcesPg.js";
 
 function column(row: unknown, name: string): string | null {
@@ -14,7 +15,7 @@ function column(row: unknown, name: string): string | null {
 }
 
 /**
- * {@link LeaseReader} over the `job` and `agent_run` tables.
+ * {@link ClaimReader} over the `job` and `agent_run` tables.
  *
  * A job owner with a `lease` is alive only while the job is claimed AND its
  * attempt counter still equals that lease: the same job claimed again is a
@@ -31,8 +32,38 @@ function column(row: unknown, name: string): string | null {
  * Any query failure (including a missing table) is thrown, which the
  * janitor reads as "cannot tell" and treats every leased owner as alive.
  */
-export class PgLeaseReader implements LeaseReader {
+export class PgLeaseReader implements ClaimReader {
   constructor(private readonly db: Queryable) {}
+
+  async workersOf(owners: readonly OwnerRef[]): Promise<ReadonlyMap<string, string>> {
+    const ids = (kind: OwnerRef["kind"]): string[] =>
+      owners.filter((owner) => owner.kind === kind).map((owner) => owner.id);
+    // A run belongs to the claim it was started under. A later claim of the same job is another worker's.
+    const result = await this.db.query(
+      `SELECT 'job' AS kind, id::text AS id, attempts, claimed_by FROM job
+         WHERE state = 'claimed' AND id::text = ANY($1::text[])
+       UNION ALL
+       SELECT 'run', r.id::text, j.attempts, j.claimed_by
+         FROM agent_run r JOIN job j ON j.id::text = r.job_id
+         WHERE r.finished_at IS NULL AND r.id::text = ANY($2::text[])
+           AND j.state = 'claimed' AND j.claimed_at <= r.started_at`,
+      [ids("job"), ids("run")],
+    );
+    const workers = new Map<string, string>();
+    for (const owner of owners) {
+      const claim = result.rows.find(
+        (row) =>
+          column(row, "kind") === owner.kind &&
+          column(row, "id") === owner.id &&
+          (owner.kind === "run" ||
+            owner.lease === undefined ||
+            column(row, "attempts") === owner.lease),
+      );
+      const worker = column(claim, "claimed_by");
+      if (worker !== null) workers.set(ownerKey(owner), worker);
+    }
+    return workers;
+  }
 
   async liveOwners(owners: readonly OwnerRef[]): Promise<readonly OwnerRef[]> {
     const ids = (kind: OwnerRef["kind"]): string[] => [

@@ -118,9 +118,10 @@ const EDITS: readonly [string, EditState, boolean][] = [
   ["the code host names an editor without an id", { lastEditor: { login: MONA.login } }, false],
   ["the editor's account is gone", { edited: true, lastEditor: null }, false],
   ["the code host names no editor", { edited: true }, false],
+  ["somebody hid it", { edited: false, minimized: true }, false],
 ];
 
-test("a trusted account's comment that somebody else changed is withheld", async (t) => {
+test("a trusted account's comment that somebody else changed, or that is hidden, is withheld", async (t) => {
   for (const [name, edit, read] of EDITS) {
     await t.test(name, async () => {
       const w = await ready();

@@ -3,12 +3,12 @@
 // unit-tested with invented fixtures. `../check-supply-chain.mjs` is the thin
 // shell that reads the files. The rules are stated in AGENTS.md ("Supply
 // chain") and explained in docs/supply-chain.md.
-import { checkCompose, checkDockerfile, checkWorkflow } from "./ci.mjs";
+import { checkAction, checkCompose, checkDockerfile, checkWorkflow } from "./ci.mjs";
 import { checkCommands } from "./commands.mjs";
 import { checkLockfile, checkNpmrc, checkPackageJson, checkPnpmSettings } from "./packages.mjs";
 import { finding } from "./shared.mjs";
 
-export { checkCompose, checkDockerfile, checkWorkflow } from "./ci.mjs";
+export { checkAction, checkCompose, checkDockerfile, checkWorkflow } from "./ci.mjs";
 export { checkCommands } from "./commands.mjs";
 export { checkLockfile, checkNpmrc, checkPackageJson, checkPnpmSettings } from "./packages.mjs";
 export {
@@ -24,6 +24,7 @@ const DOCKERFILE =
   /(?:^|\/)(?:Dockerfile|Containerfile)(?:\.[\w.-]+)?$|\.(?:Dockerfile|Containerfile)$/i;
 const COMPOSE = /(?:^|\/)(?:docker-)?compose(?:\.[\w.-]+)?\.ya?ml$/i;
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
+const ACTION = /(?:^|\/)action\.ya?ml$/i;
 const FOREIGN_LOCKFILE =
   /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|bun\.lockb?)$/;
 
@@ -56,6 +57,7 @@ export function checkRepository(files) {
     if (FOREIGN_LOCKFILE.test(path))
       out.push(finding(path, 1, "lockfile-source", "only pnpm-lock.yaml may be committed"));
     if (WORKFLOW.test(path)) out.push(...checkWorkflow(path, text));
+    if (ACTION.test(path)) out.push(...checkAction(path, text));
     if (COMPOSE.test(path)) out.push(...checkCompose(path, text));
     if (DOCKERFILE.test(path)) out.push(...checkDockerfile(path, text));
     if (path !== "pnpm-lock.yaml" && isRelevant(path) && !FOREIGN_LOCKFILE.test(path))

@@ -8,11 +8,21 @@ const SRC = fileURLToPath(new URL("../../../src/", import.meta.url));
 const CODE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 const REASON = /^reason$|Reason$/u;
 
+/** Whether a node is part of what `log.event(...)` gets. A reason there is told to the log only. */
+function isLogged(node: ts.Node): boolean {
+  for (let at = node.parent; !ts.isStatement(at) && !ts.isFunctionLike(at); at = at.parent) {
+    if (!ts.isCallExpression(at) || !ts.isPropertyAccessExpression(at.expression)) continue;
+    if (at.expression.name.text === "event") return true;
+  }
+  return false;
+}
+
 /**
  * Every reason code that a literal in `src/` can become, with the files that
  * name it. Read from the syntax tree: what is given to a property, a
  * parameter or a type named `reason`, also through a constant or a condition.
- * The parts of a composed code are left out as `<file>: <template>`.
+ * The parts of a composed code are left out as `<file>: <template>`, and so
+ * is what stands in the call of `log.event`.
  */
 export function reasonCodesIn(directories: readonly string[]): {
   readonly codes: ReadonlyMap<string, ReadonlySet<string>>;
@@ -89,6 +99,7 @@ export function reasonCodesIn(directories: readonly string[]): {
     }
   };
   each((node, file) => {
+    if (ts.isObjectLiteralElement(node) && isLogged(node)) return;
     if (ts.isPropertyAssignment(node) && isNamed(node.name) && REASON.test(node.name.text)) {
       add(node.initializer, file);
     } else if (ts.isShorthandPropertyAssignment(node) && REASON.test(node.name.text)) {

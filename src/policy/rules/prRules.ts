@@ -178,8 +178,8 @@ export const humanApprovals = defineRule({
       "Ask somebody other than the author who may approve merges (a maintainer by default) to approve the current head commit.",
     ],
   },
-  check({ pr, approval, approverRoles, botLogins }, params) {
-    const have = humanApprovalsAtHead(pr, approval, approverRoles, botLogins);
+  check({ pr, approval, approverRoles, bots }, params) {
+    const have = humanApprovalsAtHead(pr, approval, approverRoles, bots);
     const state = approvalState(have, params.count);
     if (state === "unread") return { unread: APPROVER_ROLE };
     return state === "met"
