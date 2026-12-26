@@ -3,6 +3,7 @@ import { encodeRefPath, repoPath } from "../../src/forge/github/api.js";
 import type { GitHubApi } from "../../src/forge/github/api.js";
 import { optInt, reqString } from "../../src/forge/github/json.js";
 import type { WritePacer } from "../../src/forge/github/pacing.js";
+import { isHostError } from "../../src/forge/types.js";
 import type { RepoRef } from "../../src/forge/types.js";
 import { RULES_CHECK } from "./safety.js";
 import type { Bench } from "./steps.js";
@@ -27,13 +28,30 @@ export function createBench(
     branch: string,
     path: string,
     line = "An invented line.",
+    blob?: string,
   ): Promise<string> => {
     const made = await write("PUT", `/contents/${encodeRefPath(path)}`, {
       message: "test: an invented change",
       content: Buffer.from(`${line}\n`).toString("base64"),
       branch,
+      ...(blob === undefined ? {} : { sha: blob }),
     });
     return reqString(made, "commit.sha", WHAT);
+  };
+  /** The blob id of `path` on `branch`, or null when the file is not there yet. */
+  const blobOf = async (branch: string, path: string): Promise<string | null> => {
+    try {
+      const found = await api.json({
+        method: "GET",
+        path: `${base}/contents/${encodeRefPath(path)}`,
+        repo,
+        query: { ref: branch },
+      });
+      return reqString(found, "sha", WHAT);
+    } catch (error) {
+      if (isHostError(error) && error.kind === "not_found") return null;
+      throw error;
+    }
   };
   /** The file each commit added. */
   const added = new Map<string, string>();
@@ -66,6 +84,19 @@ export function createBench(
         description: "Made by the live check",
       };
       await write("POST", `/statuses/${sha}`, body);
+    },
+    prepareFile: async (branch, from, path, line) => {
+      await write("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: from });
+      const sha = await commit(branch, path, line, (await blobOf(branch, path)) ?? undefined);
+      added.set(sha, path);
+      return sha;
+    },
+    branches: async () => {
+      const listed = await api.paginate({ method: "GET", path: `${base}/branches`, repo });
+      return listed.map((branch) => ({
+        name: reqString(branch, "name", WHAT),
+        tip: reqString(branch, "commit.sha", WHAT),
+      }));
     },
     openThread: async (pr, head) => {
       await write("POST", `/pulls/${String(pr.number)}/comments`, {

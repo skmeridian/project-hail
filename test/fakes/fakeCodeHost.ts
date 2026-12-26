@@ -509,6 +509,11 @@ export class FakeCodeHost implements CodeHost {
     this.world.repo(repo).files.set(`${commit}:${path}`, text);
   }
 
+  /** Every branch the repository has, name and tip. A read for tests and the live-check fake. */
+  branches(repo: RepoRef): readonly { readonly name: string; readonly tip: Sha }[] {
+    return [...this.world.repo(repo).branches].map(([name, tip]) => ({ name, tip }));
+  }
+
   /** Sets a branch head (or deletes the branch with null) and records the commit. */
   setBranch(repo: RepoRef, branch: string, sha: Sha | null, parents: readonly Sha[] = []): void {
     const record = this.world.repo(repo);

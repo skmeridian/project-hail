@@ -1,11 +1,15 @@
 /**
- * The steps on the merge queue. They use the one branch a person prepares,
- * whose queue waits for a check that the tool reports for the pull request and
- * nobody ever reports for the queue's own commit. So an entry stays in it.
+ * The steps on the merge queue. They use the one branch a person prepares.
+ * That branch has to require the check `live-check` before anything is queued.
+ * The last steps put the pull request through the queue: the tool reports the
+ * check for the commit the queue built, then waits for the merge.
  */
+import type { RequiredChecks } from "../../src/forge/types.js";
+import { isFullCommitId } from "../../src/util/commitId.js";
+import { kindOf } from "./cleanup.js";
 import { NO_FAKE, said } from "./pushSteps.js";
-import { RULES_BRANCH } from "./safety.js";
-import { NotTriedError, TITLE, branchesOf, need, settle, yes } from "./steps.js";
+import { QUEUE_FILE, RULES_BRANCH, RULES_CHECK } from "./safety.js";
+import { NotTriedError, QUEUE_MERGE_LOOKS, TITLE, branchesOf, need, settle, yes } from "./steps.js";
 import type { RunContext, Step } from "./steps.js";
 
 const branchOf = (run: string): string => branchesOf(`${run}/queue`).head;
@@ -57,7 +61,39 @@ export const QUEUE_STEPS: readonly Step[] = [
         context.notes.push(`The queue was not tried: no ${RULES_BRANCH} branch with a merge queue`);
         throw new NotTriedError("a person has to prepare the branch");
       }
-      const head = await bench.makeBranch(branchOf(run), before);
+      const checks = host.checks;
+      if (checks === undefined || checks.requiredFor === undefined) {
+        context.notes.push(
+          `The queue was not tried: the required checks of ${RULES_BRANCH} could not be read`,
+        );
+        throw new NotTriedError("the required check could not be read");
+      }
+      let required: RequiredChecks;
+      try {
+        required = await checks.requiredFor(repo, RULES_BRANCH);
+      } catch (error) {
+        context.notes.push(
+          `The queue was not tried: the required checks of ${RULES_BRANCH} could not be read (${kindOf(error)})`,
+        );
+        throw new NotTriedError("the required check could not be read");
+      }
+      // An incomplete list is not a list that demands the check.
+      if (required.unread !== null) {
+        context.notes.push(
+          `The queue was not tried: the required checks of ${RULES_BRANCH} could not be read`,
+        );
+        throw new NotTriedError("the required check could not be read");
+      }
+      const demanded = required.checks.some(
+        (check) => check.name === RULES_CHECK && check.pattern !== true,
+      );
+      if (!demanded) {
+        context.notes.push(
+          `The queue was not tried: ${RULES_BRANCH} does not require the check ${RULES_CHECK}`,
+        );
+        throw new NotTriedError("the required check is not demanded");
+      }
+      const head = await bench.prepareFile(branchOf(run), before, QUEUE_FILE, `A line of ${run}.`);
       const input = { title: TITLE, body: "A text.", head: branchOf(run), base: RULES_BRANCH };
       const pr = (await host.prs.create(repo, { ...input, draft: false })).ref;
       await bench.passCheck(head);
@@ -97,4 +133,101 @@ export const QUEUE_STEPS: readonly Step[] = [
   },
   dequeueStep("take it out", true),
   dequeueStep("take it out again", false),
+  enqueueStep("put it in once more", "ok", true),
+  {
+    ...{ op: "set-up", what: "the commit the queue built", expected: "ok" },
+    run: async (context) => {
+      const sha = await queueCommitOf(context);
+      if (sha !== null) context.queueSha = sha;
+      return yes(sha !== null, "one queue commit for this pull request");
+    },
+  },
+  {
+    ...{ op: "set-up", what: "in the queue, and not merged yet", expected: "ok" },
+    run: async (context) => {
+      const { pr } = need(context.queued);
+      const entry = await need(context.host.mergeQueue).entry(pr);
+      const { state } = await context.host.prs.get(pr);
+      return [yes(entry !== null, "in the queue"), yes(state !== "merged", "not merged")].join(
+        ", ",
+      );
+    },
+  },
+  {
+    ...{ op: "set-up", what: "report the check for the queue commit", expected: "ok" },
+    run: async (context) => {
+      const sha = need(context.queueSha);
+      await context.bench.passCheck(sha);
+      const runs = await need(context.host.checks).atCommit(context.repo, sha);
+      const passed = runs.some(
+        (run) =>
+          run.name === RULES_CHECK &&
+          run.status === "completed" &&
+          run.conclusion === "success" &&
+          run.headSha === sha,
+      );
+      return yes(passed, "passed for the queue's commit");
+    },
+  },
+  {
+    ...{ op: "set-up", what: "merged by the queue", expected: "ok" },
+    run: async (context) => {
+      const { pr } = need(context.queued);
+      const { host, repo } = context;
+      const queue = need(host.mergeQueue);
+      const seen = await settle(
+        context,
+        async () => ({
+          pull: await host.prs.get(pr),
+          entry: await queue.entry(pr),
+          tip: await host.repo.branchHead(repo, RULES_BRANCH),
+          removal: (await queue.lastRemoval?.(pr)) ?? null,
+        }),
+        (row) => row.pull.state === "merged" && row.entry === null,
+        QUEUE_MERGE_LOOKS,
+      );
+      const reason = seen.removal?.reason ?? "none";
+      context.notes.push(`The queue's last removal says: ${reason}`);
+      return [
+        yes(seen.pull.state === "merged", "merged"),
+        yes(
+          seen.pull.mergeCommit !== undefined && seen.tip === seen.pull.mergeCommit,
+          "on the rules branch",
+        ),
+        yes(seen.entry === null, "out of the queue"),
+        yes(seen.removal?.reason !== "manual", "not taken out by hand"),
+      ].join(", ");
+    },
+  },
+  {
+    ...{ op: "set-up", what: "what Hail reads about the merged pull request", expected: "ok" },
+    run: async (context) => {
+      const { pr } = need(context.queued);
+      const pull = await context.host.prs.get(pr);
+      const tip = await context.host.repo.branchHead(context.repo, RULES_BRANCH);
+      // The read has no field for who merged. The word is yes only if one appears.
+      const who = "mergedBy" in pull ? "yes" : "no";
+      return [
+        yes(pull.state === "merged", "state merged"),
+        yes(
+          pull.mergeCommit !== undefined && pull.mergeCommit === tip,
+          "merge commit is the rules branch",
+        ),
+        `who merged is in the read: ${who}`,
+      ].join(", ");
+    },
+  },
 ];
+
+/** The queue's commit for this pull request and this base, or null when it is not exactly one. */
+async function queueCommitOf(context: RunContext): Promise<string | null> {
+  const { pr } = need(context.queued);
+  const prefix = `gh-readonly-queue/${RULES_BRANCH}/pr-${String(pr.number)}-`;
+  const found = (await context.bench.branches()).filter((branch) => {
+    if (!branch.name.startsWith(prefix)) return false;
+    return isFullCommitId(branch.name.slice(prefix.length));
+  });
+  const [only] = found;
+  if (found.length !== 1 || only === undefined || !isFullCommitId(only.tip)) return null;
+  return only.tip;
+}
