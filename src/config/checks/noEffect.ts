@@ -1,5 +1,5 @@
 import { formatPath, type ConfigIssue } from "../errors.js";
-import type { HailConfig } from "../types.js";
+import type { HailConfig, RepoConfig } from "../types.js";
 
 /** A setting the loader accepts and nothing acts on yet. */
 export interface SettingWithoutEffect {
