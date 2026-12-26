@@ -36,7 +36,8 @@ describe("composeCheckouts", () => {
   let tracker: MemoryTracker;
   let saved: NewPreservedWork[];
   let kept: ShadowCommit[];
-  let changes: ShadowChange[];
+  let changes: (ShadowChange | null)[];
+  let log: MemoryLogger;
   let exec: RecordingExec;
   let branchNo = 0;
 
@@ -57,6 +58,7 @@ describe("composeCheckouts", () => {
     saved = [];
     kept = [];
     changes = [];
+    log = new MemoryLogger();
     exec = new RecordingExec();
   });
   after(async () => {
@@ -89,7 +91,7 @@ describe("composeCheckouts", () => {
           Promise.resolve(kept.find((commit) => commit.headSha === sha) ?? null),
       },
       clock: systemClock,
-      log: new MemoryLogger(),
+      log,
       hostname: "host-a",
       hostEnv: process.env,
       identity: TEST_IDENTITY,
@@ -185,6 +187,28 @@ describe("composeCheckouts", () => {
       assert.ok(before >= 50);
       assert.deepEqual(await lines(request.headSha), [0, before]);
       assert.deepEqual(await lines(await checkout.head()), [3, before + 1]);
+    });
+  });
+
+  it("keeps the commit without a patch when git cannot make one, and says so once", async () => {
+    mode = "shadow";
+    const request = await requestFor();
+    const run = exec.run.bind(exec);
+    exec.run = (spec) =>
+      spec.args.some((arg) => arg.startsWith("--output="))
+        ? Promise.reject(new TypeError())
+        : run(spec);
+    await withFix(await compose(), request, async (checkout) => {
+      await writeFile(path.join(checkout.cwd, "src", "a.txt"), "fixed\n");
+      await checkout.commitLeftovers();
+      const head = await checkout.head();
+      await checkout.push("dry-run", head);
+      assert.equal(await checkout.keepCommit(), "kept");
+      assert.deepEqual([kept.length, changes], [1, [null]]);
+      assert.deepEqual(
+        log.events.filter(({ name }) => name === "fix.shadow-patch-missing"),
+        [{ name: "fix.shadow-patch-missing", fields: { head, reason: "TypeError" } }],
+      );
     });
   });
 
