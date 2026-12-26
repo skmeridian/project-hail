@@ -94,6 +94,25 @@ export interface MergeQueueEntry {
   readonly enqueuedBy?: Actor;
 }
 
+/**
+ * Why a merge queue let go of a pull request. `unknown`: the forge gave no
+ * reason, or one its adapter does not know. Never read it as one of the others.
+ */
+export type QueueRemovalReason =
+  "merged" | "checks-failed" | "checks-timed-out" | "conflict" | "manual" | "unknown";
+
+/** The last time a merge queue let go of a pull request. */
+export interface QueueRemoval {
+  readonly at: string;
+  readonly reason: QueueRemovalReason;
+  /**
+   * The commit the queue had built for the entry and ran the checks on. Not
+   * the pull request's head. It can hold other pull requests of the queue as
+   * well. Absent: the forge names none, for example when it could not build one.
+   */
+  readonly batchSha?: Sha;
+}
+
 /** A forge-side merge queue (or merge train). */
 export interface MergeQueue {
   enabledFor(repo: RepoRef, baseBranch: string): Promise<boolean>;
@@ -102,6 +121,12 @@ export interface MergeQueue {
   /** Enqueues only if the head is still `expectedHead`; throws `head_moved` otherwise. */
   enqueue(pr: PrRef, expectedHead: Sha): Promise<void>;
   dequeue(pr: PrRef): Promise<void>;
+  /**
+   * The last removal the forge has on record, or null when there is none. It
+   * can be older than an entry the caller knows of: compare `at`. Absent: the
+   * forge keeps no such record, or the adapter does not read it.
+   */
+  lastRemoval?(pr: PrRef): Promise<QueueRemoval | null>;
 }
 
 /**
@@ -116,9 +141,14 @@ export interface EditHistory {
    * does not say (`PullRequest.bodyLastEditor`), with the same meaning: null
    * when nobody edited it, undefined when that is not certain. The answer
    * belongs to exactly the text in `pull.body`. It may cost a request, so ask
-   * once per job. Throws when asking again later can help.
+   * once per job. An adapter may answer undefined at no cost for a body
+   * without a line that could instruct; `anyText` asks about every body.
+   * Throws when asking again later can help.
    */
-  bodyEditor?(pull: PullRequest): Promise<Actor | null | undefined>;
+  bodyEditor?(
+    pull: PullRequest,
+    options?: { readonly anyText?: boolean },
+  ): Promise<Actor | null | undefined>;
   /** When the label was last added, or null when unknown. */
   labelAddedAt(target: Target, label: string): Promise<string | null>;
   /**
@@ -129,4 +159,35 @@ export interface EditHistory {
    * it (see {@link ConsentGrant}); without it that mode grants nothing.
    */
   labelAppliedBy?(target: Target, label: string): Promise<ConsentGrant | null>;
+}
+
+/**
+ * The forge's own permission level for an account on a repository,
+ * normalised. Adapters map their native levels onto these; an account with
+ * no access is `none`.
+ */
+export type ForgePermission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
+
+/**
+ * Live reads of what the forge itself says about an account. Absent: the
+ * forge-permission and team sources of roles are unreadable and grant nothing.
+ *
+ * Implementations answer for the account with the given `id`. Where the
+ * forge's API is addressed by login, the adapter must confirm that the login
+ * still belongs to that id and throw when it does not; it never answers from
+ * a display name, an e-mail address or an "author association" string. "No
+ * access" is an answer; a read that failed throws, and is never `none`.
+ */
+export interface PermissionLookup {
+  /** The account's permission on the repository, read live. Throws when it cannot be read. */
+  permissionOf(
+    repo: RepoRef,
+    account: { readonly id: string; readonly login: string },
+  ): Promise<ForgePermission>;
+  /** Whether the account is a member of the team or group, read live. Throws when it cannot be read. */
+  isTeamMember?(
+    repo: RepoRef,
+    team: string,
+    account: { readonly id: string; readonly login: string },
+  ): Promise<boolean>;
 }

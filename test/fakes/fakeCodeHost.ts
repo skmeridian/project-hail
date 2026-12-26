@@ -1,12 +1,18 @@
 import { RateLimited } from "../../src/forge/types.js";
-import type { Actor, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
+import type { Actor, EditState, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
 import type { Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
 import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
 import { withoutUndefined } from "../../src/forge/github/json.js";
-import type { MergeQueue, MergeQueueEntry, Mergeability } from "../../src/forge/types.js";
-import type { NormalisedEvent, PipelineRun, PrRef, PrSize } from "../../src/forge/types.js";
+import type {
+  MergeQueue,
+  MergeQueueEntry,
+  Mergeability,
+  QueueRemoval,
+} from "../../src/forge/types.js";
+import type { NormalisedEvent, PermissionLookup, PipelineRun } from "../../src/forge/types.js";
+import type { PrRef, PrSize } from "../../src/forge/types.js";
 import type { PullRequest, PullRequests, RateBudget, RepoGraph } from "../../src/forge/types.js";
 import type {
   RepoMeta,
@@ -79,6 +85,7 @@ export class FakeCodeHost implements CodeHost {
   readonly ciReruns?: CiReruns;
   readonly mergeQueue?: MergeQueue;
   readonly editHistory?: EditHistory;
+  readonly permissionLookup?: PermissionLookup;
   private readonly world: World;
 
   constructor(options: FakeCodeHostOptions = {}) {
@@ -105,7 +112,7 @@ export class FakeCodeHost implements CodeHost {
     this.world = world;
     this.prs = fakePullRequests(world);
     this.comments = fakeComments(world);
-    this.reviews = fakeReviews(world);
+    this.reviews = fakeReviews(world, options.services?.reviewTexts);
     this.threads = fakeReviewThreads(world);
     this.checks = fakeChecks(world);
     this.repo = fakeRepoMeta(world, options.cloneUrl);
@@ -119,6 +126,7 @@ export class FakeCodeHost implements CodeHost {
     if (options.services?.graph !== false) this.graph = fakeRepoGraph(world);
     if (options.services?.ci !== false) this.ci = fakeCiPipelines(world);
     if (options.services?.ciReruns !== false) this.ciReruns = fakeCiReruns(world);
+    if (options.permissionLookup !== undefined) this.permissionLookup = options.permissionLookup;
   }
 
   // ---- seeding (not recorded as calls) ----
@@ -255,6 +263,17 @@ export class FakeCodeHost implements CodeHost {
     return copy(review);
   }
 
+  /** Changes the text of a review, or hides it, as an account would on the forge. */
+  editReview(pr: PrRef, id: string, change: EditState & { readonly body?: string }): void {
+    const { reviews, reviewEdits } = this.world.pr(pr);
+    const index = reviews.findIndex((review) => review.id === id);
+    const review = reviews[index];
+    if (review === undefined) throw new Error(`no review ${id}`);
+    const { body = review.body, ...state } = change;
+    reviews[index] = { ...review, body };
+    reviewEdits.set(id, state);
+  }
+
   /** Dismisses a review, as `by` or, with `stale`, as the code host does it after a push. */
   dismissReview(pr: PrRef, id: string, by: Actor | null, options: { stale?: boolean } = {}): void {
     const record = this.world.pr(pr);
@@ -267,7 +286,7 @@ export class FakeCodeHost implements CodeHost {
     record.dismissals.push({ reviewId: id, by, previous, stale: options.stale ?? false });
   }
 
-  /** Adds a review thread, unresolved unless stated. */
+  /** Adds a review thread, unresolved and never edited unless stated. */
   addThread(
     pr: PrRef,
     seed: Partial<Omit<ReviewThread, "id" | "author">> & { author?: string | Actor } = {},
@@ -280,7 +299,10 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(seed.author ?? "bob"),
       body: seed.body ?? "Please rename this.",
       createdAt: seed.createdAt ?? this.world.now(),
-      replies: [...(seed.replies ?? [])],
+      replies: (seed.replies ?? []).map((reply) => ({ edited: false, ...reply })),
+      edited: seed.edited ?? false,
+      ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
+      ...(seed.minimized === undefined ? {} : { minimized: seed.minimized }),
       ...(seed.outdated === undefined ? {} : { outdated: seed.outdated }),
       ...(seed.reviewId === undefined ? {} : { reviewId: seed.reviewId }),
       ...(seed.reviewCommit === undefined ? {} : { reviewCommit: seed.reviewCommit }),
@@ -299,6 +321,16 @@ export class FakeCodeHost implements CodeHost {
   /** Sets what the forge answers when asked which checks a branch requires. */
   setRequiredChecks(repo: RepoRef, branch: string, required: RequiredChecks): void {
     this.world.repo(repo).requiredChecks.set(branch, required);
+  }
+
+  /** A label the repository offers, whether a pull request carries it or not. */
+  addLabel(repo: RepoRef, name: string): void {
+    this.world.repo(repo).labelDefs.set(name, { color: "ededed" });
+  }
+
+  /** An account the forge shows when asked for its id. */
+  addAccount(actor: Actor & { readonly id: string }): void {
+    this.world.accounts.set(actor.id, actor);
   }
 
   /** Simulates a push to the pull request branch: the head moves and earlier verdicts no longer apply to it. */
@@ -424,6 +456,11 @@ export class FakeCodeHost implements CodeHost {
     const record = this.world.pr(pr);
     if (record.queue === null) throw new Error("the pull request is not in the queue");
     record.queue = withoutUndefined<MergeQueueEntry>({ ...record.queue, ...change });
+  }
+
+  /** Sets what `mergeQueue.lastRemoval` answers. */
+  setQueueRemoval(pr: PrRef, removal: QueueRemoval | null): void {
+    this.world.pr(pr).queueRemoval = removal;
   }
 
   /** Sets what `identity.rateBudget` reports. */

@@ -27,6 +27,7 @@ import { createUsageLedger, exclusiveLedger } from "../../src/core/usageStore.js
 import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { PgWaitStore } from "../../src/core/waits.js";
 import { PgShadowCommitStore } from "../../src/core/shadowCommits.js";
+import { PgShadowDecisionStore } from "../../src/core/shadowDecisions.js";
 import { createBudgetLedger } from "../../src/pipeline/budgetLedger.js";
 import {
   PgCommandConsentStore,
@@ -59,6 +60,8 @@ const TABLES = [
   "verdict",
   "step_budget",
   "shadow_commit",
+  "shadow_patch",
+  "shadow_decision",
   "conflict_try",
   "scan_result",
   "usage_ledger",
@@ -111,6 +114,7 @@ function stores(fence: WriteFence) {
     jobs: new PgJobStore(testDb.db, { fence, onExhausted: stopNotice }),
     budget: new PgRetryBudgetStore(strict, { fence }),
     shadowCommits: new PgShadowCommitStore(strict, { ...state, isShadow: () => true }),
+    shadowDecisions: new PgShadowDecisionStore(strict, { ...state, isShadow: () => true }),
     artifacts: createArtifactStore(rowsOf(strict), { fence }),
     usage: createBudgetLedger({
       rules: [],
@@ -199,6 +203,7 @@ const CASES: Readonly<Record<string, Case>> = {
     },
     write: (s) => s.threads.handBackCycle(KEY, 1),
   },
+  "threads.setClosed": { seed: thread, write: (s) => s.threads.setClosed(KEY, true) },
   "threads.setPhase": { seed: thread, write: (s) => s.threads.setPhase(KEY, "fixing") },
   "threads.setHead": { seed: thread, write: (s) => s.threads.setHead(KEY, HEAD, null) },
   "waits.wait": { write: parked },
@@ -273,6 +278,17 @@ const CASES: Readonly<Record<string, Case>> = {
   "steps.spend": {
     write: (s) => s.steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" }),
   },
+  "shadowDecisions.record": {
+    write: (s) =>
+      s.shadowDecisions.record(
+        {
+          ...{ threadKey: KEY, headSha: "a".repeat(40), commitSha: "a".repeat(40) },
+          ...{ outcome: "would-merge", because: [], onlyIf: [] },
+          ...{ review: null, external: null, resolvedByFix: 0, notice: null },
+        },
+        new Date(),
+      ),
+  },
   "shadowCommits.save": {
     write: (s) =>
       s.shadowCommits.save(
@@ -281,6 +297,7 @@ const CASES: Readonly<Record<string, Case>> = {
           ...{ headSha: "a".repeat(40), parentSha: "b".repeat(40), remoteSha: "b".repeat(40) },
           bundle: new Uint8Array([1]),
         },
+        { files: [], patch: null },
         PAST,
       ),
   },

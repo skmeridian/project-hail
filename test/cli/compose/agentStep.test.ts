@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 
 import { toTrustPolicy } from "../../../src/cli/compose/access.js";
@@ -13,13 +14,14 @@ import {
   readInstructions,
 } from "../../../src/cli/compose/agentStep.js";
 import { breakerToOpen, failedReturns } from "../../../src/cli/compose/exhaustion.js";
-import { composeRunners } from "../../../src/cli/compose/runners.js";
+import { agentKeyValues, composeRunners } from "../../../src/cli/compose/runners.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import type { BreakerRecord, VerdictRecord } from "../../../src/core/types.js";
 import type { Actor, CodeHost, PullRequest, ReviewThread } from "../../../src/forge/types.js";
 import { SecretValueRegistry } from "../../../src/secrets/index.js";
 import type { ProcessHost } from "../../../src/runners/types.js";
+import { bundledAdapterNames } from "../../../src/runners/adapters/index.js";
 import { minimal, widgets } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
@@ -56,6 +58,7 @@ const withAgent = (agent: Raw = {}, rest: Raw = {}): HailConfig =>
 const compose = (config: HailConfig, text = JSON.stringify(SPEC)) =>
   composeRunners(config, {
     configDir: "config",
+    platform: process.platform,
     files: { readText: () => Promise.resolve(text) },
     processHost,
   });
@@ -69,6 +72,38 @@ describe("composeRunners", () => {
     assert.throws(() => runners.authOf("other"), /not configured/u);
   });
 
+  it("builds an agent from every bundled adapter, without reading a file", async () => {
+    const names = bundledAdapterNames();
+    assert.ok(names.length > 0);
+    for (const adapter of names) {
+      const runners = await composeRunners(withAgent({ adapter, auth: { mode: "api-key" } }), {
+        configDir: "config",
+        platform: process.platform,
+        files: { readText: () => Promise.reject(new Error("no file is read")) },
+        processHost,
+      });
+      assert.deepEqual(runners.registry.ids(), ["helper"], adapter);
+    }
+  });
+
+  it("builds a direct agent for each model API", async () => {
+    for (const api of ["openai-compatible", "anthropic-messages"]) {
+      const helper = {
+        ...{ type: "direct", api, base_url: "http://localhost:8080/v1", local: true },
+        ...{ model: "example-model", mode: "single-shot" },
+      };
+      const runners = await compose(withAgent({}, { agents: { helper } }));
+      assert.deepEqual(runners.registry.ids(), ["helper"], api);
+    }
+  });
+
+  it("builds an agent from the example adapter file", async () => {
+    const file = new URL("../../../examples/adapters/grok.yaml", import.meta.url);
+    const text = await readFile(file, "utf8");
+    const runners = await compose(withAgent({ auth: { mode: "api-key" } }), text);
+    assert.deepEqual(runners.registry.ids(), ["helper"]);
+  });
+
   for (const [what, agent, problem] of [
     ["extra arguments", { extra_args: ["--anything"] }, /extra_args/u],
     ["an output limit", { max_output_tokens: 1000 }, /max_output_tokens/u],
@@ -79,6 +114,13 @@ describe("composeRunners", () => {
       await assert.rejects(async () => compose(withAgent(agent)), problem);
     });
   }
+
+  it("refuses an adapter file whose program is a relative path", async () => {
+    for (const command of ["./agent", "tools/agent", "tools\\agent", "\\agent", "C:agent"]) {
+      const text = JSON.stringify({ ...SPEC, command });
+      await assert.rejects(compose(withAgent(), text), /name on PATH or a full path/u, command);
+    }
+  });
 
   for (const [how, reference, secrets] of [
     ["directly", "${env:WIDGET_FORGE_SECRET}", {}],
@@ -95,6 +137,22 @@ describe("composeRunners", () => {
       await compose(withAgent({}, rest));
     });
   }
+
+  it("puts the sign-in token an adapter declares into redaction, and refuses a forge's as one", async () => {
+    const auth = { mode: "subscription" };
+    const claude = withAgent({ adapter: "claude-code", auth });
+    const { tokenEnv } = await compose(claude);
+    const env = { CLAUDE_CODE_OAUTH_TOKEN: "invented-sign-in", OTHER_TOKEN: "invented-other" };
+    assert.deepEqual(agentKeyValues(claude, env, tokenEnv), ["invented-sign-in"]);
+    assert.deepEqual((await compose(withAgent({ adapter: "codex", auth }))).tokenEnv, []);
+
+    const token = "${env:WIDGET_FORGE_SECRET}";
+    const main = { kind: "github", bot_id: "4000", auth: { type: "token", token } };
+    const forges = { main: { ...main, webhook: { secret: "${env:WIDGET_HOOK_SECRET}" } } };
+    const greedy = { ...SPEC.auth, subscription: { token_env: "WIDGET_FORGE_SECRET" } };
+    const spec = JSON.stringify({ ...SPEC, auth: greedy });
+    await assert.rejects(compose(withAgent({ auth }, { forges }), spec), /WIDGET_FORGE_SECRET/u);
+  });
 
   it("refuses an adapter file that is not a specification", async () => {
     await assert.rejects(compose(withAgent(), "[]"), /adapter specification/u);

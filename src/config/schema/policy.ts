@@ -14,6 +14,7 @@ import {
   text,
 } from "./primitives.js";
 import { fillHead } from "../../util/headPlaceholder.js";
+import { isLineAnchored } from "../../util/lineAnchor.js";
 import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.js";
 
 /**
@@ -154,8 +155,11 @@ export const fix = z
     auto_retry: count.default(1),
     /** Run the repository's check commands on the host before pushing, and refuse the push when they fail. */
     verify_checks: z.boolean().default(true),
-    /** Paths a fixer commit may never touch; a commit that does is not pushed. */
-    protected_paths: globs.default([]),
+    /**
+     * Paths a fixer commit may never touch; a commit that does is not pushed. The default is what
+     * tells git how to read, compare and merge the other files. A list of your own replaces it.
+     */
+    protected_paths: globs.default([".gitattributes", ".gitmodules"]),
     /** Where tests live. A fixer commit that deletes one, disables one or removes lines from one is not pushed; a human decides. */
     test_paths: globs.default([...DEFAULT_TEST_PATHS]),
     /** What decides which tests run and how. A fixer commit that touches it is not pushed; a human decides. */
@@ -214,7 +218,8 @@ const groupsIn = (source: string): number =>
  * Where a reviewer names the commit it reviewed. The capture group is what is
  * compared with the head, so there is exactly one. The pattern must hold some
  * of the reviewer's own wording: one that matches a bare commit id would take
- * any link or number in an answer for the reviewed commit.
+ * any link or number in an answer for the reviewed commit. It holds only from
+ * the start of a line, so the same words inside other text do not count.
  */
 const commitPattern = pattern
   .refine((source) => source.length <= 500, "must be at most 500 characters")
@@ -224,7 +229,11 @@ const commitPattern = pattern
   )
   .refine(
     (source) => !compiles(source) || !new RegExp(source, "iu").test(BARE_COMMIT),
-    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as Reviewed commit:\\s*([0-9a-f]{7,40})",
+    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as ^Reviewed commit:\\s*([0-9a-f]{7,40})",
+  )
+  .refine(
+    (source) => !compiles(source) || isLineAnchored(source),
+    "must match from the start of a line, or a sentence quoted inside other text could pass for the reviewer's own; begin with ^ and then at least one whole word of the reviewer's own (a space, a mark or \\b after it), with nothing but spaces or marks such as \\*\\* in between, and put alternatives in a group (?:...); the words and the commit have to stand on one line",
   );
 
 const reviewerPolicy = {
@@ -235,8 +244,10 @@ const reviewerPolicy = {
   summon_identity: z.enum(["bot", "operator"]).default("bot"),
   /** The reviewer reviews every push by itself, so no summon is posted. */
   auto_reviews_on_push: z.boolean().default(false),
-  /** Accept an approval that names no commit when it came after the head was pushed. Weaker, so opt-in. */
-  /** Accepted, and without effect until an adapter reports when a pull request last came to its head. */
+  /**
+   * Meant to accept an approval that names no commit when it came after the head was pushed.
+   * Without effect until an adapter reports when a pull request last came to its head.
+   */
   allow_time_bound_approval: z.boolean().default(false),
 };
 

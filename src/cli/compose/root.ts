@@ -1,5 +1,6 @@
 import { PgAuditStore, PgCommandSpendStore } from "../../authz/pgStores.js";
-import { routeRepo } from "../../config/resolve.js";
+import { workerStartProblems } from "../../config/checks/workerStart.js";
+import { issueLines } from "../../config/errors.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
 import { PgEffectLedger } from "../../core/effects.js";
@@ -33,17 +34,20 @@ import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
+import { claimRoots, diskGateOf } from "./cleanup.js";
+import { workerDueWork } from "./dueWork.js";
 import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
 import { expiredWaitsSweep } from "./expiredWaits.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
+import { checkReadTokens } from "./readTokens.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeScans } from "./scans.js";
-import { assertRootIsolation } from "./startChecks.js";
+import { assertRootIsolation, warnUncheckedFixes } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { warnLeftBehind } from "./queueLeftBehind.js";
@@ -147,24 +151,16 @@ export async function composeWorker(
   const { clock } = runtime;
   const now = (): Date => clock.now();
   const instanceId = config.routing.instance_id;
-  if (instanceId === undefined) {
-    throw new ComposeError(
-      "routing.instance_id is required to run a worker: a name that stays the same across " +
-        "restarts and differs from every other instance sharing the database",
-    );
+  const problems = workerStartProblems(config, options.capabilities.has("agent"));
+  if (problems.length > 0 || instanceId === undefined) {
+    throw new ComposeError(`the configuration does not allow it\n${issueLines(problems)}`);
   }
   const served = requireServed(config);
-  const live = served.filter((slug) => routeRepo(config, slug) === "live");
-  if (live.length > 0) {
-    throw new ComposeError(
-      `this build runs shadow mode only, and ${String(live.length)} served repositories are ` +
-        "live: the worker does not yet compose everything a live run needs (see " +
-        "docs/deployment.md). Set mode: shadow on every served repository",
-    );
-  }
+  warnUncheckedFixes(config, options);
   await assertRootIsolation(config, options);
 
-  const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
+  const base = await composeBase(config, runtime, options);
+  const { log, forges, db, protect, secrets } = base;
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -206,10 +202,14 @@ export async function composeWorker(
     ...{ config, runtime, forges, db, log, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
   }).catch(closeAndThrow);
+  if (options.capabilities.has("workspace")) {
+    await claimRoots(config, db, log).catch(closeAndThrow);
+  }
   const { root: workRoot, host_root: hostRoot } = config.workspace;
   const scans = await composeScans({
     ...{ config, db, fence, forges, clock, log },
-    ...{ hostname: runtime.hostname, env: runtime.env, identity: commitIdentity(config) },
+    ...{ hostname: runtime.hostname, env: runtime.env, platform: runtime.platform },
+    identity: commitIdentity(config),
     tracker: new PgResourceStore({
       query: (text, values) => db.query(text, values as readonly SqlParam[]),
     }),
@@ -239,6 +239,7 @@ export async function composeWorker(
       optIns: state.optIns,
       limitGrants: state.limitGrants,
       commandConsent: state.commandConsent,
+      shadowDecisions: state.shadowDecisions,
     },
     ownership,
     identities,
@@ -247,7 +248,9 @@ export async function composeWorker(
     log,
     loopGovernor: options.loopGovernor ?? loopGovernor,
     agentStep,
-    mergeStep: composeGateStep({ config, forges, db, clock, log, scans, runtimeConfig }),
+    mergeStep: composeGateStep({
+      ...{ config, forges, db, clock, log, scans, runtimeConfig, registry: secrets },
+    }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);
@@ -275,6 +278,7 @@ export async function composeWorker(
       let released = false;
       let renewing: Promise<unknown> = Promise.resolve();
       try {
+        await checkReadTokens(config, base.forgeDeps, options);
         // An unreadable lease is not "nothing to do": the worker does not start, and says why.
         await identities.start();
         const first = await holdOwnership(ownership, identities.leaseKeys(), lease, log);
@@ -299,6 +303,9 @@ export async function composeWorker(
           }, retryAfterMs);
         };
         renew();
+        const excludeKinds = options.capabilities.has("workspace")
+          ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
+          : undefined;
         const worker = await startWorker(
           {
             store: jobs,
@@ -311,6 +318,7 @@ export async function composeWorker(
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
+            ...(excludeKinds === undefined ? {} : { excludeKinds }),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide,
@@ -356,7 +364,12 @@ export async function composeWorker(
           // The first request lets in-flight jobs finish; a second one interrupts them.
           worker.stop(stops > 1 ? { abortInFlight: true } : {});
         });
-        return { ...(await worker.done), failed };
+        const endDueWork = workerDueWork({
+          ...{ config, clock, log, db, forges, mode: options.mode },
+          ...{ capabilities: options.capabilities, host: runtime.hostname },
+        });
+        const summary = await worker.done.finally(() => endDueWork(stops > 0));
+        return { ...summary, failed };
       } finally {
         removeStop?.();
         // No renewal may land after the release: stop the timer, then wait out one in flight.

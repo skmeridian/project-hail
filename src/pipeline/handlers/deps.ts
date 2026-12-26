@@ -1,3 +1,4 @@
+import type { ShadowDecisionStore } from "../../core/shadowDecisions.js";
 import type { AuditStore } from "../../authz/audit.js";
 import type { CommandPolicy } from "../../authz/command.js";
 import type { DenialNoticeMode } from "../../authz/denialNotice.js";
@@ -268,6 +269,8 @@ export interface HandlerDeps {
   readonly optIns: OptInStore;
   readonly limitGrants: LimitGrantStore;
   readonly audit: AuditStore;
+  /** What shadow mode would have decided, for the operator. No handler reads it. */
+  readonly shadowDecisions: ShadowDecisionStore;
   readonly commandSpend: CommandSpendStore;
   readonly commandConsent: CommandConsentStore;
   /** The live permission lookup of a forge, or undefined where the adapter has none (grants nothing). */

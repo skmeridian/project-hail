@@ -69,6 +69,17 @@ describe("a person's request for changes", () => {
     }
   });
 
+  it("is not one when the installation lists the account as a bot", async () => {
+    const s = scene();
+    const { settings } = s.h;
+    assert.ok(settings !== null);
+    const { authz } = settings;
+    const sources = { ...authz.sources, botIds: [...authz.sources.botIds, "u-bob"] };
+    s.h.settings = { ...settings, authz: { ...authz, sources } };
+    s.ask(BOB);
+    assert.ok((await s.gate()).text.includes('"execute":true'));
+  });
+
   it("waits when the reviews or the dismissals cannot be read", async () => {
     for (const operation of ["reviews.list", "reviews.dismissals"] as const) {
       const s = scene();

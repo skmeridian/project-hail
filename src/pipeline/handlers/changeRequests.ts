@@ -1,6 +1,7 @@
 /** Reads which people's "Request changes" reviews stand, for the gate and for the command that clears one. */
 import { authorize } from "../../authz/matrix.js";
 import { readRole } from "../../authz/roleReader.js";
+import { isBotIdentity } from "../../authz/roles.js";
 import type { Action } from "../../authz/types.js";
 import type { Actor, ReviewDismissal } from "../../forge/types.js";
 import { isPersonsReview, standingReviews } from "../gate/changeRequests.js";
@@ -21,7 +22,7 @@ interface Standing {
 /** What an account may do, by its id and read now. An account without an id may do nothing. */
 async function standingOf(deps: HandlerDeps, scope: Scope, actor: Actor): Promise<Standing> {
   const { sources, matrix } = scope.settings.authz;
-  const { facts, resolution } = await readRole(deps.permissions(scope.repo.forgeId), sources, {
+  const { facts, resolution } = await readRole(scope.permissions, sources, {
     actor: accountOf(actor),
     repo: scope.repo,
   });
@@ -47,8 +48,10 @@ export async function readChangeRequests(
 ): Promise<ChangeRequest[]> {
   const { host, pr } = scope;
   const selfIds = deps.self(scope.repo.forgeId).accountIds;
-  const reviews = (await host.reviews.list(pr)).filter((review) =>
-    isPersonsReview(review, selfIds),
+  const { sources } = scope.settings.authz;
+  const reviews = (await host.reviews.list(pr)).filter(
+    (review) =>
+      isPersonsReview(review, selfIds) && !isBotIdentity(accountOf(review.author), sources),
   );
   const asked = reviews.filter(
     ({ state }) => state === "dismissed" || state === "changes_requested",

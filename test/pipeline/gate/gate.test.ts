@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { REVIEW_STAGE_CASES } from "../../config/reviewStageCases.js";
 import {
   DEFAULT_GATE_CONFIG,
+  NO_HOST_RULES,
   UNIVERSAL_PREDICATES,
   decideStop,
   evaluateGate,
@@ -230,36 +231,53 @@ describe("universalGate", () => {
       { vulnerabilities: { head: OTHER, outcome: "clean" } },
       "retry:vulns-within-policy-stale",
     ],
-    ["pending checks", {}, { checks: { head: HEAD, verdict: "pending" } }, "park:checks-pending"],
+    [
+      "pending checks",
+      {},
+      { checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } },
+      "park:checks-pending",
+    ],
     [
       "a missing required check",
       {},
-      { checks: { head: HEAD, verdict: "missing" } },
+      { checks: { head: HEAD, verdict: "missing", hostRules: NO_HOST_RULES } },
       "park:checks-missing",
     ],
-    ["red checks", {}, { checks: { head: HEAD, verdict: "red" } }, "route:run.fixer:checks-red"],
+    [
+      "red checks",
+      {},
+      { checks: { head: HEAD, verdict: "red", hostRules: NO_HOST_RULES } },
+      "route:run.fixer:checks-red",
+    ],
     [
       "unreadable checks",
       {},
-      { checks: { head: HEAD, verdict: "unreadable" } },
+      { checks: { head: HEAD, verdict: "unreadable", hostRules: NO_HOST_RULES } },
       "wait:checks-unreadable",
     ],
     [
       "green checks for another commit",
       {},
-      { checks: { head: OTHER, verdict: "green" } },
+      { checks: { head: OTHER, verdict: "green", hostRules: NO_HOST_RULES } },
       "retry:checks-wrong-head",
     ],
     [
       "checks that could not be read just now",
       {},
-      { checks: { head: HEAD, verdict: "unreadable", transient: true } },
+      { checks: { head: HEAD, verdict: "unreadable", transient: true, hostRules: NO_HOST_RULES } },
       "retry:checks-transient",
     ],
     [
       "a required check that names no producer",
       {},
-      { checks: { head: HEAD, verdict: "missing", reason: "required-unbound" } },
+      {
+        checks: {
+          head: HEAD,
+          verdict: "missing",
+          reason: "required-unbound",
+          hostRules: NO_HOST_RULES,
+        },
+      },
       "refuse:required-unbound",
     ],
     [
@@ -281,6 +299,17 @@ describe("universalGate", () => {
     });
   }
 
+  it("says whether a required check is late or none is required at all", () => {
+    const textFor = (reason: string): string => {
+      const checks = { head: HEAD, verdict: "missing", reason, hostRules: NO_HOST_RULES } as const;
+      const result = mergeEligibility(passingSnapshot(), passingInputs({ checks }));
+      const decision = decideStop(result);
+      return decision.kind === "merge" ? "" : decision.blocker.message;
+    };
+    assert.match(textFor("checks-missing"), /has not reported/u);
+    assert.match(textFor("no-checks-configured"), /^No check is required.*checks\.required/u);
+  });
+
   it("passes with an external approval at the head and with resolved threads", () => {
     assert.equal(
       gate({
@@ -293,7 +322,11 @@ describe("universalGate", () => {
 
   it("refuses on red checks when configured not to route to the fixer", () => {
     assert.equal(
-      gate({}, { checks: { head: HEAD, verdict: "red" } }, { fixOnRedChecks: false }),
+      gate(
+        {},
+        { checks: { head: HEAD, verdict: "red", hostRules: NO_HOST_RULES } },
+        { fixOnRedChecks: false },
+      ),
       "refuse:checks-red",
     );
   });
@@ -387,7 +420,7 @@ describe("review threads need an answer, not only a click", () => {
 
 describe("quiet stops are bounded", () => {
   const T = (ms: number): Date => new Date(ms);
-  const pending = { checks: { head: HEAD, verdict: "pending" } } as const;
+  const pending = { checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } } as const;
   const at = (
     takenAt: Date,
     inputs: Partial<GateInputs>,
@@ -438,7 +471,9 @@ describe("quiet stops are bounded", () => {
     const own = { parkExpiryMs: 500, expiryMs: { "checks-pending": 3000 } };
     assert.equal(outcome(at(T(2000), { ...pending, headSince: T(0) }, own)), "park:checks-pending");
     // A failed read is not about the head: an old head does not expire it at once.
-    const unread = { checks: { head: HEAD, verdict: "unreadable" } } as const;
+    const unread = {
+      checks: { head: HEAD, verdict: "unreadable", hostRules: NO_HOST_RULES },
+    } as const;
     assert.equal(
       outcome(at(T(9_000_000), { ...unread, headSince: T(0) }, { waitExpiryMs: 1000 })),
       "wait:checks-unreadable",
@@ -554,7 +589,7 @@ describe("evaluation order", () => {
         }),
         threads: readable([thread(false)]),
       }),
-      passingInputs({ checks: { head: HEAD, verdict: "pending" } }),
+      passingInputs({ checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } }),
     );
     assert.ok(result.kind === "blocked");
     assert.deepEqual(
@@ -586,6 +621,18 @@ describe("evaluation order", () => {
     );
     const ids = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
     assert.equal(new Set(ids).size, ids.length);
+  });
+
+  it("names where a secret was found, when the scan says it", () => {
+    const messageWith = (found?: readonly string[]) => {
+      const secrets = { head: HEAD, outcome: "blocked", ...(found && { found }) } as const;
+      const result = mergeEligibility(passingSnapshot(), passingInputs({ secrets }));
+      assert.ok(result.kind === "blocked");
+      return result.blockers.map((blocker) => blocker.message);
+    };
+    const line = "- src/a.ts:3 [github-token] GitHub token";
+    assert.deepEqual(messageWith([line]), [`The secret scan stops this pull request:\n${line}`]);
+    assert.deepEqual(messageWith(), ["The secret scan found a credential in the pull request."]);
   });
 
   it("writes blocker messages without untrusted text", () => {
@@ -652,7 +699,10 @@ describe("decideStop", () => {
     };
     assert.equal(notices({ threads: readable([thread(false)]) }), true);
     assert.equal(notices({ consent: readable({ granted: false, authorTrusted: true }) }), false);
-    assert.equal(notices({}, { checks: { head: HEAD, verdict: "pending" } }), false);
+    assert.equal(
+      notices({}, { checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } }),
+      false,
+    );
     assert.equal(notices({ mergeability: readable({ conflicts: "unknown" }) }), false);
     assert.equal(notices(withVerdict(null)), false);
   });
@@ -819,11 +869,11 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
 
   it("accepts the bot's own reply and a trusted account's", () => {
     const bot = { login: "hail-bot[bot]", id: BOT_ID };
-    assert.equal(answered([by(bot, "Deferred to #12.")]), "merge");
-    assert.equal(
-      answered([by(bot, "Declined: out of scope.\r\nSpec: caching is opt-in")]),
-      "merge",
-    );
+    const declined = thread(true, [by(bot, "Declined. Spec: caching is opt-in")]);
+    const settledThreads = [declined.id];
+    const replyAuthors = { botId: BOT_ID, trustedIds: [ALICE_ID] };
+    const recorded = { replyAuthors: { ...replyAuthors, settledThreads } };
+    assert.equal(gate({ threads: readable([declined]) }, recorded), "merge");
     assert.equal(answered([by({ login: "alice", id: ALICE_ID })]), "merge");
   });
 
@@ -843,6 +893,18 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
   });
 });
 
+it("takes no reply for a person's when its trusted account is also a listed bot", () => {
+  const alice = { login: "Alice", id: ALICE_ID };
+  const answered = (ids: string[], logins: string[]): string =>
+    gate(
+      { threads: readable([thread(true, [{ author: alice, body: "Done.", published: true }])]) },
+      { replyAuthors: { botId: BOT_ID, trustedIds: [ALICE_ID], bots: { ids, logins } } },
+    );
+  assert.equal(answered([BOT_ID], ["hail-bot[bot]"]), "merge");
+  assert.equal(answered([ALICE_ID], []), "refuse:threads-unanswered");
+  assert.equal(answered([], ["alice"]), "refuse:threads-unanswered");
+});
+
 describe("the bot's own reply answers a thread only in a canonical form", () => {
   const bot = { login: "hail-bot[bot]", id: BOT_ID };
   const answered = (body: string, verifiedFixes?: readonly string[]): string =>
@@ -858,10 +920,10 @@ describe("the bot's own reply answers a thread only in a canonical form", () => 
     );
   const unanswered = "refuse:threads-unanswered";
 
-  it("does not accept free text, a decline without a Spec line or a deferral to nothing", () => {
+  it("does not go by the words of a decline or a deferral, which others can change", () => {
     assert.equal(answered("Done."), unanswered);
-    assert.equal(answered("Declined, not needed."), unanswered);
-    assert.equal(answered("Deferred to later."), unanswered);
+    assert.equal(answered("Declined. Spec: caching is opt-in"), unanswered);
+    assert.equal(answered("Deferred to #12."), unanswered);
   });
 
   it("counts Fixed in only for a verified commit and only with a test named", () => {

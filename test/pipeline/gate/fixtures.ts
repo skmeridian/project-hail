@@ -1,5 +1,5 @@
 import type { GateContext, GateInputs } from "../../../src/pipeline/gate/index.js";
-import { DEFAULT_GATE_CONFIG } from "../../../src/pipeline/gate/index.js";
+import { DEFAULT_GATE_CONFIG, NO_HOST_RULES } from "../../../src/pipeline/gate/index.js";
 import { readable } from "../../../src/pipeline/types.js";
 import type { PrSnapshot } from "../../../src/pipeline/types.js";
 
@@ -43,6 +43,7 @@ export function passingSnapshot(over: Partial<PrSnapshot> = {}): PrSnapshot {
     }),
     approval: readable({ state: "none", approvers: [] }),
     changeRequests: readable({ standing: [], clearTag: "bot:clear-review" }),
+    approverRoles: readable([]),
     mergeability: readable({ conflicts: "none" }),
     checks: readable([]),
     threads: readable([]),
@@ -76,7 +77,7 @@ export const ALICE_ID = "1001";
 /** Inputs from the other modules on which every universal predicate passes. */
 export function passingInputs(over: Partial<GateInputs> = {}): GateInputs {
   return {
-    checks: { head: HEAD, verdict: "green" },
+    checks: { head: HEAD, verdict: "green", hostRules: NO_HOST_RULES },
     secrets: { head: HEAD, outcome: "clean" },
     vulnerabilities: { head: HEAD, outcome: "clean" },
     budget: { stopped: false },

@@ -13,7 +13,7 @@ How to set up Project Hail (HAIL: Human AI Loop) so that it helps, for people wh
 ## The short version
 
 1. Start with one repository in shadow mode, then let a person do the merging.
-2. Keep each pull request under about 500 changed lines, about one thing.
+2. Keep each pull request under about 450 changed lines, about one thing.
 3. Bound every loop. When a loop does not converge, a person looks; do not raise the limit first.
 4. Keep about half a dozen pull requests per repository being worked on at once.
 5. Require at least one review stage wherever Hail merges.
@@ -42,7 +42,7 @@ Signs that a loop is going wrong:
 
 ## Size, rounds and time
 
-**Keep pull requests small.** In our experience, loops get noticeably longer once a change passes about 500 lines. A reviewer misses more in a large change, each fix touches more, and the branch stays open long enough to conflict. Measure the size again after fixes, because fixes add lines. Never delete or shorten tests to get under a size limit.
+**Keep pull requests small.** In our experience, loops get noticeably longer once a change passes about 500 lines. A reviewer misses more in a large change, each fix touches more, and the branch stays open long enough to conflict. Plan a split at about 450 lines, because fixes add lines and Hail stops at 600 by default. Measure the size again after fixes. Never delete or shorten tests to get under a size limit.
 
 **Limit rounds, and treat the limit as a signal.** Most changes that will converge do so early. If a pull request is still in trouble after about three fix rounds, look at the design before paying for more.
 
@@ -50,16 +50,16 @@ Signs that a loop is going wrong:
 
 The bounds are settings under `limits`; [limits.md](limits.md) has every default and ceiling. The defaults are a safe place to start. These are the ones to think about:
 
-| Setting                                                           | Advice                                                                                                                   |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `limits.pr.max_changed_lines`                                     | Set it lower than the default, a little above the size you aim for. The examples use 800, and 500 for a busy repository. |
-| `limits.fix.max_changed_lines_per_round`                          | Keep the default. A fix of several hundred lines is a new change.                                                        |
-| `limits.fix.max_rounds_per_pr`, `limits.review.max_rounds_per_pr` | Keep the defaults to start. Lower them for small, simple changes.                                                        |
-| `limits.no_progress`                                              | Keep it strict, with the action `park`. A loop that is not converging is a question for a person.                        |
-| `limits.max_elapsed`                                              | Keep the default to start. It counts only the time in which jobs run, so nights, weekends and queues do not use it up.   |
-| `review.blocking_severities`                                      | Leave `MINOR` out, as the default does. Minor findings can keep a loop going for ever.                                   |
-| `agents.<id>.idle_timeout`, `timeout`                             | Raise the idle limit to about 20 minutes for an agent that is quiet while it thinks. Keep the overall limit as well.     |
-| `checks.wait_timeout`                                             | Set it a little above your slowest normal CI run.                                                                        |
+| Setting                                                           | Advice                                                                                                                 |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `limits.pr.max_changed_lines`                                     | Keep the default of 600, or lower it for a busy repository. Aim for less than 450, so that fixes have room.            |
+| `limits.fix.max_changed_lines_per_round`                          | Keep the default. A fix of several hundred lines is a new change.                                                      |
+| `limits.fix.max_rounds_per_pr`, `limits.review.max_rounds_per_pr` | Keep the defaults to start. Lower them for small, simple changes.                                                      |
+| `limits.no_progress`                                              | Keep it strict, with the action `park`. A loop that is not converging is a question for a person.                      |
+| `limits.max_elapsed`                                              | Keep the default to start. It counts only the time in which jobs run, so nights, weekends and queues do not use it up. |
+| `review.blocking_severities`                                      | Leave `MINOR` out, as the default does. Minor findings can keep a loop going for ever.                                 |
+| `agents.<id>.idle_timeout`, `timeout`                             | Keep the defaults (20 minutes, 2 hours). Raise the idle limit when a quiet command of yours takes longer. Keep both.   |
+| `checks.wait_timeout`                                             | Set it a little above your slowest normal CI run.                                                                      |
 
 Choose `park` when someone will look soon: the pull request waits for a command. Choose `stop` when nobody will. For one pull request that deserves more, a maintainer can raise a limit once with the `extend` command. That is better than raising it for everyone.
 
@@ -122,7 +122,7 @@ Most conflicts come from a few shared files: lockfiles, shared configuration fil
 - **Bring in the base branch before a review, not after it.** Otherwise the review is spent on a commit that is about to change.
 - **Let one person or one agent plan the split.** Several planners at once hand out the same work twice.
 
-`sync.resolve_conflicts` lets an agent resolve a real conflict. Treat it as a safety net: each one costs a run and a new review. When the same file keeps conflicting, `limits.update.max_attempts_per_file` stops the loop and says so; merge the pull requests that share the file one after the other.
+`sync.resolve_conflicts` is meant to let an agent resolve a real conflict; it has no effect yet. Once it is built, treat it as a safety net: each one costs a run and a new review. When the same file keeps conflicting, `limits.update.max_attempts_per_file` stops the loop and says so; merge the pull requests that share the file one after the other.
 
 **Use a merge queue in a busy repository** (**your side**; turn it on at the code host, then set `merge.mode: queue`). It tests a pull request together with what will merge before it, so nobody has to update every branch after every merge. Leave `sync.require_up_to_date` off with a queue, or you do that work twice. See [merging.md](merging.md).
 
@@ -143,9 +143,9 @@ In the order we met them. Fix the first one that hurts; the next one then shows.
 4. **Model allowance.** More agents use up a subscription window sooner.
    - **Setting:** `failover` for each role, budgets, and the `exhaustion` policy (next section).
 5. **The code host's limits on writes.** Many comments, labels and pushes in a short time get an account slowed down.
-   - **Setting:** keep `forges.<id>.pacing.write_spacing` at a second or more. Raise `pacing.min_remaining` if other tools share the account.
+   - **Setting:** none has an effect yet. `forges.<id>.pacing` is accepted for later.
 6. **Disk.** Checkouts, caches and logs add up. A full disk often looks like a loop that has stalled.
-   - **Setting:** `workspace.max_disk`, `workspace.min_free_disk`, `cleanup.transcripts`. Keep `workspace.mode: ephemeral`.
+   - **Setting:** keep `workspace.mode: ephemeral`. `workspace.max_disk` and `workspace.min_free_disk` keep new checkouts away from a full disk, and `cleanup.transcripts` bounds the logs of agent runs.
    - **Your side:** an alert on free disk. See [cleanup.md](cleanup.md).
 
 The database was never the limit for us. Do not start by making it bigger.
@@ -174,7 +174,7 @@ Keep the list of `maintainers` short, use account ids, and keep the opt-in per p
 
 ## Starting configurations
 
-Complete files that pass `hail config check --strict`. Names, ids and models are placeholders. The figures are starting points, not measured optimums.
+Complete files. For a first trial take `single-developer.yaml`: a worker starts with it. The others leave one choice to you, which `hail config check` names: `workspace.accept_detection_only`, explained in each file. Names, ids and models are placeholders. The figures are starting points, not measured optimums.
 
 | File                                                         | For                              | What differs, and why                                                                                                                                                   |
 | ------------------------------------------------------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

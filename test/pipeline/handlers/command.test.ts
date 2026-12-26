@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import type { JobKind } from "../../../src/core/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
@@ -8,6 +9,7 @@ import { EXTERNAL_RETRY_EFFECT } from "../../../src/pipeline/handlers/externalCh
 import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "../../../src/pipeline/handlers/gate.js";
 import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "../../../src/pipeline/handlers/scan.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
+import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "../../../src/pipeline/handlers/queueForeign.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
 import { assertShadowParity } from "./parity.js";
@@ -162,6 +164,39 @@ describe("command handler", () => {
     assert.deepEqual(report.queued, []);
   });
 
+  for (const [when, writtenAfter, handledBefore] of [
+    ["before the opt-in", 60_000, false],
+    ["in the second of the opt-in", 0, false],
+    ["and handled before the opt-in", 60_000, true],
+  ] as const) {
+    it(`a hold written ${when} holds the merge and the fixer`, async () => {
+      const harness = createHarness();
+      const pr = harness.host.addPr({ author: { login: "alice", id: "u-alice" } });
+      const target = { kind: "pr" as const, ...pr.ref };
+      const early = harness.host.addComment(target, MONA, "bot:hold");
+      const stranger = harness.host.addComment(target, { login: "eve", id: "u-eve" }, "bot:hold");
+      const handle = (id: string) =>
+        harness.run(harness.jobFor("comment", pr.ref, { commentId: id }, id));
+      const optIn = (): void => {
+        harness.clock.advance(writtenAfter);
+        harness.host.editPr(pr.ref, { labels: ["bot"] }, MONA);
+      };
+      if (!handledBefore) optIn();
+      const posts = harness.host.peekComments(target).length;
+      const report = await handle(early.id);
+      assert.equal(report.job.outcome?.kind, "done");
+      assert.deepEqual(report.queued, []);
+      assert.equal(harness.host.peekComments(target).length, posts, "nothing is posted");
+      if (handledBefore) optIn();
+      assert.equal((await handle(stranger.id)).job.outcome?.reason, "denied");
+      const held = await harness.holds.active(harness.threadKey(pr.ref));
+      assert.deepEqual(
+        held.map(({ id }) => id),
+        [`comment:${early.id}`],
+      );
+    });
+  }
+
   it("enforces the rate limit after authorization", async () => {
     const hour = 3_600_000;
     const s = await setup({
@@ -254,6 +289,103 @@ describe("command handler", () => {
     );
   });
 
+  it("retry plans the step beside a queued job that is no step of the loop, and only then", async () => {
+    const queue = async (s: Setup, kind: JobKind, suffix = "", payload = {}): Promise<void> => {
+      const availableAt = new Date(s.harness.clock.now().getTime() + 3_600_000);
+      const dedupeKey = `${s.threadKey}:${kind}${suffix}`;
+      await s.harness.store.enqueue({
+        ...{ kind, threadKey: s.threadKey, dedupeKey, payload, availableAt },
+      });
+    };
+    for (const [kind, suffix] of [
+      ["comment", ":later"],
+      ["check_suite", ""],
+      ["run.notice", ""],
+      ["run.merge", ":scan-overdue"],
+    ] as const) {
+      const s = await setup();
+      await queue(s, kind, suffix);
+      const queued = kinds(await s.say(MONA, "bot:retry")).sort();
+      assert.deepEqual(queued, [kind, "run.internal-review"].sort(), kind);
+    }
+    const busy = await setup();
+    await queue(busy, "run.merge");
+    assert.deepEqual(kinds(await busy.say(MONA, "bot:retry")), ["run.merge"]);
+  });
+
+  /** Makes the role of a team member who gives a command depend on a read of the code host. */
+  const teamRole = (s: Setup): void => {
+    const team = "octo-org/core";
+    const { settings } = s.harness;
+    assert.ok(settings !== null);
+    const sources = { ...settings.authz.sources, teams: [{ team, role: "maintainer" as const }] };
+    s.harness.settings = { ...settings, authz: { ...settings.authz, sources } };
+    s.harness.permissions.setTeamMember(team, BOB.id ?? "", true);
+  };
+
+  it("tries a command again whose giver's role could not be read, and then runs it", async () => {
+    const s = await setup();
+    teamRole(s);
+    s.harness.permissions.failTransiently();
+    const first = await s.say(BOB, "bot:fix");
+    assert.equal(first.job.state, "queued");
+    assert.deepEqual(kinds(first), ["comment"], "nothing runs meanwhile");
+    assert.deepEqual(await s.harness.audit.list(), []);
+    assert.deepEqual(botPosts(s), []);
+    s.harness.permissions.failWith = null;
+    const { kind, threadKey, dedupeKey, payload, availableAt } = first.job;
+    s.harness.clock.advance(availableAt.getTime() - s.harness.clock.now().getTime());
+    const again = await s.harness.run({ kind, threadKey, dedupeKey, payload });
+    assert.equal(again.result, "done");
+    assert.deepEqual(kinds(again), ["run.fixer"]);
+  });
+
+  it("answers at the last try when the role stays unreadable", async () => {
+    const s = await setup();
+    teamRole(s);
+    s.harness.permissions.failTransiently();
+    let report = await s.say(BOB, "bot:fix");
+    let tries = 1;
+    while (report.job.state === "queued") {
+      const { kind, threadKey, dedupeKey, payload, availableAt } = report.job;
+      s.harness.clock.advance(availableAt.getTime() - s.harness.clock.now().getTime());
+      report = await s.harness.run({ kind, threadKey, dedupeKey, payload });
+      tries += 1;
+    }
+    assert.equal(tries, 6);
+    assert.equal(report.job.outcome?.reason, "denied");
+    assert.deepEqual(report.queued, []);
+    assert.match(botPosts(s).join("\n"), /the account's role could not be read/u);
+  });
+
+  for (const what of ["consent", "the opt-in"])
+    it(`tries a command again while ${what} cannot be read`, async () => {
+      const s = await setup();
+      const { readConsent } = s.harness.deps;
+      const { optIns } = s.harness;
+      const deps = s.harness.deps as { readConsent: typeof readConsent };
+      if (what === "consent") {
+        deps.readConsent = () =>
+          Promise.resolve({
+            mode: "label",
+            granted: false,
+            authorTrusted: true,
+            reason: "unreadable",
+          });
+      } else {
+        optIns.get = () => Promise.reject(new Error("invented store failure"));
+      }
+      const first = await s.say(MONA, "bot:fix");
+      assert.equal(first.job.state, "queued");
+      assert.deepEqual(kinds(first), ["comment"]);
+      deps.readConsent = readConsent;
+      Reflect.deleteProperty(optIns, "get");
+      const { kind, threadKey, dedupeKey, payload, availableAt } = first.job;
+      s.harness.clock.advance(availableAt.getTime() - s.harness.clock.now().getTime());
+      const again = await s.harness.run({ kind, threadKey, dedupeKey, payload });
+      assert.deepEqual(kinds(again), ["run.fixer"]);
+    });
+
   it("retry says that a merge with an unknown outcome is not tried again, and changes nothing", async () => {
     const s = await setup();
     const head = s.pr.headSha;
@@ -278,13 +410,14 @@ describe("command handler", () => {
     const s = await setup();
     const head = s.pr.headSha;
     const { effects } = s.harness;
-    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT]) {
+    const kindsHeld = [MERGE_EFFECT, QUEUE_FAILURE_EFFECT, FOREIGN_ENTRY, FOREIGN_GONE_CLOCK];
+    for (const kind of kindsHeld) {
       await effects.reserve(s.threadKey, kind, head, head);
       await effects.confirm(s.threadKey, kind, head, { state: "evicted", reason: "x" });
     }
     assert.deepEqual(kinds(await s.say(MONA, "bot:retry")), ["run.internal-review"]);
     assert.deepEqual(botPosts(s), []);
-    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT]) {
+    for (const kind of kindsHeld) {
       assert.equal(await effects.get(s.threadKey, kind, head), null);
     }
   });
@@ -305,7 +438,7 @@ describe("command handler", () => {
 
   it("approve records an approval bound to the current head and sends the thread to its next step", async () => {
     const s = await setup({ stages: { internal: "off", external: "off" } });
-    const report = await s.say(MONA, "bot:approve");
+    const report = await s.say(MONA, `bot:approve ${s.pr.headSha.slice(0, 7)}`);
     assert.deepEqual(kinds(report), ["run.merge"]);
     const key = `${s.pr.headSha}:u-mona`;
     assert.equal(await s.harness.effects.has(s.threadKey, APPROVAL_EFFECT, key), true);
@@ -418,10 +551,11 @@ describe("command handler", () => {
       return real(pr);
     };
     Object.assign(s.harness.deps, { readConsent });
-    const report = await s.say(MONA, "bot:hold");
+    const report = await s.say(MONA, "bot:fix\nbot:hold");
     assert.equal(report.job.outcome?.reason, "no-consent");
-    assert.deepEqual(await s.harness.holds.active(s.threadKey), []);
     assert.deepEqual(report.queued, []);
+    // A hold only stops, so it is written down all the same.
+    assert.equal((await s.harness.holds.active(s.threadKey)).length, 1);
   });
 
   it("in shadow mode makes the same state transitions as live and posts no refusal", async () => {
@@ -435,7 +569,7 @@ describe("command handler", () => {
           [BOB, "bot:fix"],
           [BOB, "bot:review"],
           [MONA, "bot:hold"],
-          [MONA, "bot:approve"],
+          [MONA, `bot:approve ${pr.headSha}`],
           [MONA, "bot:extend"],
         ] as const
       ).map(([author, body]) => {

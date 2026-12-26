@@ -1,0 +1,1 @@
+Added: `hail decisions show <pull request>` tells the whole story of a pull request in shadow mode: the decision in plain words, every finding, every fix and the comments Hail would have posted. `--fix <file>` writes the fix as a patch.

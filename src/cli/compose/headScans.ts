@@ -9,7 +9,7 @@ import {
   vulnScanDigest,
 } from "../../security/outcome.js";
 import type { JudgedScan, ScanOutcome } from "../../security/outcome.js";
-import { safePath } from "../../security/gate.js";
+import { listFindings, safePath } from "../../security/gate.js";
 import { scanDiff } from "../../security/scan.js";
 import { evaluateVulnPolicy } from "../../security/vuln/policy.js";
 import type { SourceReport } from "../../security/vuln/policy.js";
@@ -26,6 +26,8 @@ export interface ScanAnswer {
   readonly head: string;
   /** `pending`: there is no result, and this call makes none. */
   readonly outcome: ScanOutcome | "pending";
+  /** The findings of a secret scan that blocks, as lines for a notice. */
+  readonly found?: readonly string[];
 }
 
 /** Both scans of a head. */
@@ -73,6 +75,22 @@ export interface HeadScanDeps {
   readonly store: ScanResultStore;
   readonly clock: Clock;
   readonly log: Logger;
+}
+
+/** The answer for a result, stored or new. A secret scan that blocks also says where. Pure. */
+function answerFor(
+  head: string,
+  kind: ScanKind,
+  { outcome, findings }: Pick<JudgedScan, "outcome" | "findings">,
+): ScanAnswer {
+  if (kind !== "secrets" || outcome !== "blocked") return { head, outcome };
+  const found = listFindings(
+    findings.map(({ rule, path, line, commit }) => ({
+      ...{ ruleId: String(rule), path: String(path), line: Number(line) },
+      ...(commit === undefined ? {} : { commit: String(commit) }),
+    })),
+  );
+  return { head, outcome, found };
 }
 
 /** Errors that say "not now" about the job, and nothing about the scan. */
@@ -223,7 +241,7 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
       const result = { outcome, findings };
       await store.save(threadKey, subject(kind, checkout.base), result, elapsedMs);
     }
-    answers[kind] = { head, outcome };
+    answers[kind] = answerFor(head, kind, judged);
   };
 
   try {
@@ -239,7 +257,7 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
       if (!wanted[kind]) continue;
       const known = await store.find(subject(kind, base), maxAge(kind));
       if (known === null) missing.push(kind);
-      else answers[kind] = { head, outcome: known.outcome };
+      else answers[kind] = answerFor(head, kind, known);
     }
     if (missing.length === 0) return named();
     if (request.checkout === null) {

@@ -59,6 +59,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     verdicts,
     steps,
     effects,
+    isShadow: () => false,
     conflicts,
     optIns,
     workLog: { spans: () => Promise.resolve([{ from: START, to: null }]) },
@@ -356,6 +357,47 @@ describe("storeGovernor", () => {
     assert.equal(notices[0]?.payload["reason"], "no-progress-repeated-finding");
   });
 
+  it("counts what a second round at the same head was judged", async () => {
+    // A record of shadow mode counts while the repository is in that mode, and never once it is live.
+    for (const [second, shadow, now] of [
+      [null, false, false],
+      ["deferred", false, false],
+      ["deferred", true, false],
+      ["deferred", true, true],
+    ] as const) {
+      const s = await setup({ isShadow: () => now });
+      for (const head of ["h1", "h2", "h3"]) {
+        await s.review(head, found("a"));
+        await s.fix(head);
+        await s.answered(head, "infra-error");
+        if (second === null) continue;
+        await s.fix(head);
+        await s.effects.record(THREAD, "fix-claims", `${head}:2`, {
+          claims: [{ fingerprint: { ...print("a") }, claimed: null, judged: second }],
+          ...(shadow ? { shadow } : {}),
+        });
+      }
+      await s.review("h4", found("a"));
+      const counted = second !== null && shadow === now;
+      const reason = counted ? "repeated-finding" : "findings-not-decreasing";
+      assert.equal(await s.may("fix", "h4"), `park no-progress-${reason}`);
+    }
+  });
+
+  it("counts the round after one that a crash left without a record", async () => {
+    const s = await setup();
+    for (const head of ["h1", "h2", "h3"]) {
+      await s.review(head, found("a"));
+      await s.fix(head);
+      await s.fix(head);
+      await s.effects.record(THREAD, "fix-claims", `${head}:2`, {
+        claims: [{ fingerprint: { ...print("a") }, claimed: null, judged: "deferred" }],
+      });
+    }
+    await s.review("h4", found("a"));
+    assert.equal(await s.may("fix", "h4"), "park no-progress-repeated-finding");
+  });
+
   it("a row nobody can read counts for nothing", async () => {
     const s = await setup();
     for (const head of ["h1", "h2", "h3"]) {
@@ -507,10 +549,11 @@ describe("storeGovernor", () => {
     });
 
     it("a size extension adds the configured limit once more, for every later head", async () => {
-      const s = await setup({ measure: () => Promise.resolve(sized(1900)) });
+      const limit = DEFAULT_LOOP_LIMITS.size.pr.maxChangedLines.max;
+      const s = await setup({ measure: () => Promise.resolve(sized(2 * limit - 100)) });
       s.grants.add(THREAD, "c1", "h1", START);
       assert.equal(await s.may("review", "h1"), "continue");
-      assert.equal(s.grants.rows[0]?.use?.amount, 1000);
+      assert.equal(s.grants.rows[0]?.use?.amount, limit);
       assert.equal(await s.may("review", "h2"), "continue");
     });
 

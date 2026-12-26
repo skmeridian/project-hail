@@ -12,7 +12,7 @@ import { createAgentReviewer } from "../../../src/reviewers/agent.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import type { AgentReviewRecord } from "../../../src/reviewers/types.js";
 import { FakeAgentReviewLauncher } from "../../fakes/agentReviewLauncher.js";
-import { BOB, BOT } from "./harness.js";
+import { BOB, BOT, MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -89,7 +89,7 @@ async function passing(): Promise<Scene> {
   h.composeRules = (facts) => {
     const { required } = toRulePredicates({ "human-approvals": "required" }, {
       ...facts,
-      botLogins: [BOT.login],
+      bots: { ids: [BOT.id ?? ""], logins: [BOT.login] },
     } as RuleFacts);
     const invariantIds = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
     return {
@@ -98,7 +98,7 @@ async function passing(): Promise<Scene> {
       notice: (notice) => notice,
     };
   };
-  h.host.addReview(pr.ref, { author: BOB, state: "approved", commit: pr.headSha });
+  h.host.addReview(pr.ref, { author: MONA, state: "approved", commit: pr.headSha });
   answer(s, { kind: "approved" }, "run-1");
   await internal(s, "pass");
   return s;
@@ -124,11 +124,13 @@ const CHANGES: Readonly<Record<string, (s: Scene) => unknown>> = {
   "a check turned red": (s) => (s.h.world.checks = "red"),
   "a thread was opened": (s) => s.h.host.addThread(s.pr.ref, { author: BOB, body: "please look" }),
   "a person's approval was withdrawn": (s) =>
-    s.h.host.addReview(s.pr.ref, { author: BOB, state: "dismissed" }),
+    s.h.host.addReview(s.pr.ref, { author: MONA, state: "dismissed" }),
   "a person asked for changes": (s) =>
     s.h.host.addReview(s.pr.ref, { author: BOB, state: "changes_requested" }),
   "a hold was written into the description": (s) =>
     s.h.host.editPr(s.pr.ref, { body: "Adds a widget.\n\nbot:hold-merge until Friday" }),
+  "a hold was written in a comment that no job has handled": (s) =>
+    s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:hold"),
   "the external verdict changed": (s) => {
     s.h.clock.advance(MINUTE);
     const finding = { source: "review", id: "f-1", body: "Off by one" } as const;
@@ -170,6 +172,7 @@ describe("merge executor: the last look at the pull request", () => {
       "threads.list",
       "reviews.approvals",
       "reviews.list",
+      "comments.list",
     ] as const;
     for (const read of reads) {
       for (const failure of ["transient", "forbidden"] as const) {

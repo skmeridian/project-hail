@@ -6,12 +6,14 @@
 import { createHash } from "node:crypto";
 
 import type { VerdictRecord } from "../../core/types.js";
-import { currentChecks } from "../../forge/types.js";
-import type { PullRequest, ReviewThread } from "../../forge/types.js";
+import { currentChecks, wasEdited } from "../../forge/types.js";
+import type { Actor, PullRequest, ReviewThread } from "../../forge/types.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Severity } from "../types.js";
 import type { Scope } from "./common.js";
 import type { FailingCheck } from "./fixPorts.js";
+import { isAuthorsOwn } from "./fixThreads.js";
+import type { TextTrust, WrittenText } from "./fixThreads.js";
 import type { ReviewStagePolicy } from "./ports.js";
 import { newestReviewAt, OWN_SOURCES } from "./reviewAtHead.js";
 import { storedFindings } from "./reviewPrompt.js";
@@ -40,14 +42,8 @@ export interface ExternalRef {
   readonly body?: string;
 }
 
-/**
- * The findings the external reviewers have on record at `head`. Pure.
- *
- * Invariant: only the newest row of each reviewer at this head counts, so an
- * approval after a request for changes withdraws it; a malformed entry is
- * dropped, never guessed at.
- */
-export function externalRefsAt(records: readonly VerdictRecord[], head: string): ExternalRef[] {
+/** The newest record of each external reviewer that asks for changes at `head`. Pure. */
+function objectionsAt(records: readonly VerdictRecord[], head: string): VerdictRecord[] {
   const newest = new Map<string, VerdictRecord>();
   for (const record of records) {
     if (record.headSha !== head) continue;
@@ -57,9 +53,29 @@ export function externalRefsAt(records: readonly VerdictRecord[], head: string):
       newest.set(record.source, record);
     }
   }
+  return [...newest.values()].filter((record) => record.verdict === "changes");
+}
+
+/**
+ * The configured names of the external reviewers that ask for changes at
+ * `head`. Pure.
+ *
+ * Invariant: a reviewer whose newest answer at this head approves is not named.
+ */
+export function objectorsAt(records: readonly VerdictRecord[], head: string): string[] {
+  return objectionsAt(records, head).map((record) => record.source);
+}
+
+/**
+ * The findings the external reviewers have on record at `head`. Pure.
+ *
+ * Invariant: only the newest row of each reviewer at this head counts, so an
+ * approval after a request for changes withdraws it; a malformed entry is
+ * dropped, never guessed at.
+ */
+export function externalRefsAt(records: readonly VerdictRecord[], head: string): ExternalRef[] {
   const refs = new Map<string, ExternalRef>();
-  for (const record of newest.values()) {
-    if (record.verdict !== "changes") continue;
+  for (const record of objectionsAt(records, head)) {
     const raw: unknown = record.detail["findings"];
     for (const item of Array.isArray(raw) ? (raw as readonly unknown[]) : []) {
       if (typeof item !== "object" || item === null) continue;
@@ -102,16 +118,20 @@ type Live = { readonly state: "gone" } | { readonly state: "open"; readonly text
  * counts either (a resolved or outdated thread, a comment or review that is
  * not there, a check that does not fail), so handing the head back to the
  * external stage cannot come straight back here.
+ *
+ * A text that somebody untrusted may have changed is open without text.
  */
 async function readLive(
   scope: Scope,
   pull: PullRequest,
   refs: readonly ExternalRef[],
   threads: readonly ReviewThread[],
-): Promise<(ref: ExternalRef) => Live> {
+  trust: (author: Actor | null) => Promise<TextTrust>,
+): Promise<(ref: ExternalRef) => Promise<Live>> {
   const { host, pr } = scope;
   const wanted = (source: ExternalRef["source"]): boolean =>
     refs.some((ref) => ref.source === source && ref.body === undefined);
+  const texts = wanted("review") ? ((await host.reviews.texts?.(pr)) ?? []) : [];
   const [comments, reviews, checks] = await Promise.all([
     wanted("comment") ? host.comments.list({ kind: "pr", ...pr }) : [],
     wanted("review") ? host.reviews.list(pr) : [],
@@ -119,21 +139,28 @@ async function readLive(
   ]);
   const gone: Live = { state: "gone" };
   const open = (text: string): Live => ({ state: "open", text: text.trim() === "" ? null : text });
-  return (ref) => {
+  /** The text, or none where an account that is not trusted may have changed it. */
+  const written = async (item: WrittenText & { readonly body: string }): Promise<Live> =>
+    open((await isAuthorsOwn(item, trust)) ? item.body : "");
+  return async (ref) => {
     if (ref.body !== undefined) return open(ref.body);
     switch (ref.source) {
       case "thread": {
         const thread = threads.find((item) => item.id === ref.id);
         if (thread === undefined || thread.resolved || thread.outdated === true) return gone;
-        return open(thread.body);
+        return written(thread);
       }
       case "comment": {
         const comment = comments.find((item) => item.id === ref.id);
-        return comment === undefined ? gone : open(comment.body);
+        if (comment === undefined) return gone;
+        const edited = wasEdited(comment);
+        return written({ ...comment, ...(edited === undefined ? {} : { edited }) });
       }
       case "review": {
         const review = reviews.find((item) => item.id === ref.id);
-        return review === undefined || review.state === "dismissed" ? gone : open(review.body);
+        if (review === undefined || review.state === "dismissed") return gone;
+        const text = texts.find(({ reviewId }) => reviewId === ref.id);
+        return text === undefined ? open("") : written(text);
       }
       case "check": {
         const failing = currentChecks(checks, pull.headSha).find(
@@ -180,6 +207,8 @@ export interface FixWorkInput {
   readonly shadow: boolean;
   /** True when a round at this head already answered the advisory findings. */
   readonly answeredBefore: boolean;
+  /** What the fixer may read of an account's text (`fixTrust`). */
+  readonly trust: (author: Actor | null) => Promise<TextTrust>;
   /** Whether the external finding with this id was declined at this head. */
   declinedAt(findingId: string): Promise<boolean>;
   /**
@@ -263,10 +292,10 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
     const threads = refs.some((ref) => ref.source === "thread")
       ? await scope.host.threads.list(scope.pr)
       : [];
-    const live = await readLive(scope, pull, refs, threads);
+    const live = await readLive(scope, pull, refs, threads, input.trust);
     const taken = new Set(own.open.map((finding) => finding.id));
     for (const ref of refs) {
-      const now = live(ref);
+      const now = await live(ref);
       if (now.state === "gone") continue;
       const id = externalFindingId(ref);
       if (await input.declinedAt(id)) {

@@ -6,7 +6,13 @@ import type {
   Comment,
   ForgeCapabilities,
 } from "../../../src/forge/types.js";
-import type { ForgeKind, Issue, MergeQueueEntry, Mergeability } from "../../../src/forge/types.js";
+import type {
+  ForgeKind,
+  Issue,
+  MergeQueueEntry,
+  Mergeability,
+  QueueRemoval,
+} from "../../../src/forge/types.js";
 import type {
   HostErrorKind,
   PipelineRun,
@@ -18,6 +24,7 @@ import type {
   RateBudget,
   RepoRef,
   RequiredChecks,
+  EditState,
   Review,
   ReviewDismissal,
   ReviewThread,
@@ -29,19 +36,19 @@ import type {
 export type FakeOp =
   | `prs.${"get" | "list" | "mergeability" | "size" | "files" | "diff" | "create" | "update" | "setDraft" | "merge"}`
   | `comments.${"post" | "list" | "get"}`
-  | `labels.${"list" | "add" | "remove" | "ensure"}`
-  | `reviews.${"list" | "dismissals" | "approve" | "approvals" | "requestReview"}`
+  | `labels.${"list" | "add" | "remove" | "ensure" | "find"}`
+  | `reviews.${"list" | "texts" | "dismissals" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
   | "checks.requiredFor"
   | `repo.${"stableId" | "defaultBranch" | "branchHead" | "deleteBranch"}`
-  | `identity.${"whoami" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
+  | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
   | `ci.${"list" | "failedLog"}`
   | "ciReruns.rerun"
-  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue"}`
+  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval"}`
   | `editHistory.${"lastEditors" | "labelAddedAt" | "labelAppliedBy"}`;
 
 /** Operations that change forge state. Everything else is a read. */
@@ -96,9 +103,13 @@ export interface PrRecord {
   /** A scripted policy refusal: merge throws `not_mergeable` with this reason. */
   mergeBlock: string | null;
   reviews: Review[];
+  /** Who changed a review's text, by review id. Without an entry nobody did. */
+  reviewEdits: Map<string, EditState>;
   dismissals: ReviewDismissal[];
   threads: ReviewThread[];
   queue: MergeQueueEntry | null;
+  /** What `mergeQueue.lastRemoval` answers; set it with the test. */
+  queueRemoval: QueueRemoval | null;
   bodyEditor: Actor | null;
   /** The body was changed after the pull request was opened. */
   bodyEdited: boolean;
@@ -158,6 +169,8 @@ export interface WorldConfig {
 export class World {
   readonly repos = new Map<string, RepoRecord>();
   readonly calls: FakeCall[] = [];
+  /** The accounts the forge shows, by id. */
+  readonly accounts = new Map<string, Actor>();
   budgets: RateBudget[] = [];
   private injections: Injection[] = [];
   private counter = 0;
@@ -358,9 +371,11 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     mergeability: { conflicts: "none", behindBase: false, hostVerdict: "clean" },
     mergeBlock: null,
     reviews: [],
+    reviewEdits: new Map(),
     dismissals: [],
     threads: [],
     queue: null,
+    queueRemoval: null,
     bodyEditor: pr.author,
     bodyEdited: false,
     titleEditor: pr.author,

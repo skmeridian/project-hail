@@ -10,6 +10,7 @@ import {
   LIVE_KEY_SUFFIX,
   onceWhenLive,
   SHADOW_EFFECT_FLAG,
+  shadowText,
   writeModeOf,
 } from "../../forge/writeGuard.js";
 import type { CodeHost, RepoRef } from "../../forge/types.js";
@@ -24,6 +25,8 @@ export interface EffectKey {
   readonly key: string;
   /** The head the effect is about, so a trusted retry can clear it for that head. */
   readonly head?: string;
+  /** The whole text the write sends. Kept on the row only when shadow mode holds the write back. */
+  readonly text?: string;
 }
 
 /**
@@ -123,6 +126,8 @@ export async function effect<T>(
   if (result.state === "attempted" && probe === undefined) throw new EffectUnsettledError(key.kind);
   throw new TransientError(`effect ${key.kind} is ${result.state ?? "pending"}; settling later`);
 }
+
+export { shadowText };
 
 /** The flag on an effect row that was recorded in shadow mode: the write guard's, so there is one rule. */
 export const SHADOW_FLAG = SHADOW_EFFECT_FLAG;
@@ -239,18 +244,27 @@ export async function isDone(
 type ModeTarget = { readonly host: CodeHost; readonly repo: RepoRef };
 
 /**
- * The ledger row that stands for `key` in the repository's current mode, in
- * any state, or null: the shadow row counts only while in shadow mode, and
- * the live row is found wherever {@link liveKeyOf} put it.
+ * The ledger row that stands for `key` in the given mode, in any state, or
+ * null: the shadow row counts only while in shadow mode, and the live row is
+ * found wherever {@link liveKeyOf} put it.
  */
+export async function rowInMode(
+  effects: Pick<HandlerDeps["effects"], "get">,
+  key: EffectKey,
+  shadow: boolean,
+): Promise<EffectRecord | null> {
+  const row = await effects.get(key.threadKey, key.kind, key.key);
+  if (!isShadowRow(row) || shadow) return row;
+  return effects.get(key.threadKey, key.kind, `${key.key}${LIVE_KEY_SUFFIX}`);
+}
+
+/** {@link rowInMode} for the repository's current mode. */
 export async function standingRow(
   deps: HandlerDeps,
   target: ModeTarget,
   key: EffectKey,
 ): Promise<EffectRecord | null> {
-  const row = await deps.effects.get(key.threadKey, key.kind, key.key);
-  if (!isShadowRow(row) || writeModeOf(target.host, target.repo) === "shadow") return row;
-  return deps.effects.get(key.threadKey, key.kind, `${key.key}${LIVE_KEY_SUFFIX}`);
+  return rowInMode(deps.effects, key, writeModeOf(target.host, target.repo) === "shadow");
 }
 
 /**

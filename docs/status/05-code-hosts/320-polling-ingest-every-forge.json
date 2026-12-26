@@ -1,0 +1,15 @@
+{
+  "item": "Polling ingest (every forge)",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "src/pipeline/poll/README.md",
+    "test/pipeline/poll/task.test.ts",
+    "test/pipeline/poll/diff.test.ts",
+    "test/pipeline/poll/requests.test.ts",
+    "test/pipeline/poll/pgCursorStore.dbtest.ts",
+    "test/e2e/pollOnce.dbtest.ts"
+  ],
+  "limits": "A worker, `hail tick` and `hail poll --once` run it through the GitHub adapter over an in-memory network, with the cursor and the queue in Postgres. No other adapter was run under it, and it was never run against a real code host. Push and check events are not synthesised. A comment that does not move the pull request's update time is found by an hourly re-read, for opted-in pull requests only."
+}

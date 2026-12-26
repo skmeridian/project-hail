@@ -1,16 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defangTags, mentionsTag, scanProse, tagArguments } from "../../src/util/tags.js";
-
-describe("tagArguments", () => {
-  it("reads one word per command line, and none from a quote, code or a longer word", () => {
-    const body =
-      "bot:clear 7 please\r\nbot:clear\n> bot:clear 8\nsee bot:clear 9\n\nbot:clearer 10\n  bot:clear\t11";
-    assert.deepEqual(tagArguments(body, "bot:clear"), ["7", "11"]);
-    assert.deepEqual(tagArguments("```\nbot:clear 7\n```", "bot:clear"), []);
-  });
-});
+import { defangTags, mentionsTag, scanProse, wordsAfterTag } from "../../src/util/tags.js";
 
 describe("mentionsTag", () => {
   it("matches a tag that opens a line", () => {
@@ -19,7 +10,25 @@ describe("mentionsTag", () => {
     assert.equal(mentionsTag("   bot:fix\tnow", "bot:fix"), true);
     assert.equal(mentionsTag("hello\n\nbot:review", "bot:review"), true);
     assert.equal(mentionsTag("hello\r\nbot:review\r\nthanks", "bot:review"), true);
-    assert.equal(mentionsTag("hello\rbot:review", "bot:review"), true);
+  });
+
+  it("needs a line that begins for every reader, and sees the fence in one line of text", () => {
+    for (const soft of ["\r", "\u2028", "\u2029"]) {
+      for (const text of [
+        `The title is "Widgets${soft}bot:fix`,
+        `Widgets\n${soft}bot:fix`,
+        `\`\`\`${soft}code\nbot:fix\n\`\`\``,
+        `> quoted${soft}bot:fix`,
+      ]) {
+        assert.equal(mentionsTag(text, "bot:fix"), false, JSON.stringify(text));
+        assert.deepEqual(wordsAfterTag(`${text} now`, "bot:fix"), []);
+      }
+      assert.equal(mentionsTag(`Widgets${soft}x\nbot:fix`, "bot:fix"), true);
+    }
+    // Only spaces and tabs may follow a closing fence.
+    assert.equal(mentionsTag("~~~\ncode\n~~~\u2028\nbot:fix\n~~~", "bot:fix"), false);
+    // For the outside it is taken out of action all the same.
+    assert.equal(defangTags("a\rbot:fix", ["bot:fix"]), "a\r`bot:fix`");
   });
 
   it("does not match mid-line, quoted or prefixed uses", () => {
@@ -130,7 +139,7 @@ describe("mentionsTag on text that does not render as prose", () => {
     yes("`<!--` is how a comment opens\nbot:fix");
   });
 
-  it("gives the same answers for CRLF and CR text", () => {
+  it("gives the same answers for CRLF text, and never a command for CR text", () => {
     const bodies: [string, boolean][] = [
       ["```\n    ```\nbot:fix\n```", false],
       ["> quoted\nbot:fix", false],
@@ -143,7 +152,8 @@ describe("mentionsTag on text that does not render as prose", () => {
     for (const [body, expected] of bodies) {
       for (const eol of ["\r\n", "\r"]) {
         const text = body.replaceAll("\n", eol);
-        assert.equal(mentionsTag(text, "bot:fix"), expected, JSON.stringify(text));
+        const command = expected && eol === "\r\n";
+        assert.equal(mentionsTag(text, "bot:fix"), command, JSON.stringify(text));
       }
     }
   });
@@ -223,5 +233,24 @@ describe("scanProse", () => {
         .join(""),
       text,
     );
+  });
+});
+
+describe("wordsAfterTag", () => {
+  it("reads the word after each tag that is a command, and no other", () => {
+    const body = [
+      "bot:approve 1a2b3c4 because it is right",
+      "> bot:approve quoted",
+      "",
+      "  bot:approve\tsecond",
+      "bot:approve",
+      "bot:approved third",
+      "see bot:approve fourth",
+      "```",
+      "bot:approve fenced",
+      "```",
+    ].join("\r\n");
+    assert.deepEqual(wordsAfterTag(body, "bot:approve"), ["1a2b3c4", "second"]);
+    assert.deepEqual(wordsAfterTag(body, ""), []);
   });
 });

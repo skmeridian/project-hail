@@ -54,6 +54,8 @@ const merges = (jobs: readonly Job[]): Job[] => jobs.filter((job) => job.kind ==
 
 const HOLDS: Readonly<Record<string, (s: Scene, round: number) => unknown>> = {
   "by command": (s, round) => s.h.holds.place(s.key, `comment:${String(round)}`, "held", BY),
+  "in a comment that no job has handled": (s) =>
+    s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:hold"),
   "in the description": (s) => s.h.host.editPr(s.pr.ref, { body: HELD }),
 };
 const lift = async (s: Scene): Promise<void> => {
@@ -109,6 +111,17 @@ describe("a hold on a pull request in the merge queue", () => {
       assert.equal(s.sent("mergeQueue.enqueue"), 2);
     });
   }
+
+  it("ends the job when the lease cannot be read before the request", async () => {
+    const s = scene();
+    await s.merge();
+    s.h.host.editPr(s.pr.ref, { body: HELD });
+    s.h.store.heartbeat = () => Promise.reject(new Error("connection refused"));
+    const { result } = await s.merge();
+    assert.equal(result, "retry");
+    assert.equal(s.sent("mergeQueue.dequeue"), 0);
+    assert.ok(!s.h.log.names().includes("merge.held"));
+  });
 
   it("keeps the merge record and looks again while the entry is still there", async () => {
     const s = scene();

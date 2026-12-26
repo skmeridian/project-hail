@@ -3,11 +3,12 @@
  * facts the host has already read: no model call, no IO, no clock.
  */
 import type { z } from "zod";
-import type { ApprovalSummary, ChangedFile, PullRequest } from "../../forge/types.js";
+import type { ApprovalSummary, BotAccounts, ChangedFile, PullRequest } from "../../forge/types.js";
+import type { ApproverRole } from "../../pipeline/types.js";
 import type { RuleId, RuleParams } from "./params.js";
 
 /** The facts a rule can ask for. A rule is evaluated only when every one it declares was read. */
-export type RuleNeed = "pr" | "labels" | "approval" | "files" | "commits";
+export type RuleNeed = "pr" | "labels" | "approval" | "approverRoles" | "files" | "commits";
 
 /** One commit of the pull request. `message` is untrusted text. */
 export interface RuleCommit {
@@ -26,10 +27,12 @@ export interface RuleContext {
   readonly pr: PullRequest;
   readonly labels: readonly string[];
   readonly approval: ApprovalSummary;
+  /** Whether each account that approved the head may approve a merge. */
+  readonly approverRoles: readonly ApproverRole[];
   readonly files: readonly ChangedFile[];
   readonly commits: readonly RuleCommit[];
-  /** Logins of Hail's own accounts, for forges that do not flag bots. Always present. */
-  readonly botLogins: readonly string[];
+  /** Hail's own accounts and the other listed bots, for bots the forge does not flag. Always present. */
+  readonly bots: BotAccounts;
 }
 
 /** One way a pull request does not meet a rule. */
@@ -38,6 +41,12 @@ export interface RuleFinding {
   readonly message: string;
   /** Changed paths that are the evidence. Untrusted: quote and bound them before posting. */
   readonly paths?: readonly string[];
+}
+
+/** A rule's answer when one part of a fact it was given could not be read, and that part decides. Never a finding. */
+export interface RuleUnread {
+  /** What could not be read. Fixed wording. */
+  readonly unread: string;
 }
 
 /** Who can waive a rule for one pull request at one head. `nobody`: the rule cannot be waived. */
@@ -56,7 +65,8 @@ export interface RuleNoticeText {
  *
  * Invariants: `check` is pure and total over a context holding its declared
  * `needs`; it returns an empty list exactly when the pull request meets the
- * rule; and every rule is `off` until a repository switches it on.
+ * rule, and {@link RuleUnread} when what decides was not read; and every rule
+ * is `off` until a repository switches it on.
  */
 export interface RuleDefinition<Id extends RuleId = RuleId> {
   readonly id: Id;
@@ -72,7 +82,7 @@ export interface RuleDefinition<Id extends RuleId = RuleId> {
   readonly fixable: boolean;
   readonly waivableBy: RuleWaivableBy;
   readonly notice: RuleNoticeText;
-  check(context: RuleContext, params: RuleParams<Id>): readonly RuleFinding[];
+  check(context: RuleContext, params: RuleParams<Id>): readonly RuleFinding[] | RuleUnread;
 }
 
 /** Builds a rule with its id checked against its parameter type. */

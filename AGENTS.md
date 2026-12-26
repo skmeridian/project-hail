@@ -156,7 +156,7 @@ Every dependency, action, image and tool is code that runs with our access. `pnp
 - **Dependencies do not run install or lifecycle scripts** unless the package is allow-listed by name in `pnpm-workspace.yaml` and in the checker.
 - **Cooldown: adopt no version published less than 7 days ago.** The only exception is a security fix, exempted by exact version with the advisory linked.
 - **Never fetch and run an unpinned tool** in scripts, CI or documentation: no `npx`, `pnpm dlx` or similar without an exact version, and never `curl | sh`. Prefer a reviewed development dependency run with `pnpm exec`.
-- **GitHub Actions are pinned to a full commit SHA with the version in a comment.** Every workflow has read-only top-level `permissions`, and every job declares its own, as small as possible.
+- **GitHub Actions are pinned to a full commit SHA with the version in a comment,** and only GitHub's own and `ossf/scorecard-action` may be used. Every workflow has read-only top-level `permissions`, and every job declares its own, as small as possible.
 - **No `pull_request_target`, and no repository secrets in a workflow a pull request can trigger.** Code from a pull request never runs with secrets or a write token.
 - **Container images are pinned by digest** (`name:tag@sha256:...`) in Dockerfiles, Compose files and workflows.
 - **Generated and vendored code is not committed:** no `dist/`, no `node_modules/`, no copied-in third-party source, no minified bundles.
@@ -209,7 +209,7 @@ A change is done when all of these hold:
 - [ ] A test exists that fails without the change.
 - [ ] No invariant above is weakened.
 - [ ] Documentation is true again: the module README, the main README, an ADR if a decision changed, add a fragment in `changelog.d/` for user-visible changes (never edit `CHANGELOG.md` directly), `docs/memory/NOTES.md` if the project state changed.
-- [ ] The verification status page is true again: a change that adds, wires, verifies or removes something updates its row in `docs/status.data.json` and regenerates [`docs/status.md`](docs/status.md) with `pnpm status:write`. A level is raised only together with the evidence for it; `pnpm status:check` passes.
+- [ ] The verification status page is true again: a change that adds, wires, verifies or removes something updates the file of its row under `docs/status/`. Do not commit [`docs/status.md`](docs/status.md) with it: that page is generated from these files from time to time with `pnpm status:write`. A level is raised only together with the evidence for it; `pnpm status:check` passes.
 - [ ] The change runs on Windows as well as Linux and macOS, or the reason it cannot is documented.
 - [ ] Nothing private is included and every fixture is invented: the diff passes the check in [Confidentiality and public-repo hygiene](#confidentiality-and-public-repo-hygiene).
 - [ ] `pnpm check:supply-chain` passes, and no dependency, action, image or tool was added or upgraded unless that is the stated purpose of the pull request.

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
@@ -29,6 +31,7 @@ import type { TestDb } from "../core/support/testDb.js";
 import { BASE, HEAD, pullJson } from "../forge/github/restFixtures.js";
 import { pullRequestBody } from "../forge/github/webhookFixtures.js";
 import { memoryFetch, testRuntime } from "../cli/support.js";
+import { makeTempRoot } from "../workspace/support/harness.js";
 
 // The first end-to-end path: a migrated database, one event through webhook
 // ingest, and `worker --mode once` on the composed graph, with the real
@@ -129,8 +132,10 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   /** One `worker --mode once`: composes a fresh process-worth of graph, runs it, and lets it close everything. */
   const once = async (
     capabilities: ComposeWorkerOptions["capabilities"] = new Set(),
+    settings = config,
   ): Promise<{ claimed: number; failed: number }> => {
-    const { claimed, failed } = await (await compose(scratch.schema, { capabilities })).run();
+    const worker = await compose(scratch.schema, { capabilities }, settings);
+    const { claimed, failed } = await worker.run();
     return { claimed, failed };
   };
   const jobs = async (): Promise<Job[]> => {
@@ -164,6 +169,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       const handle = createWebhookHandler({
+        serves: () => true,
         sourceFor: (forgeId) =>
           worker.forges.ids().includes(forgeId) ? worker.forges.get(forgeId).webhooks : undefined,
         store: worker.jobs,
@@ -247,7 +253,21 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       await worker.close();
     }
     const offered = new Set(["workspace"] as const);
-    assert.deepEqual(await once(offered), { claimed: 1, failed: 1 }, "it reports its failed job");
+    // A worker that offers a workspace does not start without its two directories.
+    const root = await makeTempRoot();
+    try {
+      const [work, host] = [path.join(root.dir, "work"), path.join(root.dir, "host")];
+      await mkdir(work);
+      await mkdir(host);
+      const settings = {
+        ...config,
+        workspace: { ...config.workspace, root: work, host_root: host },
+      };
+      const ended = await once(offered, settings);
+      assert.deepEqual(ended, { claimed: 1, failed: 1 }, "it reports its failed job");
+    } finally {
+      await root.dispose();
+    }
     const all = await jobs();
     const failed = only(all, "run.cleanup-workspace");
     assert.equal(failed.state, "failed");
@@ -444,6 +464,42 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     },
   );
 
+  it("does the scheduled work that is due, at the end of a run and beside the jobs of a loop", async () => {
+    const oldDelivery = () =>
+      scratch.db.query(
+        "INSERT INTO delivery (delivery_guid, event, received_at) VALUES ('old', 'push', now() - interval '60 days')",
+      );
+    const old = async () =>
+      (await scratch.db.query("SELECT 1 FROM delivery WHERE delivery_guid = 'old'")).rows.length;
+    const begun = () =>
+      events().filter(({ event, task }) => event === "tick.done" && task === "retention");
+    await scratch.db.query("TRUNCATE scheduled_task");
+    await oldDelivery();
+    lines.splice(0);
+    await once();
+    assert.equal(await old(), 0, "run-once cleans the database at its end");
+    await oldDelivery();
+    await once();
+    assert.equal(await old(), 1, "and the next one finds that it is not due");
+    assert.equal(begun().length, 1);
+
+    await scratch.db.query("UPDATE scheduled_task SET started_at = now() - interval '2 hours'");
+    let requestStop = (): void => assert.fail("the worker listens for no stop request");
+    const loop = await compose(scratch.schema, {
+      mode: "loop",
+      onStop: (listener) => {
+        requestStop = listener;
+        return () => undefined;
+      },
+    });
+    const ended = loop.run();
+    while (begun().length < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await old(), 0);
+    requestStop();
+    await ended;
+    assert.equal(begun().length, 2);
+  });
+
   it("plans a review on a worker with short capabilities, with the real loop governor", async () => {
     await scratch.db.query("DELETE FROM job");
     const threadKey = "octo-org/widgets#12";
@@ -480,6 +536,28 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     assert.equal(only(all, "pr.opened").state, "done");
     assert.equal(only(all, "run.internal-review").state, "queued", "left for a worker with agents");
     assert.equal(all.length, 2);
+  });
+
+  it("hands a check event about a commit to the pull request whose loop is under way there", async () => {
+    const worker = await compose();
+    try {
+      await queueOf(worker).enqueue({
+        kind: "check_suite",
+        threadKey: "octo-org/widgets",
+        dedupeKey: `octo-org/widgets:check_suite:${HEAD}`,
+        payload: { headSha: HEAD },
+      });
+    } finally {
+      await worker.close();
+    }
+    // The event about the repository, then the one about the pull request, each under the lease.
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    const handed = (await jobs()).filter((job) => job.kind === "check_suite");
+    assert.deepEqual(handed.map((job) => [job.threadKey, job.state, job.outcome?.reason]).sort(), [
+      ["octo-org/widgets#12", "done", "job"],
+      ["octo-org/widgets", "done", "checks-reported"],
+    ]);
   });
 
   it("defers a job as often as jobs.max_deferrals says, then stops it with one notice", async () => {

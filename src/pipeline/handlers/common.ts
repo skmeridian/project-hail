@@ -1,4 +1,5 @@
-import type { Account } from "../../authz/types.js";
+import { askedOnce } from "../../authz/roleReader.js";
+import type { Account, PermissionLookup } from "../../authz/types.js";
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
 import { RunnersPausedError } from "../../core/types.js";
@@ -6,6 +7,7 @@ import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import type { Actor, CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
 import type { NoticeKind } from "../types.js";
 
+import type { AccountRole } from "./accountRole.js";
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "./deps.js";
 
 /** What a handler knows after the checks every handler makes before reading anything else. */
@@ -16,6 +18,10 @@ export interface Scope {
   readonly settings: RepoSettings;
   /** The ownership epoch the job started under; `effect()` refuses to write under another. */
   readonly epoch: number;
+  /** What the forge says about accounts, asked once per account in this job. Undefined: it cannot say. */
+  readonly permissions: PermissionLookup | undefined;
+  /** Roles known in this job, by account id: only `accountRole()` uses it. */
+  readonly roles: Map<string, AccountRole>;
 }
 
 /**
@@ -103,7 +109,9 @@ export async function scopeOf(
     if (grant.notNow === true) throw ownershipLost();
     return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
   }
-  return { host: deps.forges.get(repo.forgeId), repo, pr, settings, epoch: grant.epoch };
+  const host = deps.forges.get(repo.forgeId);
+  const permissions = askedOnce(deps.permissions(repo.forgeId));
+  return { host, repo, pr, settings, epoch: grant.epoch, permissions, roles: new Map() };
 }
 
 function unconfigured(

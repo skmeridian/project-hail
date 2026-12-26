@@ -15,8 +15,9 @@ import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 export { ownershipLost } from "./common.js";
-import type { HandlerDeps, LoopQuestion } from "./deps.js";
+import type { LoopQuestion } from "./deps.js";
 import { describeHolds, holdsInForce } from "./holds.js";
+import type { HoldDeps } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
@@ -90,6 +91,19 @@ export function stopNotice(
   });
 }
 
+/** Reason of the stop at a fix step that this version may run in shadow mode only. */
+export const FIX_LIVE_UNSUPPORTED = "fix-live-unsupported";
+
+/** The stop of a fix step in a repository where Hail may write. */
+export function fixLiveNotice(at: { readonly threadKey: string; readonly head: string }): Notice {
+  return buildNotice({
+    ...{ kind: "config-invalid", ...at, reason: FIX_LIVE_UNSUPPORTED },
+    what: "The findings were not fixed.",
+    why: "This version of Hail runs its fixer in shadow mode only, and this repository is live. Fix the open findings yourself and push. An operator can also set the repository to shadow mode, or configure it without a fixer.",
+    actions: ["Fix the open findings yourself and push."],
+  });
+}
+
 /**
  * The outcome for absent consent. Fail closed: nothing is posted, pushed or
  * queued. (An unreadable consent never gets here: `readConsentOrRetry`
@@ -112,12 +126,12 @@ export function withoutConsent(decision: ConsentDecision): OutcomeWithFollowUps 
  * of the gate's own, so one hold is told once per head, whichever step met it.
  */
 export async function heldStop(
-  kit: Pick<HandlerDeps, "holds">,
+  kit: HoldDeps,
   scope: Scope,
   at: { readonly threadKey: string; readonly head: string },
   log: Pick<Logger, "event">,
   when: "start" | "push",
-  pull: Pick<PullRequest, "body">,
+  pull: PullRequest,
 ): Promise<OutcomeWithFollowUps | null> {
   const holds = await holdsInForce(kit, scope, at.threadKey, pull);
   if (holds.byCommand.length + holds.inBody.length === 0) return null;
@@ -214,11 +228,14 @@ export type GovernedRound =
  * asked before every review and every fix round, and a governor that throws
  * stops the job (the error propagates) rather than letting the round run. It
  * is asked with a {@link LoopQuestion}: no counter is passed from here.
+ *
+ * @param because a sentence on what made the round necessary, for the notice
  */
 export async function governRound(
   deps: AgentStepDeps,
   question: LoopQuestion,
   log: Pick<Logger, "event">,
+  because = "",
 ): Promise<GovernedRound> {
   const { threadKey, headSha, step } = question;
   const decision = await deps.kit.loopGovernor(question);
@@ -232,7 +249,7 @@ export async function governRound(
     {
       reason: decision.reason,
       what: parked ? "The review and fix loop was parked." : "The review and fix loop was stopped.",
-      why: decision.detail,
+      why: because === "" ? decision.detail : `${because} ${decision.detail}`,
     },
     ["Decide the open findings yourself, or split the change into smaller pull requests."],
   );

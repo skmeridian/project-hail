@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ChangedFile } from "../../../src/forge/types.js";
-import { approvalBy, files, HEAD } from "../fixtures.js";
+import { approvalBy, files, HEAD, rolesOf } from "../fixtures.js";
 import { added, findings, pullRequest } from "./support.js";
 
 describe("tests-changed-with-source", () => {
@@ -74,6 +74,7 @@ describe("dependency-added-needs-approval", () => {
       {
         pr: pullRequest(),
         approval: { state: "none", approvers },
+        approverRoles: rolesOf(["bob", "hail-bot[bot]"]),
         files: changed,
       },
     ).length;
