@@ -327,6 +327,8 @@ export interface RepoMeta {
   /**
    * The file at `path` as it is at `commit`, a full commit id. Null only when
    * that commit exists and has nothing there; a read that failed throws.
+   * A code host may follow a symbolic link inside the repository, so the
+   * content is no proof that a file of its own stands at that path.
    * Absent on an adapter that cannot read one.
    */
   fileAt?(repo: RepoRef, path: string, commit: Sha, maxBytes: number): Promise<RepoFile | null>;
