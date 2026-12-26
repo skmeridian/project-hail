@@ -26,6 +26,6 @@ Workers run on several hosts and may live for one job ([ADR 0005](0005-deploymen
 ## Consequences
 
 - Claims do not run in parallel. A claim takes milliseconds and the job it starts takes seconds to many minutes, so the lock is far from being the limit; the measured rate is in the pull request that introduced it. An installation that needs thousands of claims per second would need another design.
-- Order across repositories is no longer first in, first out. Within one repository and lane it still is.
+- Order across repositories is no longer first in, first out. Within one repository and lane it still is. For short jobs that is on purpose: a stop from a person arrives as an event in the same lane, so a merge that overtook events could pass a hold that is already in the queue.
 - A worker of the previous version does not take the lock. During an upgrade the order is approximate; one claimed job per pull request still holds, because a unique index enforces it.
 - The claim depends on an index over queued jobs by repository and kind. Without it the claim reads the whole backlog.

@@ -8,6 +8,7 @@ import type { EffectKey } from "./effect.js";
 import { attempt } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
 import { QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
+import { readNewComments } from "./newComments.js";
 import { QUEUE_POLL_MS, ended, later, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
 import { readConsentOrRetry } from "./post.js";
@@ -57,24 +58,29 @@ async function readRounds(run: MergeRun): Promise<readonly Round[]> {
 
 /** Whether anything holds back a write for a merge right now. Unreadable counts as held back. */
 async function withheld(run: MergeRun): Promise<boolean> {
-  const { deps, scope, threadKey } = run;
+  const { deps, scope, threadKey, head } = run;
   const stopped = await attempt(() => deps.facts.killSwitch());
   if (!stopped.ok || stopped.value) return true;
-  const holds = await attempt(async () => {
+  const held = await attempt(async () => {
     const pull = await scope.host.prs.get(scope.pr);
-    return holdsInForce(deps, scope, threadKey, pull);
+    const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
+    const read = Promise.resolve(comments);
+    const { byCommand, inBody } = await holdsInForce(deps, scope, threadKey, pull, read);
+    if (byCommand.length + inBody.length > 0) return true;
+    // An `off` counts before its job ran, as for the entry in the queue.
+    return (await readNewComments(deps, scope, threadKey, head, comments)).off;
   });
-  if (!holds.ok || holds.value.byCommand.length + holds.value.inBody.length > 0) return true;
+  if (!held.ok || held.value) return true;
   return !(await readConsentOrRetry(deps, scope.pr)).granted;
 }
 
 /**
  * Starts the runs of a recorded round again, each at most once.
  *
- * Invariants: the operator's stop, the holds, consent and ownership are read
- * right before each request, in that order; a request whose outcome is
- * unknown is settled by reading the run, not by sending it again; in shadow
- * mode nothing is sent and each request is recorded as held back.
+ * Invariants: the operator's stop, the holds, a new `off`, consent and
+ * ownership are read right before each request, in that order; a request whose
+ * outcome is unknown is settled by reading the run, not by sending it again; in
+ * shadow mode nothing is sent and each request is recorded as held back.
  *
  * @returns whether the runs were started, now or before.
  */

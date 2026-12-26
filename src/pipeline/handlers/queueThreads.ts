@@ -17,7 +17,7 @@ import { isFixRecorded } from "./verifiedFix.js";
  * answer, or had its answer ended by a reviewer's remark.
  *
  * Invariants:
- * - Only a thread in which somebody whose word counts takes part
+ * - Not a thread in which only known strangers and Hail take part
  *   (`takesPart`). Otherwise any stranger could take a pull request out of the
  *   queue. A thread left out for that reason is logged. The gate still blocks
  *   on it, so the entry was made before it was opened.
@@ -52,7 +52,7 @@ export async function threadsHoldNow(
     }
   }
   const trustedIds = deps.facts.trustedIds(repo);
-  const objections = await readObjections(deps, scope, talked, trustedIds, kept);
+  const objections = await readObjections(deps, scope, threadKey, talked, trustedIds, kept);
   const { externalReviewerIds } = scope.settings;
   const remarked = talked.some(({ replies }) =>
     replies.some(({ author }) => idListed(author?.id ?? "", externalReviewerIds)),
@@ -70,7 +70,7 @@ export async function threadsHoldNow(
   const { open, silent } = blockingThreads(threads, { ...by, objections, openRemarks }, true);
   let passed = 0;
   for (const thread of [...open, ...silent]) {
-    if (await takesPart(deps, scope, thread, kept)) return true;
+    if (await takesPart(deps, scope, threadKey, thread, kept)) return true;
     passed += 1;
   }
   if (passed > 0) ctx.log.event("merge.queue.threads-passed-over", { head, threads: passed });

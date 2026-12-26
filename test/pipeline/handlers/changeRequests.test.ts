@@ -246,6 +246,8 @@ describe("the command that clears a review", () => {
     assert.ok(!(await s.gate()).blocked);
     const actions = JSON.stringify(s.h.audit);
     assert.ok(actions.includes("review.clear") && actions.includes(second.id));
+    // The account id is on record too: a login can change hands.
+    assert.ok(actions.includes(`"actorId":"${MONA.id ?? ""}"`));
     s.ask(BOB);
     assert.ok((await s.gate()).blocked, "a new review stands on its own");
   });
