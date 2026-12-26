@@ -4,6 +4,8 @@ import type { IssueList } from "../issues.js";
 import { parseSecretRef } from "../schema/primitives.js";
 import type { root } from "../schema/root.js";
 
+const HOUR_MS = 60 * 60_000;
+
 type Root = z.output<typeof root>;
 
 /** Which forge kinds accept which way of proving identity. */
@@ -187,6 +189,16 @@ export function checkInstallation(config: Root, issues: IssueList): void {
         issues.add([...at, "id"], "is only meaningful for scope repo or runner");
       }
     }
+  });
+
+  const usageHours = (tryParseDuration(config.retention.usage) ?? 0) / HOUR_MS;
+  config.budgets.limits.forEach(({ window, hours = 0 }, index) => {
+    const needed = { per_run: 0, per_pr: 0, per_day: 24, per_month: 31 * 24, rolling: hours };
+    if (needed[window] <= usageHours) return;
+    issues.add(
+      ["retention", "usage"],
+      `must not be shorter than the window of budgets.limits[${String(index)}], or that budget would forget what was used`,
+    );
   });
 
   for (const key of ["provider", "run", "thread", "repo", "runner", "global"] as const) {

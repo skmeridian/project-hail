@@ -15,6 +15,7 @@ import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import { repairMessage } from "../protocol/parse.js";
 import type { Finding, FindingFingerprint, ParsedResult, Severity } from "../types.js";
 import type { RoleSettings, TrustedInstructions } from "./ports.js";
+import { repoInstructionParts } from "./repoInstructions.js";
 import { INTERNAL_SOURCE } from "./shared.js";
 
 /** One file's section of a unified diff. */
@@ -192,14 +193,15 @@ export function renderReviewPrompt(input: ReviewPromptInput): RenderedPrompt {
     data.push({ kind: "prior-findings", text: findingLines(input.priorFindings), maxChars: 4_000 });
   }
   data.push({ kind: "pr-description", text: pull.body, maxChars: 4_000 });
+  const rules = repoInstructionParts(input.instructions);
   return renderPrompt({
     template: settings.template,
     specLines: identifySpecLines(input.instructions.specLines),
     data,
     maxDataChars: settings.maxDataChars,
-    run: { head: input.headSha },
+    run: { head: input.headSha, ...rules.run },
     nonce: input.nonce,
-    ...(input.instructions.overlay === undefined ? {} : { overlay: input.instructions.overlay }),
+    ...rules.overlay,
   });
 }
 
