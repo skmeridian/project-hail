@@ -63,13 +63,13 @@ export const serveCommand: Command = {
     const metricsPort = metricsPortOf(context, args.flags["metrics-port"]);
     if (metricsPort === null) return EXIT_FAILURE;
     try {
-      const { config } = await loadConfig({
+      const { config, origin } = await loadConfig({
         env: context.env,
         files: context.files,
         ...(typeof configPath === "string" ? { path: configPath } : {}),
       });
       await runServe(config, runtimeOf(context), {
-        ...{ port, host: typeof host === "string" ? host : DEFAULT_HOST },
+        ...{ origin, port, host: typeof host === "string" ? host : DEFAULT_HOST },
         ...(typeof schema === "string" ? { schema } : {}),
         ...metricsPort,
       });

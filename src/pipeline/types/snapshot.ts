@@ -1,3 +1,4 @@
+import type { ChangeRequests } from "../gate/changeRequests.js";
 import type { BudgetStatus, VerdictRecord } from "../../core/types.js";
 import type {
   ApprovalSummary,
@@ -137,6 +138,8 @@ export interface PrSnapshot {
   readonly consent: Readable<ConsentState>;
   readonly bodyTrust: Readable<BodyTrust>;
   readonly approval: Readable<ApprovalSummary>;
+  /** The reviews by people that request changes and still stand. */
+  readonly changeRequests: Readable<ChangeRequests>;
   /**
    * The roles behind the approvals of the head. An approver who is missing here
    * counts as unread. Unreadable when no rule of the repository asks for one.
