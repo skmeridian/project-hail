@@ -138,6 +138,7 @@ describe("GitHost and a conflicted merge", () => {
       const parents = await root.git.text(["rev-list", "--parents", "-n", "1", done.head], at);
       assert.deepEqual(parents.split(" ").slice(1), [s.ours, s.theirs]);
       assert.match(done.diff, /^\+our one and their one$/mu);
+      assert.deepEqual(done.untouched, []);
       assert.equal(done.diff.includes("base.yml"), false);
       assert.equal(await rig.host.head(s.ws), done.head);
       await assert.rejects(s.conclude(), /no merge is open/u);
@@ -227,24 +228,34 @@ describe("GitHost and a conflicted merge", () => {
     });
   });
 
-  it("tells of a file one side deleted, which has no markers", async () => {
-    await origin.branch("gone", "main");
-    const ours = await origin.commit("gone", { "src/gone.txt": "seed\n" }, "seed");
-    await origin.branch("gone-topic", "gone");
-    const theirs = await origin.commit("gone", { "src/gone.txt": "changed\n" }, "their side");
-    const lease = await rig.checkout("gone-topic", ours);
-    try {
-      const ws = lease.workspace;
-      const inTree = { cwd: ws.path, identity: TEST_IDENTITY };
-      await root.git.run(["rm", "--quiet", "src/gone.txt"], inTree);
-      await root.git.run(["commit", "--quiet", "-m", "deleted"], inTree);
-      const merged = await rig.host.mergeBase(ws, "gone", { url: origin.url });
-      assert.equal(merged.kind, "conflict");
-      const open = await rig.host.openConflict(ws, theirs);
-      assert.deepEqual(open.files, [{ path: "src/gone.txt", text: "changed\n" }]);
-      assert.match(open.account[0] ?? "", /^CONFLICT \(modify\/delete\)/u);
-    } finally {
-      await lease.release();
-    }
+  it("names a file one side deleted when nobody chose, and not when somebody did", async () => {
+    const settle = async (branch: string, choose: (file: string) => Promise<void>) => {
+      await origin.branch(branch, "main");
+      const ours = await origin.commit(branch, { "src/gone.txt": "seed\n" }, "seed");
+      await origin.branch(`${branch}-topic`, branch);
+      const theirs = await origin.commit(branch, { "src/gone.txt": "changed\n" }, "their side");
+      const lease = await rig.checkout(`${branch}-topic`, ours);
+      try {
+        const ws = lease.workspace;
+        const inTree = { cwd: ws.path, identity: TEST_IDENTITY };
+        await root.git.run(["rm", "--quiet", "src/gone.txt"], inTree);
+        await root.git.run(["commit", "--quiet", "-m", "deleted"], inTree);
+        const merged = await rig.host.mergeBase(ws, branch, { url: origin.url });
+        assert.equal(merged.kind, "conflict");
+        const open = await rig.host.openConflict(ws, theirs);
+        // It has no markers, so the files alone do not show that something is to be settled.
+        assert.deepEqual(open.files, [{ path: "src/gone.txt", text: "changed\n" }]);
+        assert.match(open.account[0] ?? "", /^CONFLICT \(modify\/delete\)/u);
+        await choose(path.join(ws.path, "src", "gone.txt"));
+        const done = await rig.host.concludeMerge(ws);
+        assert.ok(done.kind === "merged");
+        return done.untouched;
+      } finally {
+        await lease.release();
+      }
+    };
+    assert.deepEqual(await settle("nothing", () => Promise.resolve()), ["src/gone.txt"]);
+    assert.deepEqual(await settle("deleted", (file) => rm(file)), []);
+    assert.deepEqual(await settle("changed", (file) => writeFile(file, "ours\n", "utf8")), []);
   });
 });

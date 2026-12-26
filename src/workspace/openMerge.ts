@@ -27,25 +27,32 @@ export async function readConflicts(
   return files;
 }
 
+/** What the tree somebody left says about the merge. */
+export interface Settlement {
+  /** Why it does not settle the merge; empty when it does. */
+  readonly reasons: readonly UnresolvedReason[];
+  /** The conflicts, lockfiles aside, that are still exactly what git left. */
+  readonly untouched: readonly string[];
+}
+
 /**
- * Why the tree `resolved` does not settle the merge; empty when it does.
+ * Whether the tree `resolved` settles the merge.
  *
  * Invariant: only the conflicted files and the lockfiles may differ from
  * git's own merge. A conflicted file that is not text is never settled here,
  * whatever the tree holds: nothing would prove that somebody chose a side.
  */
-export async function whyUnsettled(
+export async function readSettlement(
   git: GitRunner,
   at: GitRunOptions,
   merge: OpenMerge,
   resolved: string,
-): Promise<UnresolvedReason[]> {
+): Promise<Settlement> {
   const reasons = new Set<UnresolvedReason>();
   const names = ["diff-tree", "-r", "--name-only", "--no-renames", "-z", merge.tree, resolved];
   const allowed = new Set([...merge.conflictedPaths, ...merge.lockfiles]);
-  if (splitOutput((await git.run(names, at)).stdout, "nul").some((file) => !allowed.has(file))) {
-    reasons.add("outside-conflict");
-  }
+  const changed = splitOutput((await git.run(names, at)).stdout, "nul");
+  if (changed.some((file) => !allowed.has(file))) reasons.add("outside-conflict");
   for (const file of toSettle(merge)) {
     const merged = await conflictText(git, at, merge, file);
     const text = await textAt(git, at, resolved, file);
@@ -61,7 +68,8 @@ export async function whyUnsettled(
     ];
     if (holdsMarkers(text, { merged, sides }, merge)) reasons.add("markers-left");
   }
-  return [...reasons];
+  const untouched = toSettle(merge).filter((file) => !changed.includes(file));
+  return { reasons: [...reasons], untouched };
 }
 
 const toSettle = ({ conflictedPaths, lockfiles }: OpenMerge): string[] =>

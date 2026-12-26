@@ -307,6 +307,13 @@ export type ConcludeOutcome =
       readonly head: Sha;
       readonly diff: string;
       readonly regenerated: readonly string[];
+      /**
+       * Conflicts, lockfiles aside, that are still exactly what git left: files
+       * without markers, such as one that only one side deleted. Nothing in the
+       * tree shows that somebody chose. The caller must know the choice from
+       * elsewhere, or treat the merge as not settled.
+       */
+      readonly untouched: readonly string[];
     }
   | { readonly kind: "unresolved"; readonly reasons: readonly UnresolvedReason[] };
 
