@@ -1,0 +1,1 @@
+Added: `hail gc --host-gone <name>` gives up a host that will never come back, so that what it left on a volume is cleaned without waiting a week. It refuses a host that still holds a job, has an unfinished agent run or gave a sign of life within 30 minutes. When a host is over its disk limits because of such leftovers, the report names the silent host.

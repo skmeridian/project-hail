@@ -64,7 +64,8 @@ export type PushScan =
  * - `failed`: a command ran to its end and reported a failure. `output` is
  *   the end of what it printed, which is untrusted text.
  * - `unknown`: the checks could not be carried out, which is no failure of
- *   the fix: a command did not start or was stopped, or a setup command failed.
+ *   the fix: a command did not start or was stopped, a setup command failed,
+ *   or the commit holds a link that leads out of its own files.
  */
 export type CheckRun =
   | { readonly kind: "none" }
@@ -73,7 +74,7 @@ export type CheckRun =
   | {
       readonly kind: "unknown";
       readonly name: string;
-      readonly why: "not-started" | "stopped" | "setup-failed";
+      readonly why: "not-started" | "stopped" | "setup-failed" | "link-leads-out";
     };
 
 /** What saving an interrupted run's work did. */

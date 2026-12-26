@@ -391,6 +391,8 @@ export interface HostGit {
     signal?: AbortSignal,
   ): Promise<string>;
 
+  /** The full id of a commit named by an untrusted, possibly abbreviated id; null when it names none. */
+  resolveCommit(workspace: Workspace, sha: string, signal?: AbortSignal): Promise<Sha | null>;
   /**
    * Whether `sha`, which may be abbreviated and is untrusted, names a commit
    * reachable from `head`. An id that names nothing, or more than one thing, is not.

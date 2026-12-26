@@ -38,7 +38,7 @@ export function fixTurn(
     ...{ role: fix.fix.assignment.role, profile: "workspace-write", settings: fix.fix },
     round: Object.values(spentByHead).reduce((sum, runs) => sum + runs, 1),
     repoConfigTrusted: authorTrusted,
-    ...{ now: ctx.clock.now(), log: ctx.log },
+    ...{ now: ctx.clock.now(), queuedAt: ctx.job.createdAt, log: ctx.log },
   };
 }
 
@@ -75,6 +75,8 @@ export interface FinishedRound extends Pushed {
  *   number.
  * - Work is preserved unless it was pushed, stored or refused, and the
  *   checkout is released on every path.
+ * - Nothing is taken from a checkout while a process of the agent is known
+ *   to live: such a run has failed, and its work is not preserved either.
  */
 export async function runFixRound(
   deps: AgentStepDeps,
@@ -118,6 +120,7 @@ export async function runFixRound(
     };
     const first = await runTurn(deps, turn, run, ticket);
     if (first.kind !== "ran") return refusalStop(first, at);
+    if (first.result.processLeft === true) keep.work = false;
     const unfinished: ParsedResult<CheckedFixResult> = {
       ok: false,
       why: "missing",
@@ -134,6 +137,7 @@ export async function runFixRound(
       });
       if (repair.kind === "ran") {
         answer = repair.result;
+        if (answer.processLeft === true) keep.work = false;
         authors.push(...repair.started);
         parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
       }

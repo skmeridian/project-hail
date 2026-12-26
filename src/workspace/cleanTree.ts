@@ -1,14 +1,27 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import type { ResourceTracker } from "../core/types.js";
 import { assertSealed } from "./agentRepo.js";
 import type { GitRunner } from "./git.js";
+import { linksLeadingOut } from "./links.js";
 import type { WorkRootLayout } from "./paths.js";
 import { safeDirName } from "./paths.js";
+import { assertFullSha } from "./refs.js";
 import { removeTree } from "./remove.js";
 import type { Workspace } from "./types.js";
+
+/** The commit holds a link that leads out of the copy. Nothing was run in it. */
+export class LinkLeadsOutError extends Error {
+  /** The path of the link in the commit. Untrusted. */
+  readonly link: string;
+  constructor(link: string) {
+    super("a link in the commit leads out of the copy of its files");
+    this.name = "LinkLeadsOutError";
+    this.link = link;
+  }
+}
 
 /** What {@link withCleanTree} needs. */
 export interface CleanTreeDeps {
@@ -80,6 +93,46 @@ async function applyOverlay(
   return changed;
 }
 
+/** The links in the index at `at`: path to target. */
+async function linksOf(
+  git: GitRunner,
+  at: Parameters<GitRunner["run"]>[1],
+): Promise<Map<string, string>> {
+  const listed = await git.run(["ls-files", "--stage", "-z"], at);
+  const found = listed.stdout.split("\0").flatMap((line) => {
+    const [, object = "", file = ""] = /^120000 ([0-9a-f]+) \d\t(.+)$/su.exec(line) ?? [];
+    return file === "" ? [] : [{ object, file }];
+  });
+  const links = new Map<string, string>();
+  if (found.length === 0) return links;
+  const stdin = `${found.map(({ object }) => object).join("\n")}\n`;
+  const { stdoutBytes } = await git.run(["cat-file", "--batch"], { ...at, stdin });
+  // For each: `<id> blob <size>`, the content, a line feed.
+  let from = 0;
+  for (const { file } of found) {
+    const end = stdoutBytes.indexOf(0x0a, from);
+    const size = / blob (\d+)$/u.exec(stdoutBytes.toString("utf8", from, Math.max(from, end)))?.[1];
+    if (size === undefined) throw new Error("git could not read a link");
+    from = end + 1 + Number(size);
+    links.set(file, stdoutBytes.toString("utf8", end + 1, from));
+    from += 1;
+  }
+  return links;
+}
+
+/** Throws for a link that leads out, by its target or by what the file system makes of it. */
+async function assertInside(repoDir: string, links: ReadonlyMap<string, string>): Promise<void> {
+  const root = await realpath(repoDir);
+  for (const link of links.keys()) {
+    const real = await realpath(path.join(root, ...link.split("/"))).catch(() => null);
+    if (real === null || real === root) continue;
+    const inside = path.relative(root, real);
+    if (inside.split(path.sep)[0] === ".." || path.isAbsolute(inside)) {
+      throw new LinkLeadsOutError(link);
+    }
+  }
+}
+
 /**
  * Writes the files of a commit into a new directory, hands it to `use`, and
  * removes it.
@@ -90,12 +143,15 @@ async function applyOverlay(
  * - With `overlays`, every file one covers is as in that overlay's commit,
  *   including those the commit adds or deletes, and `overlaid` names each
  *   one that differed.
+ * - No link in it leads out of it, those of an overlay included. A commit
+ *   with one is refused with a {@link LinkLeadsOutError} and never handed on
+ *   without the link: a result would be about other files.
  * - The directory is not inside anything an agent could write: tools that
  *   look for configuration in parent directories find none of the agent's.
  * - It is in the ledger before it exists and is released after it is gone,
  *   whatever `use` does. A failed removal leaves the row for the janitor.
  *
- * @param commit a full or abbreviated commit id the caller has verified
+ * @param commit the full id of a commit the caller has verified
  */
 export async function withCleanTree<T>(
   deps: CleanTreeDeps,
@@ -111,7 +167,7 @@ export async function withCleanTree<T>(
 ): Promise<T> {
   const { git, layout, tracker } = deps;
   const { workspace, commit, signal } = request;
-  if (!/^[0-9a-f]{7,64}$/u.test(commit)) throw new TypeError("not a commit id");
+  assertFullSha(commit, "the commit");
   const name = safeDirName("c", randomUUID());
   const root = path.join(layout.jobs, name);
   const dirs = {
@@ -131,7 +187,6 @@ export async function withCleanTree<T>(
     const at = {
       cwd: dirs.hostDir,
       gitDir: workspace.gitDir,
-      workTree: dirs.repoDir,
       // Its own index: the workspace's index keeps describing the workspace.
       env: { GIT_INDEX_FILE: path.join(dirs.hostDir, "index") },
       signal,
@@ -141,7 +196,14 @@ export async function withCleanTree<T>(
     for (const overlay of request.overlays ?? []) {
       overlaid.push(...(await applyOverlay(git, commit, overlay, at)));
     }
-    await git.run(["checkout-index", "--all", "--force"], at);
+    const links = await linksOf(git, at);
+    const [out] = linksLeadingOut(links);
+    if (out !== undefined) throw new LinkLeadsOutError(out);
+    await git.run(["checkout-index", "--all", "--force"], {
+      ...at,
+      workTree: dirs.repoDir,
+    });
+    await assertInside(dirs.repoDir, links);
     return await use({ ...dirs, overlaid });
   } finally {
     await removeTree(layout.root, root);

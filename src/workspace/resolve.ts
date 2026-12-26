@@ -10,6 +10,11 @@ import path from "node:path";
 import { parseLooseJson } from "./imports.js";
 import { moduleOf } from "./testChanges.js";
 
+/** No path of a repository is as long; an import that is may mean any file. */
+const MAX_SPECIFIER = 1024;
+/** How deep a value of a manifest is read. */
+const MAX_DEPTH = 20;
+
 const BUILT = /^(?:dist|build|lib|out|esm|cjs|types)$/u;
 
 /** `sure`: the import means this file. `possible`: it may. */
@@ -36,15 +41,46 @@ const record = (value: unknown): Readonly<Record<string, unknown>> =>
     ? (value as Readonly<Record<string, unknown>>)
     : {};
 
-/** Every string in a value, at any depth. */
-function strings(value: unknown): string[] {
+/** Every string in a value, down to {@link MAX_DEPTH}. */
+function strings(value: unknown, depth = 0): string[] {
   if (typeof value === "string") return [value];
-  return typeof value === "object" && value !== null ? Object.values(value).flatMap(strings) : [];
+  if (typeof value !== "object" || value === null || depth > MAX_DEPTH) return [];
+  return Object.values(value).flatMap((one) => strings(one, depth + 1));
 }
 
-/** The aliases one compiler configuration sets, with those it takes over from the files it extends. */
-function aliasesOf(file: string, texts: ReadonlyMap<string, string>, depth = 0): Alias[] {
-  const config = record(parseLooseJson(texts.get(file) ?? ""));
+/** Whether `parts` stand in `text` in this order; the first at its start, or with `anywhere` after a separator. */
+function holdsInOrder(text: string, parts: readonly string[], anywhere: boolean): boolean {
+  const [first = "", ...rest] = parts;
+  let at = 0;
+  if (!text.startsWith(first)) {
+    if (!anywhere) return false;
+    do at = text.indexOf(first, at + 1);
+    while (at > 0 && !/[/._-]/u.test(text.charAt(at - 1)));
+    if (at < 0) return false;
+  }
+  at += first.length;
+  // The earliest place for each part leaves the most room for the next.
+  for (const part of rest) {
+    const found = text.indexOf(part, at);
+    if (found < 0) return false;
+    at = found + part.length;
+  }
+  return true;
+}
+
+/**
+ * The aliases one compiler configuration sets, with those it takes over from
+ * the files it extends. A file that is reached twice counts once: `seen`.
+ */
+function aliasesOf(
+  file: string,
+  configOf: (file: string) => Readonly<Record<string, unknown>> | null,
+  depth = 0,
+  seen = new Set<string>(),
+): Alias[] {
+  const config = configOf(file);
+  if (config === null || seen.has(file)) return [];
+  seen.add(file);
   const options = record(config["compilerOptions"]);
   const baseUrl = options["baseUrl"];
   const base = path.posix.join(
@@ -66,8 +102,8 @@ function aliasesOf(file: string, texts: ReadonlyMap<string, string>, depth = 0):
   const inherited = strings(config["extends"]).flatMap((name) => {
     if (!name.startsWith(".")) return [];
     const target = path.posix.join(path.posix.dirname(file), name);
-    const found = texts.has(target) ? target : `${target}.json`;
-    return texts.has(found) ? aliasesOf(found, texts, depth + 1) : [];
+    const found = configOf(target) === null ? `${target}.json` : target;
+    return aliasesOf(found, configOf, depth + 1, seen);
   });
   return [...own, ...inherited];
 }
@@ -95,10 +131,20 @@ export function createResolver(
   const packages = new Map<string, string>();
   const declared = new Set<string>();
   const manifests: { readonly dir: string; readonly entries: readonly string[] }[] = [];
+  const parsed = new Map<string, Readonly<Record<string, unknown>>>();
+  const configOf = (file: string): Readonly<Record<string, unknown>> | null => {
+    const text = settings.get(file);
+    if (text === undefined) return null;
+    const config = parsed.get(file) ?? record(parseLooseJson(text));
+    parsed.set(file, config);
+    return config;
+  };
   for (const [file, text] of settings) {
     const dir = path.posix.dirname(file);
     if (path.posix.basename(file) !== "package.json") {
-      configs.set(dir, [...(configs.get(dir) ?? []), ...aliasesOf(file, settings)]);
+      const aliases = configs.get(dir) ?? [];
+      for (const alias of aliasesOf(file, configOf)) aliases.push(alias);
+      configs.set(dir, aliases);
       continue;
     }
     const manifest = record(parseLooseJson(text));
@@ -115,7 +161,7 @@ export function createResolver(
       entries: [
         ...named.flatMap((key) => strings(manifest[key])),
         ...words.filter((word) => /\.[cm]?[jt]sx?$/u.test(word)),
-      ],
+      ].filter((entry) => entry.length <= MAX_SPECIFIER),
     });
   }
 
@@ -203,6 +249,7 @@ export function createResolver(
       );
     },
     match: (from, written, file) => {
+      if (written.length > MAX_SPECIFIER) return "possible";
       const wanted = moduleOf(file);
       const specifier = written.replace(/\?.*$/u, "");
       if (/^\.{1,2}(?:\/|$)/u.test(specifier)) {
@@ -249,8 +296,7 @@ export function createResolver(
       const known = [start, ...rest].map((part) => part.replace(/\.[cm]?[jt]sx?$/u, ""));
       // Something must be known besides separators and an extension, or every file would do.
       if (!known.some((part) => /[\p{L}\d]/u.test(part.replace(/^\.\w+$/u, "")))) return false;
-      const body = known.map((part) => part.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&")).join(".*");
-      return new RegExp(`${relative ? "^" : "(?:^|[/._-])"}${body}`, "u").test(moduleOf(file));
+      return holdsInOrder(moduleOf(file), known, !relative);
     },
   };
 }

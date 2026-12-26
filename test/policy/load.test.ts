@@ -14,7 +14,7 @@ import {
   toSpecifier,
 } from "../../src/policy/index.js";
 import type { ModuleImporter } from "../../src/policy/index.js";
-import { HEAD, approvalBy, files, firstBlocker, snapshot } from "./fixtures.js";
+import { HEAD, approvalBy, files, firstBlocker, rolesOf, snapshot } from "./fixtures.js";
 
 /** An in-memory importer: specifier to module namespace. Records what was asked for. */
 function fakeImporter(modules: Record<string, unknown>): ModuleImporter & { seen: string[] } {
@@ -125,10 +125,11 @@ describe("example plugins", () => {
     const s = snapshot();
     assert.deepEqual(riskyChanges(policies, s, readable(files("src/index.ts"))).value, []);
     const hits = riskyChanges(policies, s, readable(files("services/api/package.json"))).value;
-    const gate = [riskyChangePredicate(hits, [])];
+    const gate = [riskyChangePredicate(hits, { ids: [], logins: [] })];
     assert.equal(firstBlocker(gate, s), "risky-change-approved:risky-change-unapproved");
     const approved = snapshot({
       approval: readable({ state: "approved", approvers: [approvalBy("bob", HEAD)] }),
+      approverRoles: readable(rolesOf(["bob"])),
     });
     assert.equal(firstBlocker(gate, approved), null);
   });
