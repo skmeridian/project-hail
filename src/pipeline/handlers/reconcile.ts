@@ -1,3 +1,4 @@
+import { askedOnce } from "../../authz/roleReader.js";
 import { assertCoverage } from "../../core/coverage.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { errorText } from "../../core/retry.js";
@@ -8,14 +9,15 @@ import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { formatDedupeKey } from "../../util/threadKey.js";
 import { retryAction } from "../notices.js";
-import { TERMINAL_NOTICE_EFFECT, ignore, noticeJob, ownership, ownershipLost } from "./common.js";
+import { TERMINAL_NOTICE_EFFECT, ignore, noticeJob, ownership } from "./common.js";
+import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
+import { WORK_KINDS } from "./carried.js";
 import type { HandlerDeps } from "./deps.js";
 import { factOf, isDone, recordFact, standingRow } from "./effect.js";
 import { finishedAt } from "./finished.js";
-import { holdsInForce } from "./holds.js";
+import { DESCRIPTION, holdsInForce } from "./holds.js";
 import type { HandlerFactory } from "./registry.js";
-import { WORK_KINDS } from "./route.js";
 import { firstStage } from "./stages.js";
 
 /** Log event of a job this handler ended without looking at the repository. */
@@ -128,6 +130,11 @@ async function stepRan(
   return verdicts.some(({ headSha }) => headSha === head);
 }
 
+/**
+ * What stands for or against planning a pull request, from the database alone.
+ * A hold on record counts, except one of the description: whether that one
+ * still stands is only known from the code host ({@link heldNow}).
+ */
 async function standingOf(
   deps: HandlerDeps,
   scope: Pick<Scope, "host" | "repo" | "settings">,
@@ -162,8 +169,18 @@ async function standingOf(
   const pauses = await deps.agentStep.breakers.listOpen(deps.clock.now(), subject);
   // A pause of one runner is no reason: another may take the step.
   if (pauses.some((pause) => pause.scope !== "runner")) return found("paused");
-  const holds = await holdsInForce(deps, scope, threadKey, pr);
-  return found(holds.byCommand.length + holds.inBody.length > 0 ? "held" : null);
+  const holds = await deps.holds.active(threadKey);
+  return found(holds.some(({ id }) => !id.startsWith(DESCRIPTION)) ? "held" : null);
+}
+
+/**
+ * Whether any hold is in force, read from the code host now. One that is asked
+ * for in a comment nobody handled is recorded, so {@link standingOf} sees it after this.
+ */
+async function heldNow(deps: HandlerDeps, scope: Scope, pr: PullRequest): Promise<boolean> {
+  const threadKey = threadKeyFor(pr.ref, deps.forges.defaultForgeId);
+  const { byCommand, inBody } = await holdsInForce(deps, scope, threadKey, pr);
+  return byCommand.length + inBody.length > 0;
 }
 
 /**
@@ -222,6 +239,10 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
   const label = consent.mode === "label" ? consent.label.toLowerCase() : null;
   const host = deps.forges.get(repo.forgeId);
   const scope = { host, repo, settings };
+  const { epoch } = grant;
+  const permissions = askedOnce(deps.permissions(repo.forgeId));
+  const held = (pr: PullRequest): Promise<boolean> =>
+    heldNow(deps, { ...scope, pr: pr.ref, epoch, permissions, roles: new Map() }, pr);
   if (writeModeOf(host, repo) === "off") {
     return ignore(ctx, SKIPPED, "writes-off", "writes are off for this repository");
   }
@@ -247,6 +268,7 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
     if (against !== null) return against;
     if (toPlan.length >= RECONCILE_PER_RUN) return "left";
     if (!(await consented(pr))) return "no-consent";
+    if (await held(pr)) return "held";
     toPlan.push(pr);
     return null;
   };
@@ -322,6 +344,7 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
       const pr = await host.prs.get(seen.ref);
       if (pr.state !== "open" || pr.headSha !== seen.headSha) return "settling";
       if (!(await consented(pr))) return "no-consent";
+      if (await held(pr)) return "held";
       last.push(pr);
       return null;
     });

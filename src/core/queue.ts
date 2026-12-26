@@ -14,7 +14,7 @@ import { deadHolder, endRetired, recoverAbandoned, silentWork, staleOrIdle } fro
 import type { Abandoned } from "./queueReap.js";
 import { CLAIM_BY_TOKEN_SQL, CLAIMED_THREAD_INDEX, FENCE } from "./queueSql.js";
 import { QUEUED_DEDUPE_INDEX, countReleased, findEnqueued } from "./queueSql.js";
-import { insertIfIdle, isEnqueueReplay, kindArray, releasing } from "./queueSql.js";
+import { insertIfIdle, isEnqueueReplay, releasing } from "./queueSql.js";
 import { upsertJob, upsertJobs } from "./queueSql.js";
 import { DEFAULT_MAX_ABANDONED_CLAIMS, DEFAULT_MAX_ATTEMPTS } from "./storeTypes.js";
 import { DEFAULT_MAX_REQUEUES } from "./storeTypes.js";

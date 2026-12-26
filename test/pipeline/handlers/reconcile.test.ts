@@ -366,11 +366,36 @@ describe("reconcile.repo", () => {
     }
   });
 
+  it("finds a hold in a comment whose event was lost too", async () => {
+    const { h, pr, key, look } = scene();
+    const target = { kind: "pr" as const, ...pr.ref };
+    h.host.addComment(target, { id: "u-mona", login: "mona" }, "bot:hold");
+    h.clock.advance(5 * MINUTE);
+    assert.deepEqual((await look()).queued, []);
+    assert.deepEqual(leftAlone(h), [[key, "held"]]);
+  });
+
+  it("sees a hold that is recorded right after the last read of the code host", async () => {
+    const { h, key, look } = scene();
+    const active = h.holds.active.bind(h.holds);
+    let reads = 0;
+    h.holds.active = async (thread) => {
+      const before = await active(thread);
+      reads += 1;
+      // Twice in the first look, once in the second one, which ends with this read.
+      const by = { id: "u-mona", login: "mona" };
+      if (reads === 3) await h.holds.place(key, "comment:7", "held", by);
+      return before;
+    };
+    assert.deepEqual((await look()).queued, []);
+    assert.deepEqual([reads, leftAlone(h)], [4, [[key, "held"]]]);
+  });
+
   it("sees a stop that a person makes while the list is worked through", async () => {
     const hold = scene();
     const consent = hold.h.deps.readConsent;
     let reads = 0;
-    // The last call to the code host is a consent. A hold placed during it still counts.
+    // A hold placed during the second read of consent, right before the plan, still counts.
     const watched: Pick<HandlerDeps, "readConsent"> = {
       readConsent: async (ref) => {
         reads += 1;
