@@ -304,7 +304,6 @@ async function routeConsented(
   if (ctx.job.kind === "review" || held) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
   }
-  if (held) followUps = [...followUps, ...(await leaveLine(deps, threadKey))];
   if (ctx.job.kind === "review" && followUps.length === 0) {
     // A request may start the fixer. The gate decides that, unless a job of the thread leads there anyway.
     const idle = (await otherLiveJobs(deps, ctx.job)).length === 0;
@@ -313,6 +312,8 @@ async function routeConsented(
     }
   }
   const state = await covered(followUps);
+  // Jobs of other pull requests: added only now, because they do not carry this one.
+  if (held) followUps = [...followUps, ...(await leaveLine(deps, threadKey))];
   // The one in front may change other files now, so those behind it look again.
   const { mergeLine } = deps.mergeStep;
   if (moved && mergeLine !== undefined) {

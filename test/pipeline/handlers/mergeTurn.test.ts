@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { TransientError } from "../../../src/core/types.js";
 import type { JobKind, NewJob } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
@@ -70,6 +71,37 @@ function scene(order: ConflictOrder = "overlap", ignored: readonly string[] = []
 }
 
 type Scene = ReturnType<typeof scene>;
+
+/** Every way out of the line, by what a person or Hail does. */
+const WAYS: Readonly<Record<string, (s: Scene, a: PullRequest) => Promise<unknown>>> = {
+  "closed by a person": (s, a) => s.close(a),
+  "merged by a person": async (s, a) => {
+    s.h.host.editPr(a.ref, { state: "merged" });
+    return s.run("pr.closed", a);
+  },
+  "the label is gone": async (s, a) => {
+    s.h.host.editPr(a.ref, { labels: [] });
+    return s.run("pr.unlabeled", a);
+  },
+  "a hold in the description": async (s, a) => {
+    const { settings } = s.h;
+    assert.ok(settings !== null);
+    s.h.settings = { ...settings, holdMarkers: ["bot:hold-merge"] };
+    s.h.host.editPr(a.ref, { body: "bot:hold-merge" });
+    return s.run("pr.edited", a);
+  },
+  "a hold by command": async (s, a) => {
+    const comment = s.h.host.addComment({ kind: "pr", ...a.ref }, MONA, "bot:hold");
+    return s.raw(s.h.jobFor("comment", a.ref, { commentId: comment.id }, comment.id));
+  },
+  "a notice asks for a person": (s, a) =>
+    s.raw(
+      noticeJob(s.h.threadKey(a.ref), {
+        ...{ kind: "gate-blocked", reason: "checks-red", detail: "invented" },
+        head: a.headSha,
+      }),
+    ),
+};
 
 describe("the merge order", () => {
   for (const older of [true, false]) {
@@ -200,36 +232,7 @@ describe("the merge order", () => {
   });
 
   it("is left without a look of its own by one that stops being on its way", async () => {
-    const ways: Readonly<Record<string, (s: Scene, a: PullRequest) => Promise<unknown>>> = {
-      "closed by a person": (s, a) => s.close(a),
-      "merged by a person": async (s, a) => {
-        s.h.host.editPr(a.ref, { state: "merged" });
-        return s.run("pr.closed", a);
-      },
-      "the label is gone": async (s, a) => {
-        s.h.host.editPr(a.ref, { labels: [] });
-        return s.run("pr.unlabeled", a);
-      },
-      "a hold in the description": async (s, a) => {
-        const { settings } = s.h;
-        assert.ok(settings !== null);
-        s.h.settings = { ...settings, holdMarkers: ["bot:hold-merge"] };
-        s.h.host.editPr(a.ref, { body: "bot:hold-merge" });
-        return s.run("pr.edited", a);
-      },
-      "a hold by command": async (s, a) => {
-        const comment = s.h.host.addComment({ kind: "pr", ...a.ref }, MONA, "bot:hold");
-        return s.raw(s.h.jobFor("comment", a.ref, { commentId: comment.id }, comment.id));
-      },
-      "a notice asks for a person": (s, a) =>
-        s.raw(
-          noticeJob(s.h.threadKey(a.ref), {
-            ...{ kind: "gate-blocked", reason: "checks-red", detail: "invented" },
-            head: a.headSha,
-          }),
-        ),
-    };
-    for (const [name, way] of Object.entries(ways)) {
+    for (const [name, way] of Object.entries(WAYS)) {
       const s = scene();
       const [a, b] = [s.open("a.ts"), s.open("a.ts")];
       await s.run("pr.synchronize", a);
@@ -240,6 +243,85 @@ describe("the merge order", () => {
       assert.deepEqual(told(queued).wakes, [b.ref.number], name);
       assert.equal(s.h.mergeLine.rows.has(s.h.threadKey(a.ref)), false, name);
       assert.equal(await s.says(b), "goes", name);
+    }
+  });
+
+  it("wakes those behind also when the worker died between leaving the line and storing the jobs", async () => {
+    for (const [name, way] of Object.entries(WAYS)) {
+      const s = scene();
+      const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+      await s.run("pr.synchronize", a);
+      await s.look(a);
+      assert.equal(await s.says(b), "merge-turn");
+      const { mergeLine } = s.h;
+      const leave = mergeLine.leave.bind(mergeLine);
+      let died = 0;
+      mergeLine.leave = async (threadKey) => {
+        const left = await leave(threadKey);
+        if ((died += 1) === 1) throw new TransientError("the worker died");
+        return left;
+      };
+      await way(s, a);
+      assert.equal(mergeLine.rows.has(s.h.threadKey(a.ref)), false, name);
+      const { job } = s.last();
+      assert.deepEqual([died, job.state], [1, "queued"], name);
+      s.h.clock.advance(HOUR / 4);
+      await s.raw({ ...job, dedupeKey: job.dedupeKey });
+      assert.deepEqual(told(s.last().queued).wakes, [b.ref.number], name);
+    }
+  });
+
+  it("does not take the look of the one behind for its own next step", async () => {
+    const own = async (waiting: boolean): Promise<string[]> => {
+      const s = scene();
+      const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+      await s.run("pr.synchronize", a);
+      const { settings } = s.h;
+      assert.ok(settings !== null);
+      s.h.settings = { ...settings, holdMarkers: ["bot:hold-merge"], fixOnChangeRequest: true };
+      await s.look(a);
+      if (waiting) assert.equal(await s.says(b), "merge-turn");
+      // Something carries it, so that only the request for changes can ask for a look.
+      const [key, until] = [s.h.threadKey(a.ref), new Date(s.h.clock.now().getTime() + HOUR)];
+      await s.h.waits.wait(key, a.headSha, "approvals-missing", ["label"], until, {
+        onExpiry: "notice",
+      });
+      s.h.host.editPr(a.ref, { body: "bot:hold-merge" });
+      s.h.host.addReview(a.ref, { author: MONA, state: "changes_requested", body: "Handle zero." });
+      await s.run("review", a);
+      return s
+        .last()
+        .queued.filter(({ kind, threadKey }) => kind === "run.merge" && threadKey === key)
+        .map(({ dedupeKey }) => dedupeKey);
+    };
+    const alone = await own(false);
+    assert.equal(alone.length, 1);
+    assert.equal((await own(true)).length, 1);
+  });
+
+  it("still gets its own next step when a comment holds it and nothing else carries it", async () => {
+    for (const waiting of [false, true]) {
+      const s = scene();
+      const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+      await s.run("pr.synchronize", a);
+      await s.look(a);
+      if (waiting) assert.equal(await s.says(b), "merge-turn");
+      const key = s.h.threadKey(a.ref);
+      const say = async (body: string) => {
+        s.h.clock.advance(1_000);
+        const { id } = s.h.host.addComment({ kind: "pr", ...a.ref }, MONA, body);
+        return s.raw(s.h.jobFor("comment", a.ref, { commentId: id }, id));
+      };
+      const { settings } = s.h;
+      assert.ok(settings !== null);
+      const consent = { mode: "command", on: "bot:on", off: "bot:off" } as const;
+      s.h.settings = { ...settings, consent };
+      await say("bot:on");
+      await s.h.store.supersedeQueued(key, "test", ["run.merge", "run.notice"]);
+      await s.h.waits.clear(key);
+      await say("bot:hold");
+      const own = s.last().queued.filter(({ threadKey }) => threadKey === key);
+      assert.equal(own.length, 1, `somebody waits: ${String(waiting)}`);
     }
   });
 
