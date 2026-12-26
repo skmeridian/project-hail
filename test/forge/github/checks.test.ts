@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { latestCheckRuns } from "../../../src/forge/github/checks.js";
-import { HostError } from "../../../src/forge/types.js";
+import { HostError, isHostError } from "../../../src/forge/types.js";
 import { setup } from "./hostSetup.js";
 import { BASE, HEAD, R, checkRunJson, page, pr, repo } from "./restFixtures.js";
 import { data } from "./stubTransport.js";
@@ -101,26 +101,39 @@ describe("GitHub checks: workflow identity at a commit", () => {
     ]);
   });
 
-  it("unbinds a check whose workflow file was edited since the given base", async () => {
-    const { transport, host } = setup();
-    const asked: unknown[] = [];
-    const other = "d".repeat(40);
-    transport
-      .on("GET", /check-runs/u, { json: runs([two[0]]) })
-      .on("GET", /statuses/u, { json: [] })
-      .on("GET", /actions\/runs/u, {
-        json: workflowRuns([{ id: 900, check_suite_id: 500, run_attempt: 1, path: CI }]),
-      })
-      .on("GET", /\/compare\//u, new HostError("not_found", "no common history", 404))
-      .onGraphql("object(expression", blobs([CI], [], asked));
-    const [check] = await host.checks.atCommit(repo, HEAD, { baseSha: other });
+  it("compares with the branch the caller names, as it is now, and never falls back", async () => {
+    const release = "d".repeat(40);
+    const read = async (tip: string | null, changed: string[]) => {
+      const { transport, host } = setup();
+      const asked: unknown[] = [];
+      const refs: unknown[] = [];
+      transport
+        .on("GET", /check-runs/u, { json: runs([two[0]]) })
+        .on("GET", /statuses/u, { json: [] })
+        .on("GET", /actions\/runs/u, {
+          json: workflowRuns([{ id: 900, check_suite_id: 500, run_attempt: 1, path: CI }]),
+        })
+        .on("GET", /\/compare\//u, new HostError("not_found", "no common history", 404))
+        .onGraphql("ref(qualifiedName", ({ ref }) => {
+          refs.push(ref);
+          return data({ repository: { ref: tip === null ? null : { target: { oid: tip } } } });
+        })
+        .onGraphql("object(expression", blobs(changed, [], asked));
+      const checks = await host.checks.atCommit(repo, HEAD, { baseBranch: "release/1" });
+      return { check: checks[0], asked, refs };
+    };
     const withheldSourceId = `app:15:workflow:${CI}`;
-    assert.deepEqual(check?.otherWorkflow, { withheldSourceId, path: CI }, "the side is not known");
-    // The file exists on the base, but the pull request's copy is what ran.
-    assert.equal(check?.workflowMatchesBase, false);
-    assert.equal(check?.sourceId, undefined);
-    assert.deepEqual(asked, [[`${HEAD}:${CI}`, `${other}:${CI}`]]);
-    await assert.rejects(host.checks.atCommit(repo, HEAD, { baseSha: "main" }), HostError);
+    const same = await read(release, []);
+    assert.equal(same.check?.sourceId, withheldSourceId);
+    assert.deepEqual(same.refs, ["refs/heads/release/1"]);
+    assert.deepEqual(same.asked, [[`${HEAD}:${CI}`, `${release}:${CI}`]]);
+
+    const { check } = await read(release, [CI]);
+    const other = { withheldSourceId, path: CI, branch: "release/1" };
+    assert.deepEqual(check?.otherWorkflow, other, "the side is not known");
+    assert.deepEqual([check?.workflowMatchesBase, check?.sourceId], [false, undefined]);
+
+    await assert.rejects(read(null, []), (err) => isHostError(err, "not_found"));
   });
 
   it("says which side changed a workflow file that is not the default branch's", async () => {

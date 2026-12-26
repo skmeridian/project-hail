@@ -128,6 +128,7 @@ function setupOf(config: HailConfig, repo: RepoConfig): ExternalReviewSetup {
   return {
     ...{ chain, reviewers, waitMs: externalWaitMs(config, repo), unreported },
     rotateEveryRounds: repo.external_review.rotate_every_rounds,
+    baseBranches: repo.merge.base_branches,
   };
 }
 

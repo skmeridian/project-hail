@@ -106,11 +106,11 @@ const WHY: Readonly<Record<string, string>> = {
   "checks-pending": "they are still running",
   "checks-missing": "a required check never reported",
   "checks-workflow-outdated":
-    "the branch holds another version of a required check's workflow file than the default branch has now, and only the default branch changed it: merge the base into the branch and push",
+    "the branch holds another version of a required check's workflow file than the branch Hail compares it with, and only the base branch changed it: merge the base into the branch and push",
   "checks-workflow-changed":
-    "the branch holds another version of a required check's workflow file than the default branch has now, because the pull request changes that file: a person has to look at it",
+    "the branch holds another version of a required check's workflow file than the branch Hail compares it with, because the pull request changes that file: a person has to look at it",
   "checks-workflow-differs":
-    "the branch holds another version of a required check's workflow file than the default branch has now",
+    "the branch holds another version of a required check's workflow file than the branch Hail compares it with",
   "checks-not-reported": "a required check has not reported yet",
   "external-pending": "the reviewer has not answered yet",
   "approvals-missing": "an approval is missing",
