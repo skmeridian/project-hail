@@ -48,7 +48,7 @@ export async function mergeTrees(
   const dir = path.join(local.cwd, "tmp", name);
   try {
     await mkdir(dir, { recursive: true });
-    const at = { ...local, cwd: dir, workTree: dir };
+    const at = { ...local, cwd: dir, workTree: dir, hostWorkTree: true as const };
     if (attributesFrom !== null) await writeAttributes(git, local, dir, attributesFrom);
     const result = await git.run(
       ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs],
