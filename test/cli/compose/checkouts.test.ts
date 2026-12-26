@@ -546,6 +546,27 @@ describe("composeCheckouts", () => {
       });
     });
 
+    it("keeps what the agent made of both sides after a dry run, and nothing else", async () => {
+      const request = await requestFor();
+      await moveBase({ "src/a.txt": "a line of the base\n", "src/other.txt": "only the base\n" });
+      mode = "shadow";
+      await updating(request, async (checkout) => {
+        await settle(checkout);
+        await assert.rejects(checkout.keepSettled(), /no dry run accepted/u);
+        assert.equal((await checkout.push("dry-run")).kind, "would-push");
+        assert.equal(await checkout.keepSettled(), "kept");
+      });
+      const [work, ...others] = saved;
+      assert.deepEqual(others, []);
+      assert.match(work?.runId ?? "", /^conflict:job-1:/u);
+      assert.equal(work?.baseSha, request.headSha);
+      const patch = Buffer.from(work?.patch ?? []).toString("utf8");
+      const both =
+        /\n-<{7} [^]*\n-topic-\d+\n-={7}\n-a line of the base\n->{7} [^]*\n\+both lines\n/u;
+      assert.match(patch, both);
+      assert.doesNotMatch(patch, /only the base/u);
+    });
+
     it("pushes no other commit than the one the host made", async () => {
       const request = await requestFor();
       await moveBase({ "src/a.txt": "one more line of the base\n" });

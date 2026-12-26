@@ -252,14 +252,14 @@ hail gc --host-gone <name>
 
 ## Patches of interrupted runs
 
-When a fixer's run ends without a push, the worker stores its work as a patch in the database (`preserved_work`) and logs `fix.work-preserved`. That includes work that a check or the push policy refused. Work in which a secret was found is not stored. In shadow mode `hail decisions show` names the stored patches of a pull request. A patch goes when it is older than `retention.preserved_work` (30 days unless you set it), also while its pull request is open. To keep one longer, export it. **Nothing hands a stored patch to a later run.** An operator can look at one:
+When a fixer's run ends without a push, the worker stores its work as a patch in the database (`preserved_work`) and logs `fix.work-preserved`. That includes work that a check or the push policy refused. Work in which a secret was found is not stored. In shadow mode the worker also stores how an agent settled a conflict with the base branch (`resolve.kept`), because nobody can see that merge on the code host. `hail patch list` marks such a patch with `settled conflict`. It is to read and applies to no commit. In shadow mode `hail decisions show` names the stored patches of a pull request. A patch goes when it is older than `retention.preserved_work` (30 days unless you set it), also while its pull request is open. To keep one longer, export it. **Nothing hands a stored patch to a later run.** An operator can look at one:
 
 ```bash
 hail patch list                        # newest first; --thread octo-org/widgets#7 for one pull request
 hail patch export <id> --dir ./review  # writes hail-patch-<id>.patch and applies nothing
 ```
 
-Both read `HAIL_DATABASE_URL` and change nothing in the database. The export checks the stored digest, names the file after the id and never overwrites a file. It prints the commit the patch was made on; apply it there and nowhere else:
+Both read `HAIL_DATABASE_URL` and change nothing in the database. The export checks the stored digest, names the file after the id and never overwrites a file. It prints the commit the patch was made on. Apply it there and nowhere else, unless it is a settled conflict:
 
 ```bash
 git switch --detach <commit>

@@ -107,6 +107,14 @@ export interface ConflictCheckout extends SyncCheckout {
    * `signal` ends the commands.
    */
   runChecks(commit: string, signal: AbortSignal): Promise<CheckRun>;
+  /**
+   * Keeps what the agent wrote, for a person: the difference between git's own
+   * merge, with both sides between the conflict markers, and the commit
+   * `conclude` made. Only after a dry run accepted that commit, because the
+   * push policy has then looked for secrets in it. A patch that cannot be made
+   * or stored never stops the step.
+   */
+  keepSettled(): Promise<"kept" | "too-large" | "failed">;
   /** Idempotent; never throws. With `processLeft`, a process may still run in it. */
   release(options?: { readonly processLeft?: boolean }): Promise<void>;
 }
