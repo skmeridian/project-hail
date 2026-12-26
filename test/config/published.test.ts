@@ -41,12 +41,7 @@ describe("example configurations", () => {
       // Only the files for a trial take the weaker guarantee; whoever copies another one has to choose.
       assert.deepEqual(
         check.startProblems.map((problem) => problem.path),
-        [
-          ...(trials.includes(name) ? [] : ["workspace.accept_detection_only"]),
-          // Its settings load, and no build runs such a reviewer yet.
-          ...(name === "external-review-agent.yaml" ? ["reviewers.second-opinion.type"] : []),
-          ...(name === "external-review-rotation.yaml" ? ["reviewers.local.type"] : []),
-        ],
+        trials.includes(name) ? [] : ["workspace.accept_detection_only"],
         name,
       );
       if (/demonstrates a warning/iu.test(row)) {

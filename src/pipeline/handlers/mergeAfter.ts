@@ -1,6 +1,8 @@
-import { EffectNotSentError, TransientError } from "../../core/types.js";
+import { errorText } from "../../core/retry.js";
+import { EffectNotSentError, TransientError, classifyError } from "../../core/types.js";
 import type { EffectRecord, JsonObject } from "../../core/types.js";
 import { isHostError } from "../../forge/types.js";
+import type { HostErrorKind } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { decideBranchDeletion, forecastBranchDeletion } from "../merge/plan.js";
 import { nextQueueStep } from "../merge/queue.js";
@@ -31,6 +33,12 @@ async function unmoved(run: MergeRun, branch: string): Promise<boolean> {
   return tip.ok && tip.value === run.head;
 }
 
+/** The answers with which a code host definitely did not delete a branch, and will not next time. */
+const REFUSED: ReadonlySet<HostErrorKind> = new Set<HostErrorKind>([
+  ...(["forbidden", "protected_branch", "validation", "conflict", "not_mergeable"] as const),
+  ...(["not_found", "unsupported"] as const),
+]);
+
 /** Deletes the head branch when the last reads before the call say that it is safe. */
 async function deleteHeadBranch(run: MergeRun): Promise<void> {
   const { deps, ctx, scope, setup, threadKey, head } = run;
@@ -54,6 +62,7 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
   const kept = !decided.delete ? decided.reason : still ? "no-consent" : "branch-moved";
   ctx.log.event("merge.branch", { head, delete: remove, reason: remove ? "safe" : kept });
   if (!remove) return;
+  let reason = "branch-moved";
   try {
     await effect(
       deps,
@@ -63,14 +72,35 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
       // The commit goes with the request: somebody may push until it arrives.
       () =>
         host.repo.deleteBranch(repo, branch, head).catch((error: unknown) => {
-          if (!isHostError(error, "head_moved")) throw error;
-          throw new EffectNotSentError("the branch moved before its deletion");
+          if (isHostError(error, "head_moved")) {
+            throw new EffectNotSentError("the branch moved before its deletion");
+          }
+          if (!isHostError(error) || !REFUSED.has(error.kind)) throw error;
+          reason = `refused-${error.kind.replaceAll("_", "-")}`;
+          throw new EffectNotSentError("the code host refused the deletion");
         }),
       async () => ({ happened: (await host.repo.branchHead(repo, branch)) === null }),
     );
   } catch (error) {
     if (!(error instanceof EffectNotSentError)) throw error;
-    ctx.log.event("merge.branch", { head, delete: false, reason: "branch-moved" });
+    ctx.log.event("merge.branch", { head, delete: false, reason });
+  }
+}
+
+/**
+ * {@link deleteHeadBranch} for a merge that is done and on record. Best
+ * effort: whatever goes wrong is logged and the branch may stay.
+ *
+ * @throws {LeaseLostError} when the job is somebody else's now.
+ */
+async function tidyBranch(run: MergeRun): Promise<void> {
+  const { ctx, head } = run;
+  try {
+    await deleteHeadBranch(run);
+  } catch (error) {
+    if (classifyError(error).retryClass === "lease-lost") throw error;
+    const fields = { head, delete: false, reason: "outcome-unknown", error: errorText(error) };
+    ctx.log.event("merge.branch", fields);
   }
 }
 
@@ -88,12 +118,15 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
  * - Only a branch that still points at the merged head is deleted, so a
  *   commit pushed after the merge is not lost.
  * - Consent is read again before the deletion.
+ * - The merge is told as done before the branch is touched, and a deletion
+ *   that goes wrong is not tried again: it never makes a finished merge a
+ *   failed job, however many attempts earlier jobs spent at this head.
  */
 export async function finishMerged(run: MergeRun, reason = "merged"): Promise<StageOutcome> {
   const { deps, ctx, setup, threadKey, head } = run;
   await deps.waits.clear(threadKey);
-  if (setup.merge.deleteBranch) await deleteHeadBranch(run);
   ctx.log.event("merge.done", { head });
+  if (setup.merge.deleteBranch) await tidyBranch(run);
   return ended(reason, "merged at the expected head");
 }
 

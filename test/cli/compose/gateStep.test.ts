@@ -64,7 +64,7 @@ function step(
   const registry = { spans: () => [] };
   return composeGateStep({
     ...{ config, forges, db: {} as Db, clock: new FakeClock(), log: new MemoryLogger() },
-    ...{ scans, runtimeConfig, registry, effects },
+    ...{ scans, runtimeConfig, registry, effects, reviewerTemplate: "PROMPT" },
   });
 }
 

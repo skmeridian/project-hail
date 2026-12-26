@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Job } from "../../../src/core/types.js";
+import { RateLimited } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
+import { DEFAULT_RETRY_POLICY } from "../../../src/core/retry.js";
+import { MemoryRetryBudget } from "../../fakes/memoryRetryBudget.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { finishedAt } from "../../../src/pipeline/handlers/finished.js";
 import { isDone } from "../../../src/pipeline/handlers/effect.js";
@@ -396,6 +399,50 @@ describe("run.merge handler: the merge executor", () => {
       assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
     });
   }
+
+  for (const kind of ["forbidden", "protected_branch", "validation"] as const) {
+    it(`ends the merge when the code host refuses the deletion (${kind}), and says why the branch stays`, async () => {
+      const s = scene();
+      s.h.host.fail("repo.deleteBranch", kind);
+      const { job, queued } = await s.merge();
+      assert.deepEqual([job.outcome?.kind, job.outcome?.reason], ["done", "merged"]);
+      assert.deepEqual(notices(queued), []);
+      assert.equal(s.h.log.events.filter(({ name }) => name === "merge.done").length, 1);
+      const reason = `refused-${kind.replace("_", "-")}`;
+      assert.equal(
+        s.h.log.events.filter(({ name }) => name === "merge.branch").at(-1)?.fields["reason"],
+        reason,
+      );
+      assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
+    });
+  }
+
+  it("never fails a finished merge for a deletion that goes wrong, whatever was spent at this head", async () => {
+    const limited = new RateLimited("slow down", "primary", new Date(0));
+    for (const failure of ["transient", limited, new Error("a bug")] as const) {
+      const s = scene();
+      const retryBudget = new MemoryRetryBudget();
+      const at = { threadKey: s.key, head: s.pr.headSha, step: "run.merge" };
+      for (let n = 0; n < DEFAULT_RETRY_POLICY.maxAttempts; n += 1) {
+        await retryBudget.spend(at, "attempt");
+      }
+      s.h.host.fail("repo.deleteBranch", failure);
+      const { job, queued } = await s.h.run(
+        s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha, execute: true }, "x"),
+        { retryBudget, headReader: { headOf: () => Promise.resolve(s.pr.headSha) } },
+      );
+      assert.deepEqual([job.state, job.outcome?.reason, notices(queued)], ["done", "merged", []]);
+      const told = s.h.log.events.filter(({ name }) => /^merge\.(done|branch)$/u.test(name));
+      assert.deepEqual(
+        told.map(({ name, fields }) => [name, fields["reason"]]),
+        [
+          ["merge.done", undefined],
+          ["merge.branch", "safe"],
+          ["merge.branch", "outcome-unknown"],
+        ],
+      );
+    }
+  });
 
   it("deletes a branch although a fork has an open pull request from one of that name", async () => {
     const s = scene();

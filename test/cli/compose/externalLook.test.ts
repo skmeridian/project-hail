@@ -37,7 +37,7 @@ function scene(ingest: "polling" | "webhook", ...entries: readonly Raw[]) {
   const repo = configFor(config, SLUG);
   assert.ok(repo);
   const h = createStageHarness({ stages: { internal: "off", external: "required" } });
-  h.setup = composeExternalReviewers(config)(repo);
+  h.setup = composeExternalReviewers(config, "PROMPT")(repo);
   const pr = h.addOptedInPr();
   const key = h.threadKey(pr.ref);
   const start = h.clock.now().getTime();

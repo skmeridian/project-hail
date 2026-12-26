@@ -37,6 +37,16 @@ test("the reviewer is told, and the host lists it without turning the verdict", 
   assert.match(w.posted().join("\n"), /\*\*MINOR\*\* N1[^]*0470_b\.sql has the number/u);
 });
 
+test("a git failure while looking costs the hint, not the review", async () => {
+  const w = world();
+  w.checkouts.takenError = new Error("git ls-tree failed");
+  w.agents.script(pass);
+  assert.equal((await run(w)).reason, "review-pass");
+  assert.doesNotMatch(promptOf(w), /taken on the base/iu);
+  assert.deepEqual(w.verdicts.rows.flatMap(storedFindings), []);
+  assert.equal(w.log.events.filter(({ name }) => name === "review.names-unread").length, 1);
+});
+
 test("without a clash, or switched off, the prompt says nothing", async () => {
   const plain = world();
   plain.agents.script(pass);

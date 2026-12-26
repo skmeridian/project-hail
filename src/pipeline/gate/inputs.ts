@@ -239,6 +239,8 @@ export interface GateInputs {
    * again never moves the expiry. Null or absent: measured from the snapshot.
    */
   readonly headSince?: Date | null;
+  /** The end of a pause that ends by itself and holds, or held, the external review up. Null or absent: none does. */
+  readonly externalPausedUntil?: Date | null;
 }
 
 /**

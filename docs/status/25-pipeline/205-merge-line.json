@@ -1,0 +1,13 @@
+{
+  "item": "Merge order: the line of pull requests that are ready to merge",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-26",
+  "evidence": [
+    "test/pipeline/ordering/turn.test.ts",
+    "test/pipeline/stores/mergeLine.test.ts",
+    "test/pipeline/stores/mergeLine.dbtest.ts",
+    "test/core/storeFence.dbtest.ts"
+  ],
+  "limits": "Nothing calls it yet: no pull request joins the line, waits in it or is held back by it, and there is no setting for it. The rule (which files a pull request occupies, whether two overlap, what a gate decision means for a place) is pure and tested on invented changes. The store passes one suite in memory and on Postgres, where the changes to one repository's line run one at a time."
+}

@@ -44,6 +44,11 @@ export const APPROVAL_WAITS: readonly string[] = [
   "risky-change-unapproved",
 ];
 
+/** Whether the merge policy lets only a branch that contains the tip of its base be merged. Pure. */
+export function needsUpToDate(config: Pick<MergeGatePolicy, "sync" | "strategy">): boolean {
+  return config.sync.requireUpToDate || config.strategy === "fast-forward";
+}
+
 /**
  * The gate settings a repository's merge policy implies.
  *
@@ -62,8 +67,7 @@ export function gateConfigForMerge(
 ): GateConfig {
   return {
     ...base,
-    requireUpToDate:
-      base.requireUpToDate || config.sync.requireUpToDate || config.strategy === "fast-forward",
+    requireUpToDate: base.requireUpToDate || needsUpToDate(config),
     sync: config.sync.policy,
     // A chain the merge policy says exists is required unless the review policy already says more.
     externalReview:

@@ -24,6 +24,7 @@ export { PgCommandConsentStore } from "./commandConsent.js";
 export { PgConflictTries } from "./conflictTries.js";
 export { PgLimitGrantStore } from "./limitGrants.js";
 export type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "./limitGrants.js";
+export { PgMergeLineStore } from "./mergeLine.js";
 export { PgOptInStore } from "./optIns.js";
 export { PgStepLedger } from "./stepLedger.js";
 

@@ -505,6 +505,22 @@ describe("quiet stops are bounded", () => {
     assert.deepEqual(result.blockers[0]?.expiresAt, T(5500));
   });
 
+  it("counts the limit of the external review from the end of a pause that holds it up", () => {
+    const config = {
+      externalReview: "required",
+      expiryMs: { "external-pending": 1000 },
+    } as const;
+    const look = (takenAt: Date, externalPausedUntil: Date | null): GateResult => {
+      const ctx = context({ headSince: T(0), externalPausedUntil }, config);
+      const externalVerdict = readable({ kind: "waiting", on: ["second"] } as const);
+      return universalGate(ctx.inputs, ctx.config)(passingSnapshot({ takenAt, externalVerdict }));
+    };
+    assert.equal(outcome(look(T(5000), null)), "refuse:external-pending-expired");
+    assert.equal(outcome(look(T(5000), T(9000))), "park:external-pending");
+    assert.equal(outcome(look(T(9999), T(9000))), "park:external-pending");
+    assert.equal(outcome(look(T(10_000), T(9000))), "refuse:external-pending-expired");
+  });
+
   it("bounds an unreadable security scan as a wait, then refuses", () => {
     const stale = { secrets: { head: HEAD, outcome: "unreadable" } } as const;
     assert.equal(outcome(at(T(1000), stale)), "wait:secrets-clean-unreadable");

@@ -114,6 +114,8 @@ describe("composeAgentStep", () => {
       readonly instructions?: { readonly file: string };
       /** The `sync` section of the repository. */
       readonly sync?: Record<string, unknown>;
+      /** External reviewers that are agents; the first mode alone reviews then. */
+      readonly reviewers?: Record<string, { agents: string[]; failover?: string[] }>;
     } = {},
   ): Promise<AgentStepPorts> => {
     const agents: Record<string, unknown> = {};
@@ -154,14 +156,21 @@ describe("composeAgentStep", () => {
     const config = parseConfig({
       ...base,
       agents,
+      reviewers: Object.fromEntries(
+        Object.entries(options.reviewers ?? {}).map(([id, one]) => [id, { type: "agent", ...one }]),
+      ),
       repos: { "octo-org/widgets": { mode: options.mode ?? "live" } },
       defaults: {
         trust: { maintainers: [{ id: "1001", login: "alice" }] },
         roles: {
-          review: { agents: modes.slice(0, 1), failover: modes.slice(1) },
+          review: {
+            agents: modes.slice(0, 1),
+            failover: options.reviewers === undefined ? modes.slice(1) : [],
+          },
           ...(options.fix === true ? { fix: { agents: modes.slice(0, 1) } } : {}),
         },
         fix: { enabled: options.fix === true },
+        external_review: { reviewers: Object.keys(options.reviewers ?? {}) },
         ...(options.checks === undefined ? {} : { checks: options.checks }),
         ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
         ...(options.sync === undefined ? {} : { sync: options.sync }),
@@ -403,6 +412,48 @@ describe("composeAgentStep", () => {
     assert.ok(next);
     assert.equal((await review(next, ports)).reason, "review-changes");
     await assertNothingLeft();
+  });
+
+  it("gives an exhausted external agent only the stand-ins of its own reviewer", async () => {
+    const w = await realWorld();
+    const actionWith = async (failover: string[]): Promise<unknown> => {
+      const log = new MemoryLogger();
+      const reviewers = {
+        one: { agents: ["exhausted"], failover },
+        two: { agents: ["hang"], failover: ["pass"] },
+      };
+      const ports = await compose(w, ["review", "exhausted", "hang", "pass"], { reviewers, log });
+      const subject = { threadKey: "octo-org/widgets#7", role: "external", runner: "exhausted" };
+      const event = { kind: "provider", runner: "exhausted", reason: "usage-exhausted" } as const;
+      await ports.onExhaustion(event, subject);
+      await testDb.db.query("TRUNCATE breaker");
+      return log.events.find(({ name }) => name === "breaker.opened")?.fields["action"];
+    };
+    assert.equal(await actionWith(["review"]), "failover");
+    assert.equal(await actionWith([]), "pause", "the other reviewer's agents do not count");
+  });
+
+  it("knows the size of an external agent's run when a budget is nearly used up", async () => {
+    const w = await realWorld();
+    const pausesAll = async (agents: string[]): Promise<boolean> => {
+      const ports = await compose(w, ["review", "pass"], { reviewers: { one: { agents } } });
+      const limit = {
+        scope: "runner",
+        scopeId: "pass",
+        unit: "tokens",
+        limit: 1e9,
+        softRatio: 0.8,
+        window: { kind: "per_day" },
+      } as const;
+      const resetsAt = new Date(Date.now() + 60_000);
+      const status = { limit, used: 1, level: "exhausted", resetsAt } as const;
+      const subject = { threadKey: "octo-org/widgets#7", role: "external", runner: "pass" };
+      const paused = await ports.onExhaustion({ kind: "budget", status }, subject);
+      await testDb.db.query("TRUNCATE breaker");
+      return paused;
+    };
+    assert.equal(await pausesAll(["pass"]), false, "a smaller run still fits");
+    assert.equal(await pausesAll(["review"]), true, "nobody else uses this agent");
   });
 
   /** Runs the fixer on a head with one finding against it, in shadow mode. */

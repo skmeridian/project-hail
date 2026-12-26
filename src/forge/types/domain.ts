@@ -165,6 +165,8 @@ export interface Mergeability {
   readonly conflicts: "none" | "conflicting" | "unknown";
   /** The head lacks base commits. Undefined: the forge does not report it. */
   readonly behindBase?: boolean;
+  /** The base branch uses a merge queue. Undefined: not asked, or not known. No adapter sets it. */
+  readonly baseHasQueue?: boolean;
   /** The forge's own protection verdict. Advisory: Hail's gate decides. */
   readonly hostVerdict?: "clean" | "blocked" | "unstable" | "unknown";
   /** Raw forge value, for logs and notices only. */

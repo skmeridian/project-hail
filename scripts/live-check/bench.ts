@@ -17,6 +17,7 @@ export function createBench(
   repo: RepoRef,
   defaultBranch: string,
   pacer: WritePacer,
+  answers: Bench["answers"],
 ): Bench {
   const base = repoPath(repo);
   const write = (method: "POST" | "PUT", path: string, body: unknown): Promise<unknown> =>
@@ -36,6 +37,7 @@ export function createBench(
   /** The file each commit added. */
   const added = new Map<string, string>();
   return {
+    answers,
     makeBranch: async (name, from) => {
       const path = `${base}/branches/${encodeRefPath(defaultBranch)}`;
       const start =

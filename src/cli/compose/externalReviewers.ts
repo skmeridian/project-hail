@@ -1,6 +1,7 @@
 import { reviewStagesOf } from "../../config/reviewStages.js";
 import { accountOf } from "../../config/types.js";
 import type { HailConfig, RepoConfig, ReviewerConfig } from "../../config/types.js";
+import { RECORDED_REQUEST_LAUNCHER } from "../../pipeline/handlers/externalAgent.js";
 import type { ExternalReviewSetup } from "../../pipeline/handlers/stageKit.js";
 import { buildReviewer } from "../../reviewers/parse.js";
 import type { ReviewerSpec } from "../../reviewers/parse.js";
@@ -8,6 +9,8 @@ import { chainProblems, createReviewerRegistry } from "../../reviewers/registry.
 import { ReviewerSpecError } from "../../reviewers/shared.js";
 import type { ReviewerChain, ReviewerPolicy } from "../../reviewers/types.js";
 import { parseDuration } from "../../util/duration.js";
+import { toAgentReviewerSpec, toExternalAgents } from "./externalAgents.js";
+import type { AgentReviewerConfig } from "./externalAgents.js";
 import { externalWaitMs } from "./loop.js";
 import { ComposeError } from "./runtime.js";
 
@@ -17,7 +20,8 @@ const MINUTE_MS = 60_000;
 const DECLINED = "the reviewer answered that it did not review";
 
 /**
- * The reviewer definition behind a `reviewers.<id>` entry. Pure.
+ * The reviewer definition behind a `reviewers.<id>` entry that is not an
+ * agent; for those see `toAgentReviewerSpec`. Pure.
  *
  * Invariants:
  * - An approval is bound to a commit: by the commit the code host recorded on
@@ -28,11 +32,10 @@ const DECLINED = "the reviewer answered that it did not review";
  * - Accounts are compared by stable id. The configuration does not say whether
  *   an account is a bot, so its kind is left open and not compared.
  */
-export function toReviewerSpec(id: string, reviewer: ReviewerConfig): ReviewerSpec {
-  if (reviewer.type === "agent") {
-    // `workerStartProblems` names the setting before anything is built.
-    throw new ReviewerSpecError(id, "is an agent, which this build cannot run as a reviewer yet");
-  }
+export function toReviewerSpec(
+  id: string,
+  reviewer: Exclude<ReviewerConfig, AgentReviewerConfig>,
+): ReviewerSpec {
   const policy: ReviewerPolicy = {
     maxSummonsPerHead: reviewer.max_summons_per_head,
     silenceMinutes:
@@ -103,8 +106,12 @@ const UNSEEN_BY_POLLING: Readonly<Record<ReviewerConfig["type"], boolean>> = {
   agent: false,
 };
 
-/** The chain of a repository, with every reviewer it names. */
-function setupOf(config: HailConfig, repo: RepoConfig): ExternalReviewSetup {
+/** The chain of a repository, with every reviewer it names and how its agents are run. */
+function setupOf(
+  config: HailConfig,
+  repo: RepoConfig,
+  reviewerTemplate: string,
+): ExternalReviewSetup {
   const { reviewers: ids, mode, quorum } = repo.external_review;
   const chain: ReviewerChain =
     // Without a number every reviewer is needed: the strictest reading.
@@ -114,7 +121,11 @@ function setupOf(config: HailConfig, repo: RepoConfig): ExternalReviewSetup {
   const built = [...new Set(ids)].map((id) => {
     const reviewer = config.reviewers[id];
     if (reviewer === undefined) throw new ReviewerSpecError(id, "is not defined");
-    return buildReviewer(toReviewerSpec(id, reviewer));
+    return reviewer.type === "agent"
+      ? buildReviewer(toAgentReviewerSpec(id, reviewer, repo), {
+          agentLauncher: RECORDED_REQUEST_LAUNCHER,
+        })
+      : buildReviewer(toReviewerSpec(id, reviewer));
   });
   const reviewers = createReviewerRegistry(built);
   const problems = chainProblems(chain, reviewers);
@@ -125,8 +136,10 @@ function setupOf(config: HailConfig, repo: RepoConfig): ExternalReviewSetup {
     (id) => UNSEEN_BY_POLLING[config.reviewers[id]?.type ?? "status-check"],
   );
   const unreported = webhooks ? [] : unseen;
+  const agents = toExternalAgents(config, repo, reviewerTemplate);
   return {
     ...{ chain, reviewers, waitMs: externalWaitMs(config, repo), unreported },
+    ...(agents.size === 0 ? {} : { agents }),
     rotateEveryRounds: repo.external_review.rotate_every_rounds,
     baseBranches: repo.merge.base_branches,
   };
@@ -140,17 +153,19 @@ function setupOf(config: HailConfig, repo: RepoConfig): ExternalReviewSetup {
  * found out by a pull request that waits. The answer for a repository is
  * null only when its stage is off or names no reviewer.
  *
+ * @param reviewerTemplate the internal review's prompt, which agent reviewers get too.
  * @throws {ComposeError} naming the repository, the reviewer and the setting, never a value.
  */
 export function composeExternalReviewers(
   config: HailConfig,
+  reviewerTemplate: string,
 ): (repo: RepoConfig) => ExternalReviewSetup | null {
   const setups = new Map<string, ExternalReviewSetup>();
   for (const repo of Object.values(config.repos)) {
     if (repo.mode === "off" || reviewStagesOf(repo).external === "off") continue;
     if (repo.external_review.reviewers.length === 0) continue;
     try {
-      setups.set(repo.slug, setupOf(config, repo));
+      setups.set(repo.slug, setupOf(config, repo, reviewerTemplate));
     } catch (error) {
       if (!(error instanceof ReviewerSpecError)) throw error;
       throw new ComposeError(`external review of ${repo.slug}: ${error.message}`);

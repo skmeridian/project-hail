@@ -87,6 +87,12 @@ export interface PullRequests {
    * read them. Messages are untrusted text.
    */
   commits?(pull: PullRequest): Promise<readonly PullCommit[]>;
+  /**
+   * Whether the base branch has, now, commits that exactly this head lacks.
+   * For a forge whose {@link mergeability} does not always say. Optional:
+   * absent where it does, or where the adapter cannot tell.
+   */
+  behindBase?(pull: PullRequest): Promise<boolean>;
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;
