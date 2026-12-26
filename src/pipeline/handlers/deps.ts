@@ -290,6 +290,15 @@ export interface RepoSettings {
   readonly mentions: { readonly people: readonly string[]; readonly teams: readonly string[] };
   /** Name of the check Hail publishes for its reviews (`checks.publish`). Absent: it publishes none. */
   readonly reviewCheck?: string;
+  readonly reconcile: ReconcileSettings;
+}
+
+/** How `reconcile.repo` tells lost work from work that is only late. */
+export interface ReconcileSettings {
+  /** A pull request that changed less than this long ago is left alone: its event may be on the way. */
+  readonly settleMs: number;
+  /** A pull request Hail has never seen is looked at only when it changed within this time. */
+  readonly lookbackMs: number;
 }
 
 /**
@@ -317,8 +326,12 @@ export interface HandlerDeps {
    * fact a handler acts on is read from it, fresh.
    */
   readonly forges: ForgeRegistry;
-  /** Queue reads and the supersede of queued work; never `enqueue` (see above). */
-  readonly jobs: Pick<JobStore, "list" | "get" | "supersedeQueued">;
+  /**
+   * Queue reads and the supersede of queued work; never `enqueue` (see above).
+   * `enqueueIfIdle` is for `reconcile.repo` alone, which must know whether the
+   * job was taken, and stores with it that the commit was planned.
+   */
+  readonly jobs: Pick<JobStore, "list" | "get" | "supersedeQueued" | "enqueueIfIdle">;
   readonly threads: ThreadStore;
   /** Idempotency of every side effect. Forge writes go through `effect()`, never `effects.once` directly. */
   readonly effects: EffectLedger;

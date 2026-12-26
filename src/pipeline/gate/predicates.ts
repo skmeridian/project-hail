@@ -433,7 +433,7 @@ const MAX_WORKFLOWS = 3;
 const WORKFLOW_DIFFERS = {
   outdated: {
     reason: "checks-workflow-outdated",
-    help: "The pull request does not change that file; the default branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
+    help: "The pull request does not change that file; its base branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
   },
   changed: {
     reason: "checks-workflow-changed",
@@ -441,7 +441,7 @@ const WORKFLOW_DIFFERS = {
   },
   differs: {
     reason: "checks-workflow-differs",
-    help: "Compare the file with the one on the default branch. Bring that version into this branch, or let a person merge this pull request.",
+    help: "Compare the file with the one on that branch. Bring that version into this branch, or let a person merge this pull request.",
   },
 } as const;
 
@@ -452,7 +452,7 @@ const WORKFLOW_DIFFERS = {
  */
 function otherWorkflowBlocker(
   id: string,
-  { paths, branch, why }: NonNullable<ChecksInput["otherWorkflow"]>,
+  { paths, branch, ownBase, why }: NonNullable<ChecksInput["otherWorkflow"]>,
 ): StrictBlocker {
   const more =
     paths.length > MAX_WORKFLOWS ? ` and ${String(paths.length - MAX_WORKFLOWS)} more` : "";
@@ -462,7 +462,7 @@ function otherWorkflowBlocker(
   return block(
     id,
     reason,
-    `A required check reported a result that does not count: the branch holds another version of this workflow file than the default branch${where} has now: ${files}. ${help}`,
+    `A required check reported a result that does not count: the branch holds another version of this workflow file than the ${ownBase ? "base" : "default"} branch${where} has now: ${files}. ${help}`,
     "refuse",
   );
 }
@@ -749,7 +749,7 @@ export const baseBranch: Predicate = {
     if (mergesInto) return "pass";
     const base = { branch: cleanName(branch), stackedOn };
     if (stackedOn !== null) {
-      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself. It asks for approvals only after that.`;
+      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself. It asks for approvals only after that. An early approval is welcome, but it will not count after the change of the base branch.`;
       return { ...block("base-branch", BASE_STACKED, message, "park"), base };
     }
     const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`.`;

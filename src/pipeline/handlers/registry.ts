@@ -11,6 +11,7 @@ import { gateDepsOf } from "./gateFacts.js";
 import { announceWarnings } from "./limitWarning.js";
 import { mergeHandler } from "./merge.js";
 import { noticeHandler } from "./notice.js";
+import { reconcileHandler } from "./reconcile.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
 import { reviewCheckHandler } from "./reviewLook.js";
@@ -80,7 +81,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   "run.review-check": (deps) => reviewCheckHandler(gateDepsOf(deps)),
   "run.resolve-conflict": notImplemented("run.resolve-conflict"),
   "run.update-branch": notImplemented("run.update-branch"),
-  "reconcile.repo": notImplemented("reconcile.repo"),
+  "reconcile.repo": reconcileHandler,
 
   "run.notice": noticeHandler,
 };

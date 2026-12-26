@@ -192,6 +192,7 @@ export function summariseApprovals(world: World, record: PrRecord): ApprovalSumm
     if (review.state !== "approved" && review.state !== "changes_requested") continue;
     latest.set(review.author.login, {
       approver: review.author,
+      ...(world.config.mayApprove.includes(review.author.id ?? "") ? { canApprove: true } : {}),
       state: review.state,
       at: review.submittedAt,
       ...(mode === "commit-bound" && review.commit !== undefined ? { commit: review.commit } : {}),

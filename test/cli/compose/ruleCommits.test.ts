@@ -5,7 +5,7 @@ import { ruleCommits } from "../../../src/cli/compose/ruleCommits.js";
 import type { PullCommit } from "../../../src/forge/types.js";
 
 const commit = (sha: string, ...parents: string[]): PullCommit => ({
-  ...{ sha, parents },
+  ...{ sha, parents, emails: [] },
   message: `Change ${sha}`,
 });
 /** The commits marked as Hail's own, when `pushed` maps each pushed head to the commit it began at. */

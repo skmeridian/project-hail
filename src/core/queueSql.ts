@@ -2,7 +2,7 @@ import type { Queryable, SqlParam } from "./db.js";
 import { isUniqueViolation } from "./dbErrors.js";
 import { JOB_COLUMNS, asJsonObject } from "./jobRow.js";
 import { TransientError, mergePayloadKeepingMissing } from "./types.js";
-import type { EnqueueResult, NewJob, PayloadMergers } from "./types.js";
+import type { EnqueueResult, NewJob, PayloadMergers, ThreadFact } from "./types.js";
 
 /** Name of the index that allows one queued row per dedupe key. */
 export const QUEUED_DEDUPE_INDEX = "job_queued_dedupe_key";
@@ -60,6 +60,44 @@ const INSERT_JOB = `
   VALUES ($1, $2, $3, $4::jsonb, COALESCE($5::timestamptz, now()), $6, $7)
   ON CONFLICT (dedupe_key) WHERE state = 'queued' DO NOTHING
   RETURNING id::text AS id`;
+
+const MOVED_ON = `
+  SELECT 1 FROM job
+  WHERE thread_key = $1 AND id <> $2::bigint
+    AND (state IN ('queued', 'claimed') OR id <> ALL($3::bigint[]))
+  LIMIT 1`;
+
+const INSERT_FACT = `
+  INSERT INTO effect (thread_key, kind, key, state, head, detail)
+  VALUES ($1, $2, $3, 'confirmed', $4, $5::jsonb)
+  ON CONFLICT (thread_key, kind, key) DO NOTHING`;
+
+/**
+ * Inserts a job of a thread on which nothing happened but the jobs `seen`;
+ * see `JobStore.enqueueIfIdle`. Must run inside a transaction. The insert
+ * comes first, because it waits for one with the same key that is under way
+ * on another connection; the look at the thread then sees what that one did.
+ */
+export async function insertIfIdle(
+  tx: Queryable,
+  job: NewJob,
+  seen: readonly string[],
+  enqueueId: string,
+  fact?: ThreadFact,
+): Promise<EnqueueResult | null> {
+  const created = await insertJob(tx, job, undefined, enqueueId);
+  if (created === null) return null;
+  const moved = await tx.query(MOVED_ON, [job.threadKey, created.jobId, [...seen]]);
+  if (moved.rowCount === 0) {
+    if (fact !== undefined) {
+      const detail = JSON.stringify(fact.detail);
+      await tx.query(INSERT_FACT, [job.threadKey, fact.kind, fact.key, fact.head ?? null, detail]);
+    }
+    return created;
+  }
+  await tx.query("DELETE FROM job WHERE id = $1::bigint", [created.jobId]);
+  return null;
+}
 
 const LOCK_QUEUED = `
   SELECT id::text AS id, payload,

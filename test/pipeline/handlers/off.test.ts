@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import type { Comment, ConsentPolicy, PullRequest } from "../../../src/forge/types.js";
 import type { RepoSettings } from "../../../src/pipeline/handlers/deps.js";
+import { ON_REFUSED_EFFECT } from "../../../src/pipeline/handlers/refusedOn.js";
 import { unansweredOffs } from "../../../src/pipeline/handlers/stops.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
@@ -97,6 +98,40 @@ describe("off by comment", () => {
       assert.equal(await s.granted(), false, mode);
       assert.equal(s.posts().length, 1, mode);
       assert.ok(s.h.host.peekPr(s.pr.ref).labels.includes("bot") || mode !== "label");
+    }
+  });
+
+  it("keeps why an `on` after it did not count, says nothing about it, and goes on without the record", async () => {
+    const reasons = async ({ h, key }: Scene, { id }: Comment) =>
+      (await h.effects.get(key, ON_REFUSED_EFFECT, id))?.detail;
+    const label = await scene();
+    await label.say("bot:off");
+    const low = label.write("bot:on", BOB);
+    await label.hear(low);
+    assert.deepEqual(await reasons(label, low), { reason: "on-role-too-low" });
+    const good = label.write("bot:on");
+    await label.hear(good);
+    assert.equal(await reasons(label, good), undefined);
+    assert.equal(await label.granted(), true);
+
+    for (const broken of [false, true]) {
+      const s = await scene(COMMAND);
+      await s.say("bot:off");
+      const on = s.write("bot:on");
+      s.h.host.editComment(s.target, on.id, { body: "bot:on now", editor: BOB });
+      const record = s.h.effects.record.bind(s.h.effects);
+      if (broken) {
+        s.h.effects.record = (...args) =>
+          args[1] === ON_REFUSED_EFFECT
+            ? Promise.reject(new Error("an invented fault"))
+            : record(...args);
+      }
+      const { job } = await s.hear(on);
+      assert.equal(job.state, "done");
+      assert.equal(await s.granted(), false);
+      assert.equal(s.posts().length, 1, "the answer to the off alone");
+      const expected = broken ? undefined : { reason: "on-editor-not-trusted" };
+      assert.deepEqual(await reasons(s, on), expected);
     }
   });
 

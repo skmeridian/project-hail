@@ -8,6 +8,7 @@ import { holdWords } from "../../util/holdTag.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "../../pipeline/handlers/deps.js";
+import { parseDuration } from "../../util/duration.js";
 import { activeStops } from "../../pipeline/handlers/stops.js";
 import {
   externalReviewerIds,
@@ -223,6 +224,10 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,
       ...(settings.checks.publish.enabled ? { reviewCheck: settings.checks.publish.review } : {}),
+      reconcile: {
+        settleMs: parseDuration(config.reconcile.settle),
+        lookbackMs: parseDuration(config.reconcile.lookback),
+      },
     };
   };
 

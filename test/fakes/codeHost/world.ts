@@ -173,6 +173,8 @@ export interface WorldConfig {
   readonly bot: Actor;
   readonly operator: Actor;
   readonly webhookSecret: string;
+  /** Ids of the accounts the host says may approve. For any other it does not say. */
+  readonly mayApprove: readonly string[];
 }
 
 /**

@@ -1,0 +1,1 @@
+Changed: For a pull request into a branch listed in `merge.base_branches`, Hail compares the workflow files behind the checks with that branch and no longer with the default branch. So the checks of a release branch that keeps an older workflow count. For every other base it stays the default branch
