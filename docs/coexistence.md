@@ -2,11 +2,11 @@
 
 How Hail shares a code host with another bot, how two Hail instances are kept off the same repository, and how to move a repository to Hail without a day on which two systems both act on it.
 
-**Status.** Hail is pre-alpha and none of this runs end to end yet. On `main` today:
+**Status.** Hail is pre-alpha: `hail worker` runs in shadow mode only, and nobody has run two instances against a real code host yet. On `main` today:
 
 - The configuration keys ([`routing.owned_repos`](configuration.md#routing), a repository's `mode`, a forge's `foreign_bots`) are parsed and validated.
-- The ownership lease exists as a library: the contract, a Postgres store with its migrations (`113_repo_ownership.sql`, `114_repo_ownership_epoch.sql`), a fence for write transactions (`src/core/ownershipFence.ts`), and the pure decision `mayActOn` (`src/core/ownership.ts`). **Nothing calls it yet**, so today two instances are kept apart by configuration only.
-- The forge write guard exists as a library too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. The `git push`, the credential for it and a reviewer's summon actions go through the same guard. **Nothing composes it yet.** Until the worker wraps every client in it, treat `mode: shadow` as a statement of intent, not a guarantee.
+- The ownership lease is in use: `hail worker` takes one for each repository it serves, renews it, and asks it again before each job and each write. It consists of the contract, a Postgres store with its migrations (`113_repo_ownership.sql`, `114_repo_ownership_epoch.sql`), a fence for write transactions (`src/core/ownershipFence.ts`), and the pure decision `mayActOn` (`src/core/ownership.ts`). It keeps two Hail instances apart only when they share a database; another bot, or an instance with its own database, is kept apart by configuration.
+- The forge write guard is in use too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. The `git push`, the credential for it and a reviewer's summon actions go through the same guard. `composeForges` wraps every code-host client in it, and only the wrapped client leaves that function.
 
 ## Three layers, each fails closed
 
@@ -23,7 +23,8 @@ Routing is a promise the operator makes. The lease is how Hail checks that promi
 Another bot here means any other automation that comments, labels, pushes or merges: an older system that Hail is replacing, or a different tool altogether.
 
 - **Give each repository to one system.** List under `repos` only the repositories Hail should serve, or list them all and name Hail's share in `routing.owned_repos`. An event for any other repository is dropped before any work.
-- **Name the other bot's accounts** in the forge's `foreign_bots`. A write by one of those accounts never starts work and is never trusted as a human's or as Hail's own. Without this, two bots can answer each other without end.
+- **Name the other bot's accounts** in the forge's `foreign_bots`. Their comments are never commands, and nothing they write is trusted as a person's or as Hail's own. A push by one of them is a new commit and is reviewed like any other. Without this, two bots can answer each other without end.
+- **Give the other bot an account of its own.** If it works from the account of a person, that account counts as a bot from the moment it is in `foreign_bots`, even when it is a maintainer too: the person can no longer opt a pull request in, approve a merge or give a command. On one account nobody can tell the person's word from the program's. `hail config check` and the start of the worker warn about it. Where the bot cannot move, the person has to act from another account.
 - **Do not share a consent label, command words or marker prefix** with the other system. Hail acts only on a pull request that carries its own opt-in; a label both systems read opts a pull request into both.
 - The other bot does not take part in Hail's lease. Nothing in Hail can stop it from acting; keeping it off Hail's repositories is done in that bot's own configuration.
 
@@ -51,7 +52,13 @@ Choose the lease length as the longest time you accept a repository going unserv
 
 The guard covers every way out, not only the code-host API. A `git push` runs its checks, then logs `effect.would` with the commit it would have pushed and does not contact the remote. A request to an external reviewer is a comment or a review request like any other and is held back the same way. With `mode: off` each of these is refused.
 
-Credentials are held back as well, so that no code Hail runs through the guard is given a token that could push. This is a rule about what is handed out, not about what exists: the forge adapter still holds the credentials it was configured with and could mint a write token, so for a stronger guarantee give the instance credentials that cannot write. The credential for pushing is released only in `live`, and the push accepts only the credential that was released to it. The credential for cloning is handed out in shadow only when the forge minted it without write access. The GitHub adapter can ask for a token limited to reading repository contents (its `fetchTokens` option), but nothing in Hail configures that yet, so for now a private GitHub repository cannot be cloned in shadow mode either. The other forge adapters cannot do that yet, so **a private repository on GitLab, Gitea, Bitbucket or Azure DevOps cannot be cloned in shadow mode**: Hail withholds the token (logged as `credential.withheld`) and the clone is attempted anonymously.
+Credentials are held back as well, so that no code Hail runs through the guard is given a token that could push. This is a rule about what is handed out, not about what exists: the forge adapter still holds the credentials it was configured with and could mint a write token, so for a stronger guarantee give the instance credentials that cannot write. The credential for pushing is released only in `live`, and the push accepts only the credential that was released to it. The credential for cloning is handed out in shadow only when it is read-only:
+
+- **GitHub App:** always. Hail asks GitHub for a token of its own for each clone, limited to reading the contents of one repository.
+- **GitHub with a token:** only when `auth.read_token` is set. The worker [checks that token at its start](forges/github.md#a-token-that-can-only-read) and does not start with one that can write, or that nothing proves to be read-only unless you accept that.
+- **GitLab, Gitea, Bitbucket and Azure DevOps:** never. Their adapters have one kind of token, and `read_token` changes nothing there. `hail worker` does not serve these forges yet.
+
+Where Hail withholds the credential it logs `credential.withheld` and clones anonymously, which works for a public repository only. [A private repository](deployment.md#a-private-repository) shows both ways for GitHub.
 
 What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A request to an external reviewer is the exception: [it was not sent, so it is never late](#shadow-mode-beside-another-live-bot). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
 
@@ -134,7 +141,7 @@ Shadow mode asks no reviewer: a request to one is a write, so it is held back. H
 A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps the commit in its database ([how long](cleanup.md#commits-of-shadow-mode)) and goes on from there: the internal review reads the stored commit, the next fix starts from it, and so on.
 
 - The verdict is recorded under a source of its own, `internal-unpushed`. No rule that lets a pull request go on reads that source: not the merge gate, not after the repository goes live, and not when the same commit is later pushed by somebody.
-- Nothing is posted about it, and no `effect.would` comment is logged, because nobody can see the commit.
+- Nothing is posted about it, and no `effect.would` comment is logged, because nobody can see the commit. What the fixer said is kept in the database ([how long](cleanup.md#commits-of-shadow-mode)).
 - Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post.
 - If the pull request gets a new head, or the repository leaves shadow mode, the stored commit is left behind and the pull request itself is reviewed.
 - When the review asks for nothing more, the merge gate decides at the stored commit, and the decision is the row of the pull request in the table above: `commit_sha` names the stored commit, `head_sha` the pushed head it was built on. Nothing follows it.

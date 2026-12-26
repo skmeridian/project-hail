@@ -103,7 +103,7 @@ A required rule **fails closed**. If Hail cannot read what the rule needs (the l
 
 ### `human-approvals`
 
-- `count` (default `1`): Approvals needed. Bots, the author and approvals of an earlier commit do not count.
+- `count` (default `1`): Approvals needed. Only accounts that may `approve-merge` count, never the author or a bot, and only for the current commit.
 
 ### `tests-changed-with-source`
 
@@ -122,7 +122,7 @@ A required rule **fails closed**. If Hail cannot read what the rule needs (the l
 ### `dependency-added-needs-approval`
 
 - `manifests` (default `["**/package.json","**/Cargo.toml","**/pyproject.toml","**/requirements*.txt","**/go.mod","**/Gemfile","**/composer.json","**/pom.xml","**/build.gradle*","**/*.csproj"]`): Globs of dependency manifests.
-- `approvals` (default `1`): Human approvals of the current commit needed when a manifest changed.
+- `approvals` (default `1`): Approvals of the current commit needed when a manifest changed. Who counts is the same as for `human-approvals`.
 
 ### `lockfile-only-change`
 
@@ -140,7 +140,7 @@ A required rule **fails closed**. If Hail cannot read what the rule needs (the l
 
 ## Notes on single rules
 
-- **`human-approvals`** and **`dependency-added-needs-approval`** count a person's latest review only, and only when it approves exactly the current head commit. A bot, the author and an approval the code host ties to no commit count for nothing. `human-approvals` asks the same question as [`approval.human_approvals`](configuration.md#approval); use one of the two.
+- **`human-approvals`** and **`dependency-added-needs-approval`** count a person's latest review only, and only when it approves exactly the current head commit. The account must be allowed to `approve-merge`; [Whose approval counts](authorization.md#whose-approval-counts) says how that is decided. A bot, the author and an approval the code host ties to no commit count for nothing. `human-approvals` asks the same question as [`approval.human_approvals`](configuration.md#approval); use one of the two.
 - **`dependency-added-needs-approval`** looks at which files changed, not at what was added inside them: any change to a dependency manifest needs the approvals.
 - **`lockfile-only-change`** and `dependency-added-needs-approval` overlap with the detectors of [`security.risky_changes`](configuration.md#security). The security gate's rules are the ones to use when a risky change should raise a review finding; these are plain gate conditions.
 - **`no-new-skip-markers`** reads the added lines of the diff. A file whose diff the code host does not include (a binary file, a very large change) is not inspected. Patterns are taken from configuration on the base branch, never from the pull request; a pattern with a backreference or a quantified group that contains a quantifier is refused when the configuration loads, lines are cut to 1,000 characters, and at most 20,000 added lines are inspected.

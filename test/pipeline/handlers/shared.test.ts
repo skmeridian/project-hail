@@ -45,6 +45,8 @@ const RUN = {
   headSha: "a".repeat(40),
   signal: new AbortController().signal,
   onActivity: () => undefined,
+  workspaceId: "res-1",
+  onProcessLeft: () => undefined,
 };
 
 test("a ticket records the run before it reserves, and reserves before anything runs", async () => {
@@ -111,6 +113,21 @@ test("a run that throws releases its reservation", async () => {
   await assert.rejects(runTurn(agentStepDeps(w.deps), turn(w), RUN), /host failure/u);
   assert.deepEqual(w.budget.released, ["res-run-1"]);
   assert.equal(w.budget.settled.length, 0);
+});
+
+test("a process that stayed is reported even when the turn then fails", async () => {
+  const w = world();
+  w.agents.script(() => ({ ok: false, failure: { class: "failed" }, processLeft: true }));
+  w.budget.settleReturns = false;
+  let left = 0;
+  const run = {
+    ...RUN,
+    onProcessLeft: () => {
+      left += 1;
+    },
+  };
+  await assert.rejects(runTurn(agentStepDeps(w.deps), turn(w), run), /could not be recorded/u);
+  assert.equal(left, 1);
 });
 
 test("failover is bounded: when every runner is exhausted the role pauses", async () => {

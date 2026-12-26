@@ -1,0 +1,1 @@
+Fixed: an agent whose worker was killed is ended as soon as a worker starts on that host again, or within about a minute after its job was taken back. Before, it could run on for a quarter of an hour, spend tokens and write into its checkout.

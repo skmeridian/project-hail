@@ -188,7 +188,9 @@ describe("composeAgentStep", () => {
     createReviewHandler({ ...w.deps, agentStep: ports })(w.context(KIND));
   const assertNothingLeft = async (): Promise<void> => {
     assert.deepEqual(
-      await rows("SELECT kind, locator FROM resource WHERE state <> 'released'"),
+      await rows(
+        "SELECT kind, locator FROM resource WHERE state <> 'released' AND kind <> 'transcript'",
+      ),
       [],
     );
     assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
@@ -213,6 +215,23 @@ describe("composeAgentStep", () => {
     assert.equal(usage?.["state"], "settled");
     assert.match(w.posted()[0] ?? "", /The widget is not closed/u);
     await assertNothingLeft();
+  });
+
+  it("keeps the log of the run where its row says, and in the ledger", async () => {
+    const w = await realWorld();
+    await review(w, await compose(w, ["review"]));
+    const [run] = await rows("SELECT id, transcript_path FROM agent_run");
+    const file = String(run?.["transcript_path"]);
+    assert.equal(path.dirname(path.dirname(file)), path.join(roots.hostRoot, "transcripts"));
+    const text = await readFile(file, "utf8");
+    assert.match(
+      text,
+      new RegExp(`# hail transcript run=${String(run?.["id"])} .*role=review`, "u"),
+    );
+    assert.match(text, /# end ok=true failure=none exit=0 ended=exited/u);
+    assert.deepEqual(await rows("SELECT locator, state FROM resource WHERE kind = 'transcript'"), [
+      { locator: file, state: "active" },
+    ]);
   });
 
   it("gives the agent its own key and nothing else of the host's environment", async () => {

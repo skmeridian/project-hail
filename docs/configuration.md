@@ -44,19 +44,34 @@ maintainers:
   - { id: "1002", login: bob } # the id, with the login for people reading the file
 ```
 
-The id decides. The login is display only: it grants nothing, Hail never looks an id up from it, and it may be out of date without any effect. A bare login is refused when the file is loaded.
+The id decides. The login is display only: it grants nothing, Hail never looks an id up from it, and it may be out of date without any effect. (One exception, which only takes away: the `login` of `foreign_bots` and `bot_login`.) A bare login is refused when the file is loaded.
 
 An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without braces, exactly as the forge reports it (Azure DevOps, Bitbucket). Quote it, so YAML reads it as text. To find one, ask the forge's user API for the account (on GitHub, `GET /users/<login>` returns `id`), or read the `sender` of a webhook delivery from that account. See [authorization.md](authorization.md).
 
 ## Checking a configuration
 
-`hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and 1 when it does not load or cannot be read; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
+`hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and nothing in it keeps `hail worker` from starting, else 1; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
-- **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
+- **`hail worker` does not start with it**: settings that load and that a worker refuses, all at once: no `routing.instance_id`, no `workspace.root` or `workspace.host_root`, agents that write without a sandbox while `workspace.accept_detection_only` is `false`, a repository that is live while this build runs shadow mode only, or no repository to serve. The worker asks the same function (`src/config/checks/workerStart.ts`), so the two cannot disagree. A worker without `--capabilities agent` needs no directories. What depends on the machine (whether a directory, a variable or a program exists) is not looked at; the worker says that when it starts.
+- **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, a listed repository that `routing.owned_repos` leaves out, or an account with a role that is also in `foreign_bots`.
 - **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
 - **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
+
+With `--online` it then asks the code host of every served repository whether Hail could work there. It uses the configured credentials and sends reads only; whether a credential can write is never tried. Without the flag no secret is resolved and nothing is sent. It needs no database.
+
+| Question                                                                                                           | When the answer is no                                                                     |
+| ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| Does the code host show the repository to Hail?                                                                    | problem                                                                                   |
+| Can `git` read it with what a worker would use? (`git ls-remote`, run on this machine)                             | problem                                                                                   |
+| Is `auth.read_token` read-only? Asked as a worker does at its start; see [github.md](forges/github.md)             | problem, or a warning when it is not proven and `accept_unproven_read_token` accepts that |
+| Can the rules of the default branch be read, and do they let Hail merge at all?                                    | warning with the reason of the merge gate, which refuses every merge into that branch     |
+| Does the opt-in label exist, in the letter case of the configuration?                                              | problem                                                                                   |
+| Is every id of a maintainer, contributor, operator, external reviewer and `bot_id` an account?                     | problem; a login beside the id that is another one now is a warning                       |
+| Can any maintainer opt a pull request in? (not a bot, not in `authz.blocked`; teams and forge roles are not asked) | problem                                                                                   |
+
+A problem exits 1. What could not be asked, for example because the code host did not answer, is a warning. It does not look at directories, the database or the agent programs, and it cannot see which App permissions for writing are missing.
 
 The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
 
@@ -94,6 +109,7 @@ repo octo-org/gadgets:
 | `secrets`       | no       | Where each secret lives; the one place secrets are declared. |
 | `forges`        | yes      | The code hosts Hail connects to.                             |
 | `agents`        | yes      | The AI agents Hail may run.                                  |
+| `accounts`      | no       | How many runs may share one vendor sign-in.                  |
 | `reviewers`     | no       | External reviewers.                                          |
 | `budgets`       | no       | Limits on tokens, cost, runs, rounds and time.               |
 | `exhaustion`    | no       | What happens when a budget or a provider runs out.           |
@@ -153,33 +169,33 @@ The id of the forge whose pull requests are identified without a forge suffix (`
 
 A map from a forge id of your choosing (letters, digits, `.`, `_`, `-`) to one code-host instance. At least one is required.
 
-| Key                       | Default | Meaning                                                                                                                                                                                                                                                                                |
-| ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`                    | none    | Required. `github`, `gitlab`, `azure-devops`, `bitbucket` or `gitea`.                                                                                                                                                                                                                  |
-| `base_url`                | cloud   | The API base URL of a self-hosted instance. An http(s) URL without credentials.                                                                                                                                                                                                        |
-| `auth`                    | none    | Required. How Hail proves its identity; see below.                                                                                                                                                                                                                                     |
-| `bot_login`               | none    | The bot account's login. Needed for `reviewer` consent and shown in logs. It identifies nothing for authorization.                                                                                                                                                                     |
-| `bot_id`                  | none    | Required. The bot account's stable id (digits or a UUID, quoted). Hail recognises its own writes, comments and review requests by this, never by `bot_login`.                                                                                                                          |
-| `operator_token`          | none    | A secret reference to a human account's token, used only where a forge or an external reviewer ignores bot accounts.                                                                                                                                                                   |
-| `foreign_bots`            | `[]`    | Accounts of other bots on this forge, each by its stable id (see [Accounts](#accounts)). Each entry is an id, or a mapping with `id` and an optional `login` that is display only. Their writes never start work, their comments are never commands, and nothing they post is trusted. |
-| `webhook.enabled`         | `true`  | Receive webhooks from this forge.                                                                                                                                                                                                                                                      |
-| `webhook.secret`          | none    | A secret reference. Required while webhooks are enabled: a request that cannot be verified is never parsed.                                                                                                                                                                            |
-| `webhook.previous_secret` | none    | A secret reference. The secret before a rotation: deliveries signed with it are accepted too. See [Receiving webhooks](deployment.md#receiving-webhooks).                                                                                                                              |
-| `polling.enabled`         | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                                                                                                                                                                             |
-| `polling.interval`        | `2m`    | How often to poll. For more than 500 open pull requests, see the request counts in [the polling README](../src/pipeline/poll/README.md#requests-per-poll).                                                                                                                             |
-| `polling.lookback`        | `1h`    | Every poll lists every open pull request, whatever its age. **No effect yet.**                                                                                                                                                                                                         |
-| `pacing.write_spacing`    | `1s`    | Minimum gap between two writes to the forge. **No effect yet.**                                                                                                                                                                                                                        |
-| `pacing.min_remaining`    | `100`   | Below this many remaining rate-limit calls, optional reads are postponed. **No effect yet.**                                                                                                                                                                                           |
+| Key                       | Default | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                    | none    | Required. `github`, `gitlab`, `azure-devops`, `bitbucket` or `gitea`.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `base_url`                | cloud   | The API base URL of a self-hosted instance. An http(s) URL without credentials.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `auth`                    | none    | Required. How Hail proves its identity; see below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `bot_login`               | none    | The bot account's login. Needed for `reviewer` consent and shown in logs. It identifies nothing for authorization.                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `bot_id`                  | none    | Required. The bot account's stable id (digits or a UUID, quoted). Hail recognises its own writes, comments and review requests by this, never by `bot_login`.                                                                                                                                                                                                                                                                                                                                                              |
+| `operator_token`          | none    | A secret reference to a human account's token, used only where a forge or an external reviewer ignores bot accounts.                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `foreign_bots`            | `[]`    | Accounts of other bots on this forge, each by its stable id (see [Accounts](#accounts)). Each entry is an id, or a mapping with `id` and an optional `login`. Their comments are never commands, nothing they post is trusted, and their approvals count for nothing. A push by one of them is a new commit and is reviewed like any other. That holds as well when such a bot works from the account of a person who is listed as a maintainer. The `login` is a second net: an account with it is taken for the bot too. |
+| `webhook.enabled`         | `true`  | Receive webhooks from this forge.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `webhook.secret`          | none    | A secret reference. Required while webhooks are enabled: a request that cannot be verified is never parsed.                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `webhook.previous_secret` | none    | A secret reference. The secret before a rotation: deliveries signed with it are accepted too. See [Receiving webhooks](deployment.md#receiving-webhooks).                                                                                                                                                                                                                                                                                                                                                                  |
+| `polling.enabled`         | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `polling.interval`        | `2m`    | How often to poll. For more than 500 open pull requests, see the request counts in [the polling README](../src/pipeline/poll/README.md#requests-per-poll).                                                                                                                                                                                                                                                                                                                                                                 |
+| `polling.lookback`        | `1h`    | Every poll lists every open pull request, whatever its age. **No effect yet.**                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `pacing.write_spacing`    | `1s`    | Minimum gap between two writes to the forge. **No effect yet.**                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `pacing.min_remaining`    | `100`   | Below this many remaining rate-limit calls, optional reads are postponed. **No effect yet.**                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 Each forge needs `webhook` or `polling` enabled; otherwise no event would ever arrive.
 
 `auth` has a `type`:
 
-| `type`              | Keys                                                                                                                                                                                                      | Available for  |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `app`               | `app_id`, `private_key` (secret reference), `installation_id` (optional, no effect yet)                                                                                                                   | `github`       |
-| `token`             | `token` (secret reference), `username` (optional), `read_token` (optional secret reference: a read-only token of the same account; when set, reads and clones use it and `token` is used for writes only) | every kind     |
-| `service-principal` | `tenant_id`, `client_id`, `client_secret` (secret reference)                                                                                                                                              | `azure-devops` |
+| `type`              | Keys                                                                                                                                                                                                                                                                                                                                                                                                   | Available for  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
+| `app`               | `app_id`, `private_key` (secret reference), `installation_id` (optional, no effect yet)                                                                                                                                                                                                                                                                                                                | `github`       |
+| `token`             | `token` (secret reference), `username` (optional), `read_token` (optional secret reference: a read-only token of the same account; when set, reads and clones use it and `token` is used for writes only; [checked at start](forges/github.md#a-token-that-can-only-read)), `accept_unproven_read_token` (`false`; `true` lets a worker clone with a `read_token` that nothing proves to be read-only) | every kind     |
+| `service-principal` | `tenant_id`, `client_id`, `client_secret` (secret reference)                                                                                                                                                                                                                                                                                                                                           | `azure-devops` |
 
 `app_id`, `installation_id`, `tenant_id` and `client_id` may be written directly or as a reference. Only GitHub is a reference adapter; the other kinds are planned and will be labelled experimental until verified against a live instance.
 
@@ -197,12 +213,12 @@ Keys for both types:
 | `auth.api_key_env`     | none     | Names of the environment variables that hold API keys. Names only.                                        |
 | `auth.config_home_env` | none     | The variable that points a CLI at its configuration home, when it has one.                                |
 | `timeout`              | `2h`     | The last bound on one run, however busy it is. See below.                                                 |
-| `idle_timeout`         | `10m`    | A run with no output for this long is stopped. See below.                                                 |
+| `idle_timeout`         | `20m`    | A run that shows no sign of life for this long is stopped. See below.                                     |
 | `env_passthrough`      | `[]`     | Other environment variables the agent may inherit, such as a proxy setting. Never a code-host credential. |
 | `local`                | `false`  | The endpoint is local: no usage breaker applies, and "model not loaded" is treated as temporary.          |
 | `max_output_tokens`    | none     | Upper bound on output tokens, for runners that can enforce one.                                           |
 
-The two time limits do different jobs. `idle_timeout` is the normal way a stuck run ends: a run counts as alive for as long as it produces output, however long it takes. `timeout` is only the last bound, for a run that prints for ever; it is always on. A run that reaches it is reported as timed out and never counts as a review verdict or a finished fix, even when it had printed an answer. A process that is stopped from outside sooner than `timeout` (a container job's own time limit, a unit's stop timeout) cuts agent runs short, so give it more time than `timeout`, or lower `timeout`.
+The two time limits do different jobs. `idle_timeout` is the normal way a stuck run ends: a run counts as alive for as long as it produces output, however long it takes. A quiet test or install counts as alive too, as long as a process under the agent uses the processor (2 seconds in a minute). A command that only waits, for a container or a server, does not: set `idle_timeout` above the longest such wait. Where Hail cannot see the processes (an image without `ps`), a tool call the agent waits for counts as alive for up to 60 minutes. After its final answer an agent gets two minutes of silence, whatever `idle_timeout` says. `timeout` is only the last bound, for a run that prints for ever; it is always on. A run that reaches it is reported as timed out and never counts as a review verdict or a finished fix, even when it had printed an answer. A process that is stopped from outside sooner than `timeout` (a container job's own time limit, a unit's stop timeout) cuts agent runs short, so give it more time than `timeout`, or lower `timeout`.
 
 Authentication (`auth`):
 
@@ -213,11 +229,12 @@ A `cli` agent must state `auth` explicitly, because it decides who is billed. A 
 
 Keys for `type: cli`:
 
-| Key          | Default | Meaning                                                     |
-| ------------ | ------- | ----------------------------------------------------------- |
-| `adapter`    | none    | Required. The id of an agent CLI adapter, or a path to one. |
-| `command`    | adapter | The executable, when it is not the adapter's default.       |
-| `extra_args` | `[]`    | Extra arguments appended to the adapter's own.              |
+| Key          | Default | Meaning                                                                                                            |
+| ------------ | ------- | ------------------------------------------------------------------------------------------------------------------ |
+| `adapter`    | none    | Required. The id of an agent CLI adapter, or a path to one.                                                        |
+| `command`    | adapter | The executable, when it is not the adapter's default. A name on `PATH` or a full path; a relative path is refused. |
+| `extra_args` | `[]`    | Extra arguments appended to the adapter's own.                                                                     |
+| `account`    | none    | The entry of [`accounts`](#accounts) this agent's sign-in belongs to. Only with `subscription`.                    |
 
 Keys for `type: direct`:
 
@@ -230,6 +247,29 @@ Keys for `type: direct`:
 | `tools.max_turns`   | `20`          | For `tool-loop`: the most tool turns in one run.                                                                                    |
 | `structured_output` | `false`       | Also use the provider's structured-output feature, when it has one. **No effect yet.**                                              |
 | `repair_turns`      | `1`           | Extra turns (0 to 2) to repair a missing or invalid result.                                                                         |
+
+## `accounts`
+
+A map from a name of your choosing to one vendor account that agents use through their sign-in (`auth.mode: subscription`). An agent joins it with `account: <name>`.
+
+| Key         | Default  | Meaning                                                                                                                                                            |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `max_runs`  | see text | Agent runs of this account at the same time, over all hosts. Omitted: `1` when the CLI of one of its agents renews its sign-in file (`codex`), otherwise no limit. |
+| `when_busy` | `wait`   | `wait`: a job waits until a place is free. `failover`: the role's failover agent takes the run, and the job waits only when none can.                              |
+
+```yaml
+agents:
+  codex-fast: { type: cli, adapter: codex, auth: { mode: subscription }, account: team-codex }
+  codex-deep: { type: cli, adapter: codex, auth: { mode: subscription }, account: team-codex }
+accounts:
+  team-codex: { max_runs: 1 }
+```
+
+- **Without an `account`,** the subscription agents of one host that use the same sign-in directory variable (`CODEX_HOME`, for example) count together, with the default limit, and wait.
+- **A sign-in used on more than one host needs a name.** Hail cannot see that two hosts share it, so without a name each host counts only its own runs.
+- **Hail counts its own runs only.** A session you start yourself with the same sign-in is not seen. Give Hail a sign-in directory of its own (see [runners.md](runners.md#runs-that-share-a-sign-in)).
+- **After a crash of a worker** its run gives the place back once `jobs.lease` has passed and its agent is known to have ended. **When its host never comes back,** nobody can confirm that, and the place stays taken until the run's `timeout` plus one hour have passed since the run started: 3 hours with the default `timeout` of `2h`. This holds for the other hosts too when they share the `account`.
+- A waiting job spends no attempt. It looks again after 30 seconds, and less often the longer it waits, up to every 10 minutes. It counts against `jobs.max_deferrals`.
 
 ## `reviewers`
 
@@ -319,7 +359,7 @@ A list must end with `pause` or `stop`. `failover` and `downgrade` may have nowh
 
 | Key                     | Default     | Meaning                                                                                                                                                                  |
 | ----------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `root`                  | system temp | The work root. Omitted: a `hail` directory under the operating system's temporary directory.                                                                             |
+| `root`                  | none        | The work root: an existing directory for checkouts. Needed by a worker with `--capabilities agent`.                                                                      |
 | `mode`                  | `ephemeral` | `ephemeral`: one checkout per job, removed when the job ends. `per-thread`: kept per pull request for `ttl`.                                                             |
 | `ttl`                   | `24h`       | How long a `per-thread` checkout is kept.                                                                                                                                |
 | `host_root`             | none        | Where Hail keeps what agents must never write (the git object cache, seals, transcripts). It must not be the work root, inside it or around it. Checked at worker start. |
@@ -337,9 +377,9 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 | ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `on_worker_start`            | `true`  | A long-running worker cleans its host when it starts. `false`: only when cleaning is due, every 15 minutes ([cleanup.md](cleanup.md#running-it)). |
 | `orphan_grace`               | `1h`    | Anything under the work root that Hail has no record of is removed once it is this old.                                                           |
-| `transcripts.max_file_size`  | `20MB`  | The most one transcript may grow to.                                                                                                              |
-| `transcripts.max_age`        | `14d`   | Transcripts older than this are removed.                                                                                                          |
-| `transcripts.max_total_size` | `1GB`   | The most disk all transcripts may use; the oldest go first.                                                                                       |
+| `transcripts.max_file_size`  | `20MB`  | The most the [log of one agent run](observability.md#the-log-of-an-agent-run) may grow to. After that only its end is written.                    |
+| `transcripts.max_age`        | `3d`    | Logs of agent runs older than this are removed. The log of a run still going and the newest log of each open pull request stay.                   |
+| `transcripts.max_total_size` | `1GB`   | The most disk all these logs may use; the oldest go first.                                                                                        |
 | `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. **No effect yet.**       |
 | `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                                               |
 
@@ -355,6 +395,7 @@ How long finished rows are kept in the database. All are durations.
 | `effects`        | `90d`   | Records of side effects already performed.                                                                    |
 | `audit`          | `365d`  | Audit rows.                                                                                                   |
 | `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
+| `shadow_patches` | `14d`   | What those commits change, for you to read, counted from the time the pull request closed.                    |
 | `usage`          | `400d`  | The usage ledger. **No effect yet.**                                                                          |
 
 ## `jobs`
@@ -536,9 +577,10 @@ bot:hold-merge waiting for the release
 - Case does not matter, nor do spaces, list markers, task boxes, headings, emphasis and backticks before the tag. The hidden form may stand anywhere on a line.
 - **A sentence that begins with the tag holds,** even if it only explains the tag. Hail reads a hold generously, because one it missed would let the pull request merge.
 - **Not a hold:** the tag in a fenced code block or a `>` quote, in the middle of a sentence, or as the beginning of a longer word (`bot:hold-merge-later`). An indented line does count, because it may be a nested list item.
-- In the description a hold counts whoever wrote it, because it only stops. Remove the line to lift it.
-- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it.
-- The notice says on which line of the description, or in which comment, the hold stands.
+- In the description a hold counts whoever wrote it, because it only stops. Hail records it at the first sight. **Removing the line lifts it only when a person who may `unhold` made the last change** to the description, by account id. Otherwise the hold stays, and `bot:unhold` lifts it: everybody who can edit the description could remove the line, its untrusted author included. That is always so where the code host does not say who edited the description: Bitbucket, GitLab, Gitea, Forgejo and Azure DevOps.
+- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it. A changed or hidden comment holds too, and so does one from before the opt-in.
+- **A hold in a comment counts from the moment Hail reads the comment.** Hail reads all comments again right before it starts or pushes a fix, merges, or puts a pull request into the merge queue. If it cannot read them, it does nothing. A comment that somebody deletes, or whose tag somebody edits out, before that is lost. When it must be certain, take the opt-in label off, or stop all merging with [`hail kill-switch on`](merging.md).
+- The notice says on which line of the description, or in which comment, the hold stands, and how to lift it.
 
 ### `markers`
 
@@ -633,22 +675,24 @@ Any combination is allowed. The gate decides which verdicts it needs from these 
 
 The fixer commits in its workspace; Hail checks the commits and pushes them itself.
 
-| Key                 | Default        | Meaning                                                                                                                                                                                                                             |
-| ------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`           | `true`         | Run the fixer on findings. `false`: findings go to a person.                                                                                                                                                                        |
-| `auto_retry`        | `1`            | Automatic retries after a failed fixer run, counted per commit: a new commit starts again. **No effect yet.**                                                                                                                       |
-| `verify_checks`     | `true`         | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                           |
-| `protected_paths`   | `[]`           | Globs a fixer commit may never touch. A commit that does is not pushed.                                                                                                                                                             |
-| `test_paths`        | common layouts | Where tests, their snapshots and their data live. A fixer commit that changes, deletes or switches off an existing one is not pushed; a human decides. New files are free, and so are complete new tests added to an existing file. |
-| `harness_paths`     | common files   | What decides which tests run and how: `package.json`, runner configuration, task files, CI workflows, test environment files, automatic mocks. A fixer commit that touches one is not pushed; a human decides.                      |
-| `allow`             | `[]`           | Lift one of these for the fixer: `harness-changes` (what `harness_paths` guards) or `test-changes` (changing an existing test). Deleting or switching off a test always needs a human.                                              |
-| `max_changed_lines` | none           | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                             |
+| Key                 | Default         | Meaning                                                                                                                                                                                                                                                            |
+| ------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`           | `true`          | Run the fixer on findings. `false`: findings go to a person.                                                                                                                                                                                                       |
+| `auto_retry`        | `1`             | Automatic retries after a failed fixer run, counted per commit: a new commit starts again. **No effect yet.**                                                                                                                                                      |
+| `verify_checks`     | `true`          | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                                                          |
+| `protected_paths`   | git's own files | Globs a fixer commit may never touch. A commit that does is not pushed. The default is `.gitattributes` and `.gitmodules`, in any directory: they tell git how to read, compare and merge the other files. A list of your own replaces it, so name them there too. |
+| `test_paths`        | common layouts  | Where tests, their snapshots and their data live. A fixer commit that changes, deletes or switches off an existing one is not pushed; a human decides. New files are free, and so are complete new tests added to an existing file.                                |
+| `harness_paths`     | common files    | What decides which tests run and how: `package.json`, runner configuration, task files, CI workflows, test environment files, automatic mocks. A fixer commit that touches one is not pushed; a human decides.                                                     |
+| `allow`             | `[]`            | Lift one of these for the fixer: `harness-changes` (what `harness_paths` guards) or `test-changes` (changing an existing test). Deleting or switching off a test always needs a human.                                                                             |
+| `max_changed_lines` | none            | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                                                            |
+
+**Files of git-lfs.** Hail runs no filter, so in its checkouts such a file is the small pointer, and what the fixer writes there is committed as it is, not as a pointer. Put the paths of git-lfs files into `protected_paths`: then a fix that touches one is not pushed.
 
 **How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.
 
 - A new test in an existing file is recognised in JavaScript and TypeScript, when it is a whole `it`, `test` or `describe` call outside every existing test. Anything else, such as an import, a hook, a mock or a line inside a test, counts as a change to the existing tests. In other languages any change to an existing test file does.
 - With `harness_paths` set, a file that a test script in `package.json` names is guarded as well (`harness-changed`), and so is an existing file that looks like a helper of the tests (`test-helper-changed`): a test imports it and no other code does. All JavaScript and TypeScript tests of the start commit count, not only the changed ones. Relative paths, `baseUrl` and `paths` of `tsconfig.json`, the usual `@/`, packages of the repository and the entry points in `package.json` are resolved. A mention of the file in a text or a comment is no import.
-- An import that cannot be resolved, or whose path is computed, is ignored unless a changed file may be its target; then a person decides, and the notice names both. The same goes for a repository with more than 20,000 files or 64 MB of code to read, or when reading takes longer than 20 seconds: "could not be determined".
+- An import that cannot be resolved, or whose path is computed, is ignored unless a changed file may be its target; then a person decides, and the notice names both. The same goes for a repository with more than 20,000 files or 64 MB of code to read, or with a file that is nested too deeply to be read, or when reading takes longer than 20 seconds: "could not be determined".
 - A file that only the tests named after it import is their subject and no helper: `route.test.ts` beside `route.ts` or in a `__tests__` folder beside it, or `test/a/b.test.ts` for `src/a/b.ts`. For names that many folders have, such as `index`, `route` or `page`, the folder must match too. The test must exist at the start commit. As soon as another test imports the file, it is a shared helper, also when it has a test of its own, and a person decides. A file that exports only data is never cleared this way. An entry point that no code names and no test is named after goes to a person.
 - A pull request that is meant to change tests still works: its author changes them, or the fixer's refused change goes to a person with one notice. To let the fixer do it, set `allow`.
 - A new test runs code too, in the same process as the others. These rules make tampering visible; they are not a sandbox.
@@ -697,10 +741,10 @@ In every mode, a reviewer that asks for changes on the current commit blocks app
 
 ### `approval`
 
-| Key                   | Default | Meaning                                                                                                                                            |
-| --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `human_approvals`     | `0`     | Approvals by humans required on the current commit. **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
-| `carry_on_base_merge` | `true`  | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                         |
+| Key                   | Default | Meaning                                                                                                                                                                                                               |
+| --------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `human_approvals`     | `0`     | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
+| `carry_on_base_merge` | `true`  | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                            |
 
 ### `gate`
 
@@ -769,8 +813,19 @@ Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `
 - **A command that cannot start or runs into its `timeout`, or a failed `setup` command,** says nothing about the fix. Hail does not push, keeps the work and posts one notice.
 - In shadow mode the same checks run on a fix that is stored in place of a push. One that fails is corrected in the same way and is not stored.
 - **No `commands`:** nothing runs before the push. `hail config check` and the start of a worker warn that fixes are pushed without any test. Set `fix.verify_checks` to `false` to accept this: the warnings end, and a note stays.
-- The commands run in a clean copy of the commit (files only, without a `.git` directory), from its top directory, with the environment allowlist of the agents and no credentials. A command that needs the git history cannot be used here. The code they run is the pull request's, with the account of the worker and without a sandbox.
+- The commands run in a clean copy of the commit (files only, without a `.git` directory), from its top directory. A commit with a symbolic link that leads out of the repository is refused: nothing runs, and the notice says so. They run with the environment allowlist of the agents and no credentials. A command that needs the git history cannot be used here. The copy is removed afterwards; when a command could not be ended, it counts as one that ran into its `timeout`, and `hail gc` removes the copy once the process is gone. The code they run is the pull request's, with the account of the worker and without a sandbox.
 - A check that already failed before the fix fails here too, and the fixer is asked to repair it. Configure commands that pass on the base branch.
+
+**Which programs may come from the repository.** Hail starts some programs with a checkout as their working directory. Only the commands you configure to work on the repository may run its files:
+
+| Program                                                                       | How it is found                                                                                                                                      |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checks.setup`, `checks.commands` and the `run` of `checks.claim_tests`       | Meant to run code of the pull request. A relative path (`./gradlew`) is a file of the repository. They get no credential.                            |
+| The program of an agent (`agents.*.command`, or `command` in an adapter file) | A name on `PATH` or a full path. A relative path is refused, in `agents.*.command` when the file is loaded, in an adapter file when a worker starts. |
+| An audit command (`security.vulnerabilities.sources`)                         | The same, and nothing under the workspace directories is accepted. Refused when a worker starts.                                                     |
+| `git`                                                                         | On `PATH` only.                                                                                                                                      |
+
+A name is never looked for in the working directory, and an entry of `PATH` that is empty or relative is left out. An agent decides itself what it runs in a checkout; see [runners.md](runners.md) for how each one is held.
 
 **Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven`.
 
@@ -804,7 +859,7 @@ checks:
 | `report`  | none    | Required. `junit` (JUnit XML) or `jest-json` (the JSON of Jest and Vitest).                                                                                                                        |
 | `timeout` | `10m`   | Time limit of one run.                                                                                                                                                                             |
 
-- The run happens in a clean copy of the claimed commit (files only, without a `.git` directory), after `setup`, from the nearest directory that is a package.
+- The run happens in a clean copy of the claimed commit (files only, without a `.git` directory), after `setup`, from the nearest directory that is a package. A commit with a symbolic link that leads out of the repository is not run and says nothing about the claim.
 - Files in `fix.harness_paths` (manifests, runner configuration, task files) are the base branch's version, not the pull request's. When the pull request changes any of them, only a pass counts; anything else is reported as "could not tell".
 - A test that fails is run on the base branch too. When it fails there as well, the result says nothing about the fix.
 - **The test must fail without the fix.** Hail runs it a second time on the commit the fix started from, with the test files of the claimed commit (`fix.test_paths`) on top. If it passes there as well, the claim is `unproven`: a test that passes either way shows nothing.
@@ -851,7 +906,7 @@ Each entry of `risky_changes`:
 | `id`       | none    | Required and unique. Appears in findings and notices.                                                        |
 | `paths`    | none    | Globs. The rule matches a change to any matching file.                                                       |
 | `detect`   | none    | A built-in detector: `lockfile-without-manifest` or `dependency-added`. Exactly one of `paths` and `detect`. |
-| `action`   | none    | Required. `require-approval` (a human must approve) or `finding` (raise a finding).                          |
+| `action`   | none    | Required. `require-approval` (a person who may `approve-merge` must approve) or `finding` (raise a finding). |
 | `severity` | `MAJOR` | The severity of the finding.                                                                                 |
 
 ### `merge`

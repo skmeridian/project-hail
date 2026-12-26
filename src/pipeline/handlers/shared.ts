@@ -15,8 +15,9 @@ import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 export { ownershipLost } from "./common.js";
-import type { HandlerDeps, LoopQuestion } from "./deps.js";
+import type { LoopQuestion } from "./deps.js";
 import { describeHolds, holdsInForce } from "./holds.js";
+import type { HoldDeps } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
@@ -125,12 +126,12 @@ export function withoutConsent(decision: ConsentDecision): OutcomeWithFollowUps 
  * of the gate's own, so one hold is told once per head, whichever step met it.
  */
 export async function heldStop(
-  kit: Pick<HandlerDeps, "holds">,
+  kit: HoldDeps,
   scope: Scope,
   at: { readonly threadKey: string; readonly head: string },
   log: Pick<Logger, "event">,
   when: "start" | "push",
-  pull: Pick<PullRequest, "body">,
+  pull: PullRequest,
 ): Promise<OutcomeWithFollowUps | null> {
   const holds = await holdsInForce(kit, scope, at.threadKey, pull);
   if (holds.byCommand.length + holds.inBody.length === 0) return null;

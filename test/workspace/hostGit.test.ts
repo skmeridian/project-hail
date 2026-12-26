@@ -110,11 +110,6 @@ describe("GitHost", () => {
       assert.equal(await rig.host.head(ws), topic.sha);
       assert.equal((await root.git.run(["status", "--porcelain"], { cwd: ws.path })).stdout, "");
       assert.equal(await readFile(path.join(ws.path, "src", "a.txt"), "utf8"), "topic side\n");
-
-      assert.deepEqual(await rig.host.predictMerge(ws, topic.sha, baseSha), {
-        clean: false,
-        conflictedPaths: ["src/a.txt"],
-      });
     } finally {
       await lease.release();
     }
@@ -386,10 +381,9 @@ describe("GitHost", () => {
       await rm(marker);
       root.exec.calls.length = 0;
 
-      // Every kind of host operation: fetch, in-memory merge, merge, add, push.
-      const baseTip = await rig.host.fetchBranch(ws, "main", auth);
+      // Every kind of host operation: fetch, merge, add, push.
+      await rig.host.fetchBranch(ws, "main", auth);
       const agentHead = await rig.host.head(ws);
-      assert.equal((await rig.host.predictMerge(ws, agentHead, baseTip)).clean, false);
       assert.equal((await rig.host.mergeBase(ws, "main", auth)).kind, "conflict");
       const artifacts = new MemoryArtifacts();
       await writeFile(path.join(ws.path, "src", "more.txt"), "uncommitted\n", "utf8");
@@ -404,10 +398,13 @@ describe("GitHost", () => {
       assert.equal(await remoteSha(topic.name), agentHead);
 
       assert.equal((await readdir(ws.agentDir)).includes("evil-ran"), false);
-      // Every host call named the host's git directory and none ran inside the agent's repository.
+      // Every host call named the host's git directory, or the copy it made of the agent's
+      // objects, and none ran inside the agent's repository.
+      const copies = path.join(ws.hostDir, "tmp", "objects-");
       assert.ok(hostCalls.length > 10);
       for (const call of hostCalls) {
-        assert.equal(call.env["GIT_DIR"], ws.gitDir);
+        const gitDir = call.env["GIT_DIR"] ?? "";
+        assert.ok(gitDir === ws.gitDir || gitDir.startsWith(copies), gitDir);
         assert.equal(call.env["GIT_CONFIG_GLOBAL"], "/dev/null");
         assert.equal(call.env["GIT_CONFIG_NOSYSTEM"], "1");
       }
