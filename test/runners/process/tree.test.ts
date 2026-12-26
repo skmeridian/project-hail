@@ -121,6 +121,20 @@ describe("process table parsers", () => {
     ]);
   });
 
+  it("reads the processor time on Linux, macOS and Windows", () => {
+    const [linux, mac, none] = parsePsTable(
+      "1 0 00:07 1-00:00:02\n2 1 00:07 1:02.50\n3 1 00:07 -",
+      0,
+    );
+    assert.deepEqual([linux?.cpuMs, mac?.cpuMs, none?.cpuMs], [86_402_000, 62_500, undefined]);
+    const rows = parseWindowsTable("4 0 c\r\n5 4 638396640000000000 c25000000\r\n6 4 c10000\r\n");
+    assert.deepEqual(rows, [
+      { pid: 4, ppid: 0, startedAtMs: null },
+      { pid: 5, ppid: 4, startedAtMs: Date.UTC(2024, 0, 1), cpuMs: 2_500 },
+      { pid: 6, ppid: 4, startedAtMs: null, cpuMs: 1 },
+    ]);
+  });
+
   it("reads the Windows listing, with a missing start time as unknown", () => {
     // 638_396_640_000_000_000 ticks is 2024-01-01T00:00:00Z.
     const text = "4 0\r\n4242 812 638396640000000000\r\nbanner text\r\n";

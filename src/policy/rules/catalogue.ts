@@ -46,7 +46,7 @@ export const RULES: readonly RuleDefinition[] = RULE_IDS.map(
 );
 
 /** The facts a rule may be given. Absent keys are facts that were not read. */
-export type RuleFactValues = Partial<Pick<RuleContext, RuleNeed>> & Pick<RuleContext, "botLogins">;
+export type RuleFactValues = Partial<Pick<RuleContext, RuleNeed>> & Pick<RuleContext, "bots">;
 
 /** The outcome of one rule: its findings, or what could not be read (a declared fact, or a part of one). */
 export type RuleOutcome =
@@ -70,7 +70,7 @@ export function evaluateRule<Id extends RuleId>(
   const rule = RULE_CATALOGUE[id];
   const missing = rule.needs.filter((need) => facts[need] === undefined);
   if (missing.length > 0) return { kind: "unreadable", missing };
-  const context = { botLogins: facts.botLogins } as Record<string, unknown>;
+  const context = { bots: facts.bots } as Record<string, unknown>;
   for (const need of ["pr", "labels", "approval", "approverRoles", "files", "commits"] as const) {
     Object.defineProperty(context, need, {
       enumerable: true,
