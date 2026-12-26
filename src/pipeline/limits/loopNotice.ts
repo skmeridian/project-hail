@@ -55,6 +55,15 @@ const NOT_CONVERGING: Readonly<Record<string, string>> = {
   "findings-not-decreasing": "the number of findings has stopped going down",
 };
 
+/** A size limit is judged anew at every head, so a smaller change passes it. */
+const SPLIT = "Split the change into smaller pull requests and push the smaller change.";
+
+/** A count per head starts again at a new one. */
+const PUSH_NEW_HEAD = "Push a commit: a new head has its own count for this limit.";
+
+/** Holds back only the fixer: a commit that a person pushes is still reviewed. */
+const FIXES = "fix.max_rounds_per_pr";
+
 /** What the figure of a refused push counts. */
 function refusedFigure(limit: LimitId): string {
   if (limit === "fix.max_growth") {
@@ -95,7 +104,7 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
       why: `${cause}, and an unmeasured change is never taken for a small one.`,
       first: [
         truncated
-          ? "Split the change into smaller pull requests."
+          ? SPLIT
           : "Merge the base branch into this branch and push, so that both sides agree again.",
       ],
     };
@@ -104,7 +113,7 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     return {
       what: "The change is too large to be measured file by file, so no round was started.",
       why: `The code host's own total is ${halt.actual} against a hard ceiling of ${halt.max} (limits.${halt.limit}). Nothing is left out of that total, lockfiles and generated files included.`,
-      first: ["Split the change into smaller pull requests."],
+      first: [SPLIT],
     };
   }
   const floorOnly =
@@ -115,24 +124,25 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     return {
       what: "The fix is over a size limit, so it was not pushed.",
       why: `${refusedFigure(halt.limit)}: ${figures}${inFile(halt)}.${floorOnly}`,
-      first: ["Fix the open findings by hand, or split the change into smaller pull requests."],
+      first: [
+        "Fix the open findings by hand and push, or split the change into smaller pull requests.",
+      ],
     };
   }
   if (halt.noRoom === true) {
     return {
       what: "A fix would take the change over a size limit, so none was started.",
       why: `${figures}, which leaves no room for another line.${floorOnly}`,
-      first: ["Fix the open findings by hand, or split the change into smaller pull requests."],
+      first: [
+        "Fix the open findings by hand and push, or split the change into smaller pull requests.",
+      ],
     };
   }
   if (halt.finding !== undefined) {
     return {
       what: "The change is over a size limit. A fixer cannot make a change smaller, so none was started.",
       why: `${figures}${inFile(halt)}.`,
-      first: [
-        "Split the change into smaller pull requests.",
-        "If the lines are generated, add their path to limits.excluded_paths.",
-      ],
+      first: [SPLIT, "If the lines are generated, add their path to limits.excluded_paths."],
     };
   }
   if (halt.limit === "max_elapsed") {
@@ -150,7 +160,10 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     return {
       what: `The external reviewers were asked and gave no verdict ${where}, so nobody was asked again.`,
       why: `${figures}. A refusal, silence and a reviewer that has used up its own allowance all count.`,
-      first: ["Check that the external reviewer works for this repository and has allowance left."],
+      first: [
+        "Check that the external reviewer works for this repository and has allowance left.",
+        ...(perHead ? [PUSH_NEW_HEAD] : []),
+      ],
     };
   }
   const [file] = halt.files ?? [];
@@ -176,7 +189,7 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
       why: `${figures}. Conflict resolutions count, and updates that led to a new review.`,
       first: [
         "Check whether another open pull request keeps changing the same files, and merge one of them first.",
-        "Update the branch by hand when the base branch is quiet.",
+        "Update the branch by hand when the base branch is quiet, and push.",
       ],
     };
   }
@@ -192,8 +205,10 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     why: perHead ? `${figures}.` : `${figures}. New commits do not reset this count.`,
     first: [
       perHead
-        ? "Push a commit: a new head has its own count for this limit."
-        : "Finish the change by hand, or close this pull request and open a smaller one.",
+        ? PUSH_NEW_HEAD
+        : halt.limit === FIXES
+          ? "Fix the open findings by hand and push: the new commit is reviewed as long as a review round is left."
+          : "Finish the change by hand, or close this pull request and open a smaller one.",
     ],
   };
 }
@@ -210,15 +225,27 @@ function buys({ limit, step }: Halt): string | null {
 }
 
 /**
- * How to go on below the hard ceiling. Where the count goes on with the pull
- * request it says that a new commit does not help: people push one first and
- * wonder why nothing happens.
+ * What lifts the limit besides the steps named before. Where the count goes
+ * on with the pull request it says that a new commit does not help: people
+ * push one first and wonder why nothing happens. Two such limits are
+ * different: a person can do by hand what the loop no longer does, an update
+ * or a fix, and their push goes on from there.
  */
 function resume(halt: Halt, extendCommand: string): string {
   const bought = buys(halt);
-  return bought === null
-    ? `A maintainer can comment ${extendCommand} to extend this limit once for this pull request.`
-    : `To resume, a maintainer comments ${extendCommand}, which allows ${bought}. A new commit does not resume it.`;
+  const byHand = halt.limit.startsWith("update.") || halt.limit === FIXES;
+  if (halt.atCeiling) {
+    const none =
+      bought === null || byHand
+        ? ""
+        : " Nothing resumes the loop on this pull request: a person finishes it, or opens a new one.";
+    return `This limit is at its hard ceiling and cannot be extended.${none}`;
+  }
+  if (bought === null) {
+    return `A maintainer can comment ${extendCommand} to extend this limit once for this pull request.`;
+  }
+  const command = `a maintainer comments ${extendCommand}, which allows ${bought}.`;
+  return byHand ? `Or ${command}` : `To resume, ${command} A new commit does not resume it.`;
 }
 
 /**
@@ -228,7 +255,8 @@ function resume(halt: Halt, extendCommand: string): string {
  *
  * Invariants: `reason` is a notice reason code (lowercase words joined by
  * hyphens), which `buildNotice` requires; `actions` is never empty, and an extension is offered only
- * when the limit is below its hard ceiling.
+ * when the limit is below its hard ceiling. The actions name what lifts the limit (the command, a push
+ * or both) or say that nothing does, and never name a step that would not lift it as one that does.
  */
 export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
   const { what, why, first } = describe(halt);
@@ -236,14 +264,11 @@ export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
     const actions = [...first, "No command can skip this check."];
     return { reason: "size-unmeasurable", what, why, actions };
   }
-  const extend = halt.atCeiling
-    ? "This limit is at its hard ceiling and cannot be extended."
-    : resume(halt, extendCommand);
   const reason =
     halt.progress === undefined
       ? `limit-${halt.limit.replace(/[._]/gu, "-")}`
       : halt.progress.reason === "claims-untestable"
         ? "checks-not-configured"
         : `no-progress-${halt.progress.reason}`;
-  return { reason, what, why, actions: [...first, extend] };
+  return { reason, what, why, actions: [...first, resume(halt, extendCommand)] };
 }
