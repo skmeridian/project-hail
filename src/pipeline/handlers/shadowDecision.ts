@@ -72,7 +72,10 @@ export function judge(
   notice: Pick<Notice, "reason"> | null = null,
 ): Pick<ShadowDecision, "outcome" | "because" | "onlyIf"> {
   const quiet = ({ stop }: Blocker): boolean => stop === "park" || stop === "wait";
-  const code = ({ predicate, reason }: Blocker): ShadowReason => ({ condition: predicate, reason });
+  const code = ({ predicate, reason, base }: Blocker): ShadowReason => ({
+    ...{ condition: predicate, reason },
+    ...(base === undefined ? {} : { base }),
+  });
   const because = blockers.filter((blocker) => !quiet(blocker)).map(code);
   if (notice !== null && !blockers.some(({ reason }) => reason === notice.reason)) {
     because.push({ condition: "stop", reason: notice.reason });
@@ -130,8 +133,9 @@ function unposted({ kind, reason, what, why, actions }: Notice): ShadowNotice {
  * - Nothing is stored or logged unless the repository is in shadow mode now.
  * - One row per pull request and head; one log line per change of it, so a
  *   gate that waits and looks again says the same thing once.
- * - Only codes of the host, commits, reviewer names and the host's own notice
- *   text are kept. No text of the pull request.
+ * - Only codes of the host, commits, reviewer names, the cleaned name of a
+ *   base branch and the host's own notice text are kept. No other text of the
+ *   pull request.
  */
 export async function recordDecision(at: DecisionTarget, judged: Judgement): Promise<void> {
   const { deps, ctx, scope, threadKey, head } = at;

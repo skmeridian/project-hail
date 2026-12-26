@@ -260,6 +260,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     asksForApproval: (repo) => asksForApproval(config, listed(repo)),
     rulesReadFiles: (repo) => rulesRead(listed(repo), "files"),
+    baseBranches: (repo) => listed(repo).merge.base_branches,
     trustedIds: (repo) => trustedPeopleIds(config, listed(repo)),
     bots,
     queueChecks: (repo, commit, baseBranch) =>

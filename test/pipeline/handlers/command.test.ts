@@ -7,6 +7,7 @@ import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { EXTERNAL_RETRY_EFFECT } from "../../../src/pipeline/handlers/externalChain.js";
 import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "../../../src/pipeline/handlers/gate.js";
+import { COMMENT_WAIT_EFFECT } from "../../../src/pipeline/handlers/newComments.js";
 import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "../../../src/pipeline/handlers/scan.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "../../../src/pipeline/handlers/queueForeign.js";
@@ -284,6 +285,7 @@ describe("command handler", () => {
       head,
     );
     const scanKinds = [SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT, SCAN_WAIT_EFFECT];
+    s.harness.effects.seed(s.threadKey, COMMENT_WAIT_EFFECT, head, "confirmed", head);
     for (const kind of scanKinds) {
       s.harness.effects.seed(s.threadKey, kind, `${head}:1`, "confirmed", head);
     }
@@ -298,6 +300,8 @@ describe("command handler", () => {
       false,
       "a wait of the gate starts afresh",
     );
+    const waits = await s.harness.effects.has(s.threadKey, COMMENT_WAIT_EFFECT, head);
+    assert.equal(waits, false, "and so does the wait for comments");
     assert.equal(await s.harness.effects.has(s.threadKey, TERMINAL_NOTICE_EFFECT, head), false);
     assert.equal(
       await s.harness.effects.has(s.threadKey, NOTICE_EFFECT, `limit-reached:max-rounds:${head}`),

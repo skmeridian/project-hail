@@ -23,6 +23,8 @@ export interface ShadowReason {
   readonly names?: readonly string[];
   /** What a wait for approvals lacks and who can give it, in the host's own wording. */
   readonly missing?: string;
+  /** The base branch it is about, its name cleaned, and the open pull request that is waited for. */
+  readonly base?: { readonly branch: string; readonly stackedOn: number | null };
 }
 
 /** The notice a live run would have posted, in the host's own wording. It was not posted. */

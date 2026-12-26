@@ -238,6 +238,12 @@ describe("composeGateStep", () => {
     assert.deepEqual(facts.bots({ ...REPO, forgeId: "other" }), { ids: [], logins: [] });
   });
 
+  it("tells the gate which branches the operator listed, and none unless configured", () => {
+    const listed = configured({ merge: { base_branches: ["release/1.x"] } });
+    assert.deepEqual(step(listed).facts.baseBranches(REPO), ["release/1.x"]);
+    assert.deepEqual(step(configured()).facts.baseBranches(REPO), []);
+  });
+
   it("answers the configured external reviewers, and null when none is configured", () => {
     assert.equal(step(configured()).externalReview(REPO), null);
     const config = configured(
