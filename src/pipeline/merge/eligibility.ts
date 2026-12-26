@@ -186,6 +186,10 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
     "Ask the external reviewer again, or check that it is installed and running.",
     "Ask for a retry once it has answered.",
   ],
+  "new-comments": [
+    "Check that a worker is running: a command in a comment was not handled.",
+    "Ask for a retry; Hail reads the comments again.",
+  ],
   "mergeability-unknown": [
     "Open the pull request on the code host; viewing it or pushing an empty commit usually makes the host recompute.",
     "Hail continues by itself once the code host answers.",

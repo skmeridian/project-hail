@@ -20,6 +20,7 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `170`-`179` | Commits of shadow mode                                       |
 | `180`-`189` | Identity of the installation                                 |
 | `200`-`209` | Decisions of shadow mode                                     |
+| `210`-`219` | Presence of worker processes                                 |
 
 The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
 
@@ -80,6 +81,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `180_installation.sql`         | `installation`: the id of the installation this database belongs to; written once                                                                                | `src/core/installation.ts`                              |
 | `181_scheduled_task.sql`       | `scheduled_task`: when each kind of scheduled work was last begun, per instance                                                                                  | `src/core/tickSchedule.ts`                              |
 | `200_shadow_decision.sql`      | `shadow_decision`: what Hail would have done with a pull request in shadow mode, one row per pull request and head                                               | `src/core/shadowDecisions.ts`                           |
+| `210_worker_presence.sql`      | `worker_presence`: one row per worker process with its last sign of life, and the last two of each kind that are gone                                            | `src/core/workerPresence.ts`                            |
 | `220_agent_run_activity.sql`   | Adds `agent_run.tool`, `tool_since`, `idle_limit_ms` and `ended`: what an agent is doing now and why its run ended                                               | `src/core/agentRunsPg.ts`                               |
 
 ## Status

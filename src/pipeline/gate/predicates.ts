@@ -266,7 +266,7 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
-const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,40})\b/iu;
+const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,64})\b/iu;
 const NAMES_TEST = /\btests?\s*:\s*\S/iu;
 
 /** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
@@ -338,6 +338,9 @@ export const threadsResolved: Predicate = {
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
     const { botId, trustedIds, bots, verifiedFixes, settledThreads } = context.inputs.replyAuthors;
+    // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
+    const { internalReview: internal, externalReview: external } = context.config;
+    const reviewed = internal === "required" || external === "required";
     const known = (id: string | undefined): id is string => id !== undefined && id !== "";
     const answers = (
       thread: string,
@@ -349,8 +352,17 @@ export const threadsResolved: Predicate = {
         bots !== undefined && reply.author !== null && isListedBot(reply.author, bots);
       if (trustedIds.includes(id) && !listedBot) return true;
       const settled = settledThreads?.includes(thread) === true;
+      const verified = (verifiedFixes ?? []).filter(
+        (fix) => fix.thread === thread && (fix.at === "measured" || reviewed),
+      );
       return (
-        id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], settled, reply.published)
+        id === botId &&
+        isCanonicalReply(
+          reply.body,
+          verified.map(({ sha }) => sha),
+          settled,
+          reply.published,
+        )
       );
     };
     const open = threads.filter((thread) => !thread.resolved);
@@ -381,8 +393,9 @@ export const threadsResolved: Predicate = {
 };
 
 /**
- * No trusted instruction is newer than the review, and no fix work is
- * queued. Merging past one would skip work a human asked for.
+ * No trusted instruction is newer than the review: no fix work is queued,
+ * and every comment that could change the decision was handled. Merging past
+ * one would skip work a human asked for, or a command to stop.
  */
 export const noPendingInstruction: Predicate = {
   id: "pending-instruction",
@@ -396,13 +409,21 @@ export const noPendingInstruction: Predicate = {
         "Could not determine whether an instruction is pending.",
       );
     }
-    return pending.value
-      ? route(
-          "pending-instruction",
-          "instruction-pending",
-          "A trusted instruction is newer than the review.",
-          "run.fixer",
-        )
+    if (pending.value) {
+      return route(
+        "pending-instruction",
+        "instruction-pending",
+        "A trusted instruction is newer than the review.",
+        "run.fixer",
+      );
+    }
+    const { newComments } = context.inputs;
+    if (!newComments.ok) {
+      const message = "Could not determine whether a comment holds a new command.";
+      return unread("pending-instruction", newComments, message);
+    }
+    return newComments.value
+      ? block("pending-instruction", "new-comments", "Hail is reading new comments.", "wait")
       : "pass";
   },
   onUnreadable: "wait",
