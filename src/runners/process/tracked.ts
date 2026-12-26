@@ -21,6 +21,12 @@ export interface TrackedSpawnDeps {
   readonly inspect?: (pid: number) => Promise<{ readonly generation: string } | null>;
   /** Epoch milliseconds; the default is the system clock. Used only when there is no `inspect`. */
   readonly now?: () => number;
+  /**
+   * Called before {@link withTrackedProcess} settles, however it settles, when
+   * a part of the process tree may still be alive: whoever owns the
+   * directories it was given must not remove or reuse them.
+   */
+  readonly onLeft?: () => void;
 }
 
 /** Ownership and expiry of the ledger row. */
@@ -69,7 +75,8 @@ export function pidOfLocator(locator: string): number | null {
  * act on, and if recording the intent fails, nothing is started. Whatever
  * `use` does (returns, throws, is aborted), the whole process tree is gone
  * and awaited before the row is released and before this function settles,
- * so no caller can leak a process by forgetting to kill it.
+ * so no caller can leak a process by forgetting to kill it. A tree that could
+ * not be ended keeps its row, and `onLeft` is called.
  */
 export async function withTrackedProcess<T>(
   deps: TrackedSpawnDeps,
@@ -120,6 +127,7 @@ export async function withTrackedProcess<T>(
         deps.log?.event("process.kill-failed", { resource: record.id, error: String(error) });
       }
     }
+    if (!gone) deps.onLeft?.();
     // A row is released only for a tree known to be gone; otherwise the janitor keeps it in sight.
     if (gone) {
       try {

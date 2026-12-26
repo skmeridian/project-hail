@@ -215,7 +215,7 @@ async function composeScanCheckouts(
       headSha: pull.headSha,
       headRef: pull.headIsFork ? host.repo.prHeadRefspec(pull.ref) : null,
     };
-    return workspaces.withWorkspace(request, async (workspace) => {
+    return workspaces.withWorkspace(request, async (workspace, leave) => {
       const auth = { url: remoteUrl, ...(credentials === null ? {} : { credentials }) };
       const base = await hostGit.fetchBranch(workspace, pull.baseBranch, auth, signal);
       const local = { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal };
@@ -228,7 +228,12 @@ async function composeScanCheckouts(
           await mkdir(path.join(scratchDir, dir), { recursive: true });
         }
       }
-      const runner = createAuditRunner(processes, { owner, scratchDir, gitSafety, signal });
+      const runner = createAuditRunner(processes, {
+        ...{ owner, scratchDir, gitSafety, signal },
+        onLeft: () => {
+          leave({ runId: null });
+        },
+      });
       const checkout: ScanCheckout = {
         base,
         history: () => readHistory(git, local, base, workspace.headSha),
@@ -253,7 +258,8 @@ async function composeScanCheckouts(
  *   chooses none of them.
  * - A repository that is not configured is `unreadable`.
  * - A scan runs in a checkout of its own, which the ledger knows before it
- *   exists and which is gone when the answer is given.
+ *   exists and which is gone when the answer is given. One in which a
+ *   command could not be ended is left to the janitor.
  * - Reading never scans, so the gate stays a short job on any worker.
  *
  * @throws {ComposeError} at start, for a security section that cannot be honoured

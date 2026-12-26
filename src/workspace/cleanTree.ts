@@ -40,6 +40,12 @@ export interface CleanTree {
   readonly hostDir: string;
   /** Paths where the tree holds another commit's version instead of its own. */
   readonly overlaid: readonly string[];
+  /**
+   * Says that a process of the job could not be ended here and may still
+   * write. Then the directory is not removed: the janitor takes it away once
+   * that process is gone.
+   */
+  leave(this: void): void;
 }
 
 /** Files to take from another commit, whether it changes, adds or lacks them. */
@@ -149,7 +155,9 @@ async function assertInside(repoDir: string, links: ReadonlyMap<string, string>)
  * - The directory is not inside anything an agent could write: tools that
  *   look for configuration in parent directories find none of the agent's.
  * - It is in the ledger before it exists and is released after it is gone,
- *   whatever `use` does. A failed removal leaves the row for the janitor.
+ *   whatever `use` does. A failed removal leaves the row for the janitor, and
+ *   so does a process that could not be ended ({@link CleanTree.leave}). The
+ *   process and the directory have the same owner, so the janitor waits.
  *
  * @param commit the full id of a commit the caller has verified
  */
@@ -181,6 +189,10 @@ export async function withCleanTree<T>(
     host: deps.hostname,
     owner: { kind: "job", id: request.jobId },
   });
+  let left = false;
+  const leave = (): void => {
+    left = true;
+  };
   try {
     for (const dir of Object.values(dirs)) await mkdir(dir, { recursive: true });
     await assertSealed(workspace.gitDir, workspace.gitDirSeal);
@@ -204,9 +216,11 @@ export async function withCleanTree<T>(
       workTree: dirs.repoDir,
     });
     await assertInside(dirs.repoDir, links);
-    return await use({ ...dirs, overlaid });
+    return await use({ ...dirs, overlaid, leave });
   } finally {
-    await removeTree(layout.root, root);
-    await tracker.release(record.id);
+    if (!left) {
+      await removeTree(layout.root, root);
+      await tracker.release(record.id);
+    }
   }
 }

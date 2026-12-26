@@ -1,7 +1,7 @@
 // The scans of a head on real git repositories, with a small invented audit
 // tool started as a real process.
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
@@ -16,8 +16,10 @@ import type { Raw } from "../../config/fixtures.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { neverGone } from "../../fakes/processHost.js";
 import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import { MemoryScanResultStore } from "../../fakes/scanResultStore.js";
+import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
 import { AUDIT_PRESETS } from "../../../src/security/vuln/presets.js";
 import { SAMPLES } from "../../security/samples.js";
 import type { Origin, TempRoot } from "../../workspace/support/harness.js";
@@ -194,6 +196,19 @@ describe("composeScans", () => {
     assert.equal((await slow.runScans(hanging, job())).vulnerabilities.outcome, "unreadable");
     assert.equal(store.rows.size, 2, "only the secret scans are remembered");
     await nothingLeft();
+  });
+
+  it("keeps the checkout while an audit that could not be ended may still use it", async () => {
+    const pull = await pullWith({ "src/a.ts": "still\n" });
+    const boundaries = { store, host: neverGone(createNodeProcessHost()) };
+    const scans = await compose(audited(), { boundaries });
+    assert.equal((await scans.runScans(pull, job())).vulnerabilities.outcome, "unreadable");
+    const rows = tracker.active();
+    const checkouts = rows.filter(({ kind }) => kind === "workspace");
+    assert.equal(checkouts.length, 2);
+    assert.ok(rows.some(({ kind }) => kind === "process"));
+    for (const { owner } of rows) assert.deepEqual(owner, { kind: "job", id: "job-1" });
+    for (const { locator } of checkouts) await rm(locator, { recursive: true });
   });
 
   it("never runs a program that the pull request brings along", async () => {

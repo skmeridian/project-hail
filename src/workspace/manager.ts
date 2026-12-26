@@ -72,13 +72,16 @@ export class GitWorkspaceManager implements WorkspaceManager {
 
   async withWorkspace<T>(
     request: WorkspaceRequest,
-    fn: (workspace: Workspace) => Promise<T>,
+    fn: (workspace: Workspace, leave: (left: LeftProcess) => void) => Promise<T>,
   ): Promise<T> {
     const lease = await this.acquire(request);
+    let left: LeftProcess | undefined;
     try {
-      return await fn(lease.workspace);
+      return await fn(lease.workspace, (process) => {
+        left = process;
+      });
     } finally {
-      await lease.release();
+      await lease.release(left);
     }
   }
 
@@ -274,16 +277,17 @@ export class GitWorkspaceManager implements WorkspaceManager {
     }
   }
 
-  /** Ties the workspace's rows to a run whose process may still write there. True when both are tied. */
+  /** Ties the workspace's rows to whose process may still write there. True when both are tied. */
   private async leave(
     request: WorkspaceRequest,
     ids: readonly string[],
     left: LeftProcess,
   ): Promise<boolean> {
     const { tracker, log } = this.options;
+    const holder = left.runId === null ? request.owner : { kind: "run" as const, id: left.runId };
     let held = 0;
     for (const id of ids) {
-      const done = await tracker.hold(id, { kind: "run", id: left.runId }).catch(() => false);
+      const done = await tracker.hold(id, holder).catch(() => false);
       if (done) held += 1;
     }
     log.event("workspace.left", {

@@ -153,9 +153,10 @@ export interface Workspace {
   readonly fromCache: boolean;
 }
 
-/** A run whose process may still be alive, and may still write where it ran. */
+/** Whose process may still be alive, and may still write where it ran. */
 export interface LeftProcess {
-  readonly runId: string;
+  /** The agent run it belongs to. Null: it belongs to the job that asked for the workspace. */
+  readonly runId: string | null;
 }
 
 /** A workspace and the duty to give it back. */
@@ -182,7 +183,10 @@ export interface WorkspaceManager {
   /** Prepares a workspace. The caller must call `release` in a `finally`. */
   acquire(request: WorkspaceRequest): Promise<WorkspaceLease>;
   /** Prepares a workspace, runs `fn`, and releases the workspace whether `fn` resolved or threw. */
-  withWorkspace<T>(request: WorkspaceRequest, fn: (workspace: Workspace) => Promise<T>): Promise<T>;
+  withWorkspace<T>(
+    request: WorkspaceRequest,
+    fn: (workspace: Workspace, leave: (left: LeftProcess) => void) => Promise<T>,
+  ): Promise<T>;
 }
 
 /**
