@@ -162,14 +162,14 @@ describe("PgOptInStore", () => {
     const { optIns } = live();
     assert.deepEqual(await optIns.open(KEY, T1, "u-mona", true), { at: T1, stated: true });
     assert.deepEqual(await optIns.open(KEY, T2), { at: T1, stated: true }, "the first one stays");
-    assert.deepEqual(await optIns.get(KEY), { at: T1, stated: true });
+    assert.deepEqual(await optIns.get(KEY), { at: T1, stated: true, since: T1 });
     await optIns.close(KEY);
     // As a worker of the version before writes it.
     await testDb.db.query(
       "INSERT INTO opt_in (thread_key, shadow, opted_in_at) VALUES ($1, false, $2)",
       [KEY, T1],
     );
-    assert.deepEqual(await optIns.get(KEY), { at: T1, stated: false });
+    assert.deepEqual(await optIns.get(KEY), { at: T1, stated: false, since: T1 });
   });
 
   it("does not count a shadow opt-in once live, but a shadow close ends the live one", async () => {
