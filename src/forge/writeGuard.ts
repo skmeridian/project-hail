@@ -1,4 +1,4 @@
-import { EffectNotSentError, TransientError, isLeaseNotHeld } from "../core/types.js";
+import { EffectNotSentError, TransientError } from "../core/types.js";
 import type {
   ClassifiedError,
   Clock,
@@ -299,7 +299,7 @@ function ledgerOf(effects: Effects): LedgerSteps | null {
 }
 
 /**
- * Takes back an attempt that a check stopped before anything left the host,
+ * Takes back an attempt that ended before anything left the host,
  * while `lease` still holds. Never throws: when it cannot be done the row
  * stays `attempted`, which is settled by reading.
  */
@@ -341,8 +341,9 @@ export async function releaseUnsent(
  * includes one under `<key>:live`, whose plain key holds a shadow row. So a
  * flip in the middle of a write neither loses it nor sends it twice.
  *
- * When a check stopped the write before its first request left, the attempt
- * is taken back under `options.lease`. Is the lease gone, the row stays
+ * When anything stopped the write before its first request left (a check, a
+ * read, a missing credential), the attempt is taken back under
+ * `options.lease`: nothing was sent, so nothing has to be settled. Is the lease gone, the row stays
  * `attempted` for the next holder to settle.
  *
  * Telling a shadow row from a real one needs the ledger's `get`. With a
@@ -394,7 +395,7 @@ export async function onceWhenLive<T>(
     } catch (error) {
       // Nothing can have been sent, so the failed attempt does not have to be settled.
       if (inShadow()) await ledger?.release(threadKey, kind, usedKey, true);
-      else if (!left && isLeaseNotHeld(error) && options?.lease !== undefined && ledger !== null)
+      else if (!left && options?.lease !== undefined && ledger !== null)
         await releaseUnsent(ledger, { threadKey, kind, key: usedKey }, options.lease);
       throw error;
     }

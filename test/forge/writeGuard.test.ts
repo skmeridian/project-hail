@@ -315,6 +315,23 @@ describe("onceWhenLive", () => {
     }
   });
 
+  it("takes back an attempt when any error came before its first request", async () => {
+    const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
+    const { fake, host, world } = setup(() => "live");
+    const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+    const target = { host, repo: world.repo, effects };
+    let broken = true;
+    const write = async (): Promise<unknown> => {
+      if (broken) throw new TransientError("the state could not be read");
+      return host.comments.post({ kind: "pr", ...world.pr }, "x");
+    };
+    await assert.rejects(onceWhenLive(target, effect, write, { lease }), TransientError);
+    assert.equal(await effects.get(effect.threadKey, effect.kind, effect.key), null);
+    broken = false;
+    assert.equal((await onceWhenLive(target, effect, write, { lease })).ran, true);
+    assert.equal(fake.writes().length, 1, "sent once, without a read to settle anything");
+  });
+
   it("counts a push as sent, and asks for it at the last moment", async () => {
     const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
     // The check that fails: the one of the push itself, or that of the comment after it.
