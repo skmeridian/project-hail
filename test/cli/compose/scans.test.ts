@@ -111,6 +111,7 @@ describe("composeScans", () => {
       fence: unfenced("the store is a fake"),
       forges: { get: () => guardWrites(host, () => "shadow", { log }) },
       ...{ tracker, clock: systemClock, log, hostname: "host-a", identity: TEST_IDENTITY, roots },
+      platform: process.platform,
       leaseKeyOf: () => "https://forge.example#id:101",
       env: { ...process.env, WIDGET_API_TOKEN: "invented", HAIL_APP_KEY: "invented" },
       boundaries: { store },
@@ -140,7 +141,12 @@ describe("composeScans", () => {
     const scans = await compose({});
     const pull = await pullWith({ "src/a.ts": `${token.line}\n` }, { "src/a.ts": "clean\n" });
     const answer = await scans.runScans(pull, job());
-    assert.deepEqual(answer.secrets, { head: pull.headSha, outcome: "blocked" });
+    const { found, ...rest } = answer.secrets;
+    assert.deepEqual(rest, { head: pull.headSha, outcome: "blocked" });
+    assert.match(
+      found?.join() ?? "",
+      /^- src\/a\.ts:1 \[github-token\] [^,]* \(commit [0-9a-f]{12}\)$/u,
+    );
     assert.deepEqual(answer.vulnerabilities, { head: pull.headSha, outcome: "not-scanned" });
     assert.ok(!JSON.stringify([log.events, [...store.rows.values()]]).includes(token.secret));
     await nothingLeft();

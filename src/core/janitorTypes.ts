@@ -73,6 +73,9 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
+/** A host with a sign of life within this time is not given up by hand. Twice as long as its workers wait between two cleaning passes. */
+export const HOST_SILENT_MS = 30 * MINUTE;
+
 /** Conservative defaults: nothing young is touched, nothing lives for ever. */
 export const DEFAULT_JANITOR_POLICY: JanitorPolicy = {
   ownerGoneGraceMs: 2 * MINUTE,
@@ -80,7 +83,7 @@ export const DEFAULT_JANITOR_POLICY: JanitorPolicy = {
   orphanGraceMs: HOUR,
   releaseRetryMs: 5 * MINUTE,
   hostGoneAfterMs: 7 * DAY,
-  transcripts: { maxAgeMs: 14 * DAY, maxTotalBytes: 2 * 1024 ** 3, maxFileBytes: 256 * 1024 ** 2 },
+  transcripts: { maxAgeMs: 3 * DAY, maxTotalBytes: 2 * 1024 ** 3, maxFileBytes: 256 * 1024 ** 2 },
   logs: { maxAgeMs: 14 * DAY, maxTotalBytes: 1024 ** 3, maxFileBytes: null, keepNewest: 1 },
   cache: { maxIdleMs: 30 * DAY, maxTotalBytes: 20 * 1024 ** 3 },
   depStore: { maxIdleMs: 14 * DAY, maxTotalBytes: 10 * 1024 ** 3 },
@@ -148,6 +151,11 @@ export interface JanitorInput {
   /** Every non-released ledger row, from every host. */
   readonly resources: readonly ResourceRecord[];
   readonly owners: OwnerLiveness;
+  /**
+   * The pull request of each run that belongs to an open one, by run id. Null
+   * when it could not be read: then no log goes for its age.
+   */
+  readonly openRuns: ReadonlyMap<string, string> | null;
   readonly hosts: readonly HostRecord[];
   /** Measurements of this host's path resources, by resource id. */
   readonly measured: ReadonlyMap<string, PathFacts>;
@@ -219,7 +227,8 @@ export interface JanitorWarning {
     | "needed-by-live"
     | "writer-alive"
     | "disk-unreadable"
-    | "over-budget";
+    | "over-budget"
+    | "silent-host";
   readonly detail: string;
   readonly resourceId?: string;
 }

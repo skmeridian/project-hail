@@ -9,7 +9,11 @@ import type { Migration } from "../../src/core/migrate.js";
 import { FakeClock } from "../fakes/clock.js";
 import { FakeConfigFiles } from "../fakes/configFiles.js";
 
-const MINIMAL = readFileSync(new URL("../../examples/minimal.yaml", import.meta.url), "utf8");
+/** The example with the one choice made that it leaves open. */
+const MINIMAL = readFileSync(
+  new URL("../../examples/minimal.yaml", import.meta.url),
+  "utf8",
+).replace("# accept_detection_only: true", "accept_detection_only: true");
 
 interface Run {
   code: number;
@@ -41,6 +45,7 @@ async function capture(
       env: options.env ?? {},
       files: new FakeConfigFiles(options.files ?? {}),
       createFile: () => assert.fail("no file is written in this test"),
+      readFrom: () => assert.fail("no file is read in this test"),
       connectDb: options.connectDb ?? (() => assert.fail("no database in this test")),
       readMigrations: () => Promise.resolve(options.migrations ?? []),
       fetch: () => assert.fail("no network in this test"),
@@ -138,6 +143,15 @@ describe("hail config check", () => {
     assert.equal(result.err, "");
   });
 
+  it("exits 1 for a file that loads and that hail worker refuses, and still prints the rest", async () => {
+    const result = await capture(["config", "check", "hail.yaml"], {
+      files: { "hail.yaml": MINIMAL.replace("{ mode: shadow }", "{}") },
+    });
+    assert.equal(result.code, EXIT_FAILURE);
+    assert.match(result.out, /\nhail worker does not start with it \(1\):\n {2}- repos\[/u);
+    assert.match(result.out, /\nrepo octo-org\/widgets:\n/);
+  });
+
   it("exits 1 and names the setting for an invalid file", async () => {
     const result = await capture(["config", "check", "hail.yaml"], {
       files: { "hail.yaml": `${MINIMAL}\nno_such_section: 1\n` },
@@ -179,7 +193,6 @@ describe("hail config check", () => {
   });
 
   it("with --strict exits 1 on a warning and 0 without one", async () => {
-    // The recommended starting configuration must pass `--strict` as it is.
     const clean = MINIMAL;
     const warned = clean.replace(/^secrets:$/mu, "secrets:\n  unused_one: env:UNUSED_NAME");
     assert.notEqual(warned, clean);

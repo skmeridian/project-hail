@@ -83,8 +83,8 @@ export interface CommandConsentEntry {
  * Invariant: only the newest refresh may write. `markStale` opens a new
  * generation and `set` applies only under the current one, so a slow refresh
  * cannot put back an older `on` after a newer one found `off`. The comment's
- * time could not decide this: editing the newest command out of a comment
- * legitimately brings an older one back.
+ * time could not decide this: a trusted person who edits the newest command out
+ * of a comment legitimately brings an older one back.
  */
 export interface CommandConsentStore {
   /** The entry for a thread; `{ record: null, stale: false }` when nothing is stored. */

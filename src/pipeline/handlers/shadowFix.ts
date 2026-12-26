@@ -6,6 +6,7 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { PullRequest } from "../../forge/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { openTicket } from "./agentTurn.js";
+import type { TurnInput } from "./agentTurn.js";
 import type { FixSettings } from "./fixPorts.js";
 import type { FixPromptInput } from "./fixPrompt.js";
 import { FIX_STEP } from "./fixPush.js";
@@ -14,6 +15,7 @@ import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { internalWork } from "./fixWork.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
+import { waitNotices } from "./pausedNotice.js";
 import type { AgentStepDeps } from "./ports.js";
 import type { Scene } from "./reviewPost.js";
 import { openUnpushed } from "./reviewSubject.js";
@@ -111,7 +113,10 @@ export async function runShadowFix(
       lineAllowance,
       checkOutput: "",
     };
-    const turn = fixTurn(scene, fix, spent, entry.consent.authorTrusted);
+    const turn: TurnInput = {
+      ...fixTurn(scene, fix, spent, entry.consent.authorTrusted),
+      ...waitNotices(deps.kit, ctx, scope, at),
+    };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) return refusalStop(ticket, at);
     const round: FixScene = {

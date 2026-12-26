@@ -8,6 +8,7 @@ import {
   MAX_ERROR_TEXT,
 } from "../../src/core/retry.js";
 import {
+  AccountBusyError,
   LeaseLostError,
   RateLimitedError,
   RunnersPausedError,
@@ -105,6 +106,16 @@ describe("decideAfterError", () => {
       decision.action === "requeue" && decision.availableAt.getTime(),
       now.getTime() + 30 * 60 * 1000,
     );
+  });
+
+  it("names what a job waits for when that is not a pause", () => {
+    const at = new Date(now.getTime() + 60_000);
+    const busy = decideAfterError(new AccountBusyError("in use", at), fresh);
+    assert.equal(busy.action === "requeue" && busy.reason, "account-busy");
+    assert.equal(busy.action === "requeue" && busy.availableAt.getTime(), at.getTime());
+    const odd = { retryClass: "paused", waitReason: "Not a code; really" };
+    const decision = decideAfterError(odd, fresh);
+    assert.equal(decision.action === "requeue" && decision.reason, "runners-paused");
   });
 
   it("stops refunding once the job is older than the not-now budget", () => {
