@@ -51,11 +51,13 @@ import {
   internalAt,
   nextStageKind,
   ownershipLost,
+  refusalReason,
   refusalStop,
   stopNotice,
   stopWith,
   withoutConsent,
 } from "./shared.js";
+import { SHARED_BRANCH, sharedHead } from "./sharedHead.js";
 import { stepJob } from "./stages.js";
 import { reviewersAt } from "./turns.js";
 import { runShadowFix } from "./shadowFix.js";
@@ -85,7 +87,8 @@ const NO_WORK_EFFECT = "fix-no-work";
  * - A gate that keeps sending a head the fixer finds nothing at is stopped
  *   with one notice, never answered for ever.
  * - A person whose command finds nothing to fix gets one answer, per comment.
- * - Hail never pushes to a fork, and the round governor is asked before
+ * - Hail never pushes to a fork or to a branch others work from
+ *   (`sharedBranch`), and the round governor is asked before
  *   every round.
  * - A pull request on hold is not worked on: the holds are read before the
  *   round and again before the push.
@@ -336,6 +339,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         "the head lives in a fork; nothing was run",
       );
     }
+    const shared = await sharedHead(scope, pull);
+    if (shared !== null) {
+      skipped(SHARED_BRANCH);
+      return stopWith(
+        fixRejectedNotice(at, SHARED_BRANCH, shared),
+        "the head is a branch others work from; nothing was run",
+      );
+    }
 
     const held = await heldStop(kit, scope, at, log, "start", pull);
     if (held !== null) {
@@ -402,11 +413,12 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       ...(await fixTurn(deps, scoped, fix, fixRuns, consent.authorTrusted, () =>
         reviewersAt(history, headSha),
       )),
+      look: deps.readingLook(),
       ...waitNotices(kit, ctx, scope, at),
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
-      skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
+      skipped(refusalReason(ticket));
       return refusalStop(ticket, at);
     }
     const scene: FixScene = {

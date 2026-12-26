@@ -2195,6 +2195,11 @@
         "forge": { "$ref": "#/$defs/__schema7" },
         "enabled": { "default": true, "type": "boolean" },
         "mode": { "type": "string", "enum": ["live", "shadow", "off"] },
+        "accept_agents_read_worker_files": {
+          "default": [],
+          "type": "array",
+          "items": { "type": "string", "enum": ["review", "fix", "resolve", "external"] }
+        },
         "trust": { "$ref": "#/$defs/__schema44" },
         "authz": { "$ref": "#/$defs/__schema45" },
         "consent": { "$ref": "#/$defs/__schema48" },

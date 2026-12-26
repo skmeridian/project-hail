@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isValidRepoSlug } from "../../util/threadKey.js";
 import { authz } from "./access.js";
-import { account, agent, roles } from "./agents.js";
+import { account, agent, AGENT_ROLES, roles } from "./agents.js";
 import { budgets, exhaustion } from "./budgets.js";
 import { checks, merge, queue, sync } from "./delivery.js";
 import { forge } from "./forges.js";
@@ -73,6 +73,14 @@ export const repoEntry = z.strictObject({
    * `enabled` is false.
    */
   mode: z.enum(REPO_MODES).optional(),
+  /**
+   * The roles whose agents may read files of the worker's user outside the
+   * checkout while the repository is `live`. Everything that user can read may
+   * then end up in a text or a commit that Hail publishes there. It belongs to
+   * one repository, so `defaults` does not have it, and it does not count for
+   * a public repository.
+   */
+  accept_agents_read_worker_files: z.array(z.enum(AGENT_ROLES)).default([]),
   ...repoSettingsShape,
 });
 
