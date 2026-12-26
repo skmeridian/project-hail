@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import { checkConfig, formatConfigCheck } from "../../config/check.js";
 import { ConfigError, formatIssues } from "../../config/errors.js";
 import {
@@ -12,6 +14,8 @@ import { parseConfigText } from "../../config/parse.js";
 import { quoteArg } from "../args.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
+import { formatMachine, machineFindings } from "../compose/machineCheck.js";
+import type { MachineFindings } from "../compose/machineCheck.js";
 import { formatOnline, onlineFindings } from "../compose/onlineCheck.js";
 import type { OnlineFindings } from "../compose/onlineCheck.js";
 import { reportFailure } from "./worker.js";
@@ -59,13 +63,16 @@ async function readSource(
  *
  * Exit codes: 0 when the configuration loads and nothing in it keeps
  * `hail worker` from starting (and, with `--strict`, it has no warnings),
- * 1 otherwise and when it cannot be read. What depends on the machine it will
- * run on (variables, directories, programs) is not looked at.
+ * 1 otherwise and when it cannot be read.
  *
  * With `--online` it also asks the code hosts what only they know (see
  * `trialFindings`): reads only, with the configured credentials. What would
  * keep Hail from working on a repository then exits 1. Without the flag no
  * secret is resolved and nothing is sent.
+ *
+ * With `--here` it also looks at this machine as the one a worker with agents
+ * will run on (see `machineFindings`). Without the flag nothing that depends on
+ * the machine (variables, directories, programs) is looked at.
  *
  * Invariant: prints no secret-like value. The report comes from
  * `checkConfig`, which hides them; this command adds only the name of the
@@ -88,6 +95,11 @@ export const configCheckCommand: Command = {
       kind: "boolean",
       help: "Also ask the code hosts whether Hail could work there (reads only, with the configured credentials)",
     },
+    {
+      name: "here",
+      kind: "boolean",
+      help: "Also look whether this machine has what a worker with agents needs: its directories, the agent programs and their sign-in",
+    },
   ],
   run: async (context, args) => {
     let source: Awaited<ReturnType<typeof readSource>>;
@@ -98,20 +110,28 @@ export const configCheckCommand: Command = {
       context.stderr(`hail: ${formatIssues(error.issues)}\n`);
       return EXIT_FAILURE;
     }
-    const check = checkConfig(source.text);
-    context.stdout(`checked ${describeOrigin(source.origin)}\n${formatConfigCheck(check)}`);
+    const { origin, text } = source;
+    const check = checkConfig(text);
+    context.stdout(`checked ${describeOrigin(origin)}\n${formatConfigCheck(check)}`);
     if (!check.ok) return EXIT_FAILURE;
+    let machine: MachineFindings = { problems: [], warnings: [] };
+    if (args.flags["here"] === true) {
+      const configDir = origin.kind === "file" ? path.dirname(path.resolve(origin.path)) : ".";
+      machine = await machineFindings(parseConfigText(text), { ...context, configDir });
+      context.stdout(formatMachine(machine));
+    }
     let online: OnlineFindings = { problems: [], warnings: [], notes: [] };
     if (args.flags["online"] === true) {
       try {
-        online = await onlineFindings(parseConfigText(source.text), context);
+        online = await onlineFindings(parseConfigText(text), context);
       } catch (error) {
         return reportFailure(context, "config check --online", error);
       }
       context.stdout(formatOnline(online));
     }
-    if (check.startProblems.length > 0 || online.problems.length > 0) return EXIT_FAILURE;
-    const warnings = check.warnings.length + online.warnings.length;
+    const problems = check.startProblems.length + machine.problems.length + online.problems.length;
+    if (problems > 0) return EXIT_FAILURE;
+    const warnings = check.warnings.length + machine.warnings.length + online.warnings.length;
     return args.flags["strict"] === true && warnings > 0 ? EXIT_FAILURE : EXIT_OK;
   },
 };
