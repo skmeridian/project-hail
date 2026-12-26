@@ -122,11 +122,9 @@ describe("universalGate", () => {
     [
       "a human who requested changes",
       {
-        approval: readable({
-          state: "changes_requested",
-          approvers: [
-            { approver: { login: "bob" }, state: "changes_requested", at: "2026-01-01T00:00:00Z" },
-          ],
+        changeRequests: readable({
+          clearTag: "bot:clear-review",
+          standing: [{ reviewId: "7", accountId: "42", trusted: false, noWriteAccess: true }],
         }),
       },
       {},
@@ -324,38 +322,6 @@ describe("universalGate", () => {
     );
   });
 
-  it("ignores a bot's change request here and a human's approval elsewhere", () => {
-    const approvers = [
-      { approver: { login: "lint-bot[bot]", isBot: true }, state: "changes_requested", at: "t" },
-      { approver: { login: "bob" }, state: "approved", at: "t" },
-    ] as const;
-    assert.equal(gate({ approval: readable({ state: "approved", approvers }) }), "merge");
-  });
-
-  it("ignores a change request by a listed bot that the host does not flag, and by Hail itself", () => {
-    const asks = (login: string, id: string) =>
-      gate(
-        {
-          approval: readable({
-            state: "changes_requested",
-            approvers: [
-              { approver: { login, id, isBot: false }, state: "changes_requested", at: "t" },
-            ],
-          }),
-        },
-        {
-          replyAuthors: {
-            ...{ botId: BOT_ID, trustedIds: [ALICE_ID] },
-            bots: { ids: [BOT_ID, "9100"], logins: ["helper"] },
-          },
-        },
-      );
-    assert.equal(asks("hail-bot", BOT_ID), "merge");
-    assert.equal(asks("renamed", "9100"), "merge");
-    assert.equal(asks("Helper", "9200"), "merge");
-    assert.equal(asks("bob", "1002"), "refuse:changes-requested");
-  });
-
   it("refuses on red checks when configured not to route to the fixer", () => {
     assert.equal(
       gate(
@@ -544,7 +510,7 @@ describe("unreadable inputs", () => {
     ["consent", "wait:unreadable"],
     ["pr", "wait:unreadable"],
     ["bodyTrust", "wait:unreadable"],
-    ["approval", "wait:unreadable"],
+    ["changeRequests", "wait:unreadable"],
     ["internalVerdict", "wait:unreadable"],
     ["externalVerdict", "wait:unreadable"],
     ["threads", "wait:unreadable"],
