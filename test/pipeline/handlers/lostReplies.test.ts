@@ -117,7 +117,7 @@ test("a review whose comment may be lost comes back without a new run and keeps 
   w.host.fail("comments.post", "transient", { times: 1 });
   await assert.rejects(review(w), (error) => isHostError(error, "transient"));
   const error: unknown = await review(w).catch((thrown: unknown) => thrown);
-  const input = { attempt: 2, agentStep: true, createdAt: w.clock.now(), now: w.clock.now() };
+  const input = { attempt: 2, agentStep: true, ageFrom: w.clock.now(), now: w.clock.now() };
   assert.equal(decideAfterError(error, input).action, "requeue");
   w.clock.advance(30_000);
   await review(w);
