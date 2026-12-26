@@ -78,6 +78,8 @@ export interface RequiredSpec {
    * covers `app:1:workflow:ci.yml`). Never set from configuration.
    */
   readonly byHost?: true;
+  /** Set with `byHost` when the host itself matches the name as a pattern. */
+  readonly pattern?: true;
 }
 
 /**

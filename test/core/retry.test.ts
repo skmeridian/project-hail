@@ -11,6 +11,7 @@ import {
   AccountBusyError,
   LeaseLostError,
   RateLimitedError,
+  RepositoryNotListedError,
   RunnersPausedError,
   SupersededError,
   TransientError,
@@ -123,6 +124,23 @@ describe("decideAfterError", () => {
     const odd = { retryClass: "paused", waitReason: "Not a code; really" };
     const decision = decideAfterError(odd, fresh);
     assert.equal(decision.action === "requeue" && decision.reason, "runners-paused");
+  });
+
+  it("a wait that names its own end counts against no bound before it, and against all after it", () => {
+    const old = new Date(0);
+    const input = { attempt: 6, createdAt: old, now, notNowCount: 9_999 };
+    const until = (ms: number) =>
+      decideAfterError(
+        new RepositoryNotListedError(
+          new Date(now.getTime() + 300_000),
+          new Date(now.getTime() + ms),
+        ),
+        input,
+      );
+    const waiting = until(1);
+    assert.equal(waiting.action === "requeue" && waiting.uncounted, true);
+    assert.equal(waiting.action === "requeue" && waiting.reason, "repository-not-listed");
+    assert.equal(until(0).action, "fail");
   });
 
   it("stops refunding once the job is older than the not-now budget", () => {
