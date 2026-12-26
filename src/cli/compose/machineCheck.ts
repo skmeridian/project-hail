@@ -13,6 +13,7 @@ import { absolutePathEntries } from "../../util/programPath.js";
 import type { RootProbe } from "../../workspace/preflight.js";
 import { agentReadingFindings } from "./agentReading.js";
 import { nodeProgramFs } from "./auditProgram.js";
+import { lockfilePrograms } from "./lockfileRebuild.js";
 import { formatFindings } from "./onlineCheck.js";
 import { ComposeError } from "./runtime.js";
 import { RunnerConfigError, composeRunners } from "./runners.js";
@@ -62,6 +63,38 @@ function rootsOnPath(config: HailConfig, runtime: MachineRuntime): string[] {
   });
 }
 
+/** A warning for each program of `sync.lockfiles` in a served repository that is not here. */
+function missingLockfilePrograms(config: HailConfig, runtime: MachineRuntime): ConfigIssue[] {
+  const { env, platform, commandFs = nodeProgramFs } = runtime;
+  const { root, host_root: hostRoot } = config.workspace;
+  const untrusted = [root, hostRoot].flatMap((dir) => (dir === undefined ? [] : [dir]));
+  const fs = {
+    isFile: (file: string) => commandFs.isFile(file),
+    realPath: runtime.realPath ?? ((file: string) => nodeProgramFs.realPath(file)),
+  };
+  return servedRepos(config).flatMap((slug) => {
+    const repo = config.repos[slug];
+    if (repo === undefined) return [];
+    const programs = lockfilePrograms(
+      { repos: { [slug]: repo } },
+      { env, platform, untrusted },
+      fs,
+    );
+    return [...programs].flatMap(([name, file]) =>
+      file !== null
+        ? []
+        : [
+            {
+              path: formatPath(["repos", slug, "sync", "lockfiles"]),
+              message:
+                `the program ${JSON.stringify(name)} was not found here, so a conflict in its lockfile goes to a person. ` +
+                "Install it, add its directory to PATH, or write its full path",
+            },
+          ],
+    );
+  });
+}
+
 /** The agents that a role or an external reviewer of a served repository names. */
 function agentsInUse(config: HailConfig): Set<string> {
   const used = new Set<string>();
@@ -81,8 +114,8 @@ function agentsInUse(config: HailConfig): Set<string> {
 
 /**
  * Whether a worker with `--capabilities agent` could work on this machine:
- * its two directories, and for every agent in use its program and the
- * variables it signs in with.
+ * its two directories, for every agent in use its program and the variables it
+ * signs in with, and the programs that rebuild lockfiles.
  *
  * Invariants:
  * - Nothing is started, written or sent, and no secret is resolved.
@@ -119,6 +152,8 @@ export async function machineFindings(
         "Take it out of PATH: programs are looked up there",
     });
   }
+
+  warnings.push(...missingLockfilePrograms(config, runtime));
 
   let runners: Awaited<ReturnType<typeof composeRunners>>;
   try {

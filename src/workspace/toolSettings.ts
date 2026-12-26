@@ -19,7 +19,7 @@ const SETTINGS_FILES = [
   ...["mise.toml", ".mise.toml", "mise.*.toml", ".mise.*.toml", "mise.lock"],
   ...["**/.mise/**", "**/.config/mise/**", "**/mise/config.toml", "**/mise/config.*.toml"],
   // Python
-  ...[".python-version", ".python-versions", "setup.py"],
+  ...[".python-version", ".python-versions", "setup.py", "hatch_build.py"],
   // Rust, .NET (its project files are programs), Ruby, Gradle
   ...["rust-toolchain", "rust-toolchain.toml"],
   ...["global.json", "*.csproj", "*.fsproj", "*.vbproj", "*.props", "*.targets"],
@@ -208,13 +208,52 @@ function wordsIn(text: string): string[] {
   });
 }
 
-/** Of a `pyproject.toml`, only what names a registry or the program that builds: other paths are data. */
-const pythonNames = (text: string): string[] =>
-  wordsIn(
-    linesOf(text)
-      .filter((line) => /^\s*(?:backend-path|find-links|[\w.-]*index[\w-]*|url)\s*=/u.test(line))
-      .join("\n"),
-  );
+/** How many brackets a line of TOML opens and does not close, outside its texts and its comment. */
+function openBrackets(line: string): number {
+  const bare = line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/gu, "").replace(/#.*$/u, "");
+  return bare.split("[").length - bare.split("]").length;
+}
+
+/** The lines of a TOML file whose key matches, each with the lines that its list goes on over. */
+function listsOf(text: string, key: RegExp): string[] {
+  let open = 0;
+  return linesOf(text).filter((line) => {
+    const starts = open <= 0 && key.test(line);
+    if (starts) open = 0;
+    const taken = starts || open > 0;
+    if (taken) open += openBrackets(line.slice(starts ? line.indexOf("=") + 1 : 0));
+    return taken;
+  });
+}
+
+/**
+ * The directories and files that dependencies of a TOML manifest and its build
+ * hooks come from: a tool may run code there. The `path` of any other table is data.
+ */
+function pathSources(text: string): string[] {
+  let table = "";
+  return linesOf(text).flatMap((line) => {
+    if (/^\s*\[+[^\]=]+\]+\s*(?:#.*)?$/u.test(line)) table = line;
+    const isSource = line.includes("{") || /sources|dependencies|packages|hooks/u.test(table);
+    const paths = isSource
+      ? [...line.matchAll(/\bpath["']?\s*=\s*(?:"([^"]*)"|'([^']*)')/gu)].map(
+          ([, double, single]) => double ?? single ?? "",
+        )
+      : [];
+    const urls = line.match(/\bfile:[^\s"',;]+/gu) ?? [];
+    const found = [...paths, ...urls];
+    if (found.some((name) => /[${\\]/u.test(name))) throw new Error("a path with a variable");
+    return found;
+  });
+}
+
+/** Of a `pyproject.toml`, what names a registry, the program that builds or a source: other paths are data. */
+const pythonNames = (text: string): string[] => [
+  ...wordsIn(
+    listsOf(text, /^\s*(?:backend-path|find-links|[\w.-]*index[\w-]*|url)\s*=/u).join("\n"),
+  ),
+  ...pathSources(text),
+];
 
 const named = (...names: string[]): ReadFile["is"] => pathMatcher(names);
 
@@ -246,7 +285,11 @@ const READ_FILES: readonly ReadFile[] = [
     settings: (text) => pythonSettings(text, PYTHON_DATA_TABLE),
     names: pythonNames,
   },
-  { is: named("Pipfile"), settings: (text) => pythonSettings(text, PIPFILE_DATA_TABLE) },
+  {
+    is: named("Pipfile"),
+    settings: (text) => pythonSettings(text, PIPFILE_DATA_TABLE),
+    names: pathSources,
+  },
   {
     is: named(
       ...["*requirements*.txt", "*requirements*.in", "constraints*.txt"],

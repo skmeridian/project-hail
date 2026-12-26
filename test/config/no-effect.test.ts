@@ -247,13 +247,6 @@ describe("hail config check, for a setting without effect", () => {
     assert.match(line, /authz\.roles\.maintainer\.teams is set, but it has no effect on GitHub/u);
   });
 
-  it("says that the command of a lockfile is not run, and what its path does", () => {
-    const lockfiles = [{ path: "widgets.lock", regenerate: ["example-tool"] }];
-    const [line = "", ...others] = repo({ sync: { lockfiles } });
-    assert.deepEqual(others, []);
-    assert.match(line, /sync\.lockfiles is set, but its commands have no effect yet: .*person/u);
-  });
-
   it("says that the role for conflicts does not rotate, and only where that is set", () => {
     const roles = (resolve: Raw) => ({
       roles: { review: { agents: ["helper"] }, fix: { agents: ["helper"] }, resolve },

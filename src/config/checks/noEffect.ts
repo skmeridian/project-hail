@@ -130,11 +130,6 @@ const UNCHECKED: readonly {
     says: "it has no effect for this role: the first agent that can run takes every conflict",
   },
   {
-    of: ({ sync }) =>
-      sync.lockfiles.length === 0 ? [] : [{ name: "lockfiles", at: ["sync", "lockfiles"] }],
-    says: "its commands have no effect yet: a conflict in such a file goes to a person, never to an agent",
-  },
-  {
     of: ({ authz, forge }, { forges }) =>
       forges[forge]?.kind !== "github"
         ? []
