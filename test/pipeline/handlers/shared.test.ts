@@ -97,6 +97,15 @@ test("a role no runner offers halts", async () => {
   assert.ok("kind" in ticket && ticket.kind === "halt");
 });
 
+test("an agent that may read too much here is not started: no run row, no reservation", async () => {
+  const w = world();
+  w.agent.readingRefusal = "public";
+  const ticket = await openTicket(agentStepDeps(w.deps), turn(w));
+  assert.deepEqual(ticket, { kind: "reads-outside", refusal: "public" });
+  assert.equal(w.runs.started.length, 0);
+  assert.equal(w.budget.reserved.length, 0);
+});
+
 test("the agent gets the nonce, the head and no more than the run needs", async () => {
   const w = world();
   w.agents.script(() => ({ finalMessage: "answer" }));

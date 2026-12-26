@@ -1,0 +1,74 @@
+/** Builds what the live check talks through: the worker's own wiring, over the gate. */
+import { composeForges } from "../../src/cli/compose/forges.js";
+import { composeSecrets } from "../../src/cli/compose/secrets.js";
+import { parseConfig } from "../../src/config/parse.js";
+import type { Clock, Logger } from "../../src/core/types.js";
+import { GitHubApi } from "../../src/forge/github/api.js";
+import { createGitHubAppTokens, githubApiHeaders } from "../../src/forge/github/auth.js";
+import { FetchTransport } from "../../src/forge/transport.js";
+import type { CodeHost, RepoRef } from "../../src/forge/types.js";
+import type { FetchGate } from "./fetchGate.js";
+import type { Request } from "./safety.js";
+
+const FORGE = "main";
+/** Nothing is logged: the tool's one output is its table. */
+const SILENT: Logger = { event: () => undefined, child: () => SILENT };
+
+/** What the tool works with. */
+export interface LiveHost {
+  readonly repo: RepoRef;
+  /** The adapter behind the write guard, composed as a worker composes it. Its writes are off. */
+  readonly host: CodeHost;
+  /** For what the adapter has no call for. It carries the token that only reads. */
+  readonly api: GitHubApi;
+}
+
+/** `key` is a private key that was parsed already. */
+export async function buildHost(
+  { slug, appId }: Request,
+  key: string,
+  gate: FetchGate,
+  clock: Clock,
+): Promise<LiveHost> {
+  const config = parseConfig({
+    version: 1,
+    forges: {
+      [FORGE]: {
+        kind: "github",
+        auth: { type: "app", app_id: appId, private_key: "${env:APP_KEY}" },
+        // Only names the request budget here: no event is judged by it.
+        bot_id: String(appId),
+        webhook: { enabled: false },
+        // A forge needs one of the two. No poller is ever started.
+        polling: { enabled: true },
+      },
+    },
+    default_forge: FORGE,
+    // The configuration needs an agent. None is ever started.
+    agents: { none: { type: "cli", adapter: "none", auth: { mode: "subscription" } } },
+    defaults: {
+      trust: { maintainers: [{ id: "1", login: "nobody" }] },
+      roles: { review: { agents: ["none"] }, fix: { agents: ["none"] } },
+    },
+    repos: { [slug]: { mode: "shadow" } },
+  });
+  const secrets = composeSecrets(config, {
+    env: { APP_KEY: key },
+    files: { readText: () => Promise.reject(new Error("no file is read here")) },
+    now: () => clock.now(),
+  });
+  const { fetch } = gate;
+  const forges = await composeForges(config, { secrets, fetch, clock, log: SILENT }, () => "off");
+  const tokens = createGitHubAppTokens({ fetch, clock, issuer: String(appId), privateKey: key });
+  const transport = new FetchTransport({
+    baseUrl: "https://api.github.com",
+    ...{ fetch, clock },
+    tokens: tokens.forUse("read"),
+    defaultHeaders: githubApiHeaders(),
+  });
+  return {
+    repo: { forgeId: FORGE, slug },
+    host: forges.get(FORGE),
+    api: new GitHubApi({ transport, now: () => clock.now() }),
+  };
+}

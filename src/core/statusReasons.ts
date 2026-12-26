@@ -163,6 +163,8 @@ const AUTHOR: Readonly<Record<string, string>> = {
   conflict: "The branch conflicts with its base branch.",
   draft: "The pull request is still a draft.",
   "fork-head": "The branch is in a fork, and Hail never pushes to a fork.",
+  "shared-branch":
+    "Its branch is one that others work from, such as the default branch, and Hail never pushes to that.",
   "not-open": "The pull request is not open.",
   "pr-closed": "The pull request is closed.",
   "pr-gone": "The pull request does not exist any more.",
@@ -351,6 +353,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
 
 /** What only whoever runs Hail can move. */
 const OPERATOR: Readonly<Record<string, string>> = {
+  "agent-reads-outside":
+    "The AI agent may be able to read files outside its checkout, so it was not started.",
   "agent-paused": "The AI agent for this step is paused.",
   auth: "The sign-in of an AI agent does not work any more.",
   budget: "A budget ran out.",

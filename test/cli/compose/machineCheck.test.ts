@@ -13,6 +13,7 @@ interface Machine {
   readonly env?: Readonly<Record<string, string>>;
   readonly programs?: readonly string[];
   readonly missingDirs?: boolean;
+  readonly mode?: "live" | "shadow";
 }
 
 const ACCOUNT = "invented-value-of-a-variable";
@@ -22,9 +23,11 @@ const claude = (more: Raw = {}): Raw => ({
 });
 
 function look(agents: Raw, machine: Machine = {}, more: Raw = {}): Promise<MachineFindings> {
+  const { mode = "shadow" } = machine;
   const config = parseConfig(
     minimal({
-      ...{ agents, workspace: { root: "/w", host_root: "/h", accept_detection_only: true } },
+      ...{ agents, repos: { "octo-org/widgets": { mode } } },
+      workspace: { root: "/w", host_root: "/h", accept_detection_only: true },
       ...more,
     }),
   );
@@ -53,6 +56,12 @@ describe("what hail config check --here says about this machine", () => {
     assert.deepEqual(found.problems, []);
     assert.doesNotMatch(texts(found.warnings), /signed in/u);
     assert.match(formatMachine(found), /this machine: nothing found that keeps Hail from working/u);
+  });
+
+  it("says for a live repository which agent can read outside its checkout", async () => {
+    const { problems } = await look({ helper: claude() }, { mode: "live" });
+    assert.match(texts(problems), /roles\.fix: the agent helper can read files outside/u);
+    assert.doesNotMatch(texts(problems), /roles\.review/u);
   });
 
   it("says when a directory is missing, as a worker does at its start", async () => {

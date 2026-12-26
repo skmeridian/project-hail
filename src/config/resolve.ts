@@ -16,7 +16,7 @@ type Root = z.output<typeof root>;
 const REPLACE_WHOLE: ReadonlySet<string> = new Set(["consent"]);
 
 /** Keys of a repository entry that are not settings. */
-const ENTRY_ONLY = new Set(["forge", "enabled", "mode"]);
+const ENTRY_ONLY = new Set([...["forge", "enabled", "mode"], "accept_agents_read_worker_files"]);
 
 /**
  * Builds each repository's resolved view and checks the rules that span
@@ -95,6 +95,7 @@ export function resolveConfig(
       ...viewOf(settings, mode, owned === undefined || owned.includes(slug.toLowerCase())),
       slug,
       forge: forgeId,
+      accept_agents_read_worker_files: entry.accept_agents_read_worker_files,
     };
   }
 
@@ -115,6 +116,7 @@ function viewOf(
     ...settings,
     enabled: mode !== "off",
     mode,
+    accept_agents_read_worker_files: [],
     owned,
     trust: {
       maintainers: authz.roles.maintainer.users,
