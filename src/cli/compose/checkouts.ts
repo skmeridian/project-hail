@@ -89,6 +89,7 @@ export interface CheckoutPortOptions {
   /** Where the commit of a shadow run is kept. */
   readonly shadowCommits: Pick<ShadowCommitStore, "save" | "read">;
   readonly clock: Clock;
+  readonly log: Logger;
   /** A larger patch is not stored. */
   readonly maxPatchBytes: number;
   /** Absent: claims are observed as `not-run`, so none is ever verified and no thread is resolved. */
@@ -256,12 +257,18 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         const limits = { maxBytes: MAX_SHADOW_BUNDLE_BYTES, signal };
         const bundled = await bundleCommit(git, workspace, commit, limits);
         if (bundled === "too-large") return bundled;
+        // Only people read the patch, so the round goes on without one.
         const change = await commitChange(
           git,
           workspace,
           { from: remoteSha, to: accepted },
           { maxBytes: MAX_SHADOW_PATCH_BYTES, signal },
-        );
+        ).catch((error: unknown) => {
+          if (signal.aborted) throw error;
+          const reason = error instanceof Error ? error.name : "unknown";
+          options.log.event("fix.shadow-patch-missing", { head: bundled.headSha, reason });
+          return null;
+        });
         await options.shadowCommits.save(request.threadKey, bundled, change, clock.now());
         return "kept";
       },
@@ -477,7 +484,7 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
         pushPolicy: input.pushPolicyFor(repo),
       }),
     shadowCommits: input.shadowCommits,
-    ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
+    ...{ git, clock, log, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
     ...(runFixChecks === undefined ? {} : { runFixChecks }),
   });
