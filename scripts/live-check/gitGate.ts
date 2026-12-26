@@ -3,6 +3,7 @@
  * this looks at the finished argument list and environment of every process
  * and refuses before one starts. Whatever is not named here is refused.
  */
+import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import { isFullCommitId } from "../../src/util/commitId.js";
@@ -54,7 +55,7 @@ const REQUIRED: Readonly<Record<string, string>> = {
   GIT_NO_REPLACE_OBJECTS: "1",
   GIT_GRAFT_FILE: "/dev/null",
 };
-/** Variables that name a place, which must be inside the run's own folder. */
+/** Variables that name a place, which must be inside the run's own folder: see {@link placeRefusal}. */
 const PLACES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_ALTERNATE_OBJECT_DIRECTORIES"] as const;
 const PEOPLE = /^GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)$/u;
 const HEADER = {
@@ -83,10 +84,58 @@ export interface GitGate extends Exec {
 const same = (actual: readonly string[], wanted: readonly string[]): boolean =>
   actual.length === wanted.length && wanted.every((word, index) => word === actual[index]);
 
-/** Whether a path is the folder or below it. */
-function inside(folder: string, place: string): boolean {
-  const way = path.relative(folder, path.resolve(folder, place));
+/**
+ * Where a path really is, with every link followed. What does not exist yet is
+ * placed by the part that does. Null when that cannot be told.
+ */
+async function realPlace(place: string): Promise<string | null> {
+  try {
+    return await realpath(place);
+  } catch {
+    // A link to nothing is there, but where it leads is not known.
+    const isThere = await lstat(place).then(
+      () => true,
+      () => false,
+    );
+    const parent = path.dirname(place);
+    if (isThere || parent === place) return null;
+    const above = await realPlace(parent);
+    return above === null ? null : path.join(above, path.basename(place));
+  }
+}
+
+/** Whether a path, seen from `from`, really is the folder or below it. */
+async function inside(folder: string, from: string, place: string): Promise<boolean> {
+  // Behind a link `..` leads elsewhere than the text says.
+  if (place.split(/[/\\]/u).includes("..")) return false;
+  const [root, real] = [await realPlace(folder), await realPlace(path.resolve(from, place))];
+  if (root === null || real === null) return false;
+  const way = path.relative(root, real);
   return !path.isAbsolute(way) && way.split(path.sep)[0] !== "..";
+}
+
+/**
+ * Why a command would work outside the run's own folder, or null. Without
+ * `GIT_DIR` git looks for a repository by itself, from the working directory
+ * upwards, so only `init`, which makes one, may go without it.
+ */
+async function placeRefusal(
+  { cwd, env }: Pick<ExecSpec, "cwd" | "env">,
+  [command, ...rest]: readonly string[],
+  folder: string,
+): Promise<string | null> {
+  if (!(await inside(folder, folder, cwd)))
+    return "a working directory outside the run's own folder";
+  if (command !== "init" && (env["GIT_DIR"] ?? "") === "") return "the variable GIT_DIR is missing";
+  for (const name of PLACES) {
+    for (const place of env[name]?.split(path.delimiter) ?? []) {
+      if (!(await inside(folder, cwd, place))) {
+        return `the variable ${name} names a place outside the run's own folder`;
+      }
+    }
+  }
+  const made = command === "init" && rest.includes("--") ? (rest.at(-1) ?? "") : cwd;
+  return (await inside(folder, cwd, made)) ? null : "a new repository outside the run's own folder";
 }
 
 function branchRules({ slug, run, defaultBranch }: GitScope) {
@@ -133,7 +182,7 @@ function remoteRefusal(args: readonly string[], scope: GitScope): string | null 
 }
 
 /** Why the environment is not the one `GitRunner` builds, or null. It names the variable, never its value. */
-function envRefusal(env: ExecSpec["env"], isRemote: boolean, folder: string): string | null {
+function envRefusal(env: ExecSpec["env"], isRemote: boolean): string | null {
   for (const [name, value] of Object.entries(REQUIRED)) {
     if (env[name] !== value) return `the variable ${name} is missing or changed`;
   }
@@ -141,12 +190,7 @@ function envRefusal(env: ExecSpec["env"], isRemote: boolean, folder: string): st
     const upper = name.toUpperCase();
     if (upper.endsWith("_PROXY")) return `the variable ${name}, a proxy`;
     if (!upper.startsWith("GIT_") || name in REQUIRED || PEOPLE.test(name)) continue;
-    if (PLACES.some((place) => place === name)) {
-      if (!value.split(path.delimiter).every((place) => inside(folder, place))) {
-        return `the variable ${name} names a place outside the run's own folder`;
-      }
-      continue;
-    }
+    if (PLACES.some((place) => place === name)) continue;
     const isHeader =
       isRemote &&
       (name === "GIT_CONFIG_VALUE_0"
@@ -157,22 +201,26 @@ function envRefusal(env: ExecSpec["env"], isRemote: boolean, folder: string): st
   return null;
 }
 
-/** Why a process may not start, or null. Pure but for the switch in `scope`. */
-export function gitRefusal(spec: Pick<ExecSpec, "command" | "args" | "env">, scope: GitScope) {
+/** Why a process may not start, or null. It reads the switch in `scope` and where paths lead. */
+export async function gitRefusal(
+  spec: Pick<ExecSpec, "command" | "args" | "env" | "cwd">,
+  scope: GitScope,
+): Promise<string | null> {
   if (spec.command !== "git") return "another program";
   const fixed = spec.args.slice(0, FIXED.length);
   const [flag, files = "", command = "", ...rest] = spec.args.slice(FIXED.length);
   const isRemote = command === "ls-remote" || command === "fetch" || command === "push";
   const wanted = `protocol.file.allow=${isRemote ? "never" : "user"}`;
   if (!same(fixed, FIXED) || flag !== "-c" || files !== wanted) return "other fixed options";
-  const why = envRefusal(spec.env, isRemote, scope.folder);
+  const why = envRefusal(spec.env, isRemote);
   if (why !== null) return why;
-  if (isRemote) return remoteRefusal([command, ...rest], scope);
+  const place = (): Promise<string | null> => placeRefusal(spec, [command, ...rest], scope.folder);
+  if (isRemote) return remoteRefusal([command, ...rest], scope) ?? (await place());
   if (!LOCAL.has(command)) return "a command that is not on the list";
   if (rest.some((word) => ADDRESS.test(word))) return "an address in a local command";
   if (rest.some((word) => PROGRAM.test(word)))
     return "an option that names a program or a template";
-  return null;
+  return place();
 }
 
 /** Wraps the way git is started. A refusal throws, and is counted by its reason. */
@@ -181,7 +229,7 @@ export function createGitGate(exec: Exec, scope: GitScope): GitGate {
   return {
     refused,
     run: async (spec) => {
-      const why = gitRefusal(spec, scope);
+      const why = await gitRefusal(spec, scope);
       if (why === null) return exec.run(spec);
       refused.push(`git: ${why}`);
       throw new GateRefusedError(`the live check refused a git command: ${why}`);
