@@ -295,8 +295,47 @@ export const modeCheck: RunCheckFactory = (deps, ctx) => async () => {
   return { reason: "mode-changed", error: ownershipLost() };
 };
 
+/**
+ * The pull request was merged or closed while a run was watched. The result
+ * does not count. {@link stoppableStep} ends the job with reason `pr-closed`.
+ */
+export class PullRequestClosedError extends Error {
+  constructor(readonly state: "closed" | "merged") {
+    super(`the pull request is ${state}`);
+    this.name = "PullRequestClosedError";
+  }
+}
+
+/**
+ * Whether the pull request is still open. Merged or closed, nothing of the run
+ * can be posted or pushed, so it ends. A draft is open.
+ *
+ * As with consent, the event waits behind the running step. So the check looks
+ * at what is queued, and asks the code host when that event is there, then
+ * once a minute while it stays, and every five minutes without one. A read
+ * that fails ends nothing and is repeated after a minute.
+ */
+export const closedCheck: RunCheckFactory = (deps, ctx) => {
+  const { threadKey } = ctx.job;
+  const now = (): number => ctx.clock.now().getTime();
+  let due = now() + CONSENT_LOOK_MS;
+  let notBefore = 0;
+  return async () => {
+    const pr = prOf(deps, ctx.job);
+    if (pr === null || now() < notBefore) return null;
+    const waiting = await deps.jobs.list({ threadKey, states: ["queued"], kinds: ["pr.closed"] });
+    if (waiting.length === 0 && now() < due) return null;
+    // Until the read below succeeded: however it fails, it is not repeated at once.
+    due = notBefore = now() + CONSENT_RETRY_MS;
+    const { state } = await deps.forges.get(pr.repo.forgeId).prs.get(pr);
+    due = now() + CONSENT_LOOK_MS;
+    if (state === "open") return null;
+    return { reason: "pr-closed", error: new PullRequestClosedError(state) };
+  };
+};
+
 /** What is asked while an agent or a check command of a fix runs. */
-export const RUN_CHECKS: readonly RunCheckFactory[] = [modeCheck, consentCheck];
+export const RUN_CHECKS: readonly RunCheckFactory[] = [modeCheck, consentCheck, closedCheck];
 
 /** How a watched run ended: what it gave back, and the stop that ended it, if one did. */
 export interface Watched<T> {
@@ -368,7 +407,13 @@ export function watchRuns(
   };
 }
 
-/** Wraps the handler of a step with a {@link watchRuns}: a run that lost its consent ends the job as `no-consent`. */
+/**
+ * Wraps the handler of a step. A run that lost its consent ends the job as
+ * `no-consent`. A run whose pull request was merged or closed ends it as
+ * `pr-closed`, with the summary the review uses when it finds that after the
+ * run. Fix runs, external agent reviews and conflict runs are wrapped the
+ * same way, so each ends before a push or a post.
+ */
 export function stoppableStep(create: HandlerFactory): HandlerFactory {
   return (deps) => {
     const handler = create(deps);
@@ -377,6 +422,14 @@ export function stoppableStep(create: HandlerFactory): HandlerFactory {
         return await handler(ctx);
       } catch (error) {
         if (error instanceof OffFoundError) return endByFound(error, ctx);
+        if (error instanceof PullRequestClosedError) {
+          return {
+            kind: "superseded",
+            reason: "pr-closed",
+            summary: `the pull request is ${error.state}`,
+            followUps: [],
+          };
+        }
         if (error instanceof ConsentWithdrawnError) return withoutConsent(error.consent);
         throw error;
       }

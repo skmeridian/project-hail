@@ -7,6 +7,7 @@ import type { JobKind, JsonObject, Outcome } from "../../../src/core/types.js";
 import { HostError } from "../../../src/forge/types.js";
 import type { Actor, Comment, ConsentPolicy, PrRef } from "../../../src/forge/types.js";
 import type { OptInByRole } from "../../../src/pipeline/consent/index.js";
+import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import {
   CONSENT_LOOK_MS,
@@ -15,8 +16,10 @@ import {
   watchRuns,
 } from "../../../src/pipeline/handlers/runWatch.js";
 import type { RunCheck, RunStop } from "../../../src/pipeline/handlers/runWatch.js";
+import type { Finding } from "../../../src/pipeline/types.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import { BOB, BOT, MONA } from "./harness.js";
-import { answer, world } from "./support.js";
+import { THREAD, answer, world } from "./support.js";
 
 type World = ReturnType<typeof world>;
 
@@ -552,6 +555,179 @@ describe("a running agent", () => {
       );
     }
   });
+});
+
+const F1: Finding = {
+  id: "F1",
+  severity: "MAJOR",
+  title: "Off by one",
+  body: "The loop stops early.",
+  file: "src/widget.ts",
+  line: 2,
+};
+
+const fixed = answer((request) => ({
+  summary: "Fixed the loop bound.",
+  startHead: request.headSha,
+  commits: ["c".repeat(40)],
+  dispositions: [
+    {
+      finding: "F1",
+      kind: "fixed",
+      sha: "c".repeat(40),
+      test: "test/widget.test.ts",
+      testName: "counts",
+    },
+  ],
+  evidence: [{ command: "pnpm test", outcome: "passed" }],
+  threadReplies: [],
+}));
+
+/** An opted-in pull request whose head has one open finding, ready for the fixer. */
+async function withFinding(w: World): Promise<void> {
+  await w.verdicts.record({
+    ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
+    detail: { ...verdictDetail("Problems found.", [F1], false), ...ON_MAIN },
+  });
+}
+
+const fix = (w: World): Promise<OutcomeWithFollowUps> => {
+  const handler = registerHandlers(w.deps).get("run.fixer");
+  assert.ok(handler);
+  return Promise.resolve(handler(w.context("run.fixer")));
+};
+
+describe("a pull request that is merged or closed while a run goes on", () => {
+  for (const mode of ["live", "shadow"] as const) {
+    it(`ends a review when the pull request is merged (${mode})`, async () => {
+      const w = world();
+      w.harness.mode = mode;
+      const run = script(w, async () => {
+        w.host.editPr(w.pr, { state: "merged" }, "alice");
+        await event(w, "pr.closed");
+        await later(w, RUN_LOOK_MS);
+      });
+      const outcome: OutcomeWithFollowUps = await review(w);
+      assert.equal(run.stopped, true);
+      assert.deepEqual([outcome.kind, outcome.reason], ["superseded", "pr-closed"]);
+      assert.equal(outcome.summary, "the pull request is merged");
+      assert.deepEqual(outcome.followUps ?? [], []);
+      assert.deepEqual([w.verdicts.rows, w.posted()], [[], []]);
+      assert.equal(w.budget.settled.length, 1, "what it used is counted");
+      assert.equal(w.checkouts.released, 1);
+      assert.deepEqual(
+        w.log.events.filter(({ name }) => name === "run.stopped").map(({ fields }) => fields),
+        [{ reason: "pr-closed" }],
+      );
+    });
+
+    it(`ends a fix when the pull request is closed, and keeps the work (${mode})`, async () => {
+      const w = world();
+      w.harness.mode = mode;
+      await withFinding(w);
+      let stopped = false;
+      w.agents.script(async (_runner, request) => {
+        w.host.editPr(w.pr, { state: "closed" }, "alice");
+        await event(w, "pr.closed");
+        await later(w, RUN_LOOK_MS);
+        stopped = request.signal?.aborted === true;
+        return fixed(_runner, request);
+      });
+      const outcome = await fix(w);
+      assert.equal(stopped, true);
+      assert.deepEqual([outcome.kind, outcome.reason], ["superseded", "pr-closed"]);
+      assert.equal(outcome.summary, "the pull request is closed");
+      assert.deepEqual(outcome.followUps ?? [], []);
+      assert.ok(!w.fixCheckouts.calls.some((call) => call.startsWith("push")));
+      assert.deepEqual(w.posted(), []);
+      assert.ok(w.fixCheckouts.calls.includes("preserve"), "the paid work is kept as a patch");
+      assert.equal(w.fixCheckouts.released, 1);
+      assert.equal(w.budget.settled.length, 1, "what it used is counted");
+    });
+  }
+
+  it("goes on when the pull request cannot be read, and ends once it can be read as merged", async () => {
+    const w = world();
+    const run = script(w, async (signal) => {
+      w.host.editPr(w.pr, { state: "merged" }, "alice");
+      await event(w, "pr.closed");
+      w.host.fail("prs.get", "transient", { times: 1 });
+      await later(w, RUN_LOOK_MS);
+      assert.equal(signal.aborted, false);
+      assert.ok(w.log.events.some(({ name }) => name === "run.look.warn"));
+      await later(w, RUN_LOOK_MS);
+      assert.equal(signal.aborted, false, "a failed read is not repeated at once");
+      await later(w, CONSENT_RETRY_MS);
+    });
+    const outcome = await review(w);
+    assert.equal(run.stopped, true);
+    assert.equal(outcome.reason, "pr-closed");
+    assert.equal(outcome.summary, "the pull request is merged");
+    assert.deepEqual(w.posted(), []);
+  });
+
+  it("finds a merge without its event after five minutes, and asks nothing before", async () => {
+    const w = world();
+    const run = script(w, async (signal) => {
+      w.host.editPr(w.pr, { state: "merged" }, "alice");
+      const before = reads(w);
+      for (let ms = RUN_LOOK_MS; ms < CONSENT_LOOK_MS; ms += RUN_LOOK_MS) {
+        await later(w, RUN_LOOK_MS);
+      }
+      assert.deepEqual([signal.aborted, reads(w) - before], [false, 0]);
+      await later(w, RUN_LOOK_MS);
+    });
+    assert.equal((await review(w)).reason, "pr-closed");
+    assert.equal(run.stopped, true);
+  });
+
+  it("goes on when the pull request was closed and is open again, at one look a minute", async () => {
+    const w = world();
+    const run = script(w, async () => {
+      await event(w, "pr.closed");
+      const before = reads(w);
+      for (let ms = 0; ms < 2 * CONSENT_RETRY_MS; ms += RUN_LOOK_MS) await later(w, RUN_LOOK_MS);
+      assert.equal(reads(w) - before, 2);
+    });
+    assert.equal((await review(w)).reason, "review-pass");
+    assert.equal(run.stopped, false);
+  });
+
+  it("goes on while the pull request is only a draft", async () => {
+    const w = world();
+    const run = script(w, async () => {
+      w.host.editPr(w.pr, { draft: true }, "alice");
+      await later(w, CONSENT_LOOK_MS);
+    });
+    assert.equal((await review(w)).reason, "review-pass");
+    assert.equal(run.stopped, false);
+    assert.equal(w.posted().length, 1);
+  });
+
+  for (const mode of ["live", "shadow"] as const) {
+    it(`pushes and posts nothing when the pull request is closed during the checks (${mode})`, async () => {
+      const w = world();
+      w.harness.mode = mode;
+      await withFinding(w);
+      let stopped = false;
+      w.fixCheckouts.checkRuns = [{ kind: "none" }];
+      w.fixCheckouts.duringChecks = async (signal) => {
+        w.host.editPr(w.pr, { state: "closed" }, "alice");
+        await event(w, "pr.closed");
+        await later(w, RUN_LOOK_MS);
+        stopped = signal.aborted;
+      };
+      w.agents.script(fixed);
+      const outcome = await fix(w);
+      assert.equal(stopped, true);
+      assert.equal(outcome.reason, "pr-closed");
+      assert.equal(outcome.summary, "the pull request is closed");
+      assert.ok(!w.fixCheckouts.calls.some((call) => call.startsWith("push")));
+      assert.deepEqual(w.posted(), []);
+      assert.ok(w.fixCheckouts.calls.includes("preserve"));
+      assert.equal(w.fixCheckouts.released, 1);
+    });
+  }
 });
 
 describe("watchRuns", () => {
