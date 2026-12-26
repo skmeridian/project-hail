@@ -84,6 +84,9 @@ export function standingState(
   return own.conclusion === "success" ? "success" : "failure";
 }
 
+/** Thrown when the turn of a write comes and it is not due any more. Nothing was sent. */
+class NotDueError extends Error {}
+
 /** What to publish, and where. */
 export interface ReviewCheck {
   readonly threadKey: string;
@@ -100,7 +103,11 @@ export interface ReviewCheck {
    * there is taken back for it.
    */
   readonly stopped?: { readonly reason: string; readonly words: string };
-  /** Asked right before the write; false sends nothing. */
+  /**
+   * Whether this is still what to publish; false sends nothing. Asked before
+   * the write is handed on and again when its turn comes, because it may wait
+   * behind others.
+   */
   readonly still?: () => Promise<boolean>;
   /** The check results at the commit the check goes to, when the caller has just read them. */
   readonly runs?: readonly CheckRun[];
@@ -142,7 +149,7 @@ async function turnAtQueue(
  * - Off by default, and nothing is written or reserved in shadow mode.
  * - What stands is read from the code host and recognised by the producer's
  *   stable id, never by the name alone, which any other app may use.
- * - Consent is read again immediately before the write, and the write goes
+ * - Consent and `still` are read again immediately before the write leaves, after every wait, and the write goes
  *   through {@link effect}, fenced by the job's lease and the ownership epoch.
  *   One write needs no consent (ADR 0011): a success that stands on the
  *   commit of a merge queue goes back to pending when a hold, a request
@@ -184,8 +191,19 @@ export async function publishReviewCheck(
     queueCommit !== undefined &&
     state === "pending" &&
     standing === "success";
-  if (!takesBack && !(await readConsentOrRetry(deps, scope.pr)).granted) return "off";
-  if (still !== undefined && !(await still())) return "off";
+  const due = async (): Promise<boolean> => {
+    if (!takesBack && !(await readConsentOrRetry(deps, scope.pr)).granted) return false;
+    return still === undefined || (await still());
+  };
+  if (!(await due())) return "off";
+  // Set when a read at the last moment failed: its error says nothing about the right to publish.
+  let unread = false;
+  const wanted = async (): Promise<void> => {
+    unread = true;
+    const stillDue = await due();
+    unread = false;
+    if (!stillDue) throw new NotDueError("the check is not due any more");
+  };
   const summary =
     queueCommit === undefined ? SUMMARIES[state] : queueSummary(check, scope.pr.number);
   try {
@@ -196,11 +214,13 @@ export async function publishReviewCheck(
       { threadKey, kind: REVIEW_CHECK_EFFECT, key, head },
       () => publish(repo, { name, sha: at, state, summary }),
       async () => ({ happened: standingState(await read(), name, source) === state }),
+      wanted,
     );
     if (result.status === "not-owned") throw ownershipLost();
     if (result.status === "shadowed") return "off";
   } catch (error) {
-    if (isHostError(error, "forbidden")) return refused("forbidden");
+    if (error instanceof NotDueError) return "off";
+    if (!unread && isHostError(error, "forbidden")) return refused("forbidden");
     throw error;
   }
   const where = queueCommit === undefined ? {} : { queueCommit };
