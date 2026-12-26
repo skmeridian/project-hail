@@ -31,7 +31,7 @@ const canBeNamed = (path: string): boolean =>
  * even the merges are too many, the last entry is `more`.
  */
 export function judgeBaseMerges({ found, unjudged }: BaseMerges): JudgedScan {
-  const whole = (merge: string, because: string) => [{ merge, what: "not-judged", because }];
+  const whole = (merge: string, because: string): StoredFinding[] => [{ merge, what: "not-judged", because }];
   const named = (few: boolean): StoredFinding[] =>
     found.flatMap(({ merge, lost }) => {
       if (!lost.every(canBeNamed)) return whole(merge, "path-not-readable");
