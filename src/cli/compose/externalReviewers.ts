@@ -29,6 +29,10 @@ const DECLINED = "the reviewer answered that it did not review";
  *   an account is a bot, so its kind is left open and not compared.
  */
 export function toReviewerSpec(id: string, reviewer: ReviewerConfig): ReviewerSpec {
+  if (reviewer.type === "agent") {
+    // `workerStartProblems` names the setting before anything is built.
+    throw new ReviewerSpecError(id, "is an agent, which this build cannot run as a reviewer yet");
+  }
   const policy: ReviewerPolicy = {
     maxSummonsPerHead: reviewer.max_summons_per_head,
     silenceMinutes:
@@ -85,9 +89,6 @@ export function toReviewerSpec(id: string, reviewer: ReviewerConfig): ReviewerSp
         // A check cannot be asked; it reports by itself or not at all.
         policy: { ...policy, autoReviewsOnPush: true },
       };
-    case "agent":
-      // `workerStartProblems` names the setting before anything is built.
-      throw new ReviewerSpecError(id, "is an agent, which this build cannot run as a reviewer yet");
   }
 }
 
