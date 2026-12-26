@@ -908,7 +908,7 @@ Let the command print its failures as well: the fixer gets the output and not th
   - several tests in one place share a name and ended differently;
   - a test that passes without the fix did not run with it;
   - the command failed twice, through other tests each time.
-- **A coverage limit belongs in a command of its own.** When a test fails already, the limit gives the same exit code and stands in no report, so nobody can see it. The same holds for every other check that is no test.
+- **A coverage limit belongs in a command of its own.** When a test fails already, the limit gives the same exit code and stands in no report, so nobody can see it. The same holds for every other check that is no test. Vitest says nothing in its JSON about a hook that fails inside a `describe`, so such an error stays unseen beside a test that fails already.
 - The merge gate is as strict as before: a required check that is red on the code host still blocks the merge.
 - It is one file for each command, at most 16 MiB. A tool that writes a directory of reports cannot be used here, nor can a runner that starts once per package and writes the same file each time; configure one command per package.
 - The report is written by code of the pull request. Hail reads it as data: it follows no link, loads nothing the file names, and passes the names of tests through the same filters as other untrusted text. What it says is evidence and no proof, like the exit code.
