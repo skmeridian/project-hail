@@ -30,6 +30,8 @@ export interface ProcessBase {
   readonly protect: (value: string) => void;
   /** Finds registered values in a text. */
   readonly secrets: Pick<SecretValueRegistry, "spans" | "scrub">;
+  /** Reads the credential a setting refers to; see {@link ComposedSecrets.read}. */
+  readonly readSecret: ComposedSecrets["read"];
 }
 
 /** The slugs this instance serves. @throws {ComposeError} when there is none. */
@@ -137,6 +139,7 @@ export async function composeBase(
   return {
     ...{ log, forges, forgeDeps, db },
     secrets: secrets.registry,
+    readSecret: (setting) => secrets.read(setting),
     protect: (value) => {
       secrets.protect(value);
     },

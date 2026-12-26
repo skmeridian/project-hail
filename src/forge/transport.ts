@@ -25,7 +25,7 @@ export type FetchFn = (
     headers: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
-    redirect: "follow";
+    redirect: "follow" | "manual";
   },
 ) => Promise<FetchResponse>;
 

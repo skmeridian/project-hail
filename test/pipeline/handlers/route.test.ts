@@ -417,14 +417,14 @@ describe("router", () => {
     }
   });
 
-  it("stands down a closed pull request and queues the workspace cleanup", async () => {
+  it("stands down a closed pull request and queues nothing", async () => {
     const harness = createHarness();
     const pr = harness.addOptedInPr();
     await harness.run(harness.jobFor("pr.opened", pr.ref));
     harness.host.editPr(pr.ref, { state: "closed" });
     const report = await harness.run(harness.jobFor("pr.closed", pr.ref));
     assert.equal(report.job.outcome?.reason, "pr-closed");
-    assert.deepEqual(kinds(report.queued), ["run.cleanup-workspace"]);
+    assert.deepEqual(kinds(report.queued), []);
     assert.equal(await harness.optIns.get(harness.threadKey(pr.ref)), null);
     assert.deepEqual([...harness.threads.closed], [harness.threadKey(pr.ref)]);
 

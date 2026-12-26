@@ -390,14 +390,18 @@ describe("assessBody: parsing", () => {
   });
 
   it("uses configured markers", () => {
-    const markers = { hold: "loop:wait", requireEvidence: "loop:prove", specPrefix: "Rule:" };
+    const markers = {
+      hold: ["loop:wait", "bot:hold-merge"],
+      requireEvidence: "loop:prove",
+      specPrefix: "Rule:",
+    };
     const trust = assessBody(
       body("Rule: stay small\nSpec: ignored\n<!-- loop:wait -->\n<!-- bot:hold-merge -->"),
       policy,
       markers,
     );
     assert.deepEqual(trust.specLines, ["stay small"]);
-    assert.deepEqual(trust.holds, [""]);
+    assert.deepEqual(trust.holds, ["", ""], "the default word holds after a rename, too");
   });
 });
 
