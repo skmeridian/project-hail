@@ -41,7 +41,8 @@ import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
 import { toTrustPolicy } from "./access.js";
-import { toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
+import { smallestRunOf, toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
+import type { BudgetedRole } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeCheckouts } from "./checkouts.js";
 import { claimSettingsFor } from "./claimTests.js";
@@ -270,7 +271,14 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     return settings;
   };
   // Settings that cannot be honoured stop the worker here, not the first fix job.
-  for (const repo of Object.values(config.repos)) fixSettingsOf(repo);
+  const budgetedRoles = Object.entries(config.repos).flatMap(([slug, repo]): BudgetedRole[] => {
+    const fix = fixSettingsOf(repo)?.fix ?? null;
+    if (routeRepo(config, slug) === "drop") return [];
+    const { review } = toAgentRepoSettings(config, repo, reviewer);
+    return [review, fix].flatMap((settings) =>
+      settings === null ? [] : [{ repo: slug, settings }],
+    );
+  });
   const assignmentOf = (repo: RepoRef, role: string): RoleAssignment | undefined => {
     const found = repoOf(repo);
     if (found === null) return undefined;
@@ -385,6 +393,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     onExhaustion: createOnExhaustion({
       ...{ breakers, clock, log, candidates, metrics: input.metrics },
       policy: toExhaustionConfig(config),
+      smallestRun: (limit) =>
+        smallestRunOf(budgetedRoles, limit, config.budgets.unpriced_reservation_usd),
     }),
     agents: {
       run: (runner, request) => {
