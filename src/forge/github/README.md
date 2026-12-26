@@ -78,7 +78,7 @@ An event whose sender is one of the configured `selfAccountIds` or `selfLogins` 
 - Every write that depends on a commit carries the expected head; GitHub's refusal is `head_moved`.
 - A merge is never sent twice. An unknown outcome is settled by reading the pull request.
 - A thread reply is read back and must be published before the call returns.
-- With a `readTransport`, every GET and GraphQL query uses a credential that cannot write.
+- With a `readTransport`, every GET and GraphQL query uses a credential that cannot write. One question about the writing credential itself is asked with that one: whether it may push to a branch with classic protection.
 
 Every call, its documentation, the permission it needs and what was verified live are listed in [`docs/forges/github.md`](../../../docs/forges/github.md).
 
