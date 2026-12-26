@@ -404,11 +404,12 @@ export class PgResourceStore implements ResourceStore {
     );
   }
 
+  /** On the database's clock: other hosts compare it, and this host's clock may be wrong. */
   async heartbeatHost(host: string): Promise<void> {
     await this.db.query(
-      `INSERT INTO resource_host (host, last_seen_at) VALUES ($1, $2)
+      `INSERT INTO resource_host (host, last_seen_at) VALUES ($1, clock_timestamp())
        ON CONFLICT (host) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at`,
-      [host, this.now()],
+      [host],
     );
   }
 
@@ -423,13 +424,20 @@ export class PgResourceStore implements ResourceStore {
     }));
   }
 
+  async hostClock(): Promise<Date> {
+    const { rows } = await this.db.query("SELECT clock_timestamp() AS now");
+    const [row] = rows;
+    if (row === undefined) throw new TypeError("the database's clock could not be read");
+    return date(row, "now");
+  }
+
   async setDiskBlocked(host: string, reason: string | null): Promise<boolean> {
     const now = this.now();
     // Make sure the row exists, then flip the flag in one conditional update:
     // of any number of concurrent callers, exactly one sees a change.
     await this.db.query(
-      `INSERT INTO resource_host (host, last_seen_at) VALUES ($1, $2) ON CONFLICT (host) DO NOTHING`,
-      [host, now],
+      `INSERT INTO resource_host (host, last_seen_at) VALUES ($1, clock_timestamp()) ON CONFLICT (host) DO NOTHING`,
+      [host],
     );
     return this.change(
       `UPDATE resource_host SET disk_blocked = $2, disk_changed_at = $3

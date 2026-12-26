@@ -310,16 +310,19 @@ export function refusalStop(refusal: TicketRefusal, at: NoticeContext): OutcomeW
     });
     return stopWith(notice, "no configured runner can take the role");
   }
-  const limit = refusal.status.limit;
+  const { limit, used } = refusal.status;
+  const never = used <= 0 && limit.window.kind !== "per_run";
   const notice = stopNotice(
     "budget-exhausted",
     at,
     {
       reason: "budget-exhausted",
       what: "The step was not run: a budget would be exceeded.",
-      why: `The ${limit.scope} budget in ${limit.unit} is used up (${String(refusal.status.used)} of ${String(limit.limit)}).`,
+      why: never
+        ? `One run needs more than the whole ${limit.scope} budget in ${limit.unit} (${String(limit.limit)}), so waiting does not help.`
+        : `The ${limit.scope} budget in ${limit.unit} is used up (${String(used)} of ${String(limit.limit)}).`,
     },
-    ["Raise the budget, or wait for its window to roll over."],
+    [never ? "Raise the budget." : "Raise the budget, or wait for its window to roll over."],
   );
   return stopWith(notice, "a budget would be exceeded; nothing was run");
 }
