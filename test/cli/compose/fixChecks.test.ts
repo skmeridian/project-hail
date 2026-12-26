@@ -261,10 +261,11 @@ describe("the checks before a push", () => {
     });
     const hangs = "setInterval(() => {}, 1000)";
     const isFixed = 'require("fs").readFileSync("src/a.txt", "utf8") === "fixed\\n"';
-    const slow = js("slow", `if (${isFixed}) process.exit(1); ${hangs}`, 3_000);
+    // Long enough for a run that ends by itself, also on a busy machine.
+    const slow = js("slow", `if (${isFixed}) process.exit(1); ${hangs}`, 10_000);
     assert.deepEqual(await check({ commands: [slow] }), undecided("slow", "slow", "stopped"));
     const hangsNext = flaky("hangs-next", 1, hangs);
-    const second = { ...hangsNext, timeoutMs: 3_000 };
+    const second = { ...hangsNext, timeoutMs: 10_000 };
     assert.deepEqual(
       await check({ commands: [second] }),
       undecided("hangs-next", "hangs-next", "stopped"),
