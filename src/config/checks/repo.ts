@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { MAINTAINER_FLOOR } from "../schema/access.js";
 import { reviewStagesOf, unreviewedMergeRefused } from "../reviewStages.js";
+import { COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD } from "../../util/holdTag.js";
 import { mentionNameProblem } from "../../util/mentions.js";
 import type { repoSettings, root } from "../schema/root.js";
 
@@ -190,8 +191,12 @@ export function checkRepo(
     ["commands.fix", commands.fix],
     ["commands.review", commands.review],
     ["commands.retry", commands.retry],
+    ["commands.extend", commands.extend],
     ["commands.approve", commands.approve],
     ["commands.hold", commands.hold],
+    ["commands.unhold", commands.unhold],
+    ["commands.clear_review", commands.clear_review],
+    ["commands.waive", commands.waive],
     ["commands.require_evidence", commands.require_evidence],
   ];
   if (consent.mode === "command")
@@ -201,6 +206,15 @@ export function checkRepo(
     const earlier = firstUse.get(value.toLowerCase());
     if (earlier === undefined) firstUse.set(value.toLowerCase(), name);
     else report(name.split("."), `uses the same tag as ${earlier}; every tag must be distinct`);
+    if (
+      name !== "commands.hold" &&
+      [COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD].includes(value.toLowerCase())
+    ) {
+      report(
+        name.split("."),
+        `is ${value}, which always holds a pull request; choose another word`,
+      );
+    }
   }
 
   settings.security.vulnerabilities.sources.forEach((source, index) => {

@@ -14,6 +14,7 @@ import {
   text,
 } from "./primitives.js";
 import { fillHead } from "../../util/headPlaceholder.js";
+import { DEFAULT_HOLD_WORD } from "../../util/holdTag.js";
 import { isLineAnchored } from "../../util/lineAnchor.js";
 import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.js";
 
@@ -74,8 +75,12 @@ export const commands = z
     approve: tag.default("bot:approve"),
     /** Waives one optional rule for this pull request at the current head: the tag, then the rule id. */
     waive: tag.default("bot:waive"),
-    /** Body marker that holds a merge. */
-    hold: tag.default("bot:hold-merge"),
+    /** Holds a merge, in the description or a comment. The default words hold as well after a rename. */
+    hold: tag.default(DEFAULT_HOLD_WORD),
+    /** Lifts a hold that a comment placed. Only this word does. */
+    unhold: tag.default("bot:unhold"),
+    /** Clears a review that requests changes: the tag, then the id of the review, or `account:` and an account id. */
+    clear_review: tag.default("bot:clear-review"),
     /** Body marker that demands evidence from the fixer. */
     require_evidence: tag.default("bot:require-evidence"),
   })
