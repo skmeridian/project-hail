@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { readdir, writeFile } from "node:fs/promises";
+import { readdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { isAuditInput } from "../../src/cli/compose/unpushedVulns.js";
 import { commitChange } from "../../src/workspace/commitChange.js";
 import type { Workspace } from "../../src/workspace/types.js";
 import type { TempRoot } from "./support/harness.js";
@@ -30,7 +31,11 @@ describe("the change of a commit nobody received", () => {
     root = await makeTempRoot();
     const origin = await makeOrigin(root);
     await origin.branch("topic", "main");
-    from = await origin.commit("topic", { "src/a.txt": "one\n", "src/old.txt": "same\n" }, "work");
+    from = await origin.commit(
+      "topic",
+      { "src/a.txt": "one\n", "src/old.txt": "same\n", "pnpm-lock.yaml": "same lock\n" },
+      "work",
+    );
     rig = await makeHostRig(root, origin, "changes");
   });
   after(async () => {
@@ -68,6 +73,20 @@ describe("the change of a commit nobody received", () => {
       await root.git.run(["apply", "--cached", file], local);
       const tree = await root.git.text(["write-tree"], local);
       assert.equal(tree, await root.git.text(["rev-parse", `${to}^{tree}`], local));
+    });
+  });
+
+  it("names a renamed file by its old and its new name, so a lockfile cannot leave unseen", async () => {
+    await inCheckout(async (workspace) => {
+      const at = (name: string): string => path.join(workspace.path, name);
+      await root.git.run(["config", "diff.renames", "copies"], { cwd: workspace.path });
+      await rename(at("pnpm-lock.yaml"), at("notes.md"));
+      await commitFiles(root.git, workspace.path, {}, "a rename");
+      const to = await rig.host.head(workspace);
+      const { files } = await commitChange(root.git, workspace, { from, to }, LIMITS);
+      const names = files.map((file) => file.path);
+      assert.deepEqual(names, ["notes.md", "pnpm-lock.yaml"]);
+      assert.ok(names.some(isAuditInput), "the vulnerability check sees a changed input");
     });
   });
 
