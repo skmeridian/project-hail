@@ -1,0 +1,103 @@
+/** Asks whether a change of the base that a merge left out still counts for a head. Host git only. */
+import type { GitRunner, GitRunOptions } from "./git.js";
+import { compareSides, entryAt, holdsChange, linesAt } from "./lostBase.js";
+import type { Sides } from "./lostBase.js";
+import { linesAdded, isPlainlyGone, telling } from "./plainlyGone.js";
+
+/** Files with a missing change. Paths are untrusted. */
+export interface StillMissing {
+  /** Plainly gone ({@link isPlainlyGone}). */
+  readonly lost: readonly string[];
+  /** Not found, but it can have been moved, rewritten or settled by hand. */
+  readonly unsure: readonly string[];
+}
+
+/** What a merge left out, and where it is asked about. */
+export interface MissingQuestion {
+  readonly merge: string;
+  readonly head: string;
+  /** The tip of the base branch now. */
+  readonly baseTip: string;
+  /** The files the merge lost, and those it settled by hand in another way than either side. */
+  readonly lost: readonly string[];
+  readonly settled: readonly string[];
+}
+
+/**
+ * Those of the files whose change is missing in the head as well and still
+ * belongs to the base.
+ *
+ * `sides` are those of the merge. The same comparison is made with the head
+ * as the result, and with the base's tip. A file that was changed again where
+ * the base changed it collides there. That alone brings nothing back, so the
+ * base's lines have to be in it.
+ *
+ * Invariants:
+ * - A change that the base's tip itself no longer holds, because it was taken
+ *   back, replaced or removed with its file, is not missing: the only repair
+ *   would be to put outdated code back. Where the tip holds a part of it that
+ *   the head has not, that is a guess.
+ * - A file that was moved after the merge without the change is named by its
+ *   new name, as a guess.
+ * - What was settled by hand is never more than a guess.
+ */
+export async function stillMissing(
+  git: GitRunner,
+  at: GitRunOptions,
+  sides: Omit<Sides, "newHead">,
+  { merge, head, baseTip, lost, settled }: MissingQuestion,
+): Promise<StillMissing> {
+  const missesIn = async (newHead: string) => {
+    const asked: Sides = { ...sides, newHead };
+    const seen = await compareSides(git, at, asked);
+    const misses = async (path: string): Promise<boolean> =>
+      seen.missing.includes(path) ||
+      (seen.settled.includes(path) && !(await holdsChange(git, at, asked, path)));
+    return { missing: seen.missing, misses };
+  };
+  const has = async (commit: string, path: string): Promise<boolean> =>
+    (await entryAt(git, at, commit, path)) !== "";
+
+  const inHead = await missesIn(head);
+  const inTip =
+    sides.merged === baseTip
+      ? { missing: [], misses: () => Promise.resolve(false) }
+      : await missesIn(baseTip);
+  /** Missing files that the merge itself did not have by that name: moved since, or named otherwise by the branch. */
+  const renamed = async (missing: readonly string[]): Promise<readonly string[]> => {
+    const found: string[] = [];
+    for (const path of missing) if (!(await has(merge, path))) found.push(path);
+    return found;
+  };
+  /** How much of the change the tip of the base still holds. */
+  const heldByTip = async (path: string): Promise<"all" | "part" | "none"> => {
+    if (await inTip.misses(path)) {
+      const added = await linesAdded(git, at, sides, path);
+      const inBase = new Set(telling((await linesAt(git, at, baseTip, path)) ?? []));
+      const now = new Set(telling((await linesAt(git, at, head, path)) ?? []));
+      return added.some((line) => inBase.has(line) && !now.has(line)) ? "part" : "none";
+    }
+    // The branch's own name for the file: the tip misses the change by another name, if it does.
+    const own = !(await has(baseTip, path)) && !(await has(sides.point, path));
+    return own && (await renamed(inTip.missing)).length > 0 ? "part" : "all";
+  };
+
+  const plain = new Set<string>();
+  const unsure = new Set<string>();
+  for (const path of [...lost, ...settled]) {
+    if (await inHead.misses(path)) {
+      const held = await heldByTip(path);
+      if (held === "none") continue;
+      const sure =
+        held === "all" &&
+        lost.includes(path) &&
+        (await isPlainlyGone(git, at, { ...sides, newHead: head, baseTip }, path));
+      (sure ? plain : unsure).add(path);
+    } else if (!(await has(head, path)) && (await has(merge, path))) {
+      for (const now of await renamed(inHead.missing)) {
+        if (!(await inTip.misses(now))) unsure.add(now);
+      }
+    }
+  }
+  return { lost: [...plain], unsure: [...unsure] };
+}

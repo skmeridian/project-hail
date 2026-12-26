@@ -5,9 +5,13 @@ import { after, before, describe, it } from "node:test";
 
 import type { BaseMergesInput } from "../../src/workspace/baseMerges.js";
 import { readBaseMerges } from "../../src/workspace/baseMerges.js";
+import type { Exec } from "../../src/workspace/exec.js";
+import { NodeExec } from "../../src/workspace/exec.js";
+import { GitRunner } from "../../src/workspace/git.js";
 import type { TempRoot } from "./support/harness.js";
 import { makeTempRoot, TEST_IDENTITY } from "./support/harness.js";
 
+const NEVER = new AbortController().signal;
 /** Content by path. */
 type Files = Readonly<Record<string, string>>;
 
@@ -47,7 +51,7 @@ describe("readBaseMerges", () => {
     return git.text(["commit-tree", ...from, "-m", "x", tree], { ...at, identity: TEST_IDENTITY });
   };
   const read = (head: string, baseTip: string, more: Partial<BaseMergesInput> = {}) =>
-    readBaseMerges(root.git, at, { head, baseTip, now: () => 0, ...more });
+    readBaseMerges(root.git, at, { head, baseTip, deadline: NEVER, ...more });
   /** A branch with one change of its own and a base with one, both in file `a`. */
   const start = async () => {
     const from = await commit({ a: plain });
@@ -60,12 +64,13 @@ describe("readBaseMerges", () => {
 
   it("finds nothing in a head without a merge, and in a merge git made", async () => {
     const { branch, base } = await start();
-    assert.deepEqual(await read(branch, base), { merges: [], found: [], unjudged: [] });
+    assert.deepEqual(await read(branch, base), { merges: [], found: [], unjudged: [], judged: [] });
     const merge = await commit({ a: both }, branch, base);
     assert.deepEqual(await read(merge, base), {
       merges: [{ merge, parents: [branch, base], fromBase: [base] }],
       found: [],
       unjudged: [],
+      judged: [{ merge, fromBase: [base], lost: [], settled: [], gone: [] }],
     });
   });
 
@@ -77,7 +82,9 @@ describe("readBaseMerges", () => {
     ]) {
       const merge = await commit({ a: ours }, ...parents);
       const head = await commit({ a: ours, n: "n\n" }, merge);
-      assert.deepEqual((await read(head, base)).found, [{ merge, lost: ["a"], gone: [] }]);
+      assert.deepEqual((await read(head, base)).found, [
+        { merge, lost: ["a"], unsure: [], gone: [] },
+      ]);
     }
   });
 
@@ -85,7 +92,9 @@ describe("readBaseMerges", () => {
     const { branch, base } = await start();
     const merge = await commit({ a: ours }, branch, base);
     const tip = await commit({ a: theirs, later: "l\n" }, base);
-    assert.deepEqual((await read(merge, tip)).found, [{ merge, lost: ["a"], gone: [] }]);
+    assert.deepEqual((await read(merge, tip)).found, [
+      { merge, lost: ["a"], unsure: [], gone: [] },
+    ]);
   });
 
   it("finds what an earlier merge lost behind a later clean one", async () => {
@@ -98,7 +107,7 @@ describe("readBaseMerges", () => {
       seen.merges.map(({ merge }) => merge),
       [second, first],
     );
-    assert.deepEqual(seen.found, [{ merge: first, lost: ["a"], gone: [] }]);
+    assert.deepEqual(seen.found, [{ merge: first, lost: ["a"], unsure: [], gone: [] }]);
   });
 
   it("is content when a later commit brings the change back", async () => {
@@ -115,14 +124,18 @@ describe("readBaseMerges", () => {
     const { branch, base } = await start();
     const merge = await commit({ a: ours }, branch, base);
     const other = await commit({ a: lines([2, "ours"], [20, "something else"]) }, merge);
-    assert.deepEqual((await read(other, base)).found, [{ merge, lost: ["a"], gone: [] }]);
+    assert.deepEqual((await read(other, base)).found, [
+      { merge, lost: ["a"], unsure: [], gone: [] },
+    ]);
   });
 
   it("still names a file that a later commit removed: the purpose is not known here", async () => {
     const { branch, base } = await start();
     const merge = await commit({ a: ours, k: "k\n" }, branch, base);
     const removed = await commit({ k: "k\n" }, merge);
-    assert.deepEqual((await read(removed, base)).found, [{ merge, lost: ["a"], gone: [] }]);
+    assert.deepEqual((await read(removed, base)).found, [
+      { merge, lost: ["a"], unsure: [], gone: [] },
+    ]);
   });
 
   it("does not look at a merge of two branches of the pull request", async () => {
@@ -136,7 +149,9 @@ describe("readBaseMerges", () => {
     const { from, branch, base } = await start();
     const side = await commit({ a: plain, s: "s\n" }, from);
     const merge = await commit({ a: ours, s: "s\n" }, branch, side, base);
-    assert.deepEqual((await read(merge, base)).found, [{ merge, lost: ["a"], gone: [] }]);
+    assert.deepEqual((await read(merge, base)).found, [
+      { merge, lost: ["a"], unsure: [], gone: [] },
+    ]);
   });
 
   it("says apart which files the branch no longer had", async () => {
@@ -144,15 +159,17 @@ describe("readBaseMerges", () => {
     const branch = await commit({ k: "k\n" }, from);
     const base = await commit({ a: theirs, k: "k\n" }, from);
     const merge = await commit({ k: "k\n" }, branch, base);
-    assert.deepEqual((await read(merge, base)).found, [{ merge, lost: [], gone: ["a"] }]);
+    assert.deepEqual((await read(merge, base)).found, [
+      { merge, lost: [], unsure: [], gone: ["a"] },
+    ]);
   });
 
   it("leaves out ignored files, but lists the merge", async () => {
     const { branch, base } = await start();
     const merge = await commit({ a: ours }, branch, base);
-    const listed = [{ merge, parents: [branch, base], fromBase: [base] }];
-    const nothing = { merges: listed, found: [], unjudged: [] };
-    assert.deepEqual(await read(merge, base, { ignore: (name) => name === "a" }), nothing);
+    const seen = await read(merge, base, { ignore: (name) => name === "a" });
+    assert.deepEqual(seen.merges, [{ merge, parents: [branch, base], fromBase: [base] }]);
+    assert.deepEqual([seen.found, seen.unjudged], [[], []]);
   });
 
   it("does not judge sides without a commit in common", async () => {
@@ -169,15 +186,249 @@ describe("readBaseMerges", () => {
     const first = await commit({ a: ours }, branch, base);
     const tip = await commit({ a: theirs, later: "l\n" }, base);
     const second = await commit({ a: ours }, first, tip);
-    const few = await read(second, tip, { limits: { merges: 1, ms: 1000 } });
-    assert.deepEqual(few.found, [{ merge: second, lost: ["later"], gone: [] }]);
+    const few = await read(second, tip, { maxMerges: 1 });
+    assert.deepEqual(few.found, [{ merge: second, lost: ["later"], unsure: [], gone: [] }]);
     assert.deepEqual(few.unjudged, [{ merge: first, because: "too-many-merges" }]);
-    let clock = 0;
-    const slow = await read(second, tip, {
-      now: () => (clock += 600),
-      limits: { merges: 9, ms: 1000 },
+    // What is known needs no judging, so the next call gets further.
+    const next = await read(second, tip, { maxMerges: 1, known: few.judged });
+    assert.deepEqual(next.unjudged, []);
+    assert.deepEqual(
+      next.found.map(({ merge }) => merge),
+      [second, first],
+    );
+
+    const time = new AbortController();
+    const ignore = () => {
+      time.abort();
+      return false;
+    };
+    const slow = await read(second, tip, { deadline: time.signal, ignore });
+    assert.deepEqual(slow.unjudged, [
+      { merge: second, because: "too-long" },
+      { merge: first, because: "too-long" },
+    ]);
+    assert.deepEqual(slow.found, []);
+    const mine = new AbortController();
+    mine.abort(new Error("shutdown"));
+    const local = { ...at, signal: mine.signal };
+    const input = { head: second, baseTip: tip, deadline: time.signal };
+    await assert.rejects(readBaseMerges(root.git, local, input), /shutdown/u);
+  });
+
+  it("asks a known merge only what the head has, and only for the same sides", async () => {
+    const { branch, base } = await start();
+    const merge = await commit({ a: ours }, branch, base);
+    const known = [{ merge, fromBase: [base], lost: [], settled: [], gone: [] }];
+    assert.deepEqual((await read(merge, base, { known })).found, []);
+    const others = [{ ...known[0], merge, fromBase: [branch], lost: [], settled: [], gone: [] }];
+    assert.equal((await read(merge, base, { known: others })).found.length, 1);
+    const { judged } = await read(merge, base);
+    assert.deepEqual(judged, [{ merge, fromBase: [base], lost: ["a"], settled: [], gone: [] }]);
+    const repaired = await commit({ a: both }, merge);
+    assert.deepEqual((await read(repaired, base, { known: judged })).found, []);
+  });
+
+  describe("how sure it is", () => {
+    /** The branch and the base part from `point`; `result` is the merge, `after` a commit on it. */
+    const sureIn = async (
+      point: Files,
+      branch: Files,
+      base: Files,
+      result: Files,
+      after?: Files,
+    ) => {
+      const from = await commit(point);
+      const tip = await commit(base, from);
+      const merge = await commit(result, await commit(branch, from), tip);
+      const head = after === undefined ? merge : await commit(after, merge);
+      const [found] = (await read(head, tip)).found;
+      return { lost: found?.lost ?? [], unsure: found?.unsure ?? [] };
+    };
+    const binary = (end: string): string => `\0\u0001binary\0${end}`;
+    const cases: readonly [string, readonly [Files, Files, Files, Files, Files?], string][] = [
+      [
+        "the file has the branch's old content",
+        [{ a: plain }, { a: ours }, { a: theirs }, { a: ours }],
+        "lost",
+      ],
+      [
+        "a file the base added is missing",
+        [{ k: "k\n" }, { k: "o\n" }, { k: "k\n", a: "n\n" }, { k: "o\n" }],
+        "lost",
+      ],
+      [
+        "it was added under another name",
+        [{ k: "k\n" }, { k: "o\n" }, { k: "k\n", a: "n\n" }, { k: "o\n", b: "n\n" }],
+        "unsure",
+      ],
+      [
+        "a file the base deleted is still there",
+        [{ a: plain }, { a: plain, k: "k\n" }, {}, { a: plain, k: "k\n" }],
+        "lost",
+      ],
+      [
+        "the base only removed lines",
+        [{ a: plain }, { a: ours }, { a: plain.replace("line 20\n", "") }, { a: ours }],
+        "lost",
+      ],
+      [
+        "a binary file is the old one",
+        [{ a: binary("1") }, { a: binary("o") }, { a: binary("2") }, { a: binary("o") }],
+        "lost",
+      ],
+      [
+        "the base's line is in another file the branch changed",
+        [{ a: plain }, { a: ours }, { a: theirs }, { a: ours, b: "  theirs\n" }],
+        "unsure",
+      ],
+      [
+        "other lines were put there since",
+        [
+          { a: plain },
+          { a: ours },
+          { a: theirs },
+          { a: ours },
+          { a: lines([2, "ours"], [20, "other"]) },
+        ],
+        "lost",
+      ],
+      [
+        "a part of it is there, between other lines",
+        [
+          { a: plain },
+          { a: ours },
+          { a: lines([19, "one"], [20, "two"]) },
+          { a: ours },
+          { a: lines([2, "ours"], [19, "one"], [20, "x"]) },
+        ],
+        "unsure",
+      ],
+      [
+        "the file was removed since and its lines are nowhere",
+        [{ a: plain }, { a: ours }, { a: theirs }, { a: ours }, { k: "k\n" }],
+        "lost",
+      ],
+      [
+        "the file was moved and rewritten since, with the line",
+        [{ a: plain }, { a: ours }, { a: theirs }, { a: ours }, { b: "all new\ntheirs\n" }],
+        "unsure",
+      ],
+    ];
+    for (const [name, sides, expected] of cases) {
+      it(`${expected}: ${name}`, async () => {
+        const seen = await sureIn(...sides);
+        const all = { lost: [] as string[], unsure: [] as string[] };
+        assert.deepEqual(seen, { ...all, [expected]: ["a"] });
+      });
+    }
+
+    it("unsure: a conflict was settled by hand, like neither side", async () => {
+      const point = { a: plain };
+      const base = { a: lines([5, "theirs"], [20, "theirs too"]) };
+      const seen = await sureIn(point, { a: lines([5, "ours"]) }, base, {
+        a: lines([5, "ours and theirs"]),
+      });
+      assert.deepEqual(seen, { lost: [], unsure: ["a"] });
     });
-    assert.deepEqual(slow.unjudged, [{ merge: first, because: "too-long" }]);
+
+    it("reads a path with signs that a shell or git would take for more", async () => {
+      const odd = "a $(b) 'c' \u202e%d [e].ts";
+      const seen = await sureIn(
+        { [odd]: plain },
+        { [odd]: ours },
+        { [odd]: theirs },
+        { [odd]: ours },
+      );
+      assert.deepEqual(seen, { lost: [odd], unsure: [] });
+    });
+  });
+
+  describe("once the base has moved on", () => {
+    /** Merge 1 drops the base's line, the base goes on to `tip`, merge 2 is git's own and gives `result`. */
+    const afterwards = async (tip: Files, result: Files) => {
+      const { branch, base } = await start();
+      const first = await commit({ a: ours }, branch, base);
+      const next = await commit(tip, base);
+      const second = await commit(result, first, next);
+      const { found } = await read(second, next);
+      return found.map(({ merge, lost, unsure }) => [merge === first ? 1 : 2, lost, unsure]);
+    };
+    it("a change it took back is not missing", async () => {
+      assert.deepEqual(await afterwards({ a: plain }, { a: ours }), []);
+    });
+    it("nor is one it replaced", async () => {
+      const replaced = lines([20, "newer"]);
+      const merged = lines([2, "ours"], [20, "newer"]);
+      assert.deepEqual(await afterwards({ a: replaced }, { a: merged }), []);
+    });
+    it("nor one in a file it removed", async () => {
+      assert.deepEqual(await afterwards({ k: "k\n" }, { k: "k\n" }), []);
+      assert.deepEqual(await afterwards({ k: "k\n" }, { k: "k\n", a: ours }), [[2, ["a"], []]]);
+    });
+    it("in a file it moved, it is looked for at the new place", async () => {
+      assert.deepEqual(await afterwards({ b: theirs }, { b: both }), []);
+      assert.deepEqual(await afterwards({ b: plain }, { b: ours }), []);
+      assert.deepEqual(await afterwards({ b: theirs }, { b: ours }), [[1, [], ["b"]]]);
+    });
+    it("what it still has is missing, and a part of it is a guess", async () => {
+      const kept = { a: lines([20, "theirs"], [28, "later"]) };
+      const merged = { a: lines([2, "ours"], [28, "later"]) };
+      assert.deepEqual(await afterwards(kept, merged), [[1, ["a"], []]]);
+      const from = await commit({ a: plain });
+      const base = await commit({ a: lines([10, "ten"], [20, "twenty"]) }, from);
+      const merge = await commit({ a: ours }, await commit({ a: ours }, from), base);
+      const tip = await commit({ a: lines([20, "twenty"]) }, base);
+      const [found] = (await read(merge, tip)).found;
+      assert.deepEqual([found?.lost, found?.unsure], [[], ["a"]]);
+    });
+  });
+
+  /** Git of which every `cat-file` ends in another way than by its own. */
+  const catFileEnds = (how: { timedOut?: true; truncated?: true }): GitRunner => {
+    const exec = new NodeExec();
+    const run: Exec["run"] = async (spec) => {
+      const result = await exec.run(spec);
+      if (!spec.args.includes("cat-file")) return result;
+      return { ...result, exitCode: null, ...how };
+    };
+    return new GitRunner({ exec: { run }, hostEnv: process.env });
+  };
+
+  it("takes a slow git for a failure, and only a file that is too long for one it cannot read", async () => {
+    const { branch, base } = await start();
+    const merge = await commit({ a: ours }, branch, base);
+    // Settled by hand since, so the lines of the file have to be read.
+    const head = await commit({ a: lines([2, "ours"], [20, "something else"]) }, merge);
+    const input = { head, baseTip: base, deadline: NEVER };
+    await assert.rejects(readBaseMerges(catFileEnds({ timedOut: true }), at, input), {
+      ...{ name: "GitError", timedOut: true },
+    });
+    const { found } = await readBaseMerges(catFileEnds({ truncated: true }), at, input);
+    assert.deepEqual(
+      found.map(({ lost }) => lost),
+      [["a"]],
+    );
+  });
+
+  it("stops in the middle of one merge when the time is up", async () => {
+    const { branch, base } = await start();
+    const merge = await commit({ a: ours }, branch, base);
+    const time = new AbortController();
+    const exec = new NodeExec();
+    const calls: string[] = [];
+    const run: Exec["run"] = (spec) => {
+      const isMerge = spec.args.includes("merge-tree");
+      if (isMerge) time.abort();
+      calls.push(isMerge ? "merge-tree" : "other");
+      return exec.run(spec);
+    };
+    const git = new GitRunner({ exec: { run }, hostEnv: process.env });
+    const seen = await readBaseMerges(git, at, {
+      ...{ head: merge, baseTip: base, deadline: time.signal },
+    });
+    assert.deepEqual(seen.unjudged, [{ merge, because: "too-long" }]);
+    assert.deepEqual([seen.found, seen.judged], [[], []]);
+    assert.equal(calls.at(-1), "merge-tree", "nothing is started after it");
   });
 
   it("throws when git cannot read a commit", async () => {

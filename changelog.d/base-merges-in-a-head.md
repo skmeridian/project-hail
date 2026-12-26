@@ -1,1 +1,3 @@
-Added: Lost base changes (`src/workspace/baseMerges.ts`): a read-only comparison of every merge of the base branch that is already in a pull request, whoever made it, with what git makes of the same commits. It names the merge and the files in which a change of the base is missing. Nothing calls it yet.
+Added: Lost base changes (`src/workspace/baseMerges.ts`): a read-only comparison of every merge of the base branch that is already in a pull request, whoever made it, with what git makes of the same commits. It names the merge and the files in which a change that the base still has is missing, and says apart what is plainly gone and what can have been moved, rewritten or settled by hand. Nothing calls it yet.
+
+Fixed: Check of a push that merged the base (`src/workspace/lostBase.ts`): a git call that failed or ran out of time counted as "the base's change is not there" and refused the push for the wrong reason. It is now a failure of the check, which is tried again.
