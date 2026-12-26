@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
-import { configFor } from "../../config/resolve.js";
+import { configFor, routeRepo } from "../../config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifacts.js";
 import { createBreakerStore } from "../../core/breakerStore.js";
