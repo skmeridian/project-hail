@@ -14,15 +14,18 @@ import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { runTurn } from "./agentTurn.js";
 import type { Ticket, TurnInput } from "./agentTurn.js";
 import { LOG_NOT_AVAILABLE } from "./checkLogs.js";
+import { outOfTime } from "./common.js";
 import { markDone } from "./effect.js";
 import { FIX_CLAIMS_EFFECT, fixClaimsKey } from "./fixClaims.js";
-import type { FixCheckout, FixSettings } from "./fixPorts.js";
+import type { CommandTests, FixCheckout, FixSettings } from "./fixPorts.js";
 import { answerable, finishInCheckout } from "./fixPush.js";
 import type { ChecksFailed, FixScene, Pushed } from "./fixPush.js";
 import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import type { FailedCheck, FixPromptInput } from "./fixPrompt.js";
+import { openFixSize } from "./fixSize.js";
 import type { AgentStepDeps } from "./ports.js";
 import { repairPrompt } from "./reviewPrompt.js";
+import { watchRuns } from "./runWatch.js";
 import { governRound, refusalStop } from "./shared.js";
 
 /** The turn of a fix round: whose it is and which round of the pull request it is. */
@@ -38,20 +41,37 @@ export function fixTurn(
     ...{ role: fix.fix.assignment.role, profile: "workspace-write", settings: fix.fix },
     round: Object.values(spentByHead).reduce((sum, runs) => sum + runs, 1),
     repoConfigTrusted: authorTrusted,
-    ...{ now: ctx.clock.now(), log: ctx.log },
+    ...{ now: ctx.clock.now(), queuedAt: ctx.job.createdAt, log: ctx.log },
   };
 }
 
 /** The check's output goes to a model: redacted and cut like the log of a code host's check. */
-function shownCheck({ name, output }: FailedCheck, { checkLog, fix }: FixSettings): FailedCheck {
+function shownCheck(
+  { name, output, unstable, notItsFault }: FailedCheck,
+  { checkLog, fix }: FixSettings,
+): FailedCheck {
   const maxBytes = Math.min(checkLog.maxBytes, checkOutputRoom(fix.maxDataChars));
-  const text = failureLogText(output, { check: name, maxBytes, locate: checkLog.locateSecrets });
-  return { name, output: text ?? LOG_NOT_AVAILABLE };
+  const shown = (text: string): string | null =>
+    failureLogText(text, { check: name, maxBytes, locate: checkLog.locateSecrets });
+  const others = notItsFault?.names.flatMap((one) => shown(one) ?? []);
+  return {
+    ...{ name, output: shown(output) ?? LOG_NOT_AVAILABLE },
+    ...(unstable ? { unstable } : {}),
+    ...(notItsFault && others ? { notItsFault: { ...notItsFault, names: others } } : {}),
+  };
 }
 
 /** A round that finished, with the ids of the findings nobody answered. */
 export interface FinishedRound extends Pushed {
   readonly unanswered: readonly string[];
+}
+
+/** What becomes of the checkout when the round ends. */
+interface Keep {
+  /** Whether the work in it is saved. */
+  work: boolean;
+  /** A process could not be ended and may still write to the checkout: nothing is taken from it and nobody gets it next. */
+  processLeft?: true;
 }
 
 /**
@@ -63,6 +83,9 @@ export interface FinishedRound extends Pushed {
  * Invariants:
  * - A correction is a round like any other: the governor is asked before it,
  *   about the commit the round started from, and it is counted there.
+ * - A correction that no longer fits into the worker's time limit is not
+ *   begun. The job goes back to the queue without spending an attempt, the
+ *   rounds it ran stay counted, and the next worker starts a new round.
  * - A commit whose check failed is neither pushed nor stored, here and in
  *   shadow mode alike.
  * - The ticket's budget is given back when no checkout can be made.
@@ -73,8 +96,12 @@ export interface FinishedRound extends Pushed {
  *   failed check has its number and no record: nothing it claimed was judged,
  *   so its findings are not answered. A correction is recorded under its own
  *   number.
+ * - A run whose commit the host could not check, by a fault of its own, keeps
+ *   its number and is marked in its row (`markUnjudged`).
  * - Work is preserved unless it was pushed, stored or refused, and the
  *   checkout is released on every path.
+ * - Nothing is taken from a checkout while a process of the agent is known
+ *   to live: such a run has failed, and its work is not preserved either.
  */
 export async function runFixRound(
   deps: AgentStepDeps,
@@ -86,7 +113,7 @@ export async function runFixRound(
 ): Promise<OutcomeWithFollowUps | FinishedRound> {
   const { ctx, scope, threadKey, pull, startSha: headSha } = scene;
   const { log } = ctx;
-  const at = { threadKey, head: pull.headSha };
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   let checkout: FixCheckout;
   try {
     checkout = await acquire();
@@ -96,7 +123,8 @@ export async function runFixRound(
     throw error;
   }
 
-  const keep = { work: true };
+  const watch = watchRuns(deps.kit, ctx);
+  const keep: Keep = { work: true };
   const authors: string[] = [];
   /** The number the step ledger gave the latest round at this commit: the one whose answer is judged below. */
   let number = 1;
@@ -112,9 +140,14 @@ export async function runFixRound(
       ...{ prompt: renderFixPrompt(prompted).text, nonce },
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
+      workspaceId: checkout.workspaceId,
       headSha,
-      signal: ctx.signal,
+      watch,
       onActivity: () => ctx.activity(),
+      onProcessLeft: () => {
+        keep.work = false;
+        keep.processLeft = true;
+      },
     };
     const first = await runTurn(deps, turn, run, ticket);
     if (first.kind !== "ran") return refusalStop(first, at);
@@ -141,9 +174,11 @@ export async function runFixRound(
     if (first.result.ok) {
       // Before anything is judged: an answer that is refused later has cost its tokens all the same.
       number = await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
+      await openFixSize(deps, scope, { threadKey, startSha: headSha, round: number });
     }
     const { lineAllowance } = prompted;
-    return finishInCheckout(deps, { ...scene, lineAllowance }, checkout, parsed, keep, authors);
+    const answered = { ...scene, lineAllowance, round: number };
+    return finishInCheckout(deps, answered, checkout, parsed, keep, authors, answer.failure);
   };
 
   let ended: OutcomeWithFollowUps | Pushed;
@@ -163,6 +198,11 @@ export async function runFixRound(
       if (next.stopped !== null) {
         done = next.stopped;
         break;
+      }
+      // After the governor: a loop that is over ends here, with the notice that names the check.
+      if (deps.anotherFixRoundFits?.() === false) {
+        log.event("fix.correction-put-off", { head: headSha, rounds: more });
+        throw outOfTime();
       }
       done = await round(
         {
@@ -184,11 +224,14 @@ export async function runFixRound(
         log.event("fix.preserve-failed", { head: headSha });
       }
     }
-    await checkout.release();
+    await checkout.release(keep);
   }
   if (!("newHead" in ended)) return ended;
 
-  const { newHead, result, judged, mode } = ended;
+  const { newHead, result, judged, mode, checks: notes = {} } = ended;
+  const { unstable = [], old = [], unreliable = [] } = notes;
+  const counts = (tests: readonly CommandTests[]) =>
+    tests.map(({ command, count }) => ({ command, count }));
   const { unanswered } = dispositionCoverage(answerable(scene), result);
   log.event("fix.claims", {
     head: newHead,
@@ -208,6 +251,11 @@ export async function runFixRound(
   });
   const key = fixClaimsKey(headSha, number);
   const record = { threadKey, kind: FIX_CLAIMS_EFFECT, key, head: headSha };
-  await markDone(deps.kit, scope, record, { claims });
+  await markDone(deps.kit, scope, record, {
+    claims,
+    ...(unreliable.length === 0 ? {} : { unreliable: counts(unreliable) }),
+    ...(unstable.length === 0 ? {} : { unstable: [...unstable] }),
+    ...(old.length === 0 ? {} : { old: counts(old) }),
+  });
   return { ...ended, unanswered };
 }

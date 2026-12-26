@@ -11,7 +11,7 @@ import { QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { QUEUE_POLL_MS, ended, later, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
 import { readConsentOrRetry } from "./post.js";
-import { evictionText, readEviction } from "./queueEviction.js";
+import { DETAIL_CHARS_WITH_RERUN, evictionText, readEviction } from "./queueEviction.js";
 import type { StageOutcome } from "./stageKit.js";
 import { ownershipLost } from "./shared.js";
 
@@ -134,12 +134,15 @@ export function rerunText(note: RerunNote, why: string, rounds: number): string 
 function tellEviction(run: MergeRun, told: JsonObject): StageOutcome {
   const { retry } = run.scope.settings.tags;
   const why = typeof told["why"] === "string" ? told["why"] : "";
-  const action =
-    told["passed"] === true
-      ? `Comment \`${retry}\` to queue this commit once more.`
-      : `Fix what the queue rejected and push a new commit, merge by hand, or comment \`${retry}\` to queue this commit once more.`;
+  const actions = [
+    ...(told["passed"] === true
+      ? []
+      : ["Fix what the queue rejected and push a new commit, or merge by hand."]),
+    // On its own, so that it can be left out where a limit would stop the retry.
+    `Comment \`${retry}\` to queue this commit once more.`,
+  ];
   return ended(EVICTED, "the merge queue rejected the pull request", [
-    tell(run, EVICTED, why, [action]),
+    tell(run, EVICTED, why, actions),
   ]);
 }
 
@@ -197,7 +200,8 @@ export async function followEviction(
   const finish = async (step: RerunNote, ran = here.length): Promise<StageOutcome> => {
     // Checks that did run again are never said to have not.
     const note = step === "unavailable" && ran > 0 ? "again" : step;
-    const why = rerunText(note, evictionText(facts), ran);
+    const failure = evictionText(facts, ...(note === "none" ? [] : [DETAIL_CHARS_WITH_RERUN]));
+    const why = rerunText(note, failure, ran);
     // The text goes into the record, so a job that ends before its notice is queued can tell it again.
     const told: JsonObject = { why, passed: note === "passed" };
     await storeMergeState(run, "queue", "evicted", told);

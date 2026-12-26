@@ -14,7 +14,12 @@ export interface VerdictRecord {
   /** The thread's cycle when the verdict was recorded. */
   readonly cycle: number;
   readonly recordedAt: Date;
-  /** Structured findings or evidence, already validated by the pipeline. */
+  /**
+   * Structured findings or evidence, already validated by the pipeline.
+   * `base` in it is what the review was made on: the base branch, a hash of
+   * the diff and the branch's newest commit. An internal review without it
+   * counts for nothing (ADR 0014).
+   */
   readonly detail: JsonObject;
   /**
    * Position in the thread's append-only verdict log, assigned by the store;

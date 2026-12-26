@@ -4,7 +4,7 @@
  * only by a source that was positively read; an unreadable source grants
  * nothing, and an action no rule allows is refused.
  */
-import type { IsoTime, RepoRef } from "../forge/types.js";
+import type { ForgePermission, IsoTime, PermissionLookup, RepoRef } from "../forge/types.js";
 
 /**
  * A value read at the point of use, or the reason it could not be read.
@@ -29,7 +29,7 @@ export type Readable<T> =
 export interface Account {
   /** The forge's immutable account id, as an opaque string. Compared exactly. */
   readonly id: string;
-  /** The current login. Display only; never compared. */
+  /** The current login. For display; it never grants anything. */
   readonly login: string;
   /** True when the forge marks the account as a bot, app or service account. */
   readonly isBot?: boolean;
@@ -45,29 +45,7 @@ export type Role = "none" | "contributor" | "maintainer" | "operator";
 /** Roles in ascending order of privilege. */
 export const ROLES: readonly Role[] = ["none", "contributor", "maintainer", "operator"];
 
-/**
- * The forge's own permission level for an account on a repository,
- * normalised. Adapters map their native levels onto these; an account with
- * no access is `none`.
- */
-export type ForgePermission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
-
-/**
- * Optional forge capability (`permissionLookup`): live reads of what the
- * forge itself says about an account. Adapters adopt it later; without it the
- * forge-permission and team sources grant nothing.
- *
- * Implementations answer for the account with the given `id`. Where the
- * forge's API is addressed by login, the adapter must confirm that the login
- * still belongs to that id and throw when it does not; it never answers from
- * a display name, an e-mail address or an "author association" string.
- */
-export interface PermissionLookup {
-  /** The account's permission on the repository, read live. Throws when it cannot be read. */
-  permissionOf(repo: RepoRef, account: Account): Promise<ForgePermission>;
-  /** Whether the account is a member of the team or group, read live. Throws when it cannot be read. */
-  isTeamMember?(repo: RepoRef, team: string, account: Account): Promise<boolean>;
-}
+export type { ForgePermission, PermissionLookup };
 
 /** Everything a human can make Hail do. Each has a minimum role in the {@link PermissionMatrix}. */
 export type Action =
@@ -129,6 +107,11 @@ export interface RoleSources {
    * forge marks as a bot is treated the same without being listed.
    */
   readonly botIds: readonly string[];
+  /**
+   * The logins of those accounts, where they are configured. The one use of a
+   * login here, and it only takes away: a match has no role.
+   */
+  readonly botLogins?: readonly string[];
   /** Role per forge permission level, or null when the forge permission is not a source. */
   readonly forgePermission: Readonly<Record<ForgePermission, Role>> | null;
   /** Teams or groups that grant a role. Empty: team membership is not a source. */

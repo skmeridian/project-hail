@@ -540,6 +540,25 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       );
     });
 
+    it("a wait that is not counted never reaches the bound, and leaves the count as it was", async () => {
+      const harness = await make({ maxRequeues: 1 });
+      const { store } = harness;
+      await store.enqueue(job(T1, "run.fixer"));
+      const putBack = async (reason: string, uncounted: boolean) => {
+        const { lease } = await mustClaim(store);
+        const availableAt = harness.now();
+        return store.requeueBounded(lease, { availableAt, reason, uncounted });
+      };
+      const answers: string[] = [];
+      for (let round = 0; round < 3; round += 1) answers.push(await putBack("elsewhere", true));
+      answers.push(await putBack("counted", false), await putBack("elsewhere", true));
+      assert.deepEqual(
+        answers,
+        Array.from({ length: 5 }, () => "requeued"),
+      );
+      assert.equal(await putBack("counted", false), "exhausted");
+    });
+
     it("ends a job as superseded when it cannot be re-queued over a queued twin", async () => {
       const harness = await make();
       const { store } = harness;
@@ -759,10 +778,10 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       const harness = await make();
       const { store } = harness;
       await store.enqueue(job(T1, "run.fixer"));
-      await store.enqueue(job(T2, "run.internal-review"));
-      await store.enqueue(job(T3, "run.merge"));
       const hung = await mustClaim(store);
+      await store.enqueue(job(T2, "run.internal-review"));
       const busy = await mustClaim(store);
+      await store.enqueue(job(T3, "run.merge"));
       const short = await mustClaim(store);
       await harness.age(1_000);
       assert.equal(await store.heartbeat(hung.lease), true);

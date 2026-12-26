@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { RateLimitedError, RunnersPausedError, TransientError } from "../../../src/core/types.js";
 import type { NoncedRunRequest } from "../../../src/pipeline/handlers/ports.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
+import { diffHash } from "../../../src/pipeline/handlers/reviewedBase.js";
 import { REVIEW_POST_EFFECT } from "../../../src/pipeline/handlers/reviewPost.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import type { StageMode } from "../../../src/pipeline/handlers/deps.js";
@@ -37,6 +38,10 @@ function review(verdict: "pass" | "changes", findings: readonly FindingSeed[] = 
 const BUG: FindingSeed = { severity: "MAJOR", title: "Off by one", category: "correctness" };
 const TOO_BIG: FindingSeed = { severity: "BLOCKER", title: "Change too large", category: "size" };
 const noBlock: ScriptedStep = () => ({ finalMessage: "I reviewed it and it is fine." });
+
+/** The key of the review's post: the head and the diff that was reviewed. */
+const postKey = async (w: World): Promise<string> =>
+  `${w.head()}:${diffHash(await w.host.prs.diff(w.pr)).slice(0, 16)}`;
 
 function run(w: World) {
   return createReviewHandler(w.deps)(w.context(KIND));
@@ -98,6 +103,7 @@ test("the prompt carries untrusted text only as data and always a result nonce",
   assert.ok(prompt.indexOf("+const b = 2;") > dataAt, "the diff is pre-computed context");
   assert.match(prompt, /HAIL-RESULT-BEGIN nonce-000000000001/u);
   assert.equal(w.agents.calls[0]?.request.resultNonce, "nonce-000000000001");
+  assert.ok(w.agents.calls[0].request.jobId, "the log names the job");
 });
 
 test("blocking findings send the thread to the fixer and model text is defanged", async () => {
@@ -170,6 +176,34 @@ test("consent revoked during the run: the verdict is kept, nothing is posted or 
   assert.equal(w.checkouts.released, 1);
 });
 
+test("a review records the base branch and its newest commit, as they were when it started", async () => {
+  const w = world();
+  const { repo } = w.pr;
+  const branch = w.pull().baseBranch;
+  const tip = await w.host.repo.branchHead(repo, branch);
+  assert.ok(tip !== null);
+  w.agents.script((runner, request) => {
+    w.host.setBranch(repo, branch, "b".repeat(40));
+    return review("pass")(runner, request);
+  });
+  await run(w);
+  const diff = diffHash(await w.host.prs.diff(w.pr));
+  assert.deepEqual(w.verdicts.rows[0]?.detail["base"], { branch, diff, tip });
+});
+
+test("a newest commit of the base that cannot be read stops nothing: the review still counts", async () => {
+  const w = world();
+  w.host.fail("repo.branchHead", "transient");
+  w.agents.script(review("pass"));
+  assert.equal((await run(w)).reason, "review-pass");
+  const diff = diffHash(await w.host.prs.diff(w.pr));
+  assert.deepEqual(w.verdicts.rows[0]?.detail["base"], { branch: "main", diff, tip: null });
+  const told = w.log.events.find((event) => event.name === "review.base-unknown");
+  assert.equal(told?.fields?.["head"], w.head());
+  assert.equal((await run(w)).reason, "review-pass");
+  assert.equal(w.agents.calls.length, 1, "it is not made again");
+});
+
 test("a head that moved during the run discards the result and plans again", async () => {
   const w = world();
   const before = w.head();
@@ -238,11 +272,32 @@ test("a post whose outcome is unknown is settled by reading back, not by posting
   w.agents.script(review("pass"));
   await run(w);
   // The ledger forgot the confirmation: as after a crash between the write and its record.
-  w.effects.seed(THREAD, REVIEW_POST_EFFECT, w.head(), "attempted", w.head());
+  w.effects.seed(THREAD, REVIEW_POST_EFFECT, await postKey(w), "attempted", w.head());
   const again = await run(w);
 
   assert.equal(w.posted().length, 1);
   assert.deepEqual(followUpKinds(again), ["run.external-review"]);
+});
+
+test("a run whose process could not be ended: its checkout is given back as still in use", async () => {
+  const w = world();
+  w.agents.script(() => ({
+    ...{ ok: false, failure: { class: "failed" }, finalMessage: "", processLeft: true },
+  }));
+  await run(w);
+  assert.equal(w.agents.calls.length, 1);
+  assert.deepEqual(w.checkouts.left, [true]);
+  assert.equal(w.agents.calls[0]?.request.workspaceId, "res-1");
+});
+
+test("a run that throws with its process still there: the checkout is given back as still in use", async () => {
+  const w = world();
+  w.agents.script((_runner, request) => {
+    request.onProcessLeft?.();
+    return Promise.reject(new Error("host failure"));
+  });
+  await assert.rejects(run(w), /host failure/u);
+  assert.deepEqual(w.checkouts.left, [true]);
 });
 
 test("a missing result block gets exactly one repair turn that does not repeat the context", async () => {
@@ -572,7 +627,7 @@ test("a forge without hidden markers still gets one post per head", async () => 
   const w = world({ markerNamespace: null });
   w.agents.script(review("pass"));
   await run(w);
-  w.effects.seed(THREAD, REVIEW_POST_EFFECT, w.head(), "attempted", w.head());
+  w.effects.seed(THREAD, REVIEW_POST_EFFECT, await postKey(w), "attempted", w.head());
   await run(w);
   assert.equal(w.posted().length, 1);
   assert.doesNotMatch(w.posted()[0] ?? "", /<!--/u);
@@ -659,15 +714,19 @@ test("shadow mode: the review runs and routes, nothing is posted and the held-ba
   assert.deepEqual(w.posted(), []);
   assert.deepEqual(followUpKinds(outcome), ["run.fixer"]);
   assert.ok(w.log.names().includes("effect.would"));
-  const held = await w.effects.get(THREAD, "review-post", w.head());
-  assert.deepEqual(held?.detail, { shadow: true }, "recorded, flagged, with no forge id");
+  const held = await w.effects.get(THREAD, "review-post", await postKey(w));
+  const { text, ...rest } = held?.detail ?? {};
+  assert.deepEqual(rest, { shadow: true }, "recorded, flagged, with no forge id");
 
   // Once the repository goes live, the recorded verdict is posted for real, without a second run.
   w.harness.mode = "live";
   await run(w);
   assert.equal(w.agents.calls.length, 1);
   assert.equal(w.posted().length, 1);
-  assert.equal(await w.effects.has(THREAD, "review-post", `${w.head()}:live`), true);
+  assert.equal(w.posted()[0], text, "the whole text was kept while it was held back");
+  const sent = await w.effects.get(THREAD, "review-post", `${await postKey(w)}:live`);
+  assert.equal(sent?.state, "confirmed");
+  assert.equal(sent.detail?.["text"], undefined, "a comment that exists is not kept twice");
 });
 
 test("writes off: no model call and nothing posted", async () => {
@@ -689,3 +748,24 @@ test("a review that is switched on without an agent says so once and runs nothin
   assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
   assert.equal(w.agents.calls.length, 0);
 });
+
+for (const advice of ["Set the example setting.", undefined]) {
+  const shown = advice === undefined ? "nothing the tool printed" : "the adapter's own sentence";
+  test(`a run that failed is told with ${shown}`, async () => {
+    const w = world();
+    const failure = {
+      class: "failed",
+      detail: "printed by the tool",
+      ...(advice && { advice }),
+    } as const;
+    const failed: ScriptedStep = () => ({ ok: false, failure, finalMessage: "" });
+    w.agents.script(failed, failed);
+    assert.equal((await run(w)).reason, "review-unusable-retry");
+    const [notice, ...more] = notices(await run(w));
+    assert.equal(notice?.["notice"], "review-unusable");
+    assert.equal(more.length, 0);
+    const text = JSON.stringify(notice);
+    assert.equal(text.includes("Set the example setting."), advice !== undefined);
+    assert.ok(!text.includes("printed by the tool"));
+  });
+}

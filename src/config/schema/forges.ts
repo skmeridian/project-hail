@@ -37,6 +37,12 @@ const forgeAuth = z.discriminatedUnion("type", [
      * every read and every clone uses it, and `token` is used for writes only.
      */
     read_token: secretRef.optional(),
+    /**
+     * True: a worker clones with `read_token` although nothing proves that
+     * it cannot write. GitHub does not tell what a fine-grained token may do.
+     * Off by default; a token that is seen to write is refused all the same.
+     */
+    accept_unproven_read_token: z.boolean().default(false),
     username: text.optional(),
   }),
   z.strictObject({
@@ -52,6 +58,8 @@ const webhook = z
   .strictObject({
     enabled: z.boolean().default(true),
     secret: secretRef.optional(),
+    /** The secret before a rotation. Deliveries signed with it are accepted too, until it is removed here. */
+    previous_secret: secretRef.optional(),
   })
   .prefault({});
 
@@ -69,7 +77,7 @@ const pacing = z
   .strictObject({
     /** Minimum gap between two writes. */
     write_spacing: duration.default("1s"),
-    /** Stop spending the rate limit on optional reads below this many remaining calls. */
+    /** Requests kept for finishing what was begun: with fewer left, no new work starts. */
     min_remaining: count.default(100),
   })
   .prefault({});
@@ -97,7 +105,7 @@ export const forge = z.strictObject({
   allow_ci_reruns: z.boolean().default(false),
   /**
    * Accounts of other bots on this forge (a co-tenant bot, a dependency
-   * updater). Their writes never start work, their comments are never
+   * updater). They count as bots by id or by login, their comments are never
    * commands, and nothing they post is trusted.
    */
   foreign_bots: z.array(account).default([]),

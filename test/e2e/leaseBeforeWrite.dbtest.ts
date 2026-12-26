@@ -32,6 +32,7 @@ import {
 } from "../workspace/support/harness.js";
 import type { Origin, TempRoot } from "../workspace/support/harness.js";
 import { TEST_POLICY } from "../workspace/support/rig.js";
+import { ON_MAIN } from "../fakes/reviewedBase.js";
 
 const KIND = "run.fixer";
 
@@ -75,11 +76,14 @@ describe("a worker that lost its job to another one", () => {
     const w: World = world({ head: { branch, sha, cloneUrl: origin.url } });
     await w.verdicts.record({
       ...{ threadKey: THREAD, headSha: sha, source: "internal", verdict: "changes", cycle: 1 },
-      detail: verdictDetail(
-        "A problem.",
-        [{ id: "F1", severity: "MAJOR", title: "Not closed", body: "Close it." }],
-        false,
-      ),
+      detail: {
+        ...verdictDetail(
+          "A problem.",
+          [{ id: "F1", severity: "MAJOR", title: "Not closed", body: "Close it." }],
+          false,
+        ),
+        ...ON_MAIN,
+      },
     });
     const real = await composeCheckouts({
       ...{ workRoot: path.join(root.dir, "work"), hostRoot: path.join(root.dir, "host") },
@@ -90,15 +94,26 @@ describe("a worker that lost its job to another one", () => {
         read: () => Promise.resolve(null),
       },
       ...{ log: new MemoryLogger(), hostname: "host-a", identity: TEST_IDENTITY },
-      ...{ hostEnv: process.env, pushPolicyFor: () => TEST_POLICY, maxPatchBytes: 100_000 },
+      ...{
+        hostEnv: process.env,
+        sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: [] }),
+        pushPolicyFor: () => TEST_POLICY,
+        maxPatchBytes: 100_000,
+      },
       fixChecks: {
         processHost: createNodeProcessHost(),
         tracker: new MemoryResourceTracker(),
         platform: process.platform,
-        settingsFor: () => ({ setup: [], commands: [], maxOutputChars: 0 }),
+        settingsFor: () => ({
+          ...{ setup: [], commands: [], maxOutputChars: 0, recheckMs: 0 },
+          knownFailures: "push" as const,
+        }),
       },
     });
-    const hooks = { afterPush: (): Promise<void> => Promise.resolve() };
+    const hooks = {
+      beforePush: (): void => undefined,
+      afterPush: (): Promise<void> => Promise.resolve(),
+    };
     /** Heads that reached the origin, in order. */
     const pushes: string[] = [];
     const fixCheckouts: FixCheckoutPort = {
@@ -107,6 +122,7 @@ describe("a worker that lost its job to another one", () => {
         return {
           ...checkout,
           push: async (mode, commit) => {
+            hooks.beforePush();
             const outcome = await checkout.push(mode, commit);
             if (outcome.kind === "pushed") {
               pushes.push(outcome.head);
@@ -165,6 +181,18 @@ describe("a worker that lost its job to another one", () => {
     assert.equal(pushes.length, 1);
     assert.equal(await remote(), pushes[0]);
     assert.equal(w.posted().length, 1);
+  });
+
+  it("pushes nothing when the repository changes hands after the last check of the handler", async () => {
+    const { w, sha, run, fixer, hooks, pushes, remote } = await scene();
+    fixer();
+    hooks.beforePush = () => {
+      w.harness.epoch += 1;
+    };
+    assert.equal(await run(await claim("host-a:1:g1")), "requeued");
+    assert.deepEqual(pushes, []);
+    assert.equal(await remote(), sha, "the branch did not move");
+    assert.deepEqual(w.posted(), []);
   });
 
   it("posts nothing either when it loses the job right after its push", async () => {

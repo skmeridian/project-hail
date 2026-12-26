@@ -58,7 +58,9 @@ export interface ScanFileKinds {
   isConfigFile(file: string): boolean;
 }
 
-const isFile = (entry: TreeEntry): boolean => entry.mode === "100644" || entry.mode === "100755";
+/** Whether an entry is a regular file: no link, no submodule. */
+export const isFile = (entry: TreeEntry): boolean =>
+  entry.mode === "100644" || entry.mode === "100755";
 
 /**
  * Which files of `tree` a scanner is given. Pure.
@@ -174,7 +176,6 @@ export async function writeScanTree(
   const local: GitRunOptions = {
     cwd: directory,
     gitDir: options.gitDir,
-    workTree: directory,
     env: { GIT_INDEX_FILE: path.join(options.hostTempDir, `${path.basename(directory)}.index`) },
     ...(signal === undefined ? {} : { signal }),
   };
@@ -185,7 +186,10 @@ export async function writeScanTree(
     ...local,
     stdin: entries.map(({ mode, sha, path: file }) => `${mode} ${sha}\t${file}\0`).join(""),
   });
-  await git.run(["checkout-index", "--all", "--quiet"], local);
+  await git.run(["checkout-index", "--all", "--quiet"], {
+    ...local,
+    workTree: directory,
+  });
 
   const baseManifests = new Map(base.filter(isFile).map((entry) => [entry.path, entry.sha]));
   for (const entry of entries) {

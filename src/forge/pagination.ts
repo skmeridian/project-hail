@@ -10,7 +10,8 @@ export function parseLinkHeader(value: string | undefined): Record<string, strin
   const links: Record<string, string> = {};
   if (value === undefined) return links;
   for (const part of value.split(/,(?=\s*<)/u)) {
-    const match = /^\s*<([^>]*)>\s*((?:;\s*[^;]+)*)\s*$/u.exec(part);
+    // Each character can be read in one way only, so the time grows with the length of the header.
+    const match = /^\s*<([^>]*)>\s*((?:;[^;]+)*)$/u.exec(part);
     if (match === null) continue;
     const url = match[1];
     const params = match[2];

@@ -1,5 +1,5 @@
 import type { Actor, ApprovalRecord, ApprovalState, ApprovalSummary } from "../types.js";
-import type { ChangedFile, Comment, Mergeability, PrState, Review } from "../types.js";
+import type { ChangedFile, Comment, EditState, Mergeability, PrState, Review } from "../types.js";
 import type { ReviewThread, ThreadReply } from "../types.js";
 import type { WireComment, WireIdentity, WirePullRequest, WireReviewer } from "./wire.js";
 import type { WireThread } from "./wire.js";
@@ -44,6 +44,16 @@ export function actorOf(identity: WireIdentity | null | undefined, source: AdoLo
   return { login: identity?.id ?? "", ...id };
 }
 
+/** Whether the content was changed since it was posted, where the service gives both times. */
+function contentEdited(comment: WireComment): EditState {
+  const published = comment.publishedDate ?? "";
+  const updated = comment.lastContentUpdatedDate ?? "";
+  if (published === "" || updated === "") return {};
+  const a = Date.parse(published);
+  const b = Date.parse(updated);
+  return { edited: Number.isNaN(a) || Number.isNaN(b) ? published !== updated : a !== b };
+}
+
 /**
  * One thread comment as a conversation comment.
  *
@@ -62,18 +72,13 @@ export function commentOf(
   fallbackCreatedAt = "",
 ): Comment {
   const published = comment.publishedDate ?? "";
-  const contentUpdated = comment.lastContentUpdatedDate ?? "";
-  const known = published !== "" && contentUpdated !== "";
-  const a = Date.parse(published);
-  const b = Date.parse(contentUpdated);
-  const edited = Number.isNaN(a) || Number.isNaN(b) ? published !== contentUpdated : a !== b;
   return {
     id: commentIdOf(threadId, comment.id),
     author: actorOf(comment.author, source),
     body: comment.content ?? "",
     createdAt: published === "" ? fallbackCreatedAt : published,
     ...(comment.lastUpdatedDate == null ? {} : { updatedAt: comment.lastUpdatedDate }),
-    ...(known ? { edited } : {}),
+    ...contentEdited(comment),
   };
 }
 
@@ -229,9 +234,12 @@ export function reviewThreadsOf(
       continue;
     }
     const replies: ThreadReply[] = comments.slice(1).map((c) => ({
+      id: commentIdOf(thread.id, c.id),
       author: c.author == null ? null : actorOf(c.author, source),
       body: c.content ?? "",
       published: true,
+      ...(c.publishedDate == null ? {} : { createdAt: c.publishedDate }),
+      ...contentEdited(c),
     }));
     result.push({
       id: String(thread.id),
@@ -241,6 +249,7 @@ export function reviewThreadsOf(
       author: first.author == null ? null : actorOf(first.author, source),
       body: first.content ?? "",
       createdAt: first.publishedDate ?? thread.publishedDate ?? null,
+      ...contentEdited(first),
       replies,
     });
   }

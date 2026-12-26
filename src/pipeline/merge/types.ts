@@ -94,6 +94,8 @@ export interface MergeConfig {
    * merge by itself. Default false; without it such a merge is refused.
    */
   readonly allowUnreviewed?: boolean;
+  /** The configured word of the retry command, for the advice in a notice. */
+  readonly retryTag: string;
 }
 
 /** What the forge and the repository allow. */
@@ -139,6 +141,16 @@ export interface QueueFailure {
   readonly reason: string;
 }
 
+/** What the code host says about who else uses the head branch of a pull request. */
+export interface HeadBranchUse {
+  /** It is the repository's default branch. */
+  readonly isDefault: boolean;
+  /** Other open pull requests that want to merge into it. */
+  readonly openInto: number;
+  /** Other open pull requests that come from it: to another base, for example. Deleting it ends them. */
+  readonly openFrom: number;
+}
+
 /**
  * Every fact the merge decision uses, read fresh immediately before the
  * decision. Each one carries its own readability; none has a default.
@@ -160,8 +172,8 @@ export interface MergeFacts {
   readonly headSince: Date | null;
   /** The last recorded merge-queue failure for this thread, if any. Read only in queue mode. */
   readonly queueFailure: Readable<QueueFailure | null>;
-  /** How many other open pull requests use the head branch as their base. */
-  readonly openPrsTargetingHead: Readable<number>;
+  /** Who else uses the head branch. It decides only whether the branch may go after the merge. */
+  readonly branchUse: Readable<HeadBranchUse>;
   /** The pull request title, and whether its last editor is trusted. */
   readonly title: Readable<{ readonly text: string; readonly trusted: boolean }>;
 }
@@ -216,6 +228,8 @@ export interface MergePlan {
   /** null in `manual` mode: the person who merges chooses. */
   readonly strategy: MergeStrategy | null;
   readonly expectedHead: string;
+  /** The branch the gate judged this merge into. */
+  readonly baseBranch: string;
   /** Idempotency key for the effect store: one merge per thread and head. */
   readonly effectKey: string;
   /** null when the strategy writes no new commit message (`rebase`, `fast-forward`) or the mode is `manual`. */

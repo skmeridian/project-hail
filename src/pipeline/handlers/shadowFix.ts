@@ -6,24 +6,29 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { PullRequest } from "../../forge/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { openTicket } from "./agentTurn.js";
+import type { TurnInput } from "./agentTurn.js";
 import type { FixSettings } from "./fixPorts.js";
 import type { FixPromptInput } from "./fixPrompt.js";
 import { FIX_STEP } from "./fixPush.js";
-import type { FixScene, Pushed } from "./fixPush.js";
+import type { FixScene } from "./fixPush.js";
+import { renderFixSummary } from "./fixAfter.js";
 import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { internalWork } from "./fixWork.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
+import { logRepoInstructions } from "./repoInstructions.js";
+import { waitNotices } from "./pausedNotice.js";
 import type { AgentStepDeps } from "./ports.js";
 import type { Scene } from "./reviewPost.js";
 import { openUnpushed } from "./reviewSubject.js";
 import { governRound, heldStop, refusalStop, stopNotice, stopWith } from "./shared.js";
 import type { StepEntry } from "./shared.js";
 import {
-  afterShadowFix,
-  endShadowLoop,
+  markAccepted,
+  toShadowGate,
+  endShadowRound,
+  keepFixSummary,
   newestUnpushedAt,
-  recordShadowedFix,
   resumeShadowedFix,
   unpushedReviewJob,
 } from "./shadowLoop.js";
@@ -50,11 +55,11 @@ export async function runShadowFix(
   fix: FixSettings | null,
 ): Promise<OutcomeWithFollowUps> {
   const { ctx, scope, threadKey, settings } = scene;
-  const at = { threadKey, head: pull.headSha };
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   const resumed = await resumeShadowedFix(deps, scene, pull, commit);
   if (resumed !== null) return resumed;
 
-  const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit);
+  const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit, pull.baseBranch);
   if (review === null) {
     return {
       kind: "ignored",
@@ -68,7 +73,7 @@ export async function runShadowFix(
     fixSeverities: settings.fixSeverities,
     answeredBefore: await answeredAt(deps, scope, threadKey, commit),
   });
-  if (findings.length === 0) return endShadowLoop(deps, scene, pull, commit);
+  if (findings.length === 0) return toShadowGate(scene, pull, commit);
   if (fix === null) {
     const notice = stopNotice("gate-blocked", at, {
       reason: "no-fixer",
@@ -105,28 +110,39 @@ export async function runShadowFix(
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(ctx.log, instructions, commit);
+    logRepoInstructions(ctx.log, instructions, commit);
     const input: FixPromptInput = {
       ...{ pull, headSha: commit, files: opened.files, diff: opened.diff },
       ...{ findings, threads: [], instructions, settings: fix.fix, nonce },
       lineAllowance,
       checkOutput: "",
     };
-    const turn = fixTurn(scene, fix, spent, entry.consent.authorTrusted);
+    const turn: TurnInput = {
+      ...fixTurn(scene, fix, spent, entry.consent.authorTrusted),
+      ...waitNotices(deps.kit, ctx, scope, at),
+    };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) return refusalStop(ticket, at);
     const round: FixScene = {
       ...{ ...scene, fix, pull, findings, startSha: commit },
-      ...{ specLines: instructions.specLines, threadIds: [], lineAllowance },
+      ...{ specLines: instructions.specLines, threadIds: [], shown: {}, lineAllowance },
       internalIds: findings.map(({ id }) => id),
     };
     const ended = await runFixRound(deps, round, input, turn, ticket, () =>
       Promise.resolve(opened),
     );
     if (!("newHead" in ended)) return ended;
+    const { newHead, result, judged, unanswered, mode, checks } = ended;
+    const summary = [newHead, result.summary, judged, unanswered, settings] as const;
+    const text = renderFixSummary(...summary, mode !== "answered", checks);
+    await keepFixSummary(deps, scene, commit, text);
     if (ended.mode === "answered") {
       const settled = ended.judged.filter((claim) => claim.judgement === "accepted");
       const open = blockingIds.filter((id) => !settled.some((claim) => claim.finding === id));
-      if (open.length === 0) return await endShadowLoop(deps, scene, pull, commit);
+      if (open.length === 0) {
+        await markAccepted(deps, scene, commit);
+        return toShadowGate(scene, pull, commit);
+      }
       const notice = stopNotice("gate-blocked", at, {
         reason: "findings-open",
         what: "The fixer answered every finding without changing the code, and some stay open.",
@@ -138,27 +154,4 @@ export async function runShadowFix(
   } finally {
     await opened.release();
   }
-}
-
-/** Records the round that started from `head` and says what follows: a review, the end, or one notice. */
-export async function endShadowRound(
-  deps: AgentStepDeps,
-  scene: Scene,
-  pull: PullRequest,
-  head: string,
-  round: Pick<Pushed, "newHead" | "kept">,
-): Promise<OutcomeWithFollowUps> {
-  const tooLarge = round.kept === "too-large";
-  await recordShadowedFix(deps, scene, head, tooLarge ? null : round.newHead);
-  if (!tooLarge) return afterShadowFix(deps, scene, pull, round.newHead);
-  const notice = stopNotice(
-    "fix-failed",
-    { threadKey: scene.threadKey, head: pull.headSha },
-    {
-      reason: "shadow-commit-too-large",
-      what: "The fix of this shadow run is too large to keep.",
-      why: "In shadow mode a fix is stored in place of a push. This one exceeds the size limit, so nothing was stored and no later step can look at it.",
-    },
-  );
-  return stopWith(notice, "shadow mode: the fix is too large to store");
 }

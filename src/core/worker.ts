@@ -1,6 +1,6 @@
 import { claimableKinds } from "./handlers.js";
 import { DEFAULT_HEARTBEAT_MS, runJob } from "./jobRunner.js";
-import type { FailureNoticeOf, JobRunnerDeps } from "./jobRunner.js";
+import type { FailureNoticeOf, JobEndHook, JobRunnerDeps } from "./jobRunner.js";
 import type { HeadReader, RetryBudgetStore } from "./retryBudget.js";
 import { errorText } from "./retry.js";
 import type { RetryPolicy } from "./retry.js";
@@ -36,6 +36,13 @@ export const DEFAULT_WORKER_CAPS: WorkerCaps = { total: 4, long: 2 };
 /** Runtime-configuration key: jobs one worker runs at once (a non-negative integer; 0 pauses claiming). */
 export const RUNTIME_KEY_MAX_JOBS = "worker.max_jobs";
 
+/**
+ * Runtime-configuration key: threads to serve first within their repository,
+ * a JSON array of thread keys. Only an operator can write runtime
+ * configuration, so nothing in a pull request can raise its own priority.
+ */
+export const RUNTIME_KEY_PRIORITY_THREADS = "queue.priority_threads";
+
 /** Runtime-configuration key: long (agent) jobs one worker runs at once. */
 export const RUNTIME_KEY_MAX_LONG_JOBS = "worker.max_long_jobs";
 
@@ -60,6 +67,15 @@ export async function readWorkerCaps(
   return { total: capFrom(total, defaults.total), long: capFrom(long, defaults.long) };
 }
 
+/** Reads {@link RUNTIME_KEY_PRIORITY_THREADS}. Unset, or anything but an array, means none. */
+export async function readPriorityThreads(
+  config: Pick<RuntimeConfigStore, "get">,
+): Promise<readonly string[]> {
+  const value = await config.get(RUNTIME_KEY_PRIORITY_THREADS);
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === "string" && entry !== "");
+}
+
 /**
  * Builds a worker id, `<host>:<pid>:<generation>`. The generation makes the
  * id unique per process start, so a restarted process with a recycled pid can
@@ -74,6 +90,19 @@ export function workerIdPrefix(host: string): string {
   return `${host}:`;
 }
 
+/**
+ * The process id in a worker id of `host`. Null for a worker of another host,
+ * an id of another form, and process 1: in a container every worker has that
+ * id, so it says nothing about which process is meant.
+ */
+export function pidOfWorkerId(workerId: string, host: string): number | null {
+  const prefix = workerIdPrefix(host);
+  if (!workerId.startsWith(prefix)) return null;
+  const found = /^([1-9]\d{0,9}):[^:]+$/u.exec(workerId.slice(prefix.length));
+  const pid = Number(found?.[1]);
+  return pid > 1 ? pid : null;
+}
+
 /** Dependencies of {@link startWorker}. Every IO boundary is passed in. */
 export interface WorkerDeps {
   /** Must declare `transactionalFollowUps`; {@link startWorker} refuses any other store. */
@@ -85,14 +114,19 @@ export interface WorkerDeps {
   readonly failureNotice?: FailureNoticeOf;
   /** Called once per durably failed job, for metrics and logs; the notice is a job, not this hook. */
   readonly onJobError?: JobErrorHook;
+  /** Called once for every run of a job, whatever came of it. For metrics only. */
+  readonly onJobEnd?: JobEndHook;
   /** When given, the caps are re-read from it before every claim. */
   readonly runtimeConfig?: Pick<RuntimeConfigStore, "get">;
   /** Overload protection for agent jobs; see `createMemoryGate`. */
   readonly holdLongClaims?: (load: LongLoad) => ClaimHold;
   /** Kinds to leave queued right now, decided outside core (for example while every runner is paused). */
   readonly excludeKinds?: () => readonly JobKind[] | Promise<readonly JobKind[]>;
-  /** Threads to serve first, read before every claim. */
-  readonly priorityThreads?: () => readonly string[];
+  /**
+   * Threads to serve first within their repository, read before every claim.
+   * Default: {@link readPriorityThreads} from `runtimeConfig`, when given.
+   */
+  readonly priorityThreads?: () => readonly string[] | Promise<readonly string[]>;
   /** Polled before every claim; true stops claiming. See `ClaimLoopDeps.drainRequested`. */
   readonly drainRequested?: () => boolean | Promise<boolean>;
   /** Counts retries per `(thread, head, step)`; see `RetryBudgetStore`. */
@@ -113,10 +147,15 @@ export interface WorkerDeps {
    */
   readonly hostWorkerIds?: () => Promise<readonly string[]>;
   /**
-   * Hands over the waits that ran out (`WaitStore.takeExpired`) and answers
-   * how many. Without it a parked thread that nobody answers stays parked.
+   * Hands over the waits that ran out (`WaitStore.takeExpired`, and steps that
+   * no worker has started in time) and answers how many. Without it a parked thread that nobody answers stays parked.
    */
   readonly takeExpiredWaits?: () => Promise<number>;
+  /**
+   * Signs this process in and out where others look for it
+   * (`WorkerPresenceStore`), so that an idle worker is not taken for a missing one.
+   */
+  readonly presence?: { announce(): Promise<void>; leave(): Promise<void> };
   /** See `JobRunnerDeps.replanJob`. */
   readonly replanJob?: JobRunnerDeps["replanJob"];
 }
@@ -220,7 +259,10 @@ function reapCounts(result: ReapResult): { requeued: number; superseded: number 
  *   Several workers may reap at once: the store takes each lease only once.
  * - Waits that ran out are handed over at the same times, so a thread that
  *   waits for an answer that never comes gets its next job in every mode.
- * - A failed reap or hand-over is logged and never stops the worker; the next one follows.
+ * - The worker signs in before its first claim, renews that at least once a
+ *   minute, idle or busy, and signs out when it has fully stopped.
+ * - A failed reap, hand-over or sign of life is logged and never stops the
+ *   worker; the next one follows.
  * - Shutdown is graceful first: claiming stops, in-flight jobs finish, and
  *   only an explicit request or the grace period aborts them.
  */
@@ -240,7 +282,11 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
   /** Takes back jobs whose holder went silent. @returns whether any can be claimed again now. */
   const reapStale = async (source: string): Promise<boolean> => {
     try {
-      const counts = reapCounts(await store.reap(staleSeconds));
+      const result = await store.reap(staleSeconds);
+      const counts = reapCounts(result);
+      for (const { jobId, kind } of result.retired ?? []) {
+        log.event("job.retired", { job_id: jobId, kind });
+      }
       const any = counts.requeued + counts.superseded > 0;
       if (any || source === "stale") log.event("worker.reap", { source, ...counts });
       return counts.requeued > 0;
@@ -266,6 +312,15 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
     const reaped = await reapStale(source);
     return (await takeExpiredWaits()) || reaped;
   };
+  /** Says that this process lives, or that it ends. Nothing depends on it, so a failure is only logged. */
+  const say = async (what: "announce" | "leave"): Promise<void> => {
+    try {
+      await deps.presence?.[what]();
+    } catch (err) {
+      log.event("worker.presence.error", { what, error: errorText(err) });
+    }
+  };
+  await say("announce");
   if (options.reapOnStart !== false) {
     await upkeep("stale");
     try {
@@ -280,36 +335,50 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
   }
 
   let ended = false;
-  let reaping: Promise<unknown> = Promise.resolve();
+  /** The last periodic look, and whether it left something new to claim. */
+  let reaping: Promise<boolean> = Promise.resolve(false);
   let reapTimer: { cancel(): void } | undefined;
   // The timer keeps no state: a process that dies with it loses nothing.
   const reapLater = (): void => {
     if (ended) return;
     reapTimer = clock.setTimer(() => {
-      reaping = upkeep("periodic").then(reapLater);
+      reaping = say("announce")
+        .then(() => upkeep("periodic"))
+        .then((found) => {
+          reapLater();
+          return found;
+        });
     }, reapEveryMs(staleSeconds));
   };
 
   const shutdown = new AbortController();
   const runtimeConfig = deps.runtimeConfig;
+  const priorityThreads = async (): Promise<readonly string[]> => {
+    try {
+      if (deps.priorityThreads !== undefined) return await deps.priorityThreads();
+      return runtimeConfig === undefined ? [] : await readPriorityThreads(runtimeConfig);
+    } catch (err) {
+      // Priority only changes the order, so a failed read must not stop claiming.
+      log.event("worker.priority.error", { error: errorText(err) });
+      return [];
+    }
+  };
   const loop = startClaimLoop(
     {
       claim: async (excludeKinds) => {
-        const claim = (): Promise<ClaimedJob | null> => {
-          const priorityThreads = deps.priorityThreads?.();
-          return store.claim({
+        const claim = async (): Promise<ClaimedJob | null> =>
+          store.claim({
             workerId: options.workerId,
             includeKinds,
             excludeKinds,
-            ...(priorityThreads === undefined ? {} : { priorityThreads }),
+            priorityThreads: await priorityThreads(),
           });
-        };
         const claimed = await claim();
+        if (claimed !== null || options.mode === "loop") return claimed;
         // An empty queue ends these modes, so look once more for what a dead holder or a wait left.
-        if (claimed !== null || options.mode === "loop" || !(await upkeep("idle"))) {
-          return claimed;
-        }
-        return claim();
+        // A periodic look at the same moment may have found it first.
+        const found = await upkeep("idle");
+        return found || (await reaping) ? claim() : null;
       },
       runJob: (claimed) =>
         runJob(
@@ -321,6 +390,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
             heartbeatMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS,
             shutdown: shutdown.signal,
             ...(deps.onJobError === undefined ? {} : { onJobError: deps.onJobError }),
+            ...(deps.onJobEnd === undefined ? {} : { onJobEnd: deps.onJobEnd }),
             ...(options.retryPolicy === undefined ? {} : { retryPolicy: options.retryPolicy }),
             ...(deps.retryBudget === undefined ? {} : { retryBudget: deps.retryBudget }),
             ...(deps.headReader === undefined ? {} : { headReader: deps.headReader }),
@@ -356,6 +426,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
     // The caller closes the database next.
     await reaping;
     if (summary.end === "once") await upkeep("end");
+    await say("leave");
     log.event("worker.stop", { end: summary.end, claimed: summary.claimed });
     return { workerId: options.workerId, end: summary.end, claimed: summary.claimed };
   });

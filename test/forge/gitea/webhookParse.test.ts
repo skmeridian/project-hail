@@ -62,7 +62,7 @@ describe("gitea webhook normalisation", () => {
   });
 
   it("ignores pull request actions Hail does not act on", () => {
-    for (const action of ["milestoned", "deleted", "something_new"]) {
+    for (const action of ["milestoned", "deleted", "something_new", "constructor"]) {
       const body = { action, number: 7, pull_request: pullFixture(), repository, sender };
       assert.equal(parse("pull_request", body), null);
     }

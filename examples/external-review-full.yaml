@@ -1,6 +1,7 @@
 # Project Hail: external review, full setup. Every setting of the stage.
 #
-# WORKS TODAY: this file loads, and `hail config check --strict` accepts it.
+# WORKS TODAY: this file loads, and `hail config check` has nothing against it but
+# the choice that `workspace` below leaves to you.
 # DOES NOT WORK YET: Hail is pre-alpha. The worker reads reviewers in shadow
 # mode only, so none is asked for real. Rotating reviewers, and an agent
 # that Hail runs itself as a reviewer, have no setting yet. See docs/status.md.
@@ -50,7 +51,7 @@ reviewers:
     summon_marker: none
     approve_pattern: "^No issues found"
     # The service's own words around the commit it reviewed. Never a bare commit id.
-    commit_pattern: "Reviewed commit:\\s*([0-9a-f]{7,40})"
+    commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,64})"
     changes_pattern: "^Found [0-9]+ issues?"
     decline_pattern: "^Review skipped"
     # Many hosted reviewers ignore a request that a bot posts.
@@ -76,6 +77,19 @@ budgets:
     - { scope: thread, window: per_pr, unit: rounds, limit: 12 }
     - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
 
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
+
 defaults:
   trust:
     maintainers:
@@ -94,6 +108,12 @@ defaults:
       max_rounds_per_pr: { max: 6, action: park }
   merge:
     mode: manual
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   # Decides and logs, and writes nothing to the code host.

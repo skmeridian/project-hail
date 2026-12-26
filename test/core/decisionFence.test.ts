@@ -11,6 +11,7 @@ const held = (epoch: number, id = "101") => ({
   repoId: `https://forge.example#id:${id}`,
   instanceId: "hail-a",
   epoch,
+  share: { process: "process-1", since: "then" },
 });
 const only = (threadKey: string) => (key: string) => key === threadKey;
 

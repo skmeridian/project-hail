@@ -13,6 +13,7 @@ export function issuePath(target: Target): string {
 /** The label read operations. */
 export interface GitHubLabelReads {
   list(target: Target): Promise<string[]>;
+  find(repo: RepoRef, name: string): Promise<string | null>;
 }
 
 /**
@@ -30,6 +31,16 @@ export function createLabelReads(api: GitHubApi): GitHubLabelReads {
       });
       return raw.map((label) => reqString(label, "name", "GitHub response"));
     },
+
+    async find(repo: RepoRef, name: string): Promise<string | null> {
+      try {
+        const path = `${repoPath(repo)}/labels/${encodeURIComponent(name)}`;
+        return reqString(await api.json({ method: "GET", path, repo }), "name", "GitHub response");
+      } catch (err) {
+        if (isHostError(err, "not_found")) return null;
+        throw err;
+      }
+    },
   };
 }
 
@@ -42,6 +53,7 @@ export type GitHubLabelWrites = Pick<Labels, "add" | "remove" | "ensure">;
  * repeated or duplicated job is harmless.
  */
 export function createLabelWrites(api: GitHubApi, pacer: WritePacer): GitHubLabelWrites {
+  const reads = createLabelReads(api);
   return {
     async add(target: Target, labels: readonly string[]): Promise<void> {
       if (labels.length === 0) return;
@@ -77,19 +89,7 @@ export function createLabelWrites(api: GitHubApi, pacer: WritePacer): GitHubLabe
       label: { name: string; color: string; description?: string },
     ): Promise<"exists" | "created"> {
       const path = `${repoPath(repo)}/labels`;
-      const exists = async (): Promise<boolean> => {
-        try {
-          await api.json({
-            method: "GET",
-            path: `${path}/${encodeURIComponent(label.name)}`,
-            repo,
-          });
-          return true;
-        } catch (err) {
-          if (isHostError(err, "not_found")) return false;
-          throw err;
-        }
-      };
+      const exists = async (): Promise<boolean> => (await reads.find(repo, label.name)) !== null;
       if (await exists()) return "exists";
       try {
         await pacer.run(undefined, () =>

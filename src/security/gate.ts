@@ -1,3 +1,4 @@
+import { redact } from "../util/redact.js";
 import type { RiskyChange } from "./riskyChanges.js";
 import type { SecretFinding, SecretScanResult } from "./scan.js";
 import { describeFinding } from "./scan.js";
@@ -38,7 +39,10 @@ export interface SecurityGateInput {
   readonly riskyChanges: SecurityReadable<{
     readonly head: string;
     readonly changes: readonly RiskyChange[];
-    /** A human (not the bot, not an agent) approved exactly this head. */
+    /**
+     * A person who may approve a merge approved exactly this head. The host takes it from the
+     * policy module's `humanApprovalsAtHead`: anybody else's approval counts for nothing.
+     */
     readonly humanApprovedHead: boolean;
   }>;
 }
@@ -181,11 +185,19 @@ export function safePath(path: string): string {
   return cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned;
 }
 
-function safeLine(finding: SecretFinding): string {
-  return describeFinding({ ...finding, path: safePath(finding.path) });
+function safeLine(finding: Omit<SecretFinding, "origin">): string {
+  // A name is text from the change, and could itself be shaped like a secret.
+  return describeFinding({ ...finding, path: safePath(redact(finding.path)) });
 }
 
 const MAX_LISTED = 20;
+
+/** The findings as lines for a notice: file, line and rule, never a value. At most 20, then how many more. */
+export function listFindings(findings: readonly Omit<SecretFinding, "origin">[]): string[] {
+  const listed = findings.slice(0, MAX_LISTED).map((finding) => `- ${safeLine(finding)}`);
+  const more = findings.length - listed.length;
+  return more > 0 ? [...listed, `- and ${String(more)} more`] : listed;
+}
 
 /** The decision on pushing an agent's commits. */
 export type PushDecision =
@@ -214,21 +226,18 @@ export function decidePush(scan: SecretScanResult): PushDecision {
       why: "The secret scan could not read all of the change, so nothing shows that it holds no secret.",
       actions: [
         "Nothing was pushed.",
-        "Look for a very large or binary file in the change, and make the fix by hand if it is needed.",
+        "Look for a very large or binary file or a commit message of more than 64 KB in the change, and make the fix by hand if it is needed.",
       ],
     };
   }
   if (scan.findings.length === 0) return { push: true };
-  const listed = scan.findings.slice(0, MAX_LISTED).map(safeLine);
-  const more = scan.findings.length - listed.length;
   return {
     push: false,
     reason: "secrets-in-commit",
     what: "The fix was not pushed.",
     why: [
-      `The secret scan found ${plural(scan.findings.length, "possible secret")} in the commits an agent produced:`,
-      ...listed.map((line) => `- ${line}`),
-      ...(more > 0 ? [`- and ${String(more)} more`] : []),
+      `The secret scan has ${plural(scan.findings.length, "finding")} in the commits an agent produced:`,
+      ...listFindings(scan.findings),
     ].join("\n"),
     actions: [
       "Nothing was pushed and the commits were discarded on the host.",

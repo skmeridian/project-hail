@@ -10,14 +10,26 @@ const STATUS = atLineStart(
   "(?:request failed with |provider returned |unexpected )?status(?: code)?[: ]{1,2}(\\d{3})\\b",
 );
 
+/** Leaves out `opencode.json`, `.opencode/`, `AGENTS.md`, `CLAUDE.md` and the skills of the checkout. */
+const WITHOUT_CHECKOUT_CONFIG = {
+  OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+  OPENCODE_DISABLE_CLAUDE_CODE: "1",
+  OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
+};
+
 /**
  * opencode (`opencode run`), an agent CLI that works with many model
  * providers, including local endpoints. Experimental.
  *
- * The CLI was not installed where this spec was written. The `run` flags
- * come from its documentation; the event shapes, the agent names used for
- * the profiles, and the directories it reads are assumptions. Both profiles
- * therefore declare `prompt-only`. See docs/runners.md.
+ * Started with version 1.19.6 against a local stand-in for the model; no real
+ * model was asked. That the `plan` agent does not edit and the failure wording
+ * are assumptions, so both profiles declare `prompt-only`. See docs/runners.md.
+ *
+ * The CLI is told to leave out the checkout's configuration, instruction files
+ * and skills. One case has no switch: when the agent reads a file, the CLI adds
+ * an `AGENTS.md` or `CONTEXT.md` of that file's directory, except the root's. A
+ * pull request can write one, so both modes are marked
+ * `requires_trusted_repo_config`.
  *
  * The prompt travels as an attached file with a short fixed message, so its
  * size is not bounded by the argument limit and its text never reaches argv.
@@ -35,8 +47,16 @@ export const opencode: AdapterSpecInput = {
     ["--file", "{prompt_file}"],
   ],
   profiles: {
-    "read-only": { enforcement: "prompt-only", args: ["--agent", "plan"] },
-    "workspace-write": { enforcement: "prompt-only", args: ["--agent", "build", "--auto"] },
+    "read-only": {
+      enforcement: "prompt-only",
+      args: ["--agent", "plan"],
+      env: WITHOUT_CHECKOUT_CONFIG,
+    },
+    "workspace-write": {
+      enforcement: "prompt-only",
+      args: ["--agent", "build", "--auto"],
+      env: WITHOUT_CHECKOUT_CONFIG,
+    },
   },
   auth: {
     // Provider keys this CLI may pick up. Stripped in subscription mode, where its stored sign-in is used.
@@ -47,9 +67,10 @@ export const opencode: AdapterSpecInput = {
       "GOOGLE_GENERATIVE_AI_API_KEY",
       "OPENROUTER_API_KEY",
     ],
-    subscription: {},
+    subscription: { requires_trusted_repo_config: true },
     // No single home variable is documented; the per-user directories are pointed at scratch instead.
     "api-key": {
+      requires_trusted_repo_config: true,
       set: {
         XDG_CONFIG_HOME: "{scratch:home/config}",
         XDG_DATA_HOME: "{scratch:home/data}",

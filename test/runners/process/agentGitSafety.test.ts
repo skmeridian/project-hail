@@ -37,6 +37,9 @@ const executor = createAgentExecutor({
   ledger,
   runs: { touch: () => Promise.resolve(true), finish: () => Promise.resolve() },
   limits: { postFinalMs: 1_500 },
+  scrub: (text) => text,
+  transcriptMaxBytes: 1024 ** 2,
+  freeSpace: () => Promise.resolve({ disk: null, memory: null }),
   hostName: "worker-a",
   clock: {
     now: () => new Date(),
@@ -310,7 +313,8 @@ describe("git started by an agent child", () => {
     // The host-only files are outside what the agent can write and are gone after the run.
     assert.deepEqual(readdirSync(HOST_ROOT), []);
     assert.equal(existsSync(path.join(work.dir, "run-safe", "scratch", "git-safety")), false);
-    assert.deepEqual(ledger.active(), []);
+    const left = ledger.active().map((row) => row.kind);
+    assert.deepEqual(left, ["transcript"], "only the log of the run stays");
   });
 
   it("follows an include in .git/config, and still outranks what the included file sets", async () => {

@@ -2,11 +2,13 @@ import { tailBytes } from "../logTail.js";
 import { HostError, isHostError } from "../types.js";
 import type { CiPipelines, CiReruns, MergeQueue, MergeQueueEntry } from "../types.js";
 import type { PipelineRun, PrRef, RepoRef } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import type { GitLabApi } from "./api.js";
 import { actorOf, checkStateOf } from "./map.js";
 import { mergeRequestPath } from "./reads.js";
 import { asObject, int, optBool, optInt, optStr, str } from "./wire.js";
 import { remap } from "./writes.js";
+import { ownValue } from "../../util/ownValue.js";
 
 /** Train statuses that mean the merge request is still on the train. */
 const ON_TRAIN: Readonly<Record<string, MergeQueueEntry["state"]>> = {
@@ -59,7 +61,7 @@ export function gitlabMergeTrains(api: GitLabApi): MergeQueue {
       return {
         pr,
         headSha: str(mr, "sha", "merge request"),
-        state: ON_TRAIN[status] ?? "unknown",
+        state: ownValue(ON_TRAIN, status) ?? "unknown",
         ...(enqueuedAt === undefined ? {} : { enqueuedAt }),
         ...(id === undefined ? {} : { id: String(id) }),
         ...(typeof by === "object" && by !== null
@@ -68,7 +70,7 @@ export function gitlabMergeTrains(api: GitLabApi): MergeQueue {
       };
     },
     enqueue: async (pr, expectedHead) => {
-      if (!/^[0-9a-f]{40,64}$/u.test(expectedHead)) {
+      if (!isFullCommitId(expectedHead)) {
         throw new HostError("validation", "the expected head is not a commit id");
       }
       await remap(

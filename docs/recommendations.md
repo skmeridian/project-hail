@@ -4,7 +4,7 @@ How to set up Project Hail (HAIL: Human AI Loop) so that it helps, for people wh
 
 **Where this advice comes from.** Before Hail we ran an earlier internal bot of this kind every day for months ([HISTORY.md](HISTORY.md)). This page is what we took from that, plus a review of Hail's defaults. It is experience, not a benchmark. The figures are rounded rules of thumb from one team's work, or our own choice of a starting point. Start from them, then watch your own pull requests.
 
-**Hail itself is pre-alpha.** You cannot run this loop with Hail yet; [status.md](status.md) says what works. The settings named here load and are checked today. Three marks are used:
+**Hail itself is pre-alpha.** Today you can only [try it in shadow mode](try-shadow-mode.md), where it writes nothing; [status.md](status.md) says what works. No advice here comes from running Hail itself. The settings named here load and are checked today. Three marks are used:
 
 - **Setting**: a key you can write in `hail.config.yaml` now, described in [configuration.md](configuration.md).
 - **Your side**: something you set up outside Hail, such as CI or the code host.
@@ -13,7 +13,7 @@ How to set up Project Hail (HAIL: Human AI Loop) so that it helps, for people wh
 ## The short version
 
 1. Start with one repository in shadow mode, then let a person do the merging.
-2. Keep each pull request under about 500 changed lines, about one thing.
+2. Keep each pull request under about 450 changed lines, about one thing.
 3. Bound every loop. When a loop does not converge, a person looks; do not raise the limit first.
 4. Keep about half a dozen pull requests per repository being worked on at once.
 5. Require at least one review stage wherever Hail merges.
@@ -42,7 +42,7 @@ Signs that a loop is going wrong:
 
 ## Size, rounds and time
 
-**Keep pull requests small.** In our experience, loops get noticeably longer once a change passes about 500 lines. A reviewer misses more in a large change, each fix touches more, and the branch stays open long enough to conflict. Measure the size again after fixes, because fixes add lines. Never delete or shorten tests to get under a size limit.
+**Keep pull requests small.** In our experience, loops get noticeably longer once a change passes about 500 lines. A reviewer misses more in a large change, each fix touches more, and the branch stays open long enough to conflict. Plan a split at about 450 lines, because fixes add lines and Hail stops at 600 by default. Measure the size again after fixes. Never delete or shorten tests to get under a size limit.
 
 **Limit rounds, and treat the limit as a signal.** Most changes that will converge do so early. If a pull request is still in trouble after about three fix rounds, look at the design before paying for more.
 
@@ -50,16 +50,16 @@ Signs that a loop is going wrong:
 
 The bounds are settings under `limits`; [limits.md](limits.md) has every default and ceiling. The defaults are a safe place to start. These are the ones to think about:
 
-| Setting                                                           | Advice                                                                                                                   |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `limits.pr.max_changed_lines`                                     | Set it lower than the default, a little above the size you aim for. The examples use 800, and 500 for a busy repository. |
-| `limits.fix.max_changed_lines_per_round`                          | Keep the default. A fix of several hundred lines is a new change.                                                        |
-| `limits.fix.max_rounds_per_pr`, `limits.review.max_rounds_per_pr` | Keep the defaults to start. Lower them for small, simple changes.                                                        |
-| `limits.no_progress`                                              | Keep it strict, with the action `park`. A loop that is not converging is a question for a person.                        |
-| `limits.max_elapsed`                                              | Keep the default to start. It counts only the time in which jobs run, so nights, weekends and queues do not use it up.   |
-| `review.blocking_severities`                                      | Leave `MINOR` out, as the default does. Minor findings can keep a loop going for ever.                                   |
-| `agents.<id>.idle_timeout`, `timeout`                             | Raise the idle limit to about 20 minutes for an agent that is quiet while it thinks. Keep the overall limit as well.     |
-| `checks.wait_timeout`                                             | Set it a little above your slowest normal CI run.                                                                        |
+| Setting                                                           | Advice                                                                                                                 |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `limits.pr.max_changed_lines`                                     | Keep the default of 600, or lower it for a busy repository. Aim for less than 450, so that fixes have room.            |
+| `limits.fix.max_changed_lines_per_round`                          | Keep the default. A fix of several hundred lines is a new change.                                                      |
+| `limits.fix.max_rounds_per_pr`, `limits.review.max_rounds_per_pr` | Keep the defaults to start. Lower them for small, simple changes.                                                      |
+| `limits.no_progress`                                              | Keep it strict, with the action `park`. A loop that is not converging is a question for a person.                      |
+| `limits.max_elapsed`                                              | Keep the default to start. It counts only the time in which jobs run, so nights, weekends and queues do not use it up. |
+| `review.blocking_severities`                                      | Leave `MINOR` out, as the default does. Minor findings can keep a loop going for ever.                                 |
+| `agents.<id>.idle_timeout`, `timeout`                             | Keep the defaults (20 minutes, 2 hours). Raise the idle limit when a quiet command of yours takes longer. Keep both.   |
+| `checks.wait_timeout`                                             | Set it a little above your slowest normal CI run.                                                                      |
 
 Choose `park` when someone will look soon: the pull request waits for a command. Choose `stop` when nobody will. For one pull request that deserves more, a maintainer can raise a limit once with the `extend` command. That is better than raising it for everyone.
 
@@ -101,13 +101,13 @@ These scale in different ways, because merge conflicts happen inside a repositor
 - Finish before you start. A pull request that is nearly done should come before a new one.
 - Use a merge queue (below).
 
-**Over many repositories, work runs in parallel.** Two pull requests in different repositories do not conflict, so you can run more in total. The limits become the machine, the model allowance and the code host. The new risk is unfairness: one busy repository can take all the capacity.
+**Over many repositories, work runs in parallel.** Two pull requests in different repositories do not conflict, so you can run more in total. The limits become the machine, the model allowance and the code host. One busy repository cannot make the others wait for ever, because repositories take turns: a free slot goes to the one served longest ago ([several repositories](deployment.md#several-repositories)). It can still fill every slot while the others have nothing to do, and they then wait until one is free.
 
 - Keep the half-dozen limit for each repository, and add a total limit for the installation.
 - Give each repository its own daily budget (a `budgets.limits` entry with `scope: repo` and no `id`).
 - If two changes in different repositories depend on each other, merge them in order by hand. Hail treats them as unrelated.
 
-**Planned:** a cap on pull requests being worked on, per repository and in total; fair claiming between repositories; and ordering of pull requests that touch the same files. Today `jobs.concurrency` is the only setting for this. It counts agent jobs for each worker, not pull requests or repositories, so two workers double it. Until the rest exists, control the flow with the opt-in: opt in only as many pull requests as you want worked on.
+**Planned:** a cap on pull requests being worked on, per repository and in total, and ordering of pull requests that touch the same files. Today `jobs.concurrency` is the only setting for such a cap. It counts agent jobs for each worker, not pull requests or repositories, so two workers double it. Until the rest exists, control the flow with the opt-in: opt in only as many pull requests as you want worked on.
 
 ## Splitting work so pull requests do not collide
 
@@ -116,7 +116,7 @@ Most conflicts come from a few shared files: lockfiles, shared configuration fil
 - **Split by module, not by step.** One pull request changes one part of the code.
 - **Put new work in new files.** Keep the edit to a shared file to one line.
 - **Stop sharing the file at all where you can.** One small changelog file per pull request replaces a changelog everyone edits. The optional `changelog-fragment-required` [rule](rules.md) can enforce it; set its `paths` to the fragment folder only, because by default an edit to the shared file counts too.
-- **Regenerate lockfiles; never merge them as text** (`sync.lockfiles`). A text merge can produce a lockfile that looks right and is not.
+- **Regenerate lockfiles; never merge them as text** (`sync.lockfiles`). A text merge can produce a lockfile that looks right and is not. The setting has no effect yet: do it yourself until Hail updates branches.
 - **Order the ones that must overlap.** Finish and merge the first, then opt in the second. The same goes for a pull request built on top of another: hold it until its parent has merged.
 - **Reserve numbers early,** for example for migrations.
 - **Bring in the base branch before a review, not after it.** Otherwise the review is spent on a commit that is about to change.
@@ -145,7 +145,7 @@ In the order we met them. Fix the first one that hurts; the next one then shows.
 5. **The code host's limits on writes.** Many comments, labels and pushes in a short time get an account slowed down.
    - **Setting:** none has an effect yet. `forges.<id>.pacing` is accepted for later.
 6. **Disk.** Checkouts, caches and logs add up. A full disk often looks like a loop that has stalled.
-   - **Setting:** keep `workspace.mode: ephemeral`. `workspace.max_disk`, `workspace.min_free_disk` and `cleanup.transcripts` have no effect yet, so watch the disk yourself.
+   - **Setting:** keep `workspace.mode: ephemeral`. `workspace.max_disk` and `workspace.min_free_disk` keep new checkouts away from a full disk, and `cleanup.transcripts` bounds the logs of agent runs.
    - **Your side:** an alert on free disk. See [cleanup.md](cleanup.md).
 
 The database was never the limit for us. Do not start by making it bigger.
@@ -174,13 +174,13 @@ Keep the list of `maintainers` short, use account ids, and keep the opt-in per p
 
 ## Starting configurations
 
-Complete files that pass `hail config check --strict`. Names, ids and models are placeholders. The figures are starting points, not measured optimums.
+Complete files. For a first trial take `single-developer.yaml`: a worker starts with it. The others leave one choice to you, which `hail config check` names: `workspace.accept_detection_only`, explained in each file. Names, ids and models are placeholders. The figures are starting points, not measured optimums.
 
 | File                                                         | For                              | What differs, and why                                                                                                                                                   |
 | ------------------------------------------------------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [single-developer.yaml](../examples/single-developer.yaml)   | One person, one machine          | Polls, so it needs no public address. Two agent jobs at most. Internal review only, because you read and merge everything yourself.                                     |
 | [small-team.yaml](../examples/small-team.yaml)               | A few people, a few repositories | Two agents that can stand in for each other. An external reviewer that only advises at first. Contributors may ask for a review or a fix; maintainers opt in and merge. |
-| [busy-repository.yaml](../examples/busy-repository.yaml)     | Many pull requests in one place  | Built against conflicts: a merge queue, regenerated lockfiles and changelog fragments. Both reviews are required, because Hail merges.                                  |
+| [busy-repository.yaml](../examples/busy-repository.yaml)     | Many pull requests in one place  | Built against conflicts: a merge queue and changelog fragments. Both reviews are required, because Hail merges.                                                         |
 | [many-repositories.yaml](../examples/many-repositories.yaml) | One installation, many projects  | Strict shared defaults with small overrides. A daily budget for each repository, so that one cannot use up the allowance. New repositories start in shadow.             |
 
 ## Mistakes to avoid

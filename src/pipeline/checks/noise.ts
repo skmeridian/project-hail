@@ -59,7 +59,8 @@ export function failedOutsideCode(
 ): boolean {
   // A runner that went away often leaves no log at all.
   if (log === null) return brokenOff === "unfinished";
-  if (findFailingLine(log)?.test !== undefined || failedToLoad(log)) return false;
+  const said = findFailingLine(log);
+  if (said?.test !== undefined || said?.loadFailed === true || failedToLoad(log)) return false;
   if (brokenOff === "unfinished") return true;
   if (brokenOff === "cancelled") return RUNNER_STOPPED.test(log);
   const steps = failedSteps(log);

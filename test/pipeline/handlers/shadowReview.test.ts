@@ -14,6 +14,7 @@ import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { createStageHarness } from "./stageHarness.js";
 import { answer, followUpKinds, notices, THREAD, world } from "./support.js";
 import type { ScriptedStep, World } from "./support.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const COMMIT = "c".repeat(40);
 const DIFF =
@@ -69,7 +70,11 @@ test("the stored commit is reviewed from its own checkout and diff, and nothing 
     [COMMIT, UNPUSHED_SOURCE, "changes", true, remote],
   );
   assert.deepEqual(w.posted(), []);
-  assert.deepEqual(w.effects.all(), [], "not even a held-back comment: nobody can see the commit");
+  assert.deepEqual(
+    w.effects.all().map(({ kind, detail }) => [kind, detail]),
+    [["shadow-scan", { outcome: "clean", shadow: true }]],
+    "not even a held-back comment: nobody can see the commit",
+  );
   assert.deepEqual([w.unpushedCheckouts.released, w.checkouts.acquired.length], [1, 0]);
 
   // The round is spent at the commit; the size is asked about at the head on the code host.
@@ -134,10 +139,12 @@ test("the verdict counts for nothing when the same commit is later the head, in 
   for (const mode of ["shadow", "live"] as const) {
     const w = shadowWorld();
     w.agents.script(verdict("pass"), verdict("pass"));
-    assert.equal((await run(w)).reason, "shadow-loop-ended");
+    assert.equal((await run(w)).reason, "shadow-to-gate");
     w.host.pushHead(w.pr, COMMIT);
     w.harness.mode = mode;
-    assert.equal(await reviewAtHead(w.verdicts, THREAD, COMMIT, mode === "shadow"), null);
+    const scope = { host: w.host, pr: w.pr };
+    const pushed = await reviewAtHead(w.verdicts, scope, w.pull(), THREAD, mode === "shadow");
+    assert.equal(pushed, null);
     // The pull request itself is reviewed as if nothing had happened.
     const outcome = await createReviewHandler(w.deps)(w.context("run.internal-review"));
     assert.equal(outcome.reason, "review-pass");
@@ -161,7 +168,7 @@ test("the merge gate asks for a review at a head that only shadow mode has passe
     const record = (source: string): Promise<void> =>
       h.verdicts.record({
         ...{ threadKey: h.threadKey(pr.ref), headSha: pr.headSha, source },
-        ...{ verdict: "pass", cycle: 1, detail: {} },
+        ...{ verdict: "pass", cycle: 1, detail: ON_MAIN },
       });
     const gate = async (): Promise<unknown[]> => {
       const { queued } = await h.run(h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }));

@@ -4,7 +4,7 @@ import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKi
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
-import { scanHandler } from "../../../src/pipeline/handlers/scan.js";
+import { scanHandler } from "../../../src/pipeline/handlers/scanStep.js";
 import type {
   GateAdvisory,
   GateDeps,
@@ -12,8 +12,9 @@ import type {
   GateRuleFacts,
 } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { Notice, PrSnapshot } from "../../../src/pipeline/types.js";
-import { DEFAULT_GATE_CONFIG } from "../../../src/pipeline/gate/index.js";
-import type { ChecksInput, GateConfig, ScanInput } from "../../../src/pipeline/gate/index.js";
+import { DEFAULT_GATE_CONFIG, NO_HOST_RULES } from "../../../src/pipeline/gate/index.js";
+import type { ChecksInput, GateConfig, HostRules } from "../../../src/pipeline/gate/index.js";
+import type { ScanInput } from "../../../src/pipeline/gate/index.js";
 import { gateForMerge } from "../../../src/pipeline/merge/index.js";
 import type { MergeCapabilities, MergeConfig } from "../../../src/pipeline/merge/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
@@ -31,6 +32,12 @@ export interface ComposedRules {
   notice(notice: Notice): Notice;
 }
 
+/** A branch without rules where nobody knows whether Hail may push, as read in shadow mode. */
+export const PUSH_LEFT_OPEN: HostRules = {
+  ...{ state: "read", sources: [], hidden: null, lastPusher: null, unsigned: null },
+  pushUnknown: "leave-open",
+};
+
 /** The handler harness with the stage handlers registered on the stage bundle. */
 export interface StageHarness extends Harness {
   readonly stage: GateDeps;
@@ -40,13 +47,18 @@ export interface StageHarness extends Harness {
   /** What the fact sources answer; a test changes a field to change the fact. */
   world: {
     checks: ChecksInput["verdict"];
+    /** The code host's rules about the merge, as the checks source reports them. */
+    hostRules: HostRules;
+    /** The stable reason of the checks verdict; null: none. */
+    checksReason: string | null;
     /** The commit the checks verdict names; null: the pull request's head. */
     checksHead: string | null;
     secrets: ScanInput["outcome"];
     vulnerabilities: ScanInput["outcome"];
     budgetStopped: boolean;
-    verifiedFixes: string[];
     killSwitch: boolean;
+    /** The branches the operator listed besides the default one. */
+    baseBranches: readonly string[];
   };
   /** The repository's gate settings, merge policy, capabilities and predicate list. */
   gateConfig: GateConfig;
@@ -68,6 +80,8 @@ export interface StageHarness extends Harness {
   reviewsByAgents: readonly AgentReviewRecord[];
   /** What a scan job finds. `world` holds what is stored, which is all the gate reads. */
   scanFinds: { secrets: ScanInput["outcome"]; vulnerabilities: ScanInput["outcome"] };
+  /** The scan of the scripts that CI calls: what is stored, and what a scan job finds. Null: no rule asks. */
+  scripts: { stored: ScanInput["outcome"]; finds: ScanInput["outcome"]; found?: string[] } | null;
   /** What the scans depend on: another base or an aged result is another one. */
   scanRequest: string | undefined;
   /** The job each scan ran for, in order. */
@@ -108,12 +122,14 @@ export function createStageHarness(
     setup: null,
     world: {
       checks: "green",
+      checksReason: null,
+      hostRules: NO_HOST_RULES,
       checksHead: null,
       secrets: "clean",
       vulnerabilities: "clean",
       budgetStopped: false,
-      verifiedFixes: [],
       killSwitch: false,
+      baseBranches: [],
     },
     gateConfig: { ...DEFAULT_GATE_CONFIG, internalReview: "off", allowUnreviewed: true },
     mergeConfig: CONFIG,
@@ -125,6 +141,7 @@ export function createStageHarness(
     template: (notice) => notice,
     reviewsByAgents: [],
     scanFinds: { secrets: "clean", vulnerabilities: "clean" },
+    scripts: null,
     scanRequest: "base-1",
     scanJobs: [],
     scannedHead: null,
@@ -136,9 +153,13 @@ export function createStageHarness(
     head: string,
     secrets: ScanInput["outcome"],
     vulnerabilities: ScanInput["outcome"],
+    scripts: ScanInput["outcome"] | undefined,
   ) => ({
     secrets: { head, outcome: secrets },
     vulnerabilities: { head, outcome: vulnerabilities },
+    ...(scripts === undefined
+      ? {}
+      : { scripts: { head, outcome: scripts, found: harness.scripts?.found ?? [] } }),
     ...(harness.scanRequest === undefined ? {} : { request: harness.scanRequest }),
   });
   const facts: GateFactSources = {
@@ -146,10 +167,14 @@ export function createStageHarness(
       Promise.resolve({
         head: harness.world.checksHead ?? pr.headSha,
         verdict: harness.world.checks,
+        hostRules: harness.world.hostRules,
+        ...(harness.world.checksReason === null ? {} : { reason: harness.world.checksReason }),
       }),
     scans: (pr) => {
       const { secrets, vulnerabilities } = harness.world;
-      return Promise.resolve(scansOf(pr.headSha, secrets, vulnerabilities));
+      return Promise.resolve(
+        scansOf(pr.headSha, secrets, vulnerabilities, harness.scripts?.stored),
+      );
     },
     runScans: (pr, job) => {
       harness.scanJobs.push(job);
@@ -160,15 +185,20 @@ export function createStageHarness(
           world[scan] = found;
         }
       }
+      const { scripts } = harness;
+      if (scripts !== null && ["clean", "blocked"].includes(scripts.finds)) {
+        scripts.stored = scripts.finds;
+      }
       const head = harness.scannedHead ?? pr.headSha;
-      return Promise.resolve(scansOf(head, scanFinds.secrets, scanFinds.vulnerabilities));
+      const { secrets, vulnerabilities } = scanFinds;
+      return Promise.resolve(scansOf(head, secrets, vulnerabilities, scripts?.finds));
     },
     budget: () => Promise.resolve({ stopped: harness.world.budgetStopped, statuses: [] }),
     body: () =>
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),
+    baseBranches: () => harness.world.baseBranches,
     trustedIds: () => ["u-alice", "u-mona"],
-    fixVerified: (_scope, _threadKey, sha) =>
-      Promise.resolve(harness.world.verifiedFixes.some((known) => known.startsWith(sha))),
+    bots: () => ({ ids: ["u-bot"], logins: [] }),
     killSwitch: () => Promise.resolve(harness.world.killSwitch),
   };
   const stage: GateDeps = {

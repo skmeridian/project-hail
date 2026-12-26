@@ -59,6 +59,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     verdicts,
     steps,
     effects,
+    isShadow: () => false,
     conflicts,
     optIns,
     workLog: { spans: () => Promise.resolve([{ from: START, to: null }]) },
@@ -139,6 +140,52 @@ describe("storeGovernor", () => {
       for (let i = perHead.max; i < perPr.max; i += 1) await s.spend(step, `g${String(i)}`);
       assert.equal(await s.may(step, "h2"), `park limit-${step}-max-rounds-per-pr`);
     }
+  });
+
+  describe("rounds whose commit the host could not check", () => {
+    const mark = (s: Awaited<ReturnType<typeof setup>>, key: string, detail: JsonObject = {}) =>
+      s.effects.record(THREAD, "fix-size", key, {
+        ...{ size: null, unjudged: "infrastructure" },
+        ...detail,
+      });
+    const STOP = "stop limit-fix-max-rounds-per-head";
+
+    it("do not count at the commit, at most two of them", async () => {
+      const s = await setup();
+      for (const key of ["h1", "h1:2"]) {
+        await s.fix("h1");
+        await mark(s, key);
+      }
+      assert.equal(await s.may("fix", "h1"), "continue");
+      const [event] = s.log.events.filter(({ name }) => name === "limit.rounds-forgiven");
+      assert.deepEqual(event?.fields, { threadKey: THREAD, head: "h1", count: 2 });
+      for (const key of ["h1:3", "h1:4"]) {
+        await s.fix("h1");
+        await mark(s, key);
+      }
+      assert.equal(await s.may("fix", "h1"), STOP, "a host that stays broken buys no more");
+    });
+
+    it("count for the pull request", async () => {
+      const s = await setup();
+      for (let i = 0; i < MAX.fix.perPr.max; i += 1) {
+        await s.fix(`g${i}`);
+        await mark(s, `g${i}`);
+      }
+      assert.match(await s.may("fix", "h1"), /limit-fix-max-rounds-per-pr$/u);
+    });
+
+    it("only the mark of the host is one, in the mode it was made in", async () => {
+      const s = await setup();
+      for (let i = 0; i < 2; i += 1) await s.fix("h1");
+      assert.equal(await s.may("fix", "h1"), STOP, "no row");
+      await mark(s, "h1", { unjudged: "other" });
+      assert.equal(await s.may("fix", "h1"), STOP, "another value");
+      await mark(s, "h2");
+      assert.equal(await s.may("fix", "h1"), STOP, "another commit");
+      await mark(s, "h1", { shadow: true });
+      assert.equal(await s.may("fix", "h1"), STOP, "a round of shadow mode");
+    });
   });
 
   it("a branch that is updated and reviewed again and again stops, with no fix round spent", async () => {
@@ -357,9 +404,14 @@ describe("storeGovernor", () => {
   });
 
   it("counts what a second round at the same head was judged", async () => {
-    // A record of shadow mode never counts as a live round, whichever round it was.
-    for (const [second, shadow] of [[null], ["deferred"], ["deferred", true]] as const) {
-      const s = await setup();
+    // A record of shadow mode counts while the repository is in that mode, and never once it is live.
+    for (const [second, shadow, now] of [
+      [null, false, false],
+      ["deferred", false, false],
+      ["deferred", true, false],
+      ["deferred", true, true],
+    ] as const) {
+      const s = await setup({ isShadow: () => now });
       for (const head of ["h1", "h2", "h3"]) {
         await s.review(head, found("a"));
         await s.fix(head);
@@ -368,11 +420,11 @@ describe("storeGovernor", () => {
         await s.fix(head);
         await s.effects.record(THREAD, "fix-claims", `${head}:2`, {
           claims: [{ fingerprint: { ...print("a") }, claimed: null, judged: second }],
-          ...(shadow === true ? { shadow } : {}),
+          ...(shadow ? { shadow } : {}),
         });
       }
       await s.review("h4", found("a"));
-      const counted = second !== null && shadow !== true;
+      const counted = second !== null && shadow === now;
       const reason = counted ? "repeated-finding" : "findings-not-decreasing";
       assert.equal(await s.may("fix", "h4"), `park no-progress-${reason}`);
     }
@@ -431,6 +483,21 @@ describe("storeGovernor", () => {
     const t = await setup({ workLog: { spans: () => Promise.resolve([{ from, to }]) } });
     t.clock.advance(DEFAULT_LOOP_LIMITS.maxElapsedMs.max + 1);
     assert.equal(await t.may("review", "h1"), "continue", "only running jobs count");
+  });
+
+  it("a question that starts nothing says what an extension allows and spends none", async () => {
+    const s = await setup();
+    for (let i = 0; i < MAX.fix.perHead.max; i += 1) await s.spend("fix", "h1");
+    const about = { threadKey: THREAD, headSha: "h1", step: "fix", planning: true } as const;
+    assert.equal((await s.ask({ ...about, onlyAsking: true })).action, "stop");
+    s.grants.add(THREAD, "c1", "h1", START);
+    const spentOn = () => s.grants.rows.map(({ use }) => use?.limit);
+    assert.equal((await s.ask({ ...about, onlyAsking: true })).action, "continue");
+    assert.deepEqual(spentOn(), [undefined]);
+    const told = s.log.events.filter(({ name }) => /^limit\.(reached|extended)$/u.test(name));
+    assert.deepEqual(told, []);
+    assert.equal((await s.ask(about)).action, "continue");
+    assert.deepEqual(spentOn(), ["fix.max_rounds_per_head"]);
   });
 
   it("refuses to answer for a change nobody could measure, and stops one that is too large", async () => {
@@ -543,10 +610,11 @@ describe("storeGovernor", () => {
     });
 
     it("a size extension adds the configured limit once more, for every later head", async () => {
-      const s = await setup({ measure: () => Promise.resolve(sized(1900)) });
+      const limit = DEFAULT_LOOP_LIMITS.size.pr.maxChangedLines.max;
+      const s = await setup({ measure: () => Promise.resolve(sized(2 * limit - 100)) });
       s.grants.add(THREAD, "c1", "h1", START);
       assert.equal(await s.may("review", "h1"), "continue");
-      assert.equal(s.grants.rows[0]?.use?.amount, 1000);
+      assert.equal(s.grants.rows[0]?.use?.amount, limit);
       assert.equal(await s.may("review", "h2"), "continue");
     });
 
