@@ -53,7 +53,7 @@ export async function seeRepoName(
   if (loser !== undefined) {
     const owner = { forge, repoId: loser.repo_id };
     await movePause(tx, owner, repo, idScope(owner));
-    await tx.query(`DELETE FROM poll_cursor WHERE repo_key = $1`, [repoKey(forge, repo)]);
+    await tx.query(`DELETE FROM poll_cursor WHERE repo_key = $1`, [repoKeyIn(forge, repo)]);
     await tx.query(`UPDATE repo_name SET held = false WHERE forge = $1 AND repo_id = $2`, [
       forge,
       loser.repo_id,
@@ -63,7 +63,7 @@ export async function seeRepoName(
     const owner = { forge, repoId };
     await movePause(tx, owner, own.held ? own.repo : idScope(owner), repo);
     // A name that was lost took its cursor with it.
-    if (own.held) await moveCursor(tx, repoKey(forge, own.repo), repoKey(forge, repo));
+    if (own.held) await moveCursor(tx, repoKeyIn(forge, own.repo), repoKeyIn(forge, repo));
   }
   await tx.query(
     `INSERT INTO repo_name (forge, repo_id, repo, held) VALUES ($1, $2, $3, true)
@@ -85,8 +85,8 @@ export async function isRepoIdKnown(
   return known.rowCount > 0;
 }
 
-/** The key of a repository's poll cursor: its name, forge-qualified as in its thread keys. */
-function repoKey(forge: string, repo: string): string {
+/** The key of a repository in `job.repo_key` and `poll_cursor`: its name, forge-qualified as in its thread keys. */
+export function repoKeyIn(forge: string, repo: string): string {
   return forge === "" ? repo : `${repo}@${forge}`;
 }
 
