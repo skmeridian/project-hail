@@ -5,7 +5,7 @@ import type { Actor, Comment, ConsentGrant, ConsentPolicy } from "../../forge/ty
 import type { PrRef, PullRequest, Target } from "../../forge/types.js";
 import type { Readable } from "../types.js";
 import { readable, unreadable } from "../types.js";
-import { commandIn, deriveCommandConsent, unsureText } from "./command.js";
+import { commandIn, countsFrom, deriveCommandConsent, unsureText } from "./command.js";
 import type { CommandPolicy } from "./command.js";
 import { evaluateConsent } from "./evaluate.js";
 import { isOutlived } from "./stops.js";
@@ -257,6 +257,61 @@ export async function withCommanders(
     }
   }
   return ctx;
+}
+
+/** An `off` that `comments` leave standing. See {@link standingOff}. */
+export interface StandingOff {
+  readonly comment: Comment;
+  /** It rests on a role that could not be read. */
+  readonly unsure: boolean;
+}
+
+/**
+ * The `off` that the comments leave standing under consent by command, or
+ * null. For whoever is about to act and has just read the whole list: the
+ * event of a comment may be late, so the state on record may be older.
+ *
+ * Invariants:
+ * - The same accounts count as when the event of a comment is handled, those
+ *   that may opt in by their role too. Nothing is stored.
+ * - While a role cannot be read, an `off` of that account counts and an `on`
+ *   does not. The answer is `unsure` then, whatever the failure was.
+ */
+export async function standingOff(
+  deps: ConsentContext & Pick<CommandRefreshDeps, "optInByRole">,
+  policy: CommandPolicy,
+  pr: PrRef,
+  threadKey: string,
+  comments: readonly Comment[],
+): Promise<StandingOff | null> {
+  const { optInByRole } = deps;
+  const unread = new Set<string>();
+  const ask: OptInByRole | undefined =
+    optInByRole === undefined
+      ? undefined
+      : (repo, actor) =>
+          optInByRole(repo, actor).catch(() => {
+            unread.add(actor.id);
+            return false;
+          });
+  const ctx = await withCommanders(deps, ask, policy, pr, comments, null);
+  const { record } = deriveCommandConsent(policy, threadKey, comments, ctx);
+  const since = record === null ? Number.NEGATIVE_INFINITY : Date.parse(record.at);
+  const byUnread = (state: "on" | "off"): Comment[] =>
+    comments.filter(
+      (comment) =>
+        comment.author.id !== undefined &&
+        unread.has(comment.author.id) &&
+        commandIn(policy, comment.body) === state &&
+        // An `off` at the same time as the `on` wins.
+        !(Date.parse(countsFrom(comment, state)) < since),
+    );
+  if (record?.state === "off") {
+    const comment = comments.find(({ id }) => id === record.commentId);
+    return comment === undefined ? null : { comment, unsure: byUnread("on").length > 0 };
+  }
+  const comment = byUnread("off").at(-1);
+  return comment === undefined ? null : { comment, unsure: true };
 }
 
 /** Whether the `off` on record goes on standing although the comments do not say it any more. Pure. */
