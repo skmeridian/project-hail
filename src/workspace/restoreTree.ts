@@ -28,17 +28,26 @@ async function removeAt(root: string, name: string): Promise<void> {
   }
 }
 
+/** Whether an empty directory lies at `name`, reached through directories only and no link. */
+async function isEmptyDirectory(root: string, name: string): Promise<boolean> {
+  let at = root;
+  for (const part of name.split("/")) {
+    at = path.join(at, part);
+    const info = await lstat(at).catch(() => null);
+    if (info?.isDirectory() !== true) return false;
+  }
+  return (await readdir(at)).length === 0;
+}
+
 /** Makes every submodule entry the empty directory a checkout leaves for it. */
 async function emptySubmodules(git: GitRunner, target: StageTarget): Promise<void> {
   const listed = await git.run(["ls-files", "--stage", "-z"], target);
   for (const line of splitOutput(listed.stdout, "nul")) {
     const name = /^160000 [0-9a-f]+ \d\t(.+)$/su.exec(line)?.[1];
     if (name === undefined) continue;
-    const at = path.join(target.workTree, ...name.split("/"));
-    const info = await lstat(at).catch(() => null);
-    if (info?.isDirectory() === true && (await readdir(at)).length === 0) continue;
+    if (await isEmptyDirectory(target.workTree, name)) continue;
     await removeAt(target.workTree, name);
-    await mkdir(at, { recursive: true });
+    await mkdir(path.join(target.workTree, ...name.split("/")), { recursive: true });
   }
 }
 

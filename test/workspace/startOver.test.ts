@@ -158,9 +158,10 @@ describe("GitHost: a workspace put back after a setup", () => {
 
   it("makes a submodule the empty directory it was, also when a link took its place", async () => {
     const outside = path.join(root.dir, "outside-module");
-    await mkdir(outside);
+    await mkdir(path.join(outside, "mod"), { recursive: true });
     await writeFile(path.join(outside, "x.txt"), "somebody else's\n");
-    for (const link of [false, true]) {
+    // The link above it leads to a place that has an empty `mod` too.
+    for (const setup of ["a file in it", "a link", "a link above it"] as const) {
       const branch = `topic-${String((branchNo += 1))}`;
       await origin.branch(branch, "main");
       const sha = await origin.commit(branch, { "src/a.txt": "a\n" }, "work");
@@ -169,22 +170,31 @@ describe("GitHost: a workspace put back after a setup", () => {
         const ws = lease.workspace;
         // A commit with a submodule entry, made as the host would find it.
         const at = { cwd: ws.path, identity: TEST_IDENTITY };
-        await root.git.run(["update-index", "--add", "--cacheinfo", `160000,${sha},mod`], at);
+        const entry = `160000,${sha},libs/mod`;
+        await root.git.run(["update-index", "--add", "--cacheinfo", entry], at);
         await root.git.run(["commit", "--quiet", "-m", "a submodule"], at);
         const placed: Workspace = { ...ws, headSha: await rig.host.head(ws) };
-        await rm(in_(ws, "mod"), { recursive: true, force: true });
-        if (link) await linkDir(outside, in_(ws, "mod"));
+        await rm(in_(ws, "libs"), { recursive: true, force: true });
+        if (setup === "a link above it") await linkDir(outside, in_(ws, "libs"));
         else {
-          await mkdir(in_(ws, "mod"));
-          await writeFile(in_(ws, "mod", "x.txt"), "");
+          await mkdir(in_(ws, "libs"));
+          if (setup === "a link") await linkDir(outside, in_(ws, "libs", "mod"));
+          else {
+            await mkdir(in_(ws, "libs", "mod"));
+            await writeFile(in_(ws, "libs", "mod", "x.txt"), "");
+          }
         }
-        assert.equal(await rig.host.startOver(placed), true);
-        assert.equal((await lstat(in_(ws, "mod"))).isDirectory(), true);
-        assert.deepEqual(await readdir(in_(ws, "mod")), []);
+        assert.equal(await rig.host.startOver(placed), true, setup);
+        for (const part of [["libs"], ["libs", "mod"]]) {
+          assert.equal((await lstat(in_(ws, ...part))).isDirectory(), true, setup);
+        }
+        assert.deepEqual(await readdir(in_(ws, "libs", "mod")), [], setup);
+        assert.equal(await rig.host.commitLeftovers(placed, "left"), false, setup);
+        assert.equal(await root.git.text(["status", "--porcelain"], { cwd: ws.path }), "", setup);
       } finally {
         await lease.release();
       }
     }
-    assert.deepEqual(await readdir(outside), ["x.txt"]);
+    assert.deepEqual((await readdir(outside)).sort(), ["mod", "x.txt"]);
   });
 });
