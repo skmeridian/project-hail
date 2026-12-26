@@ -14,7 +14,9 @@ import { DEFAULT_API_URL, createGitHubCodeHost } from "../../forge/github/index.
 import { createWritePacer } from "../../forge/github/pacing.js";
 import { MemoryEtagCache } from "../../forge/etagCache.js";
 import type { EtagCache } from "../../forge/etagCache.js";
-import { DEFAULT_BUCKET, RateBudgetTracker } from "../../forge/rateBudget.js";
+import { DEFAULT_BUCKET } from "../../forge/rateBudget.js";
+import type { RateBudgetTracker } from "../../forge/rateBudget.js";
+import { SharedPauses } from "../../forge/sharedPauses.js";
 import { FetchTransport } from "../../forge/transport.js";
 import type { FetchFn } from "../../forge/transport.js";
 import type { CodeHost, ForgeRegistry, HttpRequest, RepoRef } from "../../forge/types.js";
@@ -32,6 +34,8 @@ export interface ForgeDeps {
   readonly fetch: FetchFn;
   readonly clock: Clock;
   readonly log: Logger;
+  /** What other processes were refused. Omitted: this process is alone. */
+  readonly pauses?: SharedPauses;
 }
 
 /** The settings of a repository, or undefined when it is not listed for the forge it lives on. */
@@ -163,20 +167,21 @@ async function githubTokens(
  * account, whatever token and forge id it is used with, and for an App one
  * per installation, which is one per owner of repositories.
  */
-export function requestBudgets(): (
+export function requestBudgets(
+  pauses: Pick<SharedPauses, "tracker">,
   apiUrl: string,
-  forge: Pick<ForgeConfig, "auth" | "bot_id">,
-) => (request: HttpRequest) => RateBudgetTracker {
-  const trackers = new Map<string, RateBudgetTracker>();
-  return (apiUrl, { auth, bot_id: bot }) =>
-    ({ identity, repo }) => {
-      const owner = auth.type === "app" ? (repo?.slug.split("/")[0] ?? "").toLowerCase() : "";
-      const holder = identity === "operator" ? "operator" : `${bot} ${owner}`;
-      const key = `${apiUrl.replace(/\/+$/u, "")} ${holder}`;
-      const tracker = trackers.get(key) ?? new RateBudgetTracker();
-      trackers.set(key, tracker);
-      return tracker;
-    };
+  { auth, bot_id: bot }: Pick<ForgeConfig, "auth" | "bot_id">,
+): (request: HttpRequest) => RateBudgetTracker {
+  return ({ identity, repo }) => {
+    const owner = (repo?.slug.split("/")[0] ?? "").toLowerCase();
+    const own = auth.type === "app" ? `installation:${bot}:${owner}` : `account:${bot}`;
+    return pauses.tracker(addressOf(apiUrl), identity === "operator" ? "account:operator" : own);
+  };
+}
+
+/** The address that names a forge in the shared pauses. */
+function addressOf(apiUrl: string): string {
+  return apiUrl.replace(/\/+$/u, "");
 }
 
 /** GitHub counts GraphQL apart from REST; it names the two buckets like this. */
@@ -188,7 +193,7 @@ async function githubHost(
   forge: ForgeConfig,
   defaultForgeId: string,
   deps: ForgeDeps,
-  budgets: ReturnType<typeof requestBudgets>,
+  pauses: SharedPauses,
 ): Promise<CodeHost> {
   const { secret } = forge.webhook;
   if (secret === undefined && forge.webhook.enabled) {
@@ -196,7 +201,7 @@ async function githubHost(
   }
   const apiUrl = forge.base_url ?? DEFAULT_API_URL;
   const tokens = await githubTokens(forgeId, forge, apiUrl, deps);
-  const budgetFor = budgets(apiUrl, forge);
+  const budgetFor = requestBudgets(pauses, apiUrl, forge);
   const transport = (provider: TokenProvider, etagCache?: EtagCache): FetchTransport =>
     new FetchTransport({
       baseUrl: apiUrl,
@@ -239,6 +244,7 @@ async function githubHost(
     pacer: createWritePacer({
       clock: deps.clock,
       minIntervalMs: parseDuration(forge.pacing.write_spacing),
+      lastPauseEnd: () => pauses.lastWritePauseEnd(addressOf(apiUrl)),
     }),
     ...selfHosted,
   });
@@ -266,7 +272,7 @@ export async function composeForges(
   modeOf: (repo: RepoRef) => WriteMode = writeModeFor(config),
 ): Promise<ForgeRegistry> {
   const hosts = new Map<string, CodeHost>();
-  const budgets = requestBudgets();
+  const pauses = deps.pauses ?? new SharedPauses(deps);
   for (const forgeId of forgesInUse(config)) {
     const forge = config.forges[forgeId];
     if (forge === undefined) throw new ComposeError(`forge ${forgeId} is not configured`);
@@ -275,7 +281,7 @@ export async function composeForges(
         `forges.${forgeId}: kind ${forge.kind} is not wired into the command line yet; only github is`,
       );
     }
-    const host = await githubHost(forgeId, forge, config.default_forge, deps, budgets);
+    const host = await githubHost(forgeId, forge, config.default_forge, deps, pauses);
     hosts.set(forgeId, guardWrites(host, modeOf, { log: deps.log, clock: deps.clock }));
   }
   return {
