@@ -89,9 +89,6 @@ export interface GenerationStore extends GenerationCheckIn {
 
   /** Generations, newest first. */
   list(filter?: GenerationFilter): Promise<GenerationRecord[]>;
-
-  /** Deletes terminal generations that finished before `before`, at most `limit`. @returns how many. */
-  pruneFinished(before: Date, limit: number): Promise<number>;
 }
 
 /** How a reload request ended. */
@@ -138,7 +135,4 @@ export interface ReloadRequestStore {
   complete(ids: readonly string[], completion: ReloadCompletion): Promise<number>;
 
   get(id: string): Promise<ReloadRequest | null>;
-
-  /** Deletes completed requests older than `before`, at most `limit`. @returns how many. */
-  pruneCompleted(before: Date, limit: number): Promise<number>;
 }

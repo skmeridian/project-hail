@@ -25,6 +25,7 @@ import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { finishLostRound } from "./fixRecovery.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
+import { logRepoInstructions } from "./repoInstructions.js";
 import { waitNotices } from "./pausedNotice.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
@@ -356,6 +357,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
+    logRepoInstructions(log, instructions, headSha);
     const threads = await readableThreads(
       (await host.threads.list(pr)).filter((thread) => !thread.resolved),
       kit.self(scope.repo.forgeId).accountIds,
