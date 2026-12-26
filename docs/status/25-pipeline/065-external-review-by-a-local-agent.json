@@ -1,9 +1,9 @@
 {
   "item": "External review by a local agent",
-  "level": "unit",
+  "level": "integration",
   "wired": "yes",
   "date": "2026-12-26",
-  "evidence": ["test/pipeline/handlers/externalAgent.test.ts"],
-  "limits": "Tested through the real job runner against in-memory fakes and a scripted agent. Registered. Its settings (`type: agent` under `reviewers`) load and are mapped onto it, but no composition code uses that mapping, so a worker refuses to start with such a reviewer. Who wrote a change is established only where the code host's adapter lists commits (GitHub), and no model has ever produced a review for it.",
+  "evidence": ["test/pipeline/handlers/externalAgent.test.ts", "test/e2e/shadowMerge.dbtest.ts"],
+  "limits": "Shadow mode only. The rules are tested through the real job runner against in-memory fakes. One path is tested end to end with a real worker, Postgres and a scripted agent: the agent runs, its pass reaches the merge gate, and nothing is posted; a used-up budget starts no agent. Who wrote a change is established only where the code host's adapter lists commits (GitHub), and no model has ever produced a review for it.",
   "covers": ["job:run.external-agent"]
 }

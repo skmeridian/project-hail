@@ -63,6 +63,11 @@ export interface GateStepInput {
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
   /** Finds known credentials in the output of a check before a notice quotes it. */
   readonly registry: Pick<SecretValueRegistry, "spans">;
+  /**
+   * The prompt of a review. Every worker needs it, also one that runs no
+   * agent: the external stage decides from the whole setup who is asked.
+   */
+  readonly reviewerTemplate: string;
 }
 
 /**
@@ -227,7 +232,7 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  */
 export function composeGateStep(input: GateStepInput): MergeStepPorts {
   const { config, forges, db, clock } = input;
-  const externalReviewOf = composeExternalReviewers(config);
+  const externalReviewOf = composeExternalReviewers(config, input.reviewerTemplate);
   const requiredByHost = hostRequirements(forges, input.log);
   const listed = (repo: RepoRef): RepoConfig => {
     const found = configFor(config, repo.slug);

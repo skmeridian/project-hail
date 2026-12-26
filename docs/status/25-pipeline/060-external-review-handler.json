@@ -9,6 +9,6 @@
     "test/cli/compose/externalLook.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` builds the configured comment-pattern, native-review and status-check reviewers and runs the step in shadow mode only. Without webhooks it looks for the answer of a status-check reviewer every hour. End-to-end tests run it through the command beside a second bot that asks the same reviewer, with an answer found by webhook and by polling; the agent and the code host are stand-ins, and `hail serve` does not exist yet, so the test calls the webhook handler itself. No reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
+  "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` builds the configured comment-pattern, native-review and status-check reviewers and runs the step in shadow mode only. Without webhooks it looks for the answer of a status-check reviewer every hour. End-to-end tests run it through the command beside a second bot that asks the same reviewer, with an answer found by webhook and by polling; the agent and the code host are stand-ins, and `hail serve` does not exist yet, so the test calls the webhook handler itself. No reviewer was ever asked on a real code host. An agent that Hail runs itself as the reviewer has a row of its own.",
   "covers": ["job:run.external-review"]
 }

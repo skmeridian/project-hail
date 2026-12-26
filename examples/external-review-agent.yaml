@@ -1,9 +1,9 @@
 # Project Hail: external review by agents that Hail runs itself, taking turns.
 #
 # WORKS TODAY: this file loads, and `hail config check` has nothing against it but
-# that no worker runs such a reviewer, and the choice that `workspace` leaves to you.
-# DOES NOT WORK YET: Hail is pre-alpha. No agent is run as an external reviewer
-# yet, so `hail worker` refuses to start with it. See docs/status.md.
+# the choice that `workspace` leaves to you. A worker runs it in shadow mode.
+# DOES NOT WORK YET: Hail is pre-alpha. Nothing runs in live mode, and no real model
+# has ever given an external review through Hail. See docs/status.md.
 #
 # `alpha` fixes, `beta` reviews, and `gamma` and `delta` take turns giving the
 # second opinion. Adapter names are invented placeholders. What each setting

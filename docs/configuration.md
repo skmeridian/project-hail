@@ -322,7 +322,7 @@ A reviewer of type `agent` takes only the first two of these keys, and these of 
 | `distinct_from_fixer`                                                             | `require`     | `require`: an agent that wrote the commit never reviews it; when no other can, or when the author is not known, the review is unavailable, which is never a pass. `prefer`: only when no other agent can run. `off`: no rule. While the external review is `required`, `require` holds whatever is written here, and `hail config check` says so. |
 | `distinct_from_reviewer`                                                          | `prefer`      | The same choice, for the agent that did the internal review of the commit.                                                                                                                                                                                                                                                                        |
 
-No worker runs such a reviewer yet. The settings load and are checked, and a worker refuses to start while a repository it serves uses one; `hail config check` says so.
+A worker with `--capabilities agent` runs such a reviewer, in shadow mode only, like everything else. Each run counts against every budget like the runs of the other roles. No model has ever produced a review this way: it is tested with a scripted agent only.
 
 ## `budgets`
 

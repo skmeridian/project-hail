@@ -59,7 +59,16 @@ export class Loop {
   record = "";
 
   /** @param widget what the pull request sets the widget to; the fake reviewer calls 2 closed. */
-  static async start(mode: "live" | "shadow", widget = 1): Promise<Loop> {
+  static async start(
+    mode: "live" | "shadow",
+    widget = 1,
+    options: {
+      /** The external reviewer is an agent that Hail runs. Default: a check. */
+      readonly localReviewer?: boolean;
+      /** The `budgets.limits` section. */
+      readonly limits?: readonly Readonly<Record<string, unknown>>[];
+    } = {},
+  ): Promise<Loop> {
     const loop = new Loop();
     loop.root = await makeTempRoot();
     loop.db = await openTestDb();
@@ -103,10 +112,14 @@ export class Loop {
           ...{ webhook: { enabled: false }, polling: { enabled: true } },
         },
       },
-      agents: { checker: agent("judge"), writer: agent("fix") },
+      agents: { checker: agent("judge"), writer: agent("fix"), other: agent("judge") },
       reviewers: {
-        "second-opinion": { type: "status-check", check: "second-opinion", source: "app:4343" },
+        "second-opinion":
+          options.localReviewer === true
+            ? { type: "agent", agents: ["other"] }
+            : { type: "status-check", check: "second-opinion", source: "app:4343" },
       },
+      ...(options.limits === undefined ? {} : { budgets: { limits: options.limits } }),
       workspace: { ...workspace, accept_detection_only: true },
       defaults: {
         trust: { maintainers: [{ id: "101", login: "alice" }] },
@@ -234,6 +247,14 @@ export class Loop {
     return (rows as Row[]).map(
       ({ kind, state, reason }) => `${String(kind)} ${String(state === "done" ? reason : state)}`,
     );
+  }
+
+  /** Every run a budget counts: the agent and whether its real use is on record. */
+  async runs(): Promise<string[]> {
+    const { rows } = await this.db.db.query(
+      "SELECT runner, state FROM usage_ledger ORDER BY started_at",
+    );
+    return (rows as Row[]).map((row) => Object.values(row).join(" "));
   }
 
   async agents(): Promise<string[]> {

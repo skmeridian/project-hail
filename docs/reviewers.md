@@ -4,14 +4,14 @@ An external reviewer gives a second opinion on a pull request, from outside Hail
 
 **What works today: the worker reads the reviewers you configure, in shadow mode only.** `hail worker` builds them from the file and runs the external step, but it refuses a live repository, so it logs the request it would post and asks nobody. Everything is tested against invented data only; no real review service was ever asked. [status.md](status.md) has the evidence.
 
-| Part                                                    | Today                                                                                              |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| The settings on this page                               | Load, and `hail config check` checks them                                                          |
-| Asking a reviewer, reading the answer, blocking a merge | Connected to the worker; shadow mode only                                                          |
-| An agent that Hail runs itself as the external reviewer | Written and unit-tested; not connected. The settings load, and a worker refuses to start with them |
-| Taking turns between reviewers                          | Connected to the worker; shadow mode only                                                          |
-| Agents taking turns inside one reviewer                 | Written and unit-tested; not connected. The settings load                                          |
-| Requiring a different agent than the fixer's            | Settings load, for a reviewer that is an agent. Vendors are only compared by `hail config check`   |
+| Part                                                    | Today                                                                                                          |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| The settings on this page                               | Load, and `hail config check` checks them                                                                      |
+| Asking a reviewer, reading the answer, blocking a merge | Connected to the worker; shadow mode only                                                                      |
+| An agent that Hail runs itself as the external reviewer | Connected to the worker; shadow mode only. Tested with a scripted agent, never with a real model               |
+| Taking turns between reviewers                          | Connected to the worker; shadow mode only                                                                      |
+| Agents taking turns inside one reviewer                 | Connected to the worker; shadow mode only                                                                      |
+| Requiring a different agent than the fixer's            | Connected, for a reviewer that is an agent; shadow mode only. Vendors are only compared by `hail config check` |
 
 ## Is it worth having?
 
@@ -250,7 +250,7 @@ Also set a spending limit in the service itself. A service that reviews every pu
 
 ### 6. Try it in shadow mode
 
-With `mode: shadow` on a repository, Hail posts nothing, so **it asks no reviewer**. It can only use an answer that somebody else asked for: a person, another bot, or a service that reviews by itself. Such a service still runs, and still costs.
+With `mode: shadow` on a repository, Hail posts nothing, so **it asks no reviewer**. The exception is an [agent that Hail runs itself](#7-an-agent-as-the-external-reviewer): it really runs and really costs, and only its comment is held back. From every other reviewer, Hail can only use an answer that somebody else asked for: a person, another bot, or a service that reviews by itself. Such a service still runs, and still costs.
 
 - Hail says once whom it would have asked, and about which commit: the log event `external.would-ask` and the result of the job.
 - An answer counts under the same rules as live: from the configured account and for the current commit. It may be older than Hail's first look. The log event `external.unrequested` names the reviewer.
@@ -496,7 +496,7 @@ A named check at the head commit acting as a reviewer. `createStatusCheckReviewe
 
 ### The agent reviewer
 
-The host runs a local agent read-only and records its validated result as an `AgentReviewRecord`, which reaches the reviewer through `PrActivity.agentReviews`. This module only judges the record: the newest one for this reviewer and head decides, and no record is no verdict. The run is the `run.external-agent` job (`src/pipeline/handlers/externalAgent.ts`); its result is stored once per reviewer, head and attempt. In the configuration file this reviewer is `type: agent`; `distinct_from_fixer: require` becomes `independence: different-runner`, and the other values become `allow`, because the choice of the agent then already honoured the preference. **No worker runs the job yet**, and `buildReviewer` refuses an `agent` reviewer unless the host supplies a launcher.
+The host runs a local agent read-only and records its validated result as an `AgentReviewRecord`, which reaches the reviewer through `PrActivity.agentReviews`. This module only judges the record: the newest one for this reviewer and head decides, and no record is no verdict. The run is the `run.external-agent` job (`src/pipeline/handlers/externalAgent.ts`); its result is stored once per reviewer, head and attempt. In the configuration file this reviewer is `type: agent`; `distinct_from_fixer: require` becomes `independence: different-runner`, and the other values become `allow`, because the choice of the agent then already honoured the preference. `buildReviewer` refuses an `agent` reviewer unless the host supplies a launcher; the worker's launcher does nothing, because the external stage queues the job for every recorded request (`src/cli/compose/externalReviewers.ts`).
 
 **Independence.** `independence` is `different-runner` (the default) or `allow`. Under `different-runner` the review must be run by a runner other than those that wrote the change; otherwise an agent could approve its own fix. Every record names the reviewing runner and states who wrote the change: a named runner (that runner's fixer wrote some of it), `not-hail` (the host looked at every commit and none is by an agent of Hail's), or `unknown`. The verdict carries the rule, the reviewing runner and that author. The verdict is `unavailable` (never a pass, not asked again, and in a chain that member is out of the running) when the same runner reviewed, when the record does not name its runner, when the author is `unknown` or missing, or when the host reports that it had no other runner. Nothing is inferred from an absent value: only an explicit `not-hail`, or a different named runner, is independence. `allow` lets the same runner review its own change and has to be written explicitly.
 

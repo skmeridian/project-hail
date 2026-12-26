@@ -188,6 +188,28 @@ describe("checkConfig", () => {
     assert.deepEqual(noted(acme, { type: "native-review", accounts: ["1002"] }), [], "a person");
   });
 
+  it("lists the agents of an external reviewer with its rules, while the stage runs", () => {
+    const one = { type: "cli", adapter: "example-cli", auth: { mode: "subscription" } };
+    const lines = (review: object) => {
+      const base = minimal();
+      const second = { type: "agent", agents: ["b", "c"], rotate_every_rounds: 1 };
+      const defaults = {
+        ...(base["defaults"] as Record<string, unknown>),
+        ...{ roles: { review: { agents: ["a"] } }, fix: { enabled: false } },
+        ...{ external_review: { reviewers: ["second"] }, review },
+      };
+      const agents = { a: one, b: one, c: one };
+      const check = checkConfig({ ...base, agents, reviewers: { second }, defaults });
+      assert.deepEqual(check.problems, []);
+      return check.agents["octo-org/widgets"];
+    };
+    assert.deepEqual(lines({ external: "required" }), [
+      "review: a",
+      "external (second): b, c (rotates every round); not the agent that wrote the change: require; not the agent that did the internal review: prefer",
+    ]);
+    assert.deepEqual(lines({ external: "off" }), ["review: a"]);
+  });
+
   it("lists who takes each role, and says when independence or rotation cannot be had", () => {
     const one = { type: "cli", adapter: "example-cli", auth: { mode: "subscription" } };
     const slug = "octo-org/widgets";
