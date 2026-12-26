@@ -103,8 +103,6 @@ Hail cannot recognise an account of its own that you did not list. If it also po
 
 A role that cannot be read is never an approval. If it would decide, the gate says that it could not read it, waits and looks again; when the wait reaches its limit, it stops with one notice.
 
-**`hail worker` does not check risky changes yet.** While one that needs an approval is configured, it blocks every merge with a notice that names the setting.
-
 A request for changes is judged apart from this. It blocks the merge when the person has write access or any role in Hail ([details](merging.md#whose-request-blocks)). One by a bot does not: that is an account the code host marks as a bot, Hail's own account, or one listed under `foreign_bots`.
 
 An [external reviewer](reviewers.md) is different: there the operator lists the accounts by id, at least one, and only their reviews count. Hail does not ask for their role, so list only people whose approval should count.
@@ -129,6 +127,7 @@ On a public repository anybody can write a review comment, and some of them will
 - A comment reaches the fixer when its author may use `bot:fix`, or is an account of an external reviewer listed for the repository in `external_review.reviewers`. For such a reviewer it does not matter whether the stage is required, advisory or off, or at which commit the comment was made.
 - This is decided by account id, never by login, and read just before the run. An account without an id, any other bot, a blocked account and a role that cannot be read do not count.
 - Every comment is judged by its own author. In a maintainer's thread, a stranger's reply is left out. In a stranger's thread, a maintainer's reply is passed on.
+- The text of a review follows the same rule. It is passed on only while the review requests changes and still stands, and only where the code host says who changed the text last, so on GitHub. A stranger's review is not passed on, and the fixer does not learn that it exists.
 - An account with write access can change somebody else's comment or the text of their review. A text that another account changed last is passed on only when that account counts as well. When the code host does not say who changed it, or whether it was changed, the text is left out. This holds for the findings of an external reviewer too: Hail then posts a notice instead of starting the fixer for them. Only the GitHub adapter names the account. On the other code hosts a changed comment is always left out, and so is the text of every review, because they do not say whether it was changed. What each host can tell: [GitLab](forges/gitlab.md#text-that-the-fixer-may-read), [Gitea and Forgejo](forges/gitea.md#text-that-the-fixer-may-read), [Bitbucket](forges/bitbucket.md#text-that-the-fixer-may-read), [Azure DevOps](forges/azure-devops.md#text-that-the-fixer-may-read).
 - A comment or a review that somebody hid on GitHub is left out as well.
 - Of a withheld thread the fixer learns only that it exists: its id, file and line. Hail posts no answer there.
@@ -173,7 +172,7 @@ Hail learns since when a pull request is at a commit when it handles the push. W
 | Whose counts    | As an [external review](reviewers.md): only the accounts the operator lists for it, by id | The role that `approve-merge` needs, `maintainer` by default       |
 | Where it counts | As the external review of a commit                                                        | **Nowhere yet.** It is recorded and audited, and no check reads it |
 
-Some settings ask for the approval of a person. For `approval.human_approvals` and the rules `human-approvals` and `dependency-added-needs-approval`, `hail worker` counts approving reviews, never the command. **For a risky change with `require-approval` it counts nothing yet:** while one is configured, it blocks every merge with a notice that names the setting.
+Some settings ask for the approval of a person. For `approval.human_approvals`, the rules `human-approvals` and `dependency-added-needs-approval`, and risky changes with `require-approval`, `hail worker` counts approving reviews, never the command.
 
 The command is meant for code hosts whose approvals are not bound to a commit.
 

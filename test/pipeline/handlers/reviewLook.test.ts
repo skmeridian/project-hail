@@ -7,6 +7,7 @@ import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js
 import { REVIEW_LOOK_MS } from "../../../src/pipeline/handlers/reviewLook.js";
 import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import { BOT } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -71,7 +72,7 @@ async function passed(
   await h.store.supersedeQueued(key, "test");
   await h.verdicts.record({
     ...{ threadKey: key, headSha: pr.headSha, source: "internal", verdict: "pass" },
-    ...{ cycle: 1, detail: {} },
+    ...{ cycle: 1, detail: ON_MAIN },
   });
   await run("run.external-review");
   h.clock.advance(60_000);

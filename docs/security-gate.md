@@ -12,7 +12,7 @@ Project Hail (HAIL: Human AI Loop) keeps secrets and known vulnerabilities out o
 | Vulnerability check | Dependencies at the base and at the head                          | The merge gate blocks on vulnerabilities the pull request introduces        |
 | Risky-change rules  | The paths a pull request changes                                  | A human approval is required, or a finding is raised                        |
 
-Three gate predicates carry the result to the merge gate: `secrets-clean`, `vulns-within-policy` and `risky-changes-approved`. Each one:
+Three gate predicates carry the result to the merge gate: `secrets-clean`, `vulns-within-policy` and `risky-change-approved`. Each one:
 
 - binds to a commit: a result computed for another head does not count (reason `stale`);
 - fails closed: an unreadable result blocks (reason `unreadable`);
@@ -156,17 +156,17 @@ When a tool's output does not fit its mapping, the scan fails closed; it does no
 
 ## How a head is scanned
 
-`composeScans` (`src/cli/compose/scans.ts`) builds the source of both outcomes. The merge gate only reads it, on any worker. When a result is missing, the gate queues one `run.scan` job for the head and waits with the reason `secrets-clean-pending` or `vulns-within-policy-pending`. That job runs on a worker with a workspace:
+`composeScans` (`src/cli/compose/scans.ts`) builds the source of the outcomes. The merge gate only reads it, on any worker. When a result is missing, the gate queues one `run.scan` job for the head and waits with the reason `secrets-clean-pending`, `vulns-within-policy-pending` or `ci-scripts-pending`. That job runs on a worker with a workspace:
 
 1. Ownership and consent are read again. The job then looks for a remembered result for this head, the base branch's current commit and the current settings.
 2. Without one it checks the head out on its own, in a workspace no agent has run in, and fetches the base branch.
 3. The secret scan reads what each commit adds that the base does not have.
 4. The vulnerability check writes the files of the head, and of the commit the branch began at, into two directories and runs each audit command in both. A fix that landed on the base later is therefore not held against the pull request.
-5. Where a [risky-change rule](#risky-change-rules) with `require-approval` watches CI definitions, the scan of the scripts reads the definitions of the base branch and the names of the changed files. It needs no program besides git. **Its result is stored; the merge gate does not use it yet.**
+5. Where a [risky-change rule](#risky-change-rules) with `require-approval` watches CI definitions, the scan of the scripts reads the definitions of the base branch and the names of the changed files. It needs no program besides git.
 6. The checkout, the directories and every process are gone before the answer is given. All of them are in the resource ledger.
 7. The result is stored and the gate is woken.
 
-A scan that does not complete is tried again after 5 and after 15 minutes. If the third try fails too, the gate stops with one notice (`secrets-clean-failed` or `vulns-within-policy-failed`). If there is no result when the gate's wait ends (one hour), the gate stops with one notice (`secrets-clean-pending-expired` or `vulns-within-policy-pending-expired`), which says that no worker with a workspace has completed the scan and how to start one. A scan that finishes later still wakes the gate. A scan job that fails outright, or whose workers die until its attempts are used up, posts nothing itself: it wakes the gate, which stops with the same `…-failed` notice. If the gate has already told that no result came, it adds no second notice. A trusted retry or a new commit scans again.
+A scan that does not complete is tried again after 5 and after 15 minutes. If the third try fails too, the gate stops with one notice (`secrets-clean-failed` or `vulns-within-policy-failed`). A failed scan of the scripts is no stop: the change then counts as risky. If there is no result when the gate's wait ends (one hour), the gate stops with one notice (the reason with `-expired` at its end), which says that no worker with a workspace has completed the scan and how to start one. A scan that finishes later still wakes the gate. A scan job that fails outright, or whose workers die until its attempts are used up, posts nothing itself: it wakes the gate, which stops with the same `…-failed` notice. If the gate has already told that no result came, it adds no second notice. A trusted retry or a new commit scans again.
 
 **When the base branch moves,** the gate waits for a new `run.scan`, because it has no checkout and cannot ask git itself. That job checks the head out and keeps a clean result, with its age, only when git shows all of this:
 
@@ -174,6 +174,8 @@ A scan that does not complete is tried again after 5 and after 15 minutes. If th
 - for the vulnerability check also: no `package.json` and no scanner setting (the files listed below) differs between the old and the new base.
 
 Everything else is a real scan: the scan of the scripts, a result that blocks, changed scanner rules, a base that was force-pushed, anything git cannot answer, and a vulnerability result older than `max_age`.
+
+**A notice that is overtaken is taken back.** When the scans of the head finish and find no secret and no vulnerability that blocks, after a notice said that they did not finish, one message says so, and the pull request goes on. If a later result is missing again at the same head, that is told once more; after that Hail adds nothing.
 
 **The wait has one clock per head.** It covers both scans and starts when the gate first misses a result. A base that moves does not restart it, and failed tries are counted over all scan jobs of the head. It ends when both scans have a result. When it runs out, or a scan has failed for good, the gate refuses with one notice for that head. The notice names the missing scan and the retry command, which starts both the scans and the clock again. Until then a base that moves starts no new scan. A scan that was already on its way may still finish, and its result then counts.
 
@@ -197,7 +199,7 @@ What an audit command gets:
 - **A program from the host, never from the pull request.** The worker looks each program up once, at start, through the absolute entries of `PATH`, and starts it by its full path. A program under `workspace.root` or `workspace.host_root` is refused, and so is every program while `PATH` leads there. One that is not found is logged as `scan.program-missing`, and its check is `unreadable` until the worker is started again with the program installed.
 - **A time limit** (`timeout`), after which the whole process tree is killed.
 
-**What an operator installs:** each program named in `run`, on the `PATH` of every worker that can check code out, and network access from there to the advisory service the program asks. Git 2.35 or later is needed for the secret scan. Hail installs nothing.
+**What an operator installs:** each program named in `run`, on the `PATH` of every worker that can check code out, and network access from there to the advisory service the program asks. The secret scan needs the git version every agent worker needs, 2.38 or later. Hail installs nothing.
 
 **What is not covered:**
 
@@ -211,7 +213,7 @@ What an audit command gets:
 
 ## Risky-change rules
 
-Rules over changed paths, decided by pattern alone:
+Rules over changed paths, decided by pattern alone. The merge gate of `hail worker` checks the ones with `require-approval`. **An entry with `finding` raises nothing yet**; `hail config check` warns about it.
 
 | Default rule          | Matches                                                                                                 | Action                 |
 | --------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------- |
@@ -225,7 +227,7 @@ Three details keep these rules from being stepped around:
 - **A renamed file is judged at both paths.** Moving a workflow out of `.github/workflows/` is a change to the CI definitions.
 - **The CI rule covers what CI runs.** `scriptsCalledByCi` lists the script paths written in the CI definitions on the base branch, and the task file behind `make`, `just` or a package manager. The scan job compares that list with the changed files. A configured rule gets this when one of its `paths` names a place of CI definitions, such as `.github/**` or `.github/workflows/release.yml`.
   - It reads the definitions as text and does not run a workflow engine. So it may list a file that is never called, and it does not see a path built at run time or a script that only another script calls.
-  - A definition that runs a package manager names `package.json`. A change to the one in the root then counts too, but only when it can alter what CI runs: `scripts`, `packageManager`, `config`, `overrides`, a package manager's own section such as `pnpm`, or any field Hail does not know. A file that is new, gone or cannot be parsed counts as well. Another version or another dependency does not; that is the matter of the [rules about dependencies](rules.md).
+  - A definition that runs a package manager names `package.json`. A change to the one in the root then needs an approval too, but only when it can alter what CI runs: `scripts`, `packageManager`, `config`, `overrides`, a package manager's own section such as `pnpm`, or any field Hail does not know. A file that is new, gone or cannot be parsed counts as well. Another version or another dependency does not; that is the matter of the [rules about dependencies](rules.md).
 
 These three are the module's `DEFAULT_RISK_RULES`. The configuration schema's own default is an empty list, so nothing applies until rules are configured:
 
@@ -247,7 +249,14 @@ security:
       action: finding
 ```
 
-`dependency-added` is approximated: it fires on any change to a dependency manifest and does not parse the manifest to see whether a dependency was added. `require-approval` makes `risky-changes-approved` block until [a person who may approve merges](authorization.md#whose-approval-counts) has approved the current head; `finding` raises a review finding with the configured severity. Like the allow-list, the rules come from the base branch.
+`dependency-added` is approximated: it fires on any change to a dependency manifest and does not parse the manifest to see whether a dependency was added. Like the allow-list, the rules come from the base branch.
+
+**What `require-approval` does.** The merge waits until [a person who may approve merges](authorization.md#whose-approval-counts) has approved the current head.
+
+- When nothing else is missing, Hail says once in the pull request which rule asks, which files it is about (three at most) and who can approve. A new commit does not repeat it; another rule does. While a scan has no result yet, it says nothing.
+- It waits for up to 14 days (`risky-change-unapproved`), then stops with one notice. An approval wakes it.
+- **What is not known counts as risky.** When the changed files cannot be read, or the scan of the scripts failed three times, the change needs the approval, and the message says that Hail could not tell.
+- An approval counts for the current commit only. After a new commit somebody has to look at the risky part again.
 
 ## Redaction
 

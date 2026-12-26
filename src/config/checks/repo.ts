@@ -1,5 +1,4 @@
 import type { z } from "zod";
-import { consentWords } from "../consentWords.js";
 import { MAINTAINER_FLOOR } from "../schema/access.js";
 import { reviewStagesOf, unreviewedMergeRefused } from "../reviewStages.js";
 import { COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD, holdsToo } from "../../util/holdTag.js";
@@ -212,11 +211,9 @@ export function checkRepo(
   }
 
   const { commands, consent } = settings;
-  // `off` is heard whatever gives consent, `on` only where a command gives it.
-  const { on, off } = consentWords(consent);
   const tags: [string, string][] = [
-    ["consent.off", off],
-    ...(consent.mode === "command" ? [["consent.on", on] satisfies [string, string]] : []),
+    ["consent.off", consent.off],
+    ["consent.on", consent.on],
     ["commands.fix", commands.fix],
     ["commands.review", commands.review],
     ["commands.retry", commands.retry],

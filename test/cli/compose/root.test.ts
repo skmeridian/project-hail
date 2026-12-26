@@ -8,6 +8,7 @@ import { composeForges, forgesInUse, writeModeFor } from "../../../src/cli/compo
 import { exhaustedNotice, failureNotice } from "../../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../../src/cli/compose/root.js";
 import {
+  assertGitVersion,
   assertRootIsolation,
   assertSchemaCurrent,
   servedRepos,
@@ -73,6 +74,45 @@ async function refusal(run: () => Promise<unknown>): Promise<string> {
   }
   return assert.fail("expected composition to be refused");
 }
+
+describe("the git a worker finds", () => {
+  const check = (capabilities: readonly ("workspace" | "agent")[], output: string | null) => {
+    const warnings: string[] = [];
+    let asked = 0;
+    const gitVersion = (): Promise<string> => {
+      asked += 1;
+      return output === null ? Promise.reject(new Error("not found")) : Promise.resolve(output);
+    };
+    const warn = (text: string): number => warnings.push(text);
+    const run = () =>
+      assertGitVersion({}, { capabilities: new Set(capabilities), warn, gitVersion });
+    return { run, warnings, asked: () => asked };
+  };
+
+  it("must be new enough for a worker that makes checkouts", async () => {
+    for (const version of ["2.38.0", "2.39.5", "3.0.0"]) {
+      const found = check(["workspace"], `git version ${version}\n`);
+      await found.run();
+      assert.deepEqual(found.warnings, []);
+    }
+    const old = check(["workspace", "agent"], "git version 2.37.9");
+    assert.match(await refusal(old.run), /git 2\.37 is too old: install 2\.38/u);
+    const none = check(["workspace"], null);
+    assert.match(await refusal(none.run), /needs git 2\.38 or later/u);
+  });
+
+  it("is only warned about when it names no version", async () => {
+    const found = check(["workspace"], "something else");
+    await found.run();
+    assert.match(found.warnings.join(""), /^WARNING: .*names no version/u);
+  });
+
+  it("is not asked for by a worker for short jobs", async () => {
+    const found = check([], "git version 1.0");
+    await found.run();
+    assert.equal(found.asked(), 0);
+  });
+});
 
 describe("writeModeFor", () => {
   it("is live or shadow only for a listed, served repository on its own forge", () => {
@@ -393,6 +433,7 @@ describe("composeWorker refusals", () => {
         mode: "once",
         capabilities: new Set(["workspace", "agent"]),
         warn: () => undefined,
+        gitVersion: () => Promise.resolve("git version 2.38.0"),
       }),
     );
     assert.match(message, /workspace\.root and workspace\.host_root/u);
@@ -402,6 +443,7 @@ describe("composeWorker refusals", () => {
     cfg: HailConfig,
     env: Record<string, string> = ENV,
     capabilities: ReadonlySet<"workspace" | "agent"> = new Set(),
+    git = "2.38.0",
   ) => {
     const warnings: string[] = [];
     const { runtime, lines } = testRuntime({ env });
@@ -413,9 +455,21 @@ describe("composeWorker refusals", () => {
           mode: "once",
           capabilities,
           warn: (text) => warnings.push(text),
+          gitVersion: () => Promise.resolve(`git version ${git}`),
         }),
     };
   };
+
+  it("does not start for agent jobs with an old git, before it opens anything", async () => {
+    const roots = { root: "/srv/hail/work", host_root: "/srv/hail/host" };
+    const cfg = config("shadow", { workspace: { ...roots, accept_detection_only: true } });
+    const agent = compose(cfg, ENV, new Set(["workspace", "agent"]), "2.37.1");
+    assert.match(await refusal(agent.run), /^git 2\.37 is too old: install 2\.38 or later/u);
+    assert.deepEqual(agent.lines, [], "nothing may be logged or opened after a refusal");
+    // A worker for short jobs runs no git: it gets as far as the next thing that is missing.
+    const short = compose(cfg, {}, new Set(), "2.37.1");
+    assert.doesNotMatch(await refusal(short.run), /git/u);
+  });
 
   it("warns about fixes without a check before it opens anything", async () => {
     const roots = { root: "/srv/hail/work", host_root: "/srv/hail/host" };

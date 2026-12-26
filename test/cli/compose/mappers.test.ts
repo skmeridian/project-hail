@@ -18,6 +18,7 @@ import {
   toQueueLimits,
   toRetentionDays,
   toRetryPolicy,
+  toClaimLimits,
   toSecretDeclarations,
   toMemoryGate,
   toWorkerCaps,
@@ -30,6 +31,7 @@ import {
   toMergeConfig,
   utcOffsetMinutes,
 } from "../../../src/cli/compose/loop.js";
+import { formatThreadKey } from "../../../src/util/threadKey.js";
 import { parseConfig, parseConfigText } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { RepoConfig } from "../../../src/config/types.js";
@@ -203,6 +205,10 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.ok(auto);
     assert.deepEqual(toConsentPolicy(auto, caps(true)), { mode: "label", label: "hail-go" });
     assert.deepEqual(toConsentPolicy(auto, caps(false)), { mode: "reviewer" });
+    const bare = { ...caps(false), reviewerRequest: false };
+    const words = { on: "own:on", off: "own:off" };
+    const own = { ...auto, consent: { ...auto.consent, ...words } };
+    assert.deepEqual(toConsentPolicy(own, bare), { mode: "command", ...words });
   });
 
   it("maps checks strictly", () => {
@@ -243,6 +249,8 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.equal(winter.strategy, "squash");
     assert.equal(winter.deleteBranch, true);
     assert.deepEqual(winter.protectedBranches, ["develop", "release/*"]);
+    const listing = { ...widgets, merge: { ...widgets.merge, base_branches: ["next"] } };
+    assert.deepEqual(toMergeConfig(config, listing, new Date(0)).baseBranches, ["next"]);
     assert.equal(winter.titleTemplate, "{title} (#{number})");
     assert.deepEqual(winter.sync, { policy: "merge-base", requireUpToDate: true });
     assert.deepEqual(winter.windows, [
@@ -355,6 +363,20 @@ describe("host mappers", () => {
     // One limit, not two: the queue stops a job where the retry policy does.
     assert.deepEqual(toQueueLimits(config), { maxAttempts: 6, maxRequeues: 200 });
     assert.equal(DEFAULT_MAX_REQUEUES, 200);
+  });
+
+  it("maps the claim limits, naming repositories as thread keys do", () => {
+    const limits = toClaimLimits(config);
+    assert.equal(limits.heavyTotal, 6);
+    assert.deepEqual(limits.perRepo["octo-org/widgets"], { heavy: 3, sync: 1 });
+    for (const [slug, repo] of Object.entries(config.repos)) {
+      const thread = formatThreadKey(
+        slug.toLowerCase(),
+        1,
+        repo.forge === config.default_forge ? undefined : repo.forge,
+      );
+      assert.ok(thread.replace("#1", "") in limits.perRepo, slug);
+    }
   });
 
   it("gives short jobs their own slots beside the agent slots, and maps the memory minimum", () => {

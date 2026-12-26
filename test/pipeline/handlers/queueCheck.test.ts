@@ -8,6 +8,7 @@ import { QUEUE_POLL_MS, RECHECK_MS, followQueue } from "../../../src/pipeline/ha
 import { COMMENT_LOOK_MS } from "../../../src/pipeline/handlers/newComments.js";
 import { REVIEW_CHECK_EFFECT } from "../../../src/pipeline/handlers/reviewCheck.js";
 import { answerStops } from "../../../src/pipeline/handlers/stops.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import { BOB } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -52,7 +53,7 @@ async function queued(
   const verdict = (said: "pass" | "changes"): Promise<void> =>
     h.verdicts.record({
       ...{ threadKey: key, headSha: pr.headSha, source: "internal", verdict: said },
-      ...{ cycle: (cycle += 1), detail: {} },
+      ...{ cycle: (cycle += 1), detail: ON_MAIN },
     });
   const run = async (execute: boolean): Promise<RunReport> => {
     // The harness claims the oldest job of the kind: set aside what the last run queued for it.

@@ -357,11 +357,12 @@ describe("checks and merge", () => {
     for (const raw of [
       clash(own, "own:on"),
       clash(own, "Own:Off"),
-      clash(undefined, "bot:off"), // heard whatever gives consent
+      // Both are heard whatever gives consent.
+      clash(undefined, "bot:off"),
+      clash(undefined, "bot:on"),
     ]) {
       assertIssue(raw, "defaults.commands.fix", /same tag as consent\.o/u);
     }
-    parseConfig(clash(undefined, "bot:on"));
     parseConfig(clash(own, "bot:off"));
   });
 

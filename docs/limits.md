@@ -149,7 +149,7 @@ Nothing else counts: not the time in the queue, behind a limit on parallel jobs 
 
 When the code host's rules ask for approvals that the current commit does not have, the gate waits **14 days** (`approvals-missing`, counted from when it first missed them at that commit). The value is fixed; there is no setting for it. An approval, a new commit or a command wakes the gate earlier. See [the rules of the code host](merging.md#the-rules-of-the-code-host).
 
-The rules [`human-approvals` and `dependency-added-needs-approval`](rules.md#notes-on-single-rules) wait equally long, each from when it was first missed at that commit.
+The rules [`human-approvals` and `dependency-added-needs-approval`](rules.md#notes-on-single-rules) and [risky changes](security-gate.md#risky-change-rules) that need an approval wait equally long, each from when it was first missed at that commit.
 
 ## When the size is measured
 
