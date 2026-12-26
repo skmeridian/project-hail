@@ -5,7 +5,7 @@ import { LeaseLostError, RunnersPausedError } from "../../../src/core/types.js";
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import type { JobKind, JsonObject, Outcome } from "../../../src/core/types.js";
 import { HostError } from "../../../src/forge/types.js";
-import type { Actor, Comment } from "../../../src/forge/types.js";
+import type { Actor, Comment, ConsentPolicy } from "../../../src/forge/types.js";
 import type { OptInByRole } from "../../../src/pipeline/consent/index.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import {
@@ -15,7 +15,7 @@ import {
   watchRuns,
 } from "../../../src/pipeline/handlers/runWatch.js";
 import type { RunCheck, RunStop } from "../../../src/pipeline/handlers/runWatch.js";
-import { BOB, MONA } from "./harness.js";
+import { BOB, BOT, MONA } from "./harness.js";
 import { answer, world } from "./support.js";
 
 type World = ReturnType<typeof world>;
@@ -83,7 +83,7 @@ describe("a running agent", () => {
       return w.host.addComment({ kind: "pr", ...w.pr }, author, body);
     };
 
-    it("is ended by an off at the first look, and the comment is handled next", async () => {
+    it("is ended by an off at the first look, which puts the stop on record", async () => {
       const w = world();
       let id = "";
       const run = script(w, async () => {
@@ -95,9 +95,10 @@ describe("a running agent", () => {
       assert.equal(run.stopped, true);
       assert.deepEqual([outcome.kind, outcome.reason], ["ignored", "no-consent"]);
       assert.deepEqual(w.verdicts.rows, []);
+      const stops = await w.harness.holds.active(w.harness.threadKey(w.pr));
       assert.deepEqual(
-        outcome.followUps?.map(({ kind, payload }) => [kind, payload["commentId"]]),
-        [["comment", id]],
+        stops.map((stop) => stop.id),
+        [`stop:${id}`],
       );
     });
 
@@ -168,6 +169,90 @@ describe("a running agent", () => {
       });
       await assert.rejects(review(w), RunnersPausedError);
       assert.equal(run.stopped, true);
+    });
+  });
+
+  describe("by an off that is gone before its own job ran", () => {
+    const MODES: Readonly<Record<string, ConsentPolicy>> = {
+      label: { mode: "label", label: "bot" },
+      reviewer: { mode: "reviewer" },
+      branch: { mode: "branch", pattern: "**" },
+      command: { mode: "command", on: "bot:on", off: "bot:off" },
+    };
+    const opted = async (consent: ConsentPolicy): Promise<World> => {
+      const w = world();
+      const { harness } = w;
+      assert.ok(harness.settings);
+      harness.settings = { ...harness.settings, consent };
+      const target = { kind: "pr" as const, ...w.pr };
+      if (consent.mode === "reviewer") {
+        w.host.editPr(w.pr, { requestedReviewers: [BOT] }, MONA);
+      }
+      if (consent.mode === "command") {
+        const { id } = w.host.addComment(target, MONA, "bot:on");
+        await harness.run(harness.jobFor("comment", w.pr, { commentId: id }, id));
+      } else await harness.run(harness.jobFor("pr.labeled", w.pr));
+      await harness.store.supersedeQueued(harness.threadKey(w.pr), "test");
+      assert.equal((await harness.deps.readConsent(w.pr)).granted, true, consent.mode);
+      return w;
+    };
+    const GONE: Readonly<Record<string, (w: World, id: string) => unknown>> = {
+      deleted: (w, id) => w.host.deleteComment({ kind: "pr", ...w.pr }, id),
+      "edited to something else": (w, id) =>
+        w.host.editComment({ kind: "pr", ...w.pr }, id, { body: "Never mind." }),
+    };
+
+    for (const [mode, consent] of Object.entries(MODES)) {
+      for (const [how, gone] of Object.entries(GONE)) {
+        it(`${mode}, ${how}: the stop stands and is answered once, as if its job had been faster`, async () => {
+          const w = await opted(consent);
+          const { harness } = w;
+          let id = "";
+          const run = script(w, async (signal) => {
+            w.clock.advance(1_000);
+            ({ id } = w.host.addComment({ kind: "pr", ...w.pr }, MONA, "bot:off"));
+            await event(w, "comment", { commentId: id, authorId: "u-mona" }, id);
+            await later(w, RUN_LOOK_MS);
+            assert.equal(signal.aborted, true);
+            await gone(w, id);
+          });
+          const outcome: OutcomeWithFollowUps = await review(w);
+          assert.equal(run.stopped, true);
+          assert.equal(outcome.reason, "no-consent");
+          const { queued } = await harness.run(
+            harness.jobFor("comment", w.pr, { commentId: id }, id),
+          );
+          if (mode === "command" && how !== "deleted") {
+            // There, a trusted person who takes the word out ends the `off`, and its job starts again.
+            assert.equal((await harness.deps.readConsent(w.pr)).granted, true);
+            assert.ok(queued.some((job) => job.kind === KIND));
+            return;
+          }
+          const { granted, reason } = await harness.deps.readConsent(w.pr);
+          assert.deepEqual([granted, reason], [false, "opted-out"]);
+          assert.equal(await harness.optIns.get(harness.threadKey(w.pr)), null);
+          const [answer, ...more] = w.posted();
+          assert.match(answer ?? "", /^Hail is off on this pull request, stopped by `mona`/u);
+          assert.deepEqual(more, []);
+        });
+      }
+    }
+
+    it("goes again when a newer on stands by the time the run has ended", async () => {
+      const w = await opted({ mode: "label", label: "bot" });
+      const { harness } = w;
+      const run = script(w, async () => {
+        w.clock.advance(1_000);
+        w.host.addComment({ kind: "pr", ...w.pr }, MONA, "bot:off");
+        await event(w, "comment", {}, "lost");
+        await later(w, RUN_LOOK_MS);
+        for (const { id } of await harness.holds.active(harness.threadKey(w.pr))) {
+          await harness.holds.lift(harness.threadKey(w.pr), id, { id: "u-mona", login: "mona" });
+        }
+      });
+      await assert.rejects(review(w), RunnersPausedError);
+      assert.equal(run.stopped, true);
+      assert.deepEqual(w.posted(), []);
     });
   });
 

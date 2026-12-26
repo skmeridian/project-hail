@@ -43,7 +43,10 @@ export interface OffAct {
   readonly ctx: HandlerContext;
   readonly scope: Scope;
   readonly threadKey: string;
+  /** The comment as it was read when it said `off`. It may be gone since. */
   readonly comment: Comment;
+  /** The job that tries the answer again; without it, the one that runs. */
+  readonly again?: NewJob;
 }
 
 /** Audits a stop before it is recorded. One whose author's role could not be read is no refusal. */
@@ -91,12 +94,52 @@ async function answer(act: OffAct, unsure: boolean): Promise<NewJob[]> {
     const name = error instanceof Error ? error.name : "unknown";
     ctx.log.event("command.answer.warn", { error: name, tries });
     if (tries >= ANSWER_TRIES) return [];
-    const { kind, dedupeKey, payload } = ctx.job;
+    const { kind, dedupeKey, payload } = act.again ?? ctx.job;
     const availableAt = new Date(ctx.clock.now().getTime() + ANSWER_RETRY_MS);
     return [
       { kind, threadKey, dedupeKey, payload: { ...payload, answerTries: tries }, availableAt },
     ];
   }
+}
+
+/**
+ * Puts an `off` on record before anything else. Consent reads it from then
+ * on, so nothing is written after it, and it stands without its comment.
+ */
+export async function recordOff(act: OffAct, due: DueStop): Promise<void> {
+  const { deps, threadKey, comment } = act;
+  await audit(act, due);
+  await noteOptedIn(deps, threadKey, comment.id, due.saidAt);
+  await placeStop(deps, threadKey, due);
+}
+
+/**
+ * Ends the work on a pull request after the `off` in `act.comment` is on
+ * record, and answers it. Reads nothing of the comment again.
+ * `standing`: consent by command ended with it, so there may be no stop of its
+ * own; `stoodDown`: the thread was stood down already.
+ * Returns null when nothing ends: a later opt-in or `on` answered it.
+ */
+export async function endAfterOff(
+  act: OffAct,
+  { standing, stoodDown }: { readonly standing: boolean; readonly stoodDown: boolean },
+): Promise<OutcomeWithFollowUps | null> {
+  const { deps, ctx, scope, threadKey, comment } = act;
+  const stops = (await activeStops(deps, threadKey)).filter(({ id }) => isStopOf(id, comment.id));
+  if (stops.length === 0 && !standing) return null;
+  const consent = await readConsentOrRetry(deps, scope.pr);
+  if (consent.granted) {
+    // An opt-in that is newer than the comment stands. The late record must not show as a stop.
+    for (const { id } of stops) await deps.holds.lift(threadKey, id, { id: "", login: "" });
+    return null;
+  }
+  const head = (await deps.threads.get(threadKey))?.headSha ?? null;
+  const left = stoodDown ? [] : await standDown(deps, threadKey, "consent-off", head);
+  const unsure = stops.some(({ reason }) => reason === UNSURE_STOP);
+  const again = consent.reason === "opted-out" ? await answer(act, unsure) : [];
+  ctx.log.event("command.done", { ran: "off", follow_ups: left.length + again.length });
+  const summary = "consent was withdrawn by command";
+  return { kind: "done", summary, reason: "consent-off", followUps: [...left, ...again] };
 }
 
 /**
@@ -124,23 +167,7 @@ export async function endByOff(
     if (due.unsure && ctx.job.attempts < 2) {
       throw new TransientError("the role of the account that says off cannot be read");
     }
-    await audit(act, due);
-    await noteOptedIn(deps, threadKey, comment.id, due.saidAt);
-    await placeStop(deps, threadKey, due);
+    await recordOff(act, due);
   }
-  const stops = (await activeStops(deps, threadKey)).filter(({ id }) => isStopOf(id, comment.id));
-  if (stops.length === 0 && !withdrawn) return null;
-  const consent = await readConsentOrRetry(deps, scope.pr);
-  if (consent.granted) {
-    // An opt-in that is newer than the comment stands. The late record must not show as a stop.
-    for (const { id } of stops) await deps.holds.lift(threadKey, id, { id: "", login: "" });
-    return null;
-  }
-  const head = (await deps.threads.get(threadKey))?.headSha ?? null;
-  const left = withdrawn ? [] : await standDown(deps, threadKey, "consent-off", head);
-  const unsure = stops.some(({ reason }) => reason === UNSURE_STOP);
-  const again = consent.reason === "opted-out" ? await answer(act, unsure) : [];
-  ctx.log.event("command.done", { ran: "off", follow_ups: left.length + again.length });
-  const summary = "consent was withdrawn by command";
-  return { kind: "done", summary, reason: "consent-off", followUps: [...left, ...again] };
+  return endAfterOff(act, { standing: withdrawn, stoodDown: withdrawn });
 }
