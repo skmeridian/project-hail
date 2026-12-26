@@ -17,6 +17,11 @@ export function isFollowed(row: Pick<EffectRecord, "state" | "detail">): boolean
   return state === "confirmed" && detail?.["state"] === "requested" && detail["mode"] === "queue";
 }
 
+/** Whether an entry of Hail's may stand for this record: it follows one, or its request got no answer yet. */
+export function mayHaveEntry(row: Pick<EffectRecord, "state" | "detail"> | null): boolean {
+  return row !== null && (row.state === "attempted" || isFollowed(row));
+}
+
 /** When Hail queued the entry of this record, or "" when the record does not say. */
 export function queuedAt(row: Pick<EffectRecord, "detail">): string {
   const at = row.detail?.["enqueuedAt"];
