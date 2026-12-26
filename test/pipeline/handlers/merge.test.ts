@@ -321,18 +321,43 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal((await s.merge()).job.outcome?.reason, "merged");
   });
 
-  it("never deletes a branch another open pull request targets, that moved, or that it cannot check", async () => {
-    const targeted = scene();
-    targeted.h.host.addPr({ baseBranch: targeted.pr.headBranch });
-    const moved = scene();
-    const unread = scene();
-    unread.h.host.fail("prs.list", "forbidden");
-    moved.h.host.setBranch(moved.pr.ref.repo, moved.pr.headBranch, "f".repeat(40));
-    for (const s of [targeted, moved, unread]) {
+  const kept: Readonly<Record<string, (s: Scene) => unknown>> = {
+    "that another open pull request merges into": ({ h, pr }) =>
+      h.host.addPr({ baseBranch: pr.headBranch }),
+    "that another open pull request comes from": ({ h, pr }) =>
+      h.host.addPr({ headBranch: pr.headBranch, headSha: pr.headSha, baseBranch: "release/1" }),
+    "that is the default branch": ({ h, pr }) =>
+      h.host.addRepo(pr.ref.repo.slug, { defaultBranch: pr.headBranch }),
+    "when the default branch cannot be read": ({ h }) => {
+      h.host.fail("repo.defaultBranch", "forbidden");
+    },
+    "that moved": ({ h, pr }) => {
+      h.host.setBranch(pr.ref.repo, pr.headBranch, "f".repeat(40));
+    },
+    "when the pull requests cannot be listed": ({ h }) => {
+      h.host.fail("prs.list", "forbidden");
+    },
+    "that the configuration protects": ({ h }) => {
+      h.mergeConfig = { ...h.mergeConfig, protectedBranches: ["feature/*"] };
+    },
+  };
+  for (const [what, arrange] of Object.entries(kept)) {
+    it(`merges and keeps a branch ${what}`, async () => {
+      const s = scene();
+      // Named, so that the gate does not ask for the default branch: only the deletion does.
+      s.h.world.baseBranches = [s.pr.baseBranch];
+      arrange(s);
       assert.equal((await s.merge()).job.outcome?.reason, "merged");
       assert.equal(s.sent("repo.deleteBranch"), 0);
       assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
-    }
+    });
+  }
+
+  it("deletes a branch although a fork has an open pull request from one of that name", async () => {
+    const s = scene();
+    s.h.host.addPr({ headBranch: s.pr.headBranch, headIsFork: true });
+    assert.equal((await s.merge()).job.outcome?.reason, "merged");
+    assert.equal(s.sent("repo.deleteBranch"), 1);
   });
 
   it("keeps a branch that a pull request was pointed at while the deletion was prepared", async () => {
