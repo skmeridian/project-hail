@@ -214,7 +214,8 @@ async function accountFindings(asked: Asked, ask: AskAccount): Promise<void> {
   for (const named of maintainers) {
     const account = await look(named);
     const { id, login } = named.entry;
-    const isBot = account?.isBot === true || isListedBot({ id, login: account?.login ?? login }, bots);
+    const isBot =
+      account?.isBot === true || isListedBot({ id, login: account?.login ?? login }, bots);
     // An account that could not be asked about is given the benefit of the doubt.
     if (account !== null && !isBot && !blocked.has(id)) able = true;
   }
