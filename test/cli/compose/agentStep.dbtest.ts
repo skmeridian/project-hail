@@ -401,6 +401,7 @@ describe("composeAgentStep", () => {
       ...{
         verdict: "changes",
         cycle: 1,
+        runner: "review",
         detail: { ...verdictDetail("A problem.", [finding], false), ...ON_MAIN },
       },
     });
