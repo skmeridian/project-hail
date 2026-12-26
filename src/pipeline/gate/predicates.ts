@@ -640,14 +640,14 @@ export const checksGreen: Predicate = {
 
 /** Ends the reason of a wait for a scan that has no result yet. */
 const SCAN_PENDING = "-pending";
+/** Begins the reasons of the scan for changed scripts that CI calls. No predicate here has them. */
+const SCRIPTS = "ci-scripts";
+/** The reason of a wait for that scan's result. */
+export const SCRIPTS_PENDING = `${SCRIPTS}${SCAN_PENDING}`;
 
 /** Whether a gate stop waits for the scan job, which wakes the gate. */
-export function awaitsScan(blocker: Blocker): boolean {
-  const { predicate, reason } = blocker;
-  return (
-    (predicate === secretsClean.id || predicate === vulnsWithinPolicy.id) &&
-    reason === `${predicate}${SCAN_PENDING}`
-  );
+export function awaitsScan({ reason }: Blocker): boolean {
+  return scanReasons([SCAN_PENDING]).includes(reason);
 }
 
 /** Ends the reason of a wait for a scan whose outcome could not be read. */
@@ -656,9 +656,11 @@ const SCAN_UNREADABLE = "-unreadable";
 const SCAN_FAILED = "-failed";
 
 const scanReasons = (endings: readonly string[]): readonly string[] =>
-  [secretsClean.id, vulnsWithinPolicy.id].flatMap((id) => endings.map((end) => `${id}${end}`));
+  [secretsClean.id, vulnsWithinPolicy.id, SCRIPTS].flatMap((id) =>
+    endings.map((end) => `${id}${end}`),
+  );
 
-/** Whether a gate stop waits for a result of either security scan, for whatever reason there is none. */
+/** Whether a gate stop waits for a result of a security scan, for whatever reason there is none. */
 export function lacksScan({ reason }: Blocker): boolean {
   return scanReasons([SCAN_PENDING, SCAN_UNREADABLE]).includes(reason);
 }
@@ -670,6 +672,13 @@ export function lacksScan({ reason }: Blocker): boolean {
 export function unfinishedScan({ reason }: Blocker): readonly string[] {
   const all = scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
   return all.includes(reason) ? all : [];
+}
+
+/** Why a scan has no result, for the notice that ends the wait. */
+export function noResultYet(name: string, { tried }: Pick<ScanInput, "tried">): string {
+  return tried === true
+    ? `The ${name} of the current commit did not complete and is tried again.`
+    : `There is no result of the ${name} for the current commit and base branch: no worker with a workspace has completed it. Check that one is running (\`hail worker --capabilities agent\`), and whether the base branch moves faster than a scan takes.`;
 }
 
 function scanPredicate(
@@ -689,10 +698,7 @@ function scanPredicate(
         return block(id, `${id}-stale`, "The security scan is for another commit.", "retry");
       }
       if (scan.outcome === "pending") {
-        const why = scan.tried
-          ? `The ${name} of the current commit did not complete and is tried again.`
-          : `There is no result of the ${name} for the current commit and base branch: no worker with a workspace has completed it. Check that one is running (\`hail worker --capabilities agent\`), and whether the base branch moves faster than a scan takes.`;
-        return block(id, `${id}${SCAN_PENDING}`, why, "wait");
+        return block(id, `${id}${SCAN_PENDING}`, noResultYet(name, scan), "wait");
       }
       if (scan.outcome === "unreadable" && scan.tried === true) {
         const why = `The ${name} of the current commit failed every time it was tried.`;
