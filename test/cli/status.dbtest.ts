@@ -19,6 +19,7 @@ const EFFECTS = {
   fixPush: "fix-push",
   onRefused: "command.on-refused",
   shadowFlag: "shadow",
+  line: "merge-line",
 };
 
 /** One value of each kind that an answer must never hold. All invented. */
@@ -142,6 +143,22 @@ describe("hail status against Postgres", () => {
       /^3 open pull request\(s\): 1 needs-you, 1 ready, 1 working\. Read .* UTC\.\n/u,
     );
     assert.match(text, /#2 {2}needs-you, for 0 min: a maintainer must act\. The change is larger/u);
+  });
+
+  it("names the pull request in front that a merge waits for", async () => {
+    const key = await thread(31);
+    const wait = (reason: string) =>
+      sql(
+        `INSERT INTO thread_wait (thread_key, head, reason, resume_on, expires_at, on_expiry)
+         VALUES ($1, $2, $3, '{}', now() + interval '1 hour', 'notice')`,
+        ...[key, HEAD, reason],
+      );
+    const at = { base: FORBIDDEN.branch, paths: [FORBIDDEN.path], behind: `${REPO}#12` };
+    await effect(key, EFFECTS.line, HEAD, { ...at, front: 12, shared: true });
+    await wait("merge-turn");
+    const { text } = await hail();
+    assert.match(text, /It waits for #12, which changes the same files\./u);
+    assert.ok(!text.includes(FORBIDDEN.path) && !text.includes(FORBIDDEN.branch));
   });
 
   it("says that a person switched Hail off, and not that a merge hold stands", async () => {

@@ -13,6 +13,7 @@ import type { ExternalReviewer, PrActivity } from "../../../src/reviewers/types.
 import { createStageHarness } from "../../pipeline/handlers/stageHarness.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
+import { MemoryMergeLine } from "../../fakes/memoryMergeLine.js";
 import {
   HEAD,
   OLD,
@@ -76,6 +77,7 @@ describe("composeExternalReviewers", () => {
         runtimeConfig: { get: unused },
         registry: { spans: () => [] },
         effects: { get: unused },
+        mergeLine: new MemoryMergeLine(clock),
       };
       const input = { config, forges, clock, log, db: NO_DB, ...elsewhere };
       const { externalReview, gateFor } = composeGateStep(input);

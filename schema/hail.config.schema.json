@@ -2176,7 +2176,14 @@
       "type": "object",
       "properties": {
         "max_working": { "default": 4, "$ref": "#/$defs/__schema9" },
-        "max_sync": { "default": 1, "$ref": "#/$defs/__schema9" }
+        "max_sync": { "default": 1, "$ref": "#/$defs/__schema9" },
+        "conflict_order": {
+          "default": "overlap",
+          "type": "string",
+          "enum": ["off", "overlap", "serial"]
+        },
+        "conflict_wait": { "default": "1h", "$ref": "#/$defs/__schema3" },
+        "conflict_ignore": { "default": [], "$ref": "#/$defs/__schema59" }
       },
       "additionalProperties": false
     },

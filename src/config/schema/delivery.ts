@@ -230,7 +230,7 @@ export const sync = z
   })
   .prefault({});
 
-/** How much of one repository's queue may run at a time, over all workers. */
+/** How much of one repository's queue may run at a time, over all workers, and in which order pull requests merge. */
 export const queue = z
   .strictObject({
     /**
@@ -241,5 +241,15 @@ export const queue = z
     max_working: positiveInt.default(4),
     /** Background jobs (bringing branches up to date, reconciling) at the same time. */
     max_sync: positiveInt.default(1),
+    /**
+     * Pull requests for the same base branch take turns to merge and to be
+     * brought up to date, the one that was ready first goes first. `overlap`:
+     * those that change the same file. `serial`: all. `off`: none.
+     */
+    conflict_order: z.enum(["off", "overlap", "serial"]).default("overlap"),
+    /** Longest time one pull request holds others back, from when its turn came. */
+    conflict_wait: duration.default("1h"),
+    /** Files that do not count as shared, for example a changelog everybody adds lines to. */
+    conflict_ignore: globs.default([]),
   })
   .prefault({});

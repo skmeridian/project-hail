@@ -109,6 +109,15 @@ describe("statusOf", () => {
       ["paused", "operator"],
     );
     assert.deepEqual(short({ wait }), ["waiting", "nobody", "fact", 30]);
+    const turn = { ...wait, reason: "merge-turn" };
+    const cause = (front: { number: number; shared: boolean } | null) =>
+      statusOf(facts({ wait: { ...turn, front } }), NOW).cause;
+    assert.equal(
+      cause({ number: 12, shared: true }),
+      "It waits for #12, which changes the same files.",
+    );
+    assert.equal(cause({ number: 12, shared: false }), "It waits for #12, which was ready first.");
+    assert.match(cause(null), /^Another pull request for the same base branch was ready first/u);
     assert.deepEqual(short({ stop, holds: { count: 1, since: ago(7) } }), [
       "held",
       "maintainer",
