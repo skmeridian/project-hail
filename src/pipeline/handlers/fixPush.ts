@@ -8,7 +8,6 @@ import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
-import { UNJUDGED_FIX_STEP } from "../limits/roundSteps.js";
 import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
@@ -21,11 +20,11 @@ import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
-import { isNoAttempt, noAnswerStop } from "./fixCheckStop.js";
+import { isHostFault, noAnswerStop } from "./fixCheckStop.js";
 import type { FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
 import { keepAnswer } from "./fixRecovery.js";
-import { judgeFixSize } from "./fixSize.js";
+import { judgeFixSize, markUnjudged } from "./fixSize.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import type { StoredFinding } from "./reviewPrompt.js";
@@ -317,8 +316,8 @@ export async function finishInCheckout(
   }
   if (checks.kind === "failed") return { failedCheck: checks };
   if (checks.kind !== "none" && checks.kind !== "passed") {
-    if (isNoAttempt(checks)) {
-      await deps.steps.spend({ threadKey, headSha, step: UNJUDGED_FIX_STEP });
+    if (isHostFault(checks)) {
+      await markUnjudged(deps, scope, { threadKey, startSha: headSha, round: scene.round });
     }
     return noAnswerStop(checks, at);
   }

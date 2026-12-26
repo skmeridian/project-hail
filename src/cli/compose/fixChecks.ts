@@ -99,18 +99,21 @@ type RunInCopy = (
  * - They get the agents' environment allowlist and no credential, a time
  *   limit each, and are gone with their directory before this resolves. A
  *   command that could not be ended keeps its directory.
- * - `failed` is only a command that ran to its end and said so twice in the
- *   same copy, and that passes on the commit the round started from. A
- *   command that fails there too is `not-the-fix`, and one that passes the
- *   second time is unstable and holds nothing back.
- * - Nothing runs beside anything else, and the copy of the fix is gone before
- *   the one without it is made: load makes unreliable tests fail.
+ * - `failed` is only a command that ran to its end and said so twice, and
+ *   that passes on the commit the round started from. A command that fails
+ *   there too is `not-the-fix`, and one that passes the second time is
+ *   unstable and holds nothing back.
+ * - Every one of these runs has a clean copy of its own, with its own setup:
+ *   what a failed run left behind or repaired never makes the next one pass,
+ *   and a fix that changes the dependencies is compared with the old ones.
+ * - Nothing runs beside anything else, and a copy is gone before the next one
+ *   is made: load makes unreliable tests fail.
  * - One that did not start or was stopped, a failed setup, and a commit with
  *   a link that leads out of the copy, are `unknown`; where that keeps the
  *   comparison from an answer, the run is `undecided`. Neither is ever taken
  *   for a failure of the fix.
  * - The second runs and the run without the fix have one time limit
- *   together (`recheckMs`), from the first failure on.
+ *   together (`recheckMs`).
  */
 export function createFixChecks(options: FixCheckOptions): RunFixChecks {
   const now = (): number => options.clock.now().getTime();
@@ -120,12 +123,8 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
     if (commands.length === 0 || first === undefined) return { kind: "none" };
 
     /** Hands `use` a new copy of a commit. A commit whose files lead out of the copy gives `refused`. */
-    const inCopy = (
-      of: string,
-      refused: CheckRun,
-      use: (run: RunInCopy) => Promise<CheckRun>,
-    ): Promise<CheckRun> =>
-      withCleanTree<CheckRun>(options, { workspace, commit: of, jobId, signal }, async (tree) => {
+    const inCopy = <T>(of: string, refused: T, use: (run: RunInCopy) => Promise<T>): Promise<T> =>
+      withCleanTree<T>(options, { workspace, commit: of, jobId, signal }, async (tree) => {
         const env = await commandEnv(options, tree);
         return use(async (command, event, timeoutMs = command.timeoutMs) => {
           let output = "";
@@ -141,80 +140,111 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
           });
           return { end, output: lastLines(output, maxOutputChars) };
         });
-      }).catch((error: unknown): CheckRun => {
+      }).catch((error: unknown): T => {
         if (!(error instanceof LinkLeadsOutError)) throw error;
         options.log.event("fix.check.refused", { reason: "link-leads-out", link: error.link });
         return refused;
       });
 
-    let until: number | null = null;
+    let left = recheckMs;
     /** Runs a command within what is left of the time for a comparison. */
     const compare = async (
       run: RunInCopy,
       command: HostCommand,
       event: "fix.check.again" | "fix.check.without",
     ): Promise<{ end: CommandEnd | "out-of-time"; output: string }> => {
-      until ??= now() + recheckMs;
-      const left = until - now();
       if (left <= 0) return { end: "out-of-time", output: "" };
+      const from = now();
       const ran = await run(command, event, Math.min(command.timeoutMs, left));
-      return ran.end === "stopped" && now() >= until ? { ...ran, end: "out-of-time" } : ran;
+      left -= now() - from;
+      return ran.end === "stopped" && left <= 0 ? { ...ran, end: "out-of-time" } : ran;
     };
 
-    const unstable: string[] = [];
     const undecided = (name: string, at: string, why: CheckObstacle): CheckRun => ({
       ...{ kind: "undecided", name, obstacle: { name: at, why } },
     });
-    let failedAt = 0;
-    const withFix = await inCopy(
-      commit,
-      { kind: "unknown", name: first.name, why: "link-leads-out" },
-      async (run) => {
-        for (const command of setup) {
-          const { end } = await run(command, "fix.check");
-          const why = end === "failed" ? "setup-failed" : end;
-          if (why !== "passed") return { kind: "unknown", name: command.name, why };
+    /** Runs the setup in a new copy. Resolves with the command that kept it from being ready, or null. */
+    const prepare = async (
+      runOne: (command: HostCommand) => Promise<{ readonly end: CommandEnd | "out-of-time" }>,
+    ): Promise<{ readonly name: string; readonly why: CheckObstacle } | null> => {
+      for (const command of setup) {
+        const { end } = await runOne(command);
+        if (end !== "passed") {
+          return { name: command.name, why: end === "failed" ? "setup-failed" : end };
+        }
+      }
+      return null;
+    };
+
+    const unstable: string[] = [];
+    /**
+     * One run of everything in a new copy of the fix. `suspect` is the place
+     * of the command that failed in the copy before. Resolves with the place
+     * of a command that failed for the first time, or with the answer.
+     */
+    const attempt = (suspect: number): Promise<CheckRun | number> => {
+      const refused: CheckRun = { kind: "unknown", name: first.name, why: "link-leads-out" };
+      const doubted = commands[suspect]?.name;
+      return inCopy<CheckRun | number>(commit, refused, async (run) => {
+        const again = (command: HostCommand) => compare(run, command, "fix.check.again");
+        const obstacle = await prepare(
+          doubted === undefined ? (command) => run(command, "fix.check") : again,
+        );
+        if (obstacle !== null) {
+          const { name, why } = obstacle;
+          return doubted === undefined
+            ? { kind: "unknown", name, why }
+            : undecided(doubted, name, why);
         }
         for (const [index, command] of commands.entries()) {
           const { name } = command;
-          const { end } = await run(command, "fix.check");
-          if (end === "passed") continue;
-          if (end !== "failed") return { kind: "unknown", name, why: end };
-          const again = await compare(run, command, "fix.check.again");
-          if (again.end === "passed") {
-            unstable.push(name);
-            options.log.event("fix.check.unstable", { command: name });
+          if (doubted === undefined || index > suspect) {
+            const { end } = await run(command, "fix.check");
+            if (end === "failed") return index;
+            if (end !== "passed") return { kind: "unknown", name, why: end };
             continue;
           }
-          if (again.end !== "failed") return undecided(name, name, again.end);
-          failedAt = index;
-          return { kind: "failed", name, output: again.output };
+          const { end, output } = await again(command);
+          if (end === "failed") {
+            // An earlier one passed on this commit before, and the suspect may need what it makes.
+            return index === suspect
+              ? { kind: "failed", name, output }
+              : undecided(doubted, name, "unstable");
+          }
+          if (end !== "passed") return undecided(doubted, name, end);
+          if (index < suspect) continue;
+          unstable.push(name);
+          options.log.event("fix.check.unstable", { command: name });
         }
         return { kind: "passed" };
-      },
-    );
+      });
+    };
+
+    let suspect = -1;
+    let withFix = await attempt(suspect);
+    // Each new copy gets past the command that failed in the one before, or gives the answer.
+    while (typeof withFix === "number") {
+      suspect = withFix;
+      withFix = await attempt(suspect);
+    }
     const named = unstable.length === 0 ? {} : { unstable };
     if (withFix.kind === "passed") return { ...withFix, ...named };
     if (withFix.kind !== "failed") return withFix;
 
-    const { name } = withFix;
-    return inCopy(
-      workspace.headSha,
-      undecided(name, first.name, "link-leads-out"),
-      async (run) => {
-        for (const command of setup) {
-          const { end } = await compare(run, command, "fix.check.without");
-          const why = end === "failed" ? "setup-failed" : end;
-          if (why !== "passed") return undecided(name, command.name, why);
-        }
-        // Those before it too: a test may need what an earlier command builds.
-        for (const [index, command] of commands.slice(0, failedAt + 1).entries()) {
-          const { end } = await compare(run, command, "fix.check.without");
-          if (end !== "passed" && end !== "failed") return undecided(name, command.name, end);
-          if (index === failedAt && end === "failed") return { kind: "not-the-fix", name };
-        }
-        return { ...withFix, ...named };
-      },
-    );
+    const failed = withFix;
+    const { name } = failed;
+    const refused = undecided(name, first.name, "link-leads-out");
+    return inCopy<CheckRun>(workspace.headSha, refused, async (run) => {
+      const without = (command: HostCommand) => compare(run, command, "fix.check.without");
+      const obstacle = await prepare(without);
+      if (obstacle !== null) return undecided(name, obstacle.name, obstacle.why);
+      // Those before it too: a test may need what an earlier command builds.
+      for (const [index, command] of commands.slice(0, suspect + 1).entries()) {
+        const { end } = await without(command);
+        if (end !== "passed" && end !== "failed") return undecided(name, command.name, end);
+        if (index === suspect && end === "failed") return { kind: "not-the-fix", name };
+      }
+      return { ...failed, ...named };
+    });
   };
 }

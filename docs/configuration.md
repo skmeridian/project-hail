@@ -836,16 +836,15 @@ Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `
 
 **Checking a fix before the push.** With `fix.verify_checks` on, Hail runs `setup` and then `commands`, in order, on the commit it is about to push. The first one that fails is looked at more closely, because a test can fail for reasons that are not the fix's:
 
-1. The same command runs once more, in the same copy of the same commit. When it passes, it is not reliable: Hail goes on, and the summary of the fix names it (event `fix.check.unstable`). A command that repairs files by itself would pass the second time too, so configure commands that only check.
-2. When it fails again, `setup` and the commands up to that one run in a clean copy of the commit the fix started from, without the fix. This happens afterwards and never at the same time, because load makes unreliable tests fail.
+1. `setup` and the commands up to that one run again, in a new clean copy of the same commit, so that nothing the first run left behind changes the answer. When the command passes now, it is not reliable: Hail goes on, and the summary of the fix names it (event `fix.check.unstable`).
+2. When it fails again, the same runs in a clean copy of the commit the fix started from, without the fix. Each run waits for the one before, because load makes unreliable tests fail.
 
 What Hail does then:
 
 - **It passes without the fix:** the fix broke it, and nothing is pushed. The fixer gets the command's name and the end of its output (at most `failure_log_limit`) and corrects its commits. That is one more fix round, so the limits of the fix loop decide how often it happens (`limits.fix.max_rounds_per_head`, by default 2 rounds at one commit, so one correction). At the limit Hail stops with one notice.
 - **It fails without the fix too:** Hail does not push, keeps the work and posts one notice. The fixer is not asked to repair it. Hail sees only that the command failed, not which test, so an old failure could hide a new one. Configure commands that pass on the base branch.
-- **The comparison gave no answer,** because a command could not run there or `recheck_timeout` was over: the same, and the notice names the command that kept Hail from finding out.
+- **The comparison gave no answer,** because a command could not run, an earlier command failed in the second run although it had passed in the first, or `recheck_timeout` was over: the same, and the notice names the command that kept Hail from finding out.
 - **A command that cannot start or runs into its `timeout`, or a failed `setup` command,** says nothing about the fix. Hail does not push, keeps the work and posts one notice.
-- A round that ends in one of these three notices is not counted as a fix round, because the fixer did not cause it. Its tokens count in the budgets.
 - One failed command can take about three times as long as a plain run. `recheck_timeout` limits the added part, and it counts in `limits.max_elapsed` like everything a job does.
 - In shadow mode the same checks run on a fix that is stored in place of a push. One that fails is corrected in the same way and is not stored.
 - **No `commands`:** nothing runs before the push. `hail config check` and the start of a worker warn that fixes are pushed without any test. Set `fix.verify_checks` to `false` to accept this: the warnings end, and a note stays.

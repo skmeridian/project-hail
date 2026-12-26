@@ -391,9 +391,9 @@ describe("composeAgentStep", () => {
   });
 
   it("runs `checks.commands` before the push; a failure goes back to the fixer until the limit", async () => {
-    /** Fails unless the widget has this value. */
+    /** Fails unless the widget has this value, or the one it had before any fix. */
     const wants = (name: string, value: string) => {
-      const code = `process.exit(require("fs").readFileSync("src/widget.ts", "utf8").includes("= ${value};") ? 0 : 1)`;
+      const code = `process.exit(/= (1|${value});/.test(require("fs").readFileSync("src/widget.ts", "utf8")) ? 0 : 1)`;
       return { name, run: [process.execPath, "-e", code] };
     };
     const checksOf = (w: World) =>

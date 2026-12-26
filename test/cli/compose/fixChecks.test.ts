@@ -34,7 +34,8 @@ const js = (name: string, code: string, timeoutMs = 60_000): HostCommand => ({
   ...{ name, run: [process.execPath, "-e", code], timeoutMs },
 });
 /** Passes only without the fix, so a failure is the fix's. */
-const UNFIXED = 'if (require("fs").readFileSync("src/a.txt", "utf8").startsWith("topic-")) process.exit(0);';
+const UNFIXED =
+  'if (require("fs").readFileSync("src/a.txt", "utf8").startsWith("topic-")) process.exit(0);';
 /** Fails unless `src/a.txt` holds the fix. */
 const READS = js(
   "reads",
@@ -105,7 +106,8 @@ describe("the checks before a push", () => {
       },
       fixChecks: {
         ...{ processHost, tracker, platform: process.platform },
-        settingsFor: () => ({ setup: [],
+        settingsFor: () => ({
+          setup: [],
           commands: [],
           maxOutputChars: 1_000,
           recheckMs: 600_000,
@@ -183,7 +185,10 @@ describe("the checks before a push", () => {
 
   it("stops at the first command that fails and keeps the last whole lines of its output", async () => {
     const outputOf = async (code: string) => {
-      const noisy = js("noisy", `${UNFIXED} console.log("x".repeat(5000)); ${code} process.exitCode = 1;`);
+      const noisy = js(
+        "noisy",
+        `${UNFIXED} console.log("x".repeat(5000)); ${code} process.exitCode = 1;`,
+      );
       const run = await check({ commands: [noisy, READS], maxOutputChars: 20 });
       return run.kind === "failed" && run.name === "noisy" ? run.output : run;
     };
@@ -192,30 +197,62 @@ describe("the checks before a push", () => {
     assert.equal(started.length, 6, "each time twice with the fix and once without it");
   });
 
-  it("goes on after a command that fails once and passes on the same commit, and names it", async () => {
-    // The mark of the first run stands for the load or the clock that made it fail.
-    const once = js(
-      "once",
-      'const fs = require("fs"), at = "seen"; if (!fs.existsSync(at)) { fs.writeFileSync(at, ""); process.exit(1); }',
+  /** A command whose first `times` runs fail, wherever they run: the count stands for load or a clock. */
+  let counters = 0;
+  const flaky = (name: string, times: number, rest = ""): HostCommand => {
+    const at = JSON.stringify(path.join(root.dir, `count-${String((counters += 1))}`));
+    return js(
+      name,
+      `const fs = require("fs"); const n = fs.existsSync(${at}) ? fs.readFileSync(${at}, "utf8").length : 0; fs.writeFileSync(${at}, "x".repeat(n + 1)); if (n < ${String(times)}) process.exit(1); ${rest}`,
     );
-    const run = await check({ commands: [once, READS] });
+  };
+  const INSTALL = js("install", 'require("fs").writeFileSync("installed", "")');
+
+  it("goes on after a command that fails once and passes on the same commit, and names it", async () => {
+    const run = await check({ setup: [INSTALL], commands: [flaky("once", 1), READS] });
     assert.deepEqual(run, { kind: "passed", unstable: ["once"] });
-    assert.equal(started.length, 3, "the start of the round is not looked at");
+    const copies = started.map(({ cwd }) => cwd);
+    assert.equal(copies.length, 5, "the start of the round is not looked at");
+    assert.equal(new Set(copies).size, 2, "the second run has a copy and a setup of its own");
     const broken = js("broken", `${UNFIXED} console.log("no"); process.exit(1)`);
-    assert.deepEqual(await check({ commands: [once, broken] }), {
+    assert.deepEqual(await check({ commands: [flaky("once", 1), broken] }), {
       ...{ kind: "failed", name: "broken", output: "no\n", unstable: ["once"] },
     });
   });
 
+  it("a command that repairs what it checks does not pass the second time", async () => {
+    const repairs = js(
+      "repairs",
+      `${UNFIXED} const fs = require("fs"); if (fs.existsSync("made")) process.exit(0); fs.writeFileSync("made", ""); process.exit(1);`,
+    );
+    const run = await check({ commands: [repairs] });
+    assert.deepEqual(run, { kind: "failed", name: "repairs", output: "" });
+  });
+
   it("does not blame the fix for a command that fails without it too, whatever else it broke", async () => {
-    const setup = [js("install", 'require("fs").writeFileSync("installed", "")')];
     const build = js("build", 'require("fs").renameSync("installed", "built")');
     const old = js("old", 'require("fs").statSync("built"); process.exit(1)');
-    const run = await check({ setup, commands: [build, old, READS] });
+    const run = await check({ setup: [INSTALL], commands: [build, old, READS] });
     assert.deepEqual(run, { kind: "not-the-fix", name: "old" });
-    const [first, , , , ...without] = started.map(({ cwd }) => cwd);
-    assert.equal(without.length, 3, "setup and every command up to the one that failed");
-    assert.ok(without.every((cwd) => cwd === without[0] && cwd !== first), "in a copy of its own");
+    const copies = started.map(({ cwd }) => cwd);
+    assert.equal(
+      copies.length,
+      9,
+      "three times the setup and every command up to the one that failed",
+    );
+    assert.equal(new Set(copies).size, 3, "each time in a copy of its own");
+  });
+
+  it("is undecided when a command before the failed one gives another answer than before", async () => {
+    // Passes in its first run and fails in its second.
+    const at = JSON.stringify(path.join(root.dir, "seen"));
+    const turns = js(
+      "turns",
+      `const fs = require("fs"); if (fs.existsSync(${at})) process.exit(1); fs.writeFileSync(${at}, "");`,
+    );
+    const run = await check({ commands: [turns, js("broken", "process.exit(1)")] });
+    const obstacle = { name: "turns", why: "unstable" };
+    assert.deepEqual(run, { kind: "undecided", name: "broken", obstacle });
   });
 
   it("is undecided when the second run or the run without the fix gives no answer", async () => {
@@ -226,6 +263,12 @@ describe("the checks before a push", () => {
     const isFixed = 'require("fs").readFileSync("src/a.txt", "utf8") === "fixed\\n"';
     const slow = js("slow", `if (${isFixed}) process.exit(1); ${hangs}`, 3_000);
     assert.deepEqual(await check({ commands: [slow] }), undecided("slow", "slow", "stopped"));
+    const hangsNext = flaky("hangs-next", 1, hangs);
+    const second = { ...hangsNext, timeoutMs: 3_000 };
+    assert.deepEqual(
+      await check({ commands: [second] }),
+      undecided("hangs-next", "hangs-next", "stopped"),
+    );
     const install = js("install", `if (!(${isFixed})) process.exit(1)`);
     const broken = js("broken", "process.exit(1)");
     assert.deepEqual(

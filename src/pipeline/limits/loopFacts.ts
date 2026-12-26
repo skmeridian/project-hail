@@ -25,22 +25,6 @@ export function roundCount(byHead: Readonly<Record<string, number>>, head: strin
 }
 
 /**
- * Counts per head with some taken off. Invariant: never below zero, and a
- * head only in `less` counts for nothing.
- */
-export function without(
-  byHead: Readonly<Record<string, number>>,
-  less: Readonly<Record<string, number>>,
-): Record<string, number> {
-  return Object.fromEntries(
-    Object.entries(byHead).map(([head, count]) => [
-      head,
-      Math.max(0, count - (Object.hasOwn(less, head) ? (less[head] ?? 0) : 0)),
-    ]),
-  );
-}
-
-/**
  * How many updates that cost nothing led to a new review: the heads made by a
  * clean update at which a review, internal or external, was then counted.
  *

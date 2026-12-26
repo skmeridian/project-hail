@@ -13,17 +13,12 @@ import type { ConflictTries } from "./conflictTries.js";
 import { readFixTotals } from "./fixGrowth.js";
 import type { FixTotalsDeps } from "./fixGrowth.js";
 import { decideLoop } from "./governor.js";
-import { fixAnswers, reviewHistory, reviewedUpdates, roundCount, without } from "./loopFacts.js";
+import { fixAnswers, reviewHistory, reviewedUpdates, roundCount } from "./loopFacts.js";
 import type { FixAnswers } from "./loopFacts.js";
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { FixedHead, LoopState, LoopStep } from "./loopTypes.js";
-import {
-  CLEAN_UPDATE_STEP,
-  ROUND_STEPS,
-  UNANSWERED_STEP,
-  UNJUDGED_FIX_STEP,
-} from "./roundSteps.js";
+import { CLEAN_UPDATE_STEP, ROUND_STEPS, UNANSWERED_STEP } from "./roundSteps.js";
 import { NOT_MEASURED_YET } from "./sizeTypes.js";
 import type { FixTotals, SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
@@ -249,12 +244,11 @@ export function storeGovernor(
     const spentAt = question.unpushedSha ?? headSha;
     const files = conflictFilesOf(question);
     const { limits, blockingSeverities, stages, checksConfigured } = deps.limitsFor(threadKey);
-    const [log, reviews, fixes, unjudged, externals, tries, clean, unanswered, optIn, work, grants, size] =
+    const [log, reviews, fixes, externals, tries, clean, unanswered, optIn, work, grants, size] =
       await Promise.all([
         deps.verdicts.history(threadKey),
         deps.steps.byHead(threadKey, ROUND_STEPS.review),
         deps.steps.byHead(threadKey, ROUND_STEPS.fix),
-        deps.steps.byHead(threadKey, UNJUDGED_FIX_STEP),
         deps.steps.byHead(threadKey, ROUND_STEPS.external),
         step === "update" ? deps.conflicts.list(threadKey) : [],
         deps.steps.byHead(threadKey, CLEAN_UPDATE_STEP),
@@ -267,7 +261,7 @@ export function storeGovernor(
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
       review: roundCount(reviews, spentAt),
-      fix: roundCount(without(fixes, unjudged), spentAt),
+      fix: roundCount(fixes, spentAt),
       external: roundCount(externals, spentAt),
       // An update makes a new head, so there is no count at one commit.
       update: {

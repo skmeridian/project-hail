@@ -27,14 +27,6 @@ export const ROUND_STEPS = {
 export const UNANSWERED_STEP = "external-unanswered";
 
 /**
- * The step under which a fixer run is spent once more when the host could not
- * judge its commit: a check could not run, or fails without the fix too. The
- * run stays counted as `fix-run`, which numbers its records, and the governor
- * takes these off: a fault of the host or the base costs the fixer no round.
- */
-export const UNJUDGED_FIX_STEP = "fix-unjudged";
-
-/**
  * The step under which the host records an update from the base branch that it
  * made by itself, with no conflict and no model call, at the head the update
  * MADE. The handler of `run.update-branch` must record it; none does yet.

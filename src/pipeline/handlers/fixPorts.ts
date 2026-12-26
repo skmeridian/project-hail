@@ -94,16 +94,16 @@ export type CheckRun =
   | {
       readonly kind: "unknown";
       readonly name: string;
-      readonly why: Exclude<CheckObstacle, "out-of-time">;
+      readonly why: CheckObstacle;
     };
 
-/** Why a command gave no answer. `out-of-time`: the time for the comparison (`checks.recheck_timeout`) was over. */
+/**
+ * Why a command gave no answer. Only a comparison knows the last two:
+ * `out-of-time`, its time (`checks.recheck_timeout`) was over; `unstable`, an
+ * earlier command passed on the commit and then failed on it.
+ */
 export type CheckObstacle =
-  | "not-started"
-  | "stopped"
-  | "setup-failed"
-  | "link-leads-out"
-  | "out-of-time";
+  "not-started" | "stopped" | "setup-failed" | "link-leads-out" | "out-of-time" | "unstable";
 
 /** What saving an interrupted run's work did. */
 export type PreserveOutcome =

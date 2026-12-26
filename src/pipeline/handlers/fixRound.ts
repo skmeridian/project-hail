@@ -44,7 +44,10 @@ export function fixTurn(
 }
 
 /** The check's output goes to a model: redacted and cut like the log of a code host's check. */
-function shownCheck({ name, output, unstable }: FailedCheck, { checkLog, fix }: FixSettings): FailedCheck {
+function shownCheck(
+  { name, output, unstable }: FailedCheck,
+  { checkLog, fix }: FixSettings,
+): FailedCheck {
   const maxBytes = Math.min(checkLog.maxBytes, checkOutputRoom(fix.maxDataChars));
   const text = failureLogText(output, { check: name, maxBytes, locate: checkLog.locateSecrets });
   return { name, output: text ?? LOG_NOT_AVAILABLE, ...(unstable ? { unstable } : {}) };
@@ -82,8 +85,8 @@ interface Keep {
  *   failed check has its number and no record: nothing it claimed was judged,
  *   so its findings are not answered. A correction is recorded under its own
  *   number.
- * - A run whose commit the host could not judge keeps its number and is no
- *   attempt of the fixer (`UNJUDGED_FIX_STEP`).
+ * - A run whose commit the host could not check, by a fault of its own, keeps
+ *   its number and is marked in its row (`markUnjudged`).
  * - Work is preserved unless it was pushed, stored or refused, and the
  *   checkout is released on every path.
  * - Nothing is taken from a checkout while a process of the agent is known

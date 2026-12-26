@@ -15,17 +15,38 @@ const OBSTACLE: Readonly<Record<CheckObstacle, string>> = {
   "link-leads-out":
     "was not run, because the commit holds a symbolic link that leads out of the repository",
   "out-of-time": "did not finish in the time for this comparison (checks.recheck_timeout)",
+  unstable: "passed on this commit before and failed when it ran again",
 };
+
+/** What a person can do about a comparison without an answer. */
+function actionFor({ name, why }: { readonly name: string; readonly why: CheckObstacle }): string {
+  switch (why) {
+    case "out-of-time":
+      return "Raise checks.recheck_timeout.";
+    case "unstable":
+      return `Make "${name}" reliable: it does not always give the same answer for the same commit.`;
+    case "link-leads-out":
+      return "Remove the link from the branch, or let it point to a path inside the repository.";
+    case "not-started":
+    case "stopped":
+    case "setup-failed":
+      return REPAIR;
+  }
+}
 
 const REPAIR = "Repair the command (checks.setup, checks.commands) or the host it runs on.";
 
 /**
- * Whether a round that ended so is no attempt of the fixer: the host could
- * not judge its commit, and that was not the commit's doing. A link that
- * leads out is part of the commit, so it is the one exception.
+ * Whether the host could not check the commit for a reason of its own: a
+ * command did not start or was stopped, the setup failed, or the time was
+ * over. A link that leads out is content of a commit, and a command that
+ * failed gave its answer, whether without the fix too or only now and then:
+ * none of that is the host's fault.
  */
-export function isNoAttempt(checks: NoAnswer): boolean {
-  return checks.kind !== "unknown" || checks.why !== "link-leads-out";
+export function isHostFault(checks: NoAnswer): boolean {
+  if (checks.kind === "not-the-fix") return false;
+  const why = checks.kind === "unknown" ? checks.why : checks.obstacle.why;
+  return why !== "link-leads-out" && why !== "unstable";
 }
 
 /** The one stop for a fix the checks could not judge. The work is kept, and nothing blames the fixer. */
@@ -41,11 +62,7 @@ export function noAnswerStop(checks: NoAnswer, at: NoticeContext): OutcomeWithFo
           what: "The fix could not be checked, so it was not pushed.",
           why: `The configured command "${name}" ${OBSTACLE[why]}. The fix could not be checked, so it was not pushed; this says nothing about the fix itself.`,
         },
-        [
-          why === "link-leads-out"
-            ? "Remove the link from the branch, or let it point to a path inside the repository."
-            : REPAIR,
-        ],
+        [actionFor(checks)],
       );
       return stopWith(notice, "the checks could not be run; nothing was pushed");
     }
@@ -70,9 +87,9 @@ export function noAnswerStop(checks: NoAnswer, at: NoticeContext): OutcomeWithFo
         {
           reason: "check-not-compared",
           what: "A check failed, and whose failure it is could not be found out, so the fix was not pushed.",
-          why: `The configured command "${name}" failed with the fix. The host then runs it again, and once more without the fix. That gave no answer: the command "${obstacle.name}" ${OBSTACLE[obstacle.why]}. This says nothing about the fix itself.`,
+          why: `The configured command "${name}" failed with the fix. The host then runs everything up to it again, and after that without the fix. That gave no answer: the command "${obstacle.name}" ${OBSTACLE[obstacle.why]}. This says nothing about the fix itself.`,
         },
-        [obstacle.why === "out-of-time" ? "Raise checks.recheck_timeout." : REPAIR],
+        [actionFor(obstacle)],
       );
       return stopWith(notice, "a failed check could not be compared; nothing was pushed");
     }

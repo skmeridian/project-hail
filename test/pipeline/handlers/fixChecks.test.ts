@@ -6,7 +6,8 @@ import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
 import { FIX_CLAIMS_EFFECT } from "../../../src/pipeline/handlers/fixClaims.js";
 import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
-import { ROUND_STEPS, UNJUDGED_FIX_STEP } from "../../../src/pipeline/limits/roundSteps.js";
+import { FIX_SIZE_EFFECT } from "../../../src/pipeline/limits/fixGrowth.js";
+import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 
@@ -140,21 +141,31 @@ for (const why of ["not-started", "stopped", "setup-failed", "link-leads-out"] a
   });
 }
 
-const uncounted = (w: World, headSha: string): Promise<number> =>
-  w.steps.read({ threadKey: THREAD, headSha, step: UNJUDGED_FIX_STEP });
+/** What the row of the first round at a commit says about a fault of the host. */
+const unjudged = async (w: World, head: string): Promise<unknown> =>
+  (await w.effects.get(THREAD, FIX_SIZE_EFFECT, head))?.detail?.["unjudged"];
 
-for (const [reason, run, words] of [
-  ["check-fails-without-fix", { kind: "not-the-fix", name: "unit-tests" }, /unit-tests.*not which test/u],
+for (const [reason, run, words, mark] of [
+  [
+    "check-fails-without-fix",
+    { kind: "not-the-fix", name: "unit-tests" },
+    /unit-tests.*not which test/u,
+    undefined,
+  ],
   [
     "check-not-compared",
-    {
-      ...{ kind: "undecided", name: "unit-tests" },
-      obstacle: { name: "install", why: "setup-failed" },
-    },
+    { kind: "undecided", name: "unit-tests", obstacle: { name: "install", why: "setup-failed" } },
     /unit-tests.*install.*says nothing about the fix/u,
+    "infrastructure",
+  ],
+  [
+    "check-not-compared",
+    { kind: "undecided", name: "unit-tests", obstacle: { name: "lint", why: "unstable" } },
+    /unit-tests.*lint.*passed on this commit before.*Make .*lint.* reliable/u,
+    undefined,
   ],
 ] as const) {
-  test(`a failure that is not known to be the fix's (${reason}) stops with one notice and costs no round`, async () => {
+  test(`a failure that is not known to be the fix's (${"obstacle" in run ? run.obstacle.why : reason}) stops with one notice and starts no other round`, async () => {
     const w = world();
     const head = w.head();
     const { outcome, pushes } = await fix([run], {}, undefined, w);
@@ -165,27 +176,31 @@ for (const [reason, run, words] of [
     assert.equal(outcome.reason, reason);
     assert.match(JSON.stringify(notice), words);
     assert.ok(w.fixCheckouts.calls.includes("preserve"), "the work is kept");
-    assert.equal(await uncounted(w, head), 1);
+    assert.equal(await unjudged(w, head), mark);
   });
 }
 
-test("a check that could not run costs no round, a link the commit holds does", async () => {
-  for (const [why, count] of [
-    ["stopped", 1],
-    ["link-leads-out", 0],
+test("a round is marked when the host could not check it, and not for a link the commit holds", async () => {
+  for (const [why, mark] of [
+    ["not-started", "infrastructure"],
+    ["stopped", "infrastructure"],
+    ["setup-failed", "infrastructure"],
+    ["link-leads-out", undefined],
   ] as const) {
     const w = world();
     const head = w.head();
     await fix([{ kind: "unknown", name: "install", why }], {}, undefined, w);
-    assert.equal(await uncounted(w, head), count, why);
+    assert.equal(await unjudged(w, head), mark, why);
   }
 });
 
 test("the brief names what is not the fixer's, and says that the failure is", async () => {
   const { w } = await fix([{ ...FAILED, unstable: ["browser"] }, PASSED]);
   const prompt = w.agents.calls[1]?.request.prompt ?? "";
-  assert.match(prompt, /unit-tests\n.*passes without them\.\nNot yours[^\n]*: browser\nexpected 2/u);
-  assert.equal(await uncounted(w, w.head()), 0);
+  assert.match(
+    prompt,
+    /unit-tests\n.*passes without them\.\nNot yours[^\n]*: browser\nexpected 2/u,
+  );
 });
 
 test("a command that passed only the second time is named in the summary and in the record", async () => {
