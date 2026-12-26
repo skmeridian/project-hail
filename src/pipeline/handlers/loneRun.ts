@@ -17,14 +17,16 @@ export type LoneRunGap =
   | "not-found"
   /** The pull request changes what decides how tests run. */
   | "harness-changed"
+  /** It failed once and passed once with the same files. */
+  | "unreliable"
   /** The run did not get to a result. */
   | "not-finished";
 
-/** What one test did at the head merged with the base, and on the base alone. */
+/** What one test did at the head merged with the base (run again when it fails), and on the base alone. */
 export type LoneRun =
-  /** It fails with the pull request and not without it. */
+  /** It fails with the pull request, twice, and not without it. */
   | { readonly kind: "failed" }
-  /** It passed. A test that fails now and then passes as well, so this clears nobody. */
+  /** It passed. An unreliable test passes now and then as well, so this clears nobody. */
   | { readonly kind: "passed" }
   /** It fails without the pull request too. */
   | { readonly kind: "fails-on-base" }
@@ -55,6 +57,8 @@ export interface LoneRunRequest extends Omit<CheckoutRequest, "profile"> {
  * - Tests run as those of a fix claim do: without credentials, under a time
  *   limit, and only through a command the operator configured.
  * - What could not be found out is `unknown`, never `passed`.
+ * - Each test may take three runs with their setup: two with the pull request
+ *   and one on the base. The caller counts that where a job's time is bounded.
  * - The caller has read consent, holds and the operator's stop, and reads
  *   them again before it uses the answer.
  */
