@@ -146,18 +146,6 @@ export interface ErrorDecisionInput {
   readonly now: Date;
 }
 
-/** Whether a transient failure of this attempt ends the job as failed. Pure. */
-export function isLastAttempt(
-  input: Pick<ErrorDecisionInput, "attempt" | "agentStep">,
-  policy: RetryPolicy = DEFAULT_RETRY_POLICY,
-): boolean {
-  const limit =
-    input.agentStep === true
-      ? Math.min(policy.maxAttempts, Math.max(1, policy.maxAgentAttempts))
-      : policy.maxAttempts;
-  return input.attempt >= limit;
-}
-
 function spendAttempt(
   input: ErrorDecisionInput,
   policy: RetryPolicy,
@@ -166,7 +154,11 @@ function spendAttempt(
   exhaustedReason: string,
   waitedFor?: string,
 ): ErrorDisposition {
-  if (isLastAttempt(input, policy)) {
+  const limit =
+    input.agentStep === true
+      ? Math.min(policy.maxAttempts, Math.max(1, policy.maxAgentAttempts))
+      : policy.maxAttempts;
+  if (input.attempt >= limit) {
     return {
       action: "fail",
       error,

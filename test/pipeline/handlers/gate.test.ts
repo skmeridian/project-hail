@@ -300,6 +300,40 @@ describe("run.merge handler: the gate", () => {
       assert.equal((await s.h.waits.list(s.key))[0]?.reason, "base-drift-unknown");
     });
 
+    it("asks for no update where the base has a merge queue, also before the pull request is in it", async () => {
+      for (const said of [undefined, true]) {
+        const s = scene((h) => {
+          upToDate(h);
+          h.mergeConfig = { ...h.mergeConfig, mode: "queue" };
+        });
+        s.h.host.enableMergeQueue(s.pr.ref.repo, s.pr.baseBranch);
+        s.h.host.setBehindBase(s.pr.ref, true);
+        if (said === true) {
+          const behind = { conflicts: "none", behindBase: true, hostVerdict: "blocked" } as const;
+          s.h.host.setMergeability(s.pr.ref, behind);
+        }
+        const { job, queued } = await s.run();
+        assert.equal(job.outcome?.reason, "gate-pass");
+        assert.deepEqual([kinds(queued), looks(s)], [["run.merge"], []]);
+        const [merge] = queued;
+        assert.ok(merge);
+        const done = await s.h.run(again(merge, s.key));
+        assert.deepEqual(
+          kinds(done.queued).filter((kind) => kind === "run.update-branch"),
+          [],
+        );
+        assert.equal(s.h.host.writes().filter(({ op }) => op === "mergeQueue.enqueue").length, 1);
+      }
+    });
+
+    it("waits, and updates nothing, while it is not known whether the base has a queue", async () => {
+      const s = scene(upToDate);
+      s.h.host.setMergeability(s.pr.ref, { conflicts: "none", behindBase: true });
+      s.h.host.fail("mergeQueue.enabledFor", "forbidden");
+      assert.deepEqual(kinds((await s.run()).queued).includes("run.update-branch"), false);
+      assert.equal((await s.h.waits.list(s.key))[0]?.reason, "base-drift-unknown");
+    });
+
     it("costs no request when nobody needs it, or the answer is there", async () => {
       const free = scene();
       free.h.host.setBehindBase(free.pr.ref, true);

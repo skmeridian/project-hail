@@ -49,11 +49,6 @@ export interface HandlerContext {
   /** Aborted on shutdown, supersede or lease loss. Handlers pass it to every long operation. */
   readonly signal: AbortSignal;
   readonly clock: Clock;
-  /**
-   * True when a transient failure of this attempt ends the job as failed. For
-   * a step that must not turn finished work into a failure. Absent: not known.
-   */
-  readonly lastAttempt?: boolean;
 }
 
 /**

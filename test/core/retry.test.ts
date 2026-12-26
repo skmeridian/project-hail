@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import {
   backoffSeconds,
   decideAfterError,
-  isLastAttempt,
   DEFAULT_RETRY_POLICY,
   errorText,
   MAX_ERROR_TEXT,
@@ -45,19 +44,6 @@ describe("errorText", () => {
 
   it("never echoes a thrown non-error object", () => {
     assert.equal(errorText({ password: "value" }), "non-error value thrown");
-  });
-});
-
-describe("isLastAttempt", () => {
-  it("is the attempt whose transient failure is terminal, for a plain step and for an agent's", () => {
-    for (const agentStep of [false, true]) {
-      for (let attempt = 1; attempt <= 7; attempt += 1) {
-        const { action } = decideAfterError(new TransientError("x"), {
-          ...{ ...fresh, attempt, agentStep },
-        });
-        assert.equal(isLastAttempt({ attempt, agentStep }), action === "fail");
-      }
-    }
   });
 });
 
