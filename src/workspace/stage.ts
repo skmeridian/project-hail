@@ -1,6 +1,10 @@
 /** Puts the files of a working tree into an index, file by file. Host git only. */
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { TransientError } from "../core/types.js";
 import type { GitRunner, GitRunOptions } from "./git.js";
-import { splitOutput } from "./git.js";
+import { GitError, splitOutput } from "./git.js";
+import { countMovedSubmodules } from "./submodules.js";
 
 /** The mode git gives an entry that names a commit of another repository. */
 const GITLINK = "160000";
@@ -27,6 +31,42 @@ export interface StagedTree {
   readonly after: string;
   /** Repositories inside the working tree that the index does not name. They are left out. */
   readonly nested: number;
+  /** Submodules at another commit than the index names. Their entries stay as they were. */
+  readonly movedSubmodules: number;
+}
+
+/** The waits between the tries to read a file that something still holds, in milliseconds. */
+const HELD_WAITS_MS = [100, 200, 400, 800];
+
+/**
+ * Stages the files with these names. Git reads just these and walks nothing.
+ *
+ * A program that was ended a moment ago, or a virus scanner, can hold a file
+ * for a while; git then stages nothing. So a failure is tried again, and what
+ * is left after that is a transient error.
+ */
+export async function stageFiles(
+  git: GitRunner,
+  target: StageTarget,
+  files: readonly string[],
+): Promise<void> {
+  // `--remove`: a file that is gone by now is staged as removed.
+  const args = ["update-index", "--add", "--remove", "-z", "--stdin"];
+  const stdin = files.map((file) => `${file}\0`).join("");
+  for (let no = 0; ; no += 1) {
+    try {
+      await git.run(args, { ...target, stdin });
+      return;
+    } catch (error) {
+      // Without an exit code git was ended or never started: no answer about a file.
+      if (!(error instanceof GitError) || error.exitCode === null) throw error;
+      const wait = HELD_WAITS_MS[no];
+      if (wait === undefined) {
+        throw new TransientError("files of the working tree could not be staged", { cause: error });
+      }
+      await sleep(wait);
+    }
+  }
 }
 
 /** The files of a working tree that differ from the index. */
@@ -112,21 +152,14 @@ export async function stageTree(git: GitRunner, target: StageTarget): Promise<St
   const index = withoutTree(target);
   const before = await git.text(["write-tree"], index);
   const { present, gone, nested } = await readChanges(git, target);
-  const list = (names: readonly string[]): string => names.map((name) => `${name}\0`).join("");
   // Removed first: a file may have given way to a directory of the same name, or the reverse.
   if (gone.length > 0) {
     await git.run(["update-index", "--force-remove", "-z", "--stdin"], {
       ...target,
-      stdin: list(gone),
+      stdin: gone.map((name) => `${name}\0`).join(""),
     });
   }
-  if (present.length > 0) {
-    // `--remove`: a file that is gone by now is staged as removed.
-    await git.run(["update-index", "--add", "--remove", "-z", "--stdin"], {
-      ...target,
-      stdin: list(present),
-    });
-  }
+  if (present.length > 0) await stageFiles(git, target, present);
   const after = await git.text(["write-tree"], index);
   const staged = await git.run(
     ["diff-tree", "-r", "--raw", "-z", "--no-renames", before, after],
@@ -135,7 +168,8 @@ export async function stageTree(git: GitRunner, target: StageTarget): Promise<St
   if (parseDiffFiles(staged.stdout).nested > 0) {
     throw new Error("a repository took the place of a file while files were staged");
   }
-  return { before, after, nested };
+  const movedSubmodules = await countMovedSubmodules(git, index, target.workTree);
+  return { before, after, nested, movedSubmodules };
 }
 
 /**
