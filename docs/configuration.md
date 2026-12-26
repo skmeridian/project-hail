@@ -50,9 +50,10 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 
 ## Checking a configuration
 
-`hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and 1 when it does not load or cannot be read; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
+`hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and nothing in it keeps `hail worker` from starting, else 1; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
+- **`hail worker` does not start with it**: settings that load and that a worker refuses, all at once: no `routing.instance_id`, no `workspace.root` or `workspace.host_root`, agents that write without a sandbox while `workspace.accept_detection_only` is `false`, a repository that is live while this build runs shadow mode only, or no repository to serve. The worker asks the same function (`src/config/checks/workerStart.ts`), so the two cannot disagree. A worker without `--capabilities agent` needs no directories. What depends on the machine (whether a directory, a variable or a program exists) is not looked at; the worker says that when it starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
 - **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
 - **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
@@ -94,6 +95,7 @@ repo octo-org/gadgets:
 | `secrets`       | no       | Where each secret lives; the one place secrets are declared. |
 | `forges`        | yes      | The code hosts Hail connects to.                             |
 | `agents`        | yes      | The AI agents Hail may run.                                  |
+| `accounts`      | no       | How many runs may share one vendor sign-in.                  |
 | `reviewers`     | no       | External reviewers.                                          |
 | `budgets`       | no       | Limits on tokens, cost, runs, rounds and time.               |
 | `exhaustion`    | no       | What happens when a budget or a provider runs out.           |
@@ -197,12 +199,12 @@ Keys for both types:
 | `auth.api_key_env`     | none     | Names of the environment variables that hold API keys. Names only.                                        |
 | `auth.config_home_env` | none     | The variable that points a CLI at its configuration home, when it has one.                                |
 | `timeout`              | `2h`     | The last bound on one run, however busy it is. See below.                                                 |
-| `idle_timeout`         | `10m`    | A run with no output for this long is stopped. See below.                                                 |
+| `idle_timeout`         | `20m`    | A run that shows no sign of life for this long is stopped. See below.                                     |
 | `env_passthrough`      | `[]`     | Other environment variables the agent may inherit, such as a proxy setting. Never a code-host credential. |
 | `local`                | `false`  | The endpoint is local: no usage breaker applies, and "model not loaded" is treated as temporary.          |
 | `max_output_tokens`    | none     | Upper bound on output tokens, for runners that can enforce one.                                           |
 
-The two time limits do different jobs. `idle_timeout` is the normal way a stuck run ends: a run counts as alive for as long as it produces output, however long it takes. `timeout` is only the last bound, for a run that prints for ever; it is always on. A run that reaches it is reported as timed out and never counts as a review verdict or a finished fix, even when it had printed an answer. A process that is stopped from outside sooner than `timeout` (a container job's own time limit, a unit's stop timeout) cuts agent runs short, so give it more time than `timeout`, or lower `timeout`.
+The two time limits do different jobs. `idle_timeout` is the normal way a stuck run ends: a run counts as alive for as long as it produces output, however long it takes. A quiet test or install counts as alive too, as long as a process under the agent uses the processor (2 seconds in a minute). A command that only waits, for a container or a server, does not: set `idle_timeout` above the longest such wait. Where Hail cannot see the processes (an image without `ps`), a tool call the agent waits for counts as alive for up to 60 minutes. After its final answer an agent gets two minutes of silence, whatever `idle_timeout` says. `timeout` is only the last bound, for a run that prints for ever; it is always on. A run that reaches it is reported as timed out and never counts as a review verdict or a finished fix, even when it had printed an answer. A process that is stopped from outside sooner than `timeout` (a container job's own time limit, a unit's stop timeout) cuts agent runs short, so give it more time than `timeout`, or lower `timeout`.
 
 Authentication (`auth`):
 
@@ -213,11 +215,12 @@ A `cli` agent must state `auth` explicitly, because it decides who is billed. A 
 
 Keys for `type: cli`:
 
-| Key          | Default | Meaning                                                     |
-| ------------ | ------- | ----------------------------------------------------------- |
-| `adapter`    | none    | Required. The id of an agent CLI adapter, or a path to one. |
-| `command`    | adapter | The executable, when it is not the adapter's default.       |
-| `extra_args` | `[]`    | Extra arguments appended to the adapter's own.              |
+| Key          | Default | Meaning                                                                                                            |
+| ------------ | ------- | ------------------------------------------------------------------------------------------------------------------ |
+| `adapter`    | none    | Required. The id of an agent CLI adapter, or a path to one.                                                        |
+| `command`    | adapter | The executable, when it is not the adapter's default. A name on `PATH` or a full path; a relative path is refused. |
+| `extra_args` | `[]`    | Extra arguments appended to the adapter's own.                                                                     |
+| `account`    | none    | The entry of [`accounts`](#accounts) this agent's sign-in belongs to. Only with `subscription`.                    |
 
 Keys for `type: direct`:
 
@@ -230,6 +233,29 @@ Keys for `type: direct`:
 | `tools.max_turns`   | `20`          | For `tool-loop`: the most tool turns in one run.                                                                                    |
 | `structured_output` | `false`       | Also use the provider's structured-output feature, when it has one. **No effect yet.**                                              |
 | `repair_turns`      | `1`           | Extra turns (0 to 2) to repair a missing or invalid result.                                                                         |
+
+## `accounts`
+
+A map from a name of your choosing to one vendor account that agents use through their sign-in (`auth.mode: subscription`). An agent joins it with `account: <name>`.
+
+| Key         | Default  | Meaning                                                                                                                                                            |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `max_runs`  | see text | Agent runs of this account at the same time, over all hosts. Omitted: `1` when the CLI of one of its agents renews its sign-in file (`codex`), otherwise no limit. |
+| `when_busy` | `wait`   | `wait`: a job waits until a place is free. `failover`: the role's failover agent takes the run, and the job waits only when none can.                              |
+
+```yaml
+agents:
+  codex-fast: { type: cli, adapter: codex, auth: { mode: subscription }, account: team-codex }
+  codex-deep: { type: cli, adapter: codex, auth: { mode: subscription }, account: team-codex }
+accounts:
+  team-codex: { max_runs: 1 }
+```
+
+- **Without an `account`,** the subscription agents of one host that use the same sign-in directory variable (`CODEX_HOME`, for example) count together, with the default limit, and wait.
+- **A sign-in used on more than one host needs a name.** Hail cannot see that two hosts share it, so without a name each host counts only its own runs.
+- **Hail counts its own runs only.** A session you start yourself with the same sign-in is not seen. Give Hail a sign-in directory of its own (see [runners.md](runners.md#runs-that-share-a-sign-in)).
+- **After a crash of a worker** its run gives the place back once `jobs.lease` has passed.
+- A waiting job spends no attempt. It looks again after 30 seconds, and less often the longer it waits, up to every 10 minutes. It counts against `jobs.max_deferrals`.
 
 ## `reviewers`
 
@@ -319,7 +345,7 @@ A list must end with `pause` or `stop`. `failover` and `downgrade` may have nowh
 
 | Key                     | Default     | Meaning                                                                                                                                                                  |
 | ----------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `root`                  | system temp | The work root. Omitted: a `hail` directory under the operating system's temporary directory.                                                                             |
+| `root`                  | none        | The work root: an existing directory for checkouts. Needed by a worker with `--capabilities agent`.                                                                      |
 | `mode`                  | `ephemeral` | `ephemeral`: one checkout per job, removed when the job ends. `per-thread`: kept per pull request for `ttl`.                                                             |
 | `ttl`                   | `24h`       | How long a `per-thread` checkout is kept.                                                                                                                                |
 | `host_root`             | none        | Where Hail keeps what agents must never write (the git object cache, seals, transcripts). It must not be the work root, inside it or around it. Checked at worker start. |
@@ -337,9 +363,9 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 | ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `on_worker_start`            | `true`  | A long-running worker cleans its host when it starts. `false`: only when cleaning is due, every 15 minutes ([cleanup.md](cleanup.md#running-it)). |
 | `orphan_grace`               | `1h`    | Anything under the work root that Hail has no record of is removed once it is this old.                                                           |
-| `transcripts.max_file_size`  | `20MB`  | The most one transcript may grow to.                                                                                                              |
-| `transcripts.max_age`        | `14d`   | Transcripts older than this are removed.                                                                                                          |
-| `transcripts.max_total_size` | `1GB`   | The most disk all transcripts may use; the oldest go first.                                                                                       |
+| `transcripts.max_file_size`  | `20MB`  | The most the [log of one agent run](observability.md#the-log-of-an-agent-run) may grow to. After that only its end is written.                    |
+| `transcripts.max_age`        | `3d`    | Logs of agent runs older than this are removed, never that of a run still going.                                                                  |
+| `transcripts.max_total_size` | `1GB`   | The most disk all these logs may use; the oldest go first.                                                                                        |
 | `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. **No effect yet.**       |
 | `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                                               |
 
@@ -645,11 +671,13 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 | `allow`             | `[]`           | Lift one of these for the fixer: `harness-changes` (what `harness_paths` guards) or `test-changes` (changing an existing test). Deleting or switching off a test always needs a human.                                              |
 | `max_changed_lines` | none           | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                             |
 
+**Files of git-lfs.** Hail runs no filter, so in its checkouts such a file is the small pointer, and what the fixer writes there is committed as it is, not as a pointer. Put the paths of git-lfs files into `protected_paths`: then a fix that touches one is not pushed.
+
 **How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.
 
 - A new test in an existing file is recognised in JavaScript and TypeScript, when it is a whole `it`, `test` or `describe` call outside every existing test. Anything else, such as an import, a hook, a mock or a line inside a test, counts as a change to the existing tests. In other languages any change to an existing test file does.
 - With `harness_paths` set, a file that a test script in `package.json` names is guarded as well (`harness-changed`), and so is an existing file that looks like a helper of the tests (`test-helper-changed`): a test imports it and no other code does. All JavaScript and TypeScript tests of the start commit count, not only the changed ones. Relative paths, `baseUrl` and `paths` of `tsconfig.json`, the usual `@/`, packages of the repository and the entry points in `package.json` are resolved. A mention of the file in a text or a comment is no import.
-- An import that cannot be resolved, or whose path is computed, is ignored unless a changed file may be its target; then a person decides, and the notice names both. The same goes for a repository with more than 20,000 files or 64 MB of code to read, or when reading takes longer than 20 seconds: "could not be determined".
+- An import that cannot be resolved, or whose path is computed, is ignored unless a changed file may be its target; then a person decides, and the notice names both. The same goes for a repository with more than 20,000 files or 64 MB of code to read, or with a file that is nested too deeply to be read, or when reading takes longer than 20 seconds: "could not be determined".
 - A file that only the tests named after it import is their subject and no helper: `route.test.ts` beside `route.ts` or in a `__tests__` folder beside it, or `test/a/b.test.ts` for `src/a/b.ts`. For names that many folders have, such as `index`, `route` or `page`, the folder must match too. The test must exist at the start commit. As soon as another test imports the file, it is a shared helper, also when it has a test of its own, and a person decides. A file that exports only data is never cleared this way. An entry point that no code names and no test is named after goes to a person.
 - A pull request that is meant to change tests still works: its author changes them, or the fixer's refused change goes to a person with one notice. To let the fixer do it, set `allow`.
 - A new test runs code too, in the same process as the others. These rules make tampering visible; they are not a sandbox.
@@ -772,6 +800,17 @@ Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `
 - **No `commands`:** nothing runs before the push. `hail config check` and the start of a worker warn that fixes are pushed without any test. Set `fix.verify_checks` to `false` to accept this: the warnings end, and a note stays.
 - The commands run in a clean copy of the commit (files only, without a `.git` directory), from its top directory, with the environment allowlist of the agents and no credentials. A command that needs the git history cannot be used here. The code they run is the pull request's, with the account of the worker and without a sandbox.
 - A check that already failed before the fix fails here too, and the fixer is asked to repair it. Configure commands that pass on the base branch.
+
+**Which programs may come from the repository.** Hail starts some programs with a checkout as their working directory. Only the commands you configure to work on the repository may run its files:
+
+| Program                                                                       | How it is found                                                                                                                                      |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checks.setup`, `checks.commands` and the `run` of `checks.claim_tests`       | Meant to run code of the pull request. A relative path (`./gradlew`) is a file of the repository. They get no credential.                            |
+| The program of an agent (`agents.*.command`, or `command` in an adapter file) | A name on `PATH` or a full path. A relative path is refused, in `agents.*.command` when the file is loaded, in an adapter file when a worker starts. |
+| An audit command (`security.vulnerabilities.sources`)                         | The same, and nothing under the workspace directories is accepted. Refused when a worker starts.                                                     |
+| `git`                                                                         | On `PATH` only.                                                                                                                                      |
+
+A name is never looked for in the working directory, and an entry of `PATH` that is empty or relative is left out. An agent decides itself what it runs in a checkout; see [runners.md](runners.md) for how each one is held.
 
 **Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven`.
 

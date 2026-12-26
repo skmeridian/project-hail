@@ -1,7 +1,9 @@
 import type { ClassifiedError, RetryClass } from "../core/types.js";
 import type { GitCredentials } from "../forge/types.js";
+import { absolutePathEntries } from "../util/programPath.js";
 import { redact } from "../util/redact.js";
 import type { Exec } from "./exec.js";
+import { assertTreeCall, withSubmodulesSettled } from "./treeCalls.js";
 
 /** Name and address recorded on commits the host itself creates (base merges). */
 export interface CommitIdentity {
@@ -26,8 +28,13 @@ export interface GitRunOptions {
    * tree is never opened by the host.
    */
   readonly gitDir?: string;
-  /** The working tree that goes with `gitDir`. */
+  /**
+   * The working tree that goes with `gitDir`. Only for a command that reads
+   * or writes files there: it is refused with any other (`assertTreeCall`).
+   */
   readonly workTree?: string;
+  /** The working tree is a directory the host has just made and nobody else writes to: every command may have it. */
+  readonly hostWorkTree?: true;
   /** Present only on operations that talk to the remote. */
   readonly auth?: GitAuth;
   /** True for clone, fetch, push and ls-remote: a failure is then worth retrying. */
@@ -41,6 +48,8 @@ export interface GitRunOptions {
   /** Set on operations that create a commit. */
   readonly identity?: CommitIdentity;
   readonly signal?: AbortSignal;
+  /** Ends the command when it prints more than this. The runner's own limit unless stated. */
+  readonly maxOutputBytes?: number;
 }
 
 /** The outcome of a `git` invocation that ended with an accepted exit code. */
@@ -140,6 +149,8 @@ const HARDENING: readonly string[] = [
   "-c",
   "core.fsmonitor=false",
   "-c",
+  "core.untrackedCache=false",
+  "-c",
   "credential.helper=",
   "-c",
   "core.autocrlf=false",
@@ -151,6 +162,16 @@ const HARDENING: readonly string[] = [
   "maintenance.auto=false",
   "-c",
   "protocol.ext.allow=never",
+  // Another repository inside the working tree is never fetched, checked out or pushed along.
+  "-c",
+  "submodule.recurse=false",
+  "-c",
+  "fetch.recurseSubmodules=false",
+  "-c",
+  "push.recurseSubmodules=no",
+  // With it a merge reads the attributes of the commits it merges. Only the host says which count.
+  "-c",
+  "merge.renormalize=false",
   "-c",
   "advice.detachedHead=false",
   "-c",
@@ -174,7 +195,12 @@ export function buildGitEnv(
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(hostEnv)) {
-    if (value !== undefined && INHERITED.has(name.toLowerCase())) env[name] = value;
+    const known = name.toLowerCase();
+    if (value === undefined || !INHERITED.has(known)) continue;
+    // Git looks for its helpers in these, and its working directory can be a checkout.
+    const isSearched = known === "path" || known === "git_exec_path";
+    const kept = isSearched ? absolutePathEntries(value, process.platform) : value;
+    if (kept !== "" || !isSearched) env[name] = kept;
   }
   Object.assign(env, options.env ?? {});
   if (options.gitDir !== undefined) env["GIT_DIR"] = options.gitDir;
@@ -225,6 +251,17 @@ function authHeader(auth: GitAuth): { scope: string; basic: string } | null {
   };
 }
 
+/**
+ * Whether git may read another repository from a local path. Not when the
+ * remote has a URL; a local remote (an operator's mirror, a test) and the
+ * host's own object cache may, and `user` still refuses it where the address
+ * comes from a submodule.
+ */
+function filesProtocol(auth: GitAuth | undefined): readonly string[] {
+  const remote = auth !== undefined && /^(?!file:)[a-z][a-z\d+.-]*:\/\//iu.test(auth.url);
+  return ["-c", `protocol.file.allow=${remote ? "never" : "user"}`];
+}
+
 /** Removes the given secrets, and anything secret-shaped, from diagnostic text. */
 function scrub(text: string, secrets: readonly string[]): string {
   let cleaned = text;
@@ -254,10 +291,13 @@ export class GitRunner {
   async run(args: readonly string[], options: GitRunOptions): Promise<GitResult> {
     const subcommand = args[0] ?? "";
     const transfer = options.transfer === true;
+    if (options.workTree !== undefined && options.hostWorkTree !== true) {
+      assertTreeCall(args, transfer || options.auth !== undefined);
+    }
     const env = buildGitEnv(this.options.hostEnv, options);
     const result = await this.options.exec.run({
       command: this.options.gitPath ?? "git",
-      args: [...HARDENING, ...args],
+      args: [...HARDENING, ...filesProtocol(options.auth), ...withSubmodulesSettled(args)],
       cwd: options.cwd,
       env,
       timeoutMs:
@@ -265,7 +305,7 @@ export class GitRunner {
         (transfer
           ? (this.options.transferTimeoutMs ?? 20 * 60_000)
           : (this.options.defaultTimeoutMs ?? 5 * 60_000)),
-      maxOutputBytes: this.options.maxOutputBytes ?? 64 * 1024 * 1024,
+      maxOutputBytes: options.maxOutputBytes ?? this.options.maxOutputBytes ?? 64 * 1024 * 1024,
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });

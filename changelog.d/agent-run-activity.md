@@ -1,0 +1,1 @@
+Added: The row of an agent run (`agent_run`) says which tool call the agent is waiting for and since when, how long it may be silent, and why the run ended (`exited`, `silent`, `time-limit`, ...). Names of known tools, times and codes only; any other tool is `other`. Run `hail migrate` before you start a worker.

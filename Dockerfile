@@ -30,9 +30,10 @@ RUN corepack pnpm build
 FROM ${NODE_IMAGE} AS runtime
 
 # tini reaps children and forwards signals (agent runs spawn process trees);
-# git and CA certificates are needed by workers that prepare a workspace.
+# git and CA certificates are needed by workers that prepare a workspace; ps
+# (procps) shows which processes an agent started and whether they work.
 RUN apt-get update \
-  && apt-get install --yes --no-install-recommends tini git ca-certificates \
+  && apt-get install --yes --no-install-recommends tini git ca-certificates procps \
   && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production
