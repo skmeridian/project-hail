@@ -11,7 +11,8 @@ import {
   commitsNamed,
   heldBefore,
   namesHead,
-  noteUnhold,
+  noteAnswer,
+  writtenAt,
 } from "./commandTime.js";
 import { holdsInForce } from "./holds.js";
 import type { Scope } from "./common.js";
@@ -124,7 +125,7 @@ export async function liftHolds(act: Act): Promise<boolean> {
     } else stay += 1;
   }
   // A hold that Hail finds only later, and that is older than this, is over too.
-  await noteUnhold(deps, threadKey, comment);
+  await noteAnswer(deps, threadKey, "unhold", writtenAt(comment));
   if (stay === 0) return true;
   const tag = tagHint(scope.settings.tags.unhold);
   const sentence = `The pull request stays on hold: ${String(stay)} hold(s) are not older than this ${tag}, or it is not known when they were asked for. To lift a newer one, give the command again.`;

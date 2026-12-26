@@ -13,7 +13,7 @@ import { isStopId } from "../consent/index.js";
 import { bodyHolds } from "../trust.js";
 import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
-import { liftedAlready, writtenAt } from "./commandTime.js";
+import { isAnswered, writtenAt } from "./commandTime.js";
 import type { HandlerDeps } from "./deps.js";
 
 /** What reading and recording holds needs of the handler's dependencies. */
@@ -142,7 +142,8 @@ async function unhandledHolds(
   const unsure: PlacedHold[] = [];
   for (const comment of asking) {
     const id = `${COMMENT}${comment.id}`;
-    if (known.has(id) || (await liftedAlready(deps, threadKey, comment))) continue;
+    if (known.has(id) || (await isAnswered(deps, threadKey, "unhold", writtenAt(comment))))
+      continue;
     const author = accountOf(comment.author);
     const { sources } = settings.authz;
     const authorFacts =

@@ -35,6 +35,7 @@ import {
   updateFacts,
   OVERDUE_LOOK,
 } from "./stages.js";
+import { liftStops } from "./stops.js";
 
 /** The event kinds the router handles: everything ingest enqueues about one pull request except comments. */
 export const ROUTED_KINDS = [
@@ -241,6 +242,11 @@ async function routeOpen(
   } catch (error) {
     if (!(error instanceof ConsentWithdrawnError)) throw error;
     const followUps = await standDown(deps, threadKey, "no-consent", pr.headSha);
+    // Taking the request away answers an `off`, so that asking again starts afresh. The code host
+    // does not say when a review was requested, so it has to be seen gone.
+    if (scope.settings.consent.mode === "reviewer" && error.consent.reason === "not-opted-in") {
+      await liftStops(deps, threadKey, null, { id: "", login: "" });
+    }
     ctx.log.event("route.ignored", { reason: "no-consent", consent: error.consent.reason });
     return {
       kind: "ignored",
@@ -272,6 +278,8 @@ async function routeConsented(
   if (fresh) {
     const { at, byId } = await optInFacts(deps, scope, threadKey);
     await allowed();
+    // Consent stands, so this opt-in is newer than whatever stopped the pull request before.
+    await liftStops(deps, threadKey, new Date(at), { id: byId ?? "", login: "" });
     await deps.optIns.open(threadKey, at, byId);
   }
   const moved = thread.headSha !== head;

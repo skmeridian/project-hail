@@ -89,7 +89,7 @@ const merged = (s: Scene): number => s.h.host.callsTo("prs.merge").length;
 
 describe("comments that nobody handled yet, at the gate", () => {
   it("waits for a command whose event got lost, queues its job, and goes on once that ran", async () => {
-    for (const text of ["bot:retry", "bot:unhold", "bot:review", "bot:fix", "bot:off"]) {
+    for (const text of ["bot:retry", "bot:unhold", "bot:review", "bot:fix"]) {
       const s = scene();
       const comment = s.comment(MONA, text);
       const report = await s.run();
@@ -108,6 +108,24 @@ describe("comments that nobody handled yet, at the gate", () => {
       await s.h.store.supersedeQueued(s.key, "test");
       assert.equal(reason(await s.run()), "gate-pass", text);
     }
+  });
+
+  it("queues the job of an off, which ends consent under the label, too", async () => {
+    const s = scene();
+    const off = s.comment(MONA, "bot:off");
+    const report = await s.run();
+    assert.equal(reason(report), "new-comments");
+    assert.deepEqual(kinds(report.queued), ["comment", "run.merge"]);
+    await s.handle(off);
+    assert.equal(reason(await s.run()), "no-consent");
+  });
+
+  it("does not wait for an off that a later on answered", async () => {
+    const s = scene();
+    s.comment(MONA, "bot:off");
+    await s.handle(s.comment(MONA, "bot:on"));
+    await s.h.store.supersedeQueued(s.key, "test");
+    assert.equal(reason(await s.run()), "gate-pass");
   });
 
   it("does not wait for text that is no command, or not a command of its author", async () => {

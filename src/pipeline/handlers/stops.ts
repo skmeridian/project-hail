@@ -1,10 +1,18 @@
 import type { Decision } from "../../authz/types.js";
 import type { HoldActor, HoldRecord } from "../../core/types.js";
 import type { Comment } from "../../forge/types.js";
-import { countsFrom, isStopId, isStopOf, isTrustedAccount, stopIdOf } from "../consent/index.js";
+import {
+  countsFrom,
+  deriveCommandConsent,
+  isStopId,
+  isStopOf,
+  isTrustedAccount,
+  stopIdOf,
+} from "../consent/index.js";
 
 import { commandFactsReader, commandsIn, judgeCommand } from "./commandRead.js";
 import type { CommandName } from "./commandRead.js";
+import { isAnswered, noteAnswer } from "./commandTime.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 
@@ -20,6 +28,9 @@ export interface DueStop {
   /** Its author's role could not be read. It counts all the same: a stop fails closed. */
   readonly unsure: boolean;
 }
+
+/** What finding a stop needs of the handler's dependencies. */
+export type StopDeps = Pick<HandlerDeps, "effects" | "holds" | "optIns" | "permissions" | "self">;
 
 const nobody = { ok: true, value: null } as const;
 
@@ -38,16 +49,17 @@ export function offSaidAt(comment: Comment): Date | null {
  * Invariants:
  * - `judgeCommand` decides who may stop, as for every command. A role that
  *   cannot be read counts for `off` and never for `on`.
- * - The order of the comments decides, not the order their events arrive in:
- *   an `off` that a later `on` answered is not due. An `off` counts from its
- *   edit, an `on` from its creation, and of two at one time `off` wins.
+ * - The order of the comments decides, not the order their events arrive in,
+ *   by the same rule as for `hold` and `unhold`: an `off` that is older than
+ *   the newest `on` that was allowed is not due (`isAnswered`). An `off` counts
+ *   from its edit, an `on` from its creation, and of two at one time `off` wins.
  * - A stop that was recorded and lifted is due again only when its comment
  *   was edited after that.
  * - Under consent by command the `off` of a trusted author is the consent
  *   module's (`deriveCommandConsent`) and not repeated here.
  */
 export async function stopsDue(
-  deps: Pick<HandlerDeps, "holds" | "optIns" | "permissions" | "self">,
+  deps: StopDeps,
   scope: Pick<Scope, "repo" | "settings">,
   threadKey: string,
   comments: readonly Comment[],
@@ -78,25 +90,34 @@ export async function stopsDue(
     const at = saidAt?.getTime() ?? Number.POSITIVE_INFINITY;
     const before = known.filter(({ id }) => isStopOf(id, comment.id));
     const recorded = before.some((stop) => saidAt === null || (stop.saidAt?.getTime() ?? at) >= at);
-    if (recorded || at < since) continue;
+    if (recorded || at < since || (await isAnswered(deps, threadKey, "on", saidAt))) continue;
     const decision = judgeCommand("off", comment, await factsOf(comment), nobody, settings);
     const unsure = !decision.allowed && decision.reason === "role-unreadable";
     if (!decision.allowed && !unsure) continue;
     const id = stopIdOf(comment.id, saidAt, before.length > 0);
     due.push({ comment, id, saidAt, decision, unsure });
   }
-  if (due.length === 0) return [];
+  return due;
+}
 
-  let on = Number.NEGATIVE_INFINITY;
-  for (const comment of comments) {
-    if (!says(comment, "on") || says(comment, "off")) continue;
-    const counts =
-      byConsent(comment) ||
-      judgeCommand("on", comment, await factsOf(comment), nobody, settings).allowed;
-    const at = Date.parse(comment.createdAt);
-    if (counts && at > on) on = at;
-  }
-  return due.filter(({ saidAt }) => saidAt === null || saidAt.getTime() >= on);
+/**
+ * The comments that say `off` with effect and that nobody acted on: by a role
+ * holder in every kind of consent, and by a trusted author under consent by
+ * command. For whoever is about to act and has just read the comments.
+ */
+export async function unansweredOffs(
+  deps: StopDeps,
+  scope: Pick<Scope, "repo" | "settings">,
+  threadKey: string,
+  comments: readonly Comment[],
+): Promise<{ readonly comment: Comment; readonly unsure: boolean }[]> {
+  const { consent, consentContext } = scope.settings;
+  const due = await stopsDue(deps, scope, threadKey, comments);
+  if (consent.mode !== "command") return due;
+  const { record: last } = deriveCommandConsent(consent, threadKey, comments, consentContext);
+  const comment = comments.find(({ id }) => id === last?.commentId);
+  if (last?.state !== "off" || comment === undefined) return due;
+  return [...due, { comment, unsure: false }];
 }
 
 /** Records a stop, once per id. */
@@ -131,4 +152,15 @@ export async function liftStops(
     if (before !== null && saidAt !== null && saidAt.getTime() >= before.getTime()) continue;
     await deps.holds.lift(threadKey, id, by);
   }
+}
+
+/** An allowed `on` that was written at `at`: remembers it, and lifts what was said before it. */
+export async function answerStops(
+  deps: Pick<HandlerDeps, "effects" | "holds">,
+  threadKey: string,
+  at: Date,
+  by: HoldActor,
+): Promise<void> {
+  await noteAnswer(deps, threadKey, "on", at);
+  await liftStops(deps, threadKey, at, by);
 }
