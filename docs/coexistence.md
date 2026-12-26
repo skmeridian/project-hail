@@ -56,7 +56,7 @@ defaults:
 
 A hold that Hail recorded before you switched the words off stays until the `unhold` word lifts it.
 
-**`bot:on` and `bot:off`** can have words of their own only with `consent: { mode: command }`. With any other kind of consent `bot:off` keeps its word and stops Hail as well: one `bot:off` in a comment stops both bots on that pull request.
+**`bot:off`** stops Hail in every kind of consent, so one `bot:off` in a comment stops both bots on that pull request. That is the safe choice, and the default. With `consent.off` and `consent.on` you can give Hail words of its own. Then `bot:off` no longer stops Hail, and Hail does not say that it left the word unread: tell everybody who may stop it which word to write.
 
 ## Beside another bot
 

@@ -568,13 +568,15 @@ Who may make Hail do work. Deny by default: an account holds a role only when a 
 
 How a human opts one pull request in. Whatever the mode, consent is read fresh before every action, and an unreadable answer means "no consent".
 
-| `mode`     | Keys                                               | A pull request is opted in when                                                      |
-| ---------- | -------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `auto`     | `label` (default `bot`)                            | Default. `label` where the forge has pull request labels, `reviewer` elsewhere.      |
-| `label`    | `label` (default `bot`)                            | It carries the label.                                                                |
-| `reviewer` | none                                               | The bot account is a requested reviewer or assignee. Needs `bot_login` on the forge. |
-| `command`  | `on` (default `bot:on`), `off` (default `bot:off`) | A trusted author commented the `on` tag and no later `off` tag.                      |
-| `branch`   | `pattern`                                          | Its head branch matches the glob.                                                    |
+| `mode`     | Keys                    | A pull request is opted in when                                                      |
+| ---------- | ----------------------- | ------------------------------------------------------------------------------------ |
+| `auto`     | `label` (default `bot`) | Default. `label` where the forge has pull request labels, `reviewer` elsewhere.      |
+| `label`    | `label` (default `bot`) | It carries the label.                                                                |
+| `reviewer` | none                    | The bot account is a requested reviewer or assignee. Needs `bot_login` on the forge. |
+| `command`  | none                    | A trusted author commented the `on` tag and no later `off` tag.                      |
+| `branch`   | `pattern`               | Its head branch matches the glob.                                                    |
+
+Every mode also takes `on` (default `bot:on`) and `off` (default `bot:off`), the words in a comment. `off` stops Hail in every mode. `on` gives consent with `command`; elsewhere it only lifts an `off`. Another word replaces the default one, which then does nothing. See [consent.md](consent.md#botoff-works-everywhere).
 
 ### `commands`
 
