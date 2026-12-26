@@ -125,6 +125,23 @@ for (const rule of Object.keys(RULES)) {
       });
     }
 
+    it("an approval from before a change of the base does not count, in the gate and in the merge", async () => {
+      const s = scene(rule);
+      s.h.world.baseBranches = ["release"];
+      await s.h.run(s.h.jobFor("pr.edited", s.pr.ref));
+      s.h.clock.advance(60_000);
+      s.approve(MONA);
+      assert.equal(await s.gate(), "gate-pass");
+      s.h.clock.advance(60_000);
+      s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+      assert.notEqual(await s.gate(), "gate-pass");
+      assert.equal(await s.merge(), 0);
+      s.h.clock.advance(60_000);
+      s.approve(MONA);
+      assert.equal(await s.gate(), "gate-pass", "a new approval counts");
+      assert.equal(await s.merge(), 1);
+    });
+
     it("a maintainer cannot approve their own pull request", async () => {
       const s = scene(rule, MONA);
       s.approve(MONA);
