@@ -584,7 +584,8 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       runners: registry,
       runnerAuth: () => ({ mode: options.authMode ?? "api-key" }),
       onExhaustion: async (event) => {
-        if (event.kind !== "provider") return;
+        // The real policy is tested in test/cli/compose/budgetPause.test.ts; here a budget stops.
+        if (event.kind !== "provider") return false;
         exhaustions.push(`${event.runner}:${event.reason}`);
         await breakers.open({
           scope: "runner",
@@ -594,6 +595,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
           nextProbeAt: null,
           detail: {},
         });
+        return true;
       },
       accountOf: (id) => options.accounts?.[id] ?? null,
       leftCheckouts: () => Promise.resolve(fakes.leftCheckouts),

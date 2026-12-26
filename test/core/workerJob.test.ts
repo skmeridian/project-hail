@@ -670,6 +670,21 @@ describe("runJob retry budget per (thread, head, step)", () => {
     assert.equal(await runJob(r.deps(), again), "failed");
   });
 
+  it("does not count waiting for a budget to open again", async () => {
+    let untilReset = true;
+    const r = rig(() => {
+      const opens = new Date(r.clock.now().getTime() + 60_000);
+      return Promise.reject(new RunnersPausedError("used up", opens, { untilReset }));
+    });
+    const budget = new MemoryRetryBudget();
+    await spendOn(r, budget, "aaa111");
+    assert.equal(await budget.read(scope("aaa111"), "not-now"), 0);
+    await r.store.supersedeQueued("octo-org/widgets#1", "test");
+    untilReset = false;
+    await spendOn(r, budget, "bbb222");
+    assert.equal(await budget.read(scope("bbb222"), "not-now"), 1, "another pause is counted");
+  });
+
   it("bounds refunded re-queues by count", async () => {
     const r = rig(() => Promise.reject(new RunnersPausedError("paused")));
     const budget = new MemoryRetryBudget();
