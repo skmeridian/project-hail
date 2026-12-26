@@ -1,5 +1,6 @@
 import type { ClassifiedError, RetryClass } from "../core/types.js";
 import type { GitCredentials } from "../forge/types.js";
+import { absolutePathEntries } from "../util/programPath.js";
 import { redact } from "../util/redact.js";
 import type { Exec } from "./exec.js";
 import { assertTreeCall, withSubmodulesSettled } from "./treeCalls.js";
@@ -47,6 +48,8 @@ export interface GitRunOptions {
   /** Set on operations that create a commit. */
   readonly identity?: CommitIdentity;
   readonly signal?: AbortSignal;
+  /** Ends the command when it prints more than this. The runner's own limit unless stated. */
+  readonly maxOutputBytes?: number;
 }
 
 /** The outcome of a `git` invocation that ended with an accepted exit code. */
@@ -192,7 +195,12 @@ export function buildGitEnv(
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(hostEnv)) {
-    if (value !== undefined && INHERITED.has(name.toLowerCase())) env[name] = value;
+    const known = name.toLowerCase();
+    if (value === undefined || !INHERITED.has(known)) continue;
+    // Git looks for its helpers in these, and its working directory can be a checkout.
+    const isSearched = known === "path" || known === "git_exec_path";
+    const kept = isSearched ? absolutePathEntries(value, process.platform) : value;
+    if (kept !== "" || !isSearched) env[name] = kept;
   }
   Object.assign(env, options.env ?? {});
   if (options.gitDir !== undefined) env["GIT_DIR"] = options.gitDir;
@@ -297,7 +305,7 @@ export class GitRunner {
         (transfer
           ? (this.options.transferTimeoutMs ?? 20 * 60_000)
           : (this.options.defaultTimeoutMs ?? 5 * 60_000)),
-      maxOutputBytes: this.options.maxOutputBytes ?? 64 * 1024 * 1024,
+      maxOutputBytes: options.maxOutputBytes ?? this.options.maxOutputBytes ?? 64 * 1024 * 1024,
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });

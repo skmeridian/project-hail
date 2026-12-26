@@ -6,6 +6,7 @@ import type {
   TwoPhaseResourceTracker,
 } from "../../core/types.js";
 import type {
+  AgentEvent,
   FailureVerdict,
   ModelClient,
   ProcessHost,
@@ -39,6 +40,8 @@ export interface RunRequestExtras {
    * of the git safety files must be outside all of them.
    */
   readonly agentWritableDirs?: readonly string[];
+  /** Called with every event of the run, after it is in the log. */
+  readonly onEvent?: (event: AgentEvent) => void;
 }
 
 /** A run request as the executor reads it. */
@@ -131,6 +134,8 @@ export interface ExecutorDeps {
    * and the file itself are checked.
    */
   readonly transcriptRoot?: string;
+  /** Removes the host's known credentials from a transcript line, whatever their shape. */
+  readonly scrub?: (text: string) => string;
   readonly platform?: NodeJS.Platform;
   readonly limits?: ExecutorLimits;
   /** The HTTP boundary handed to in-process runners. Default: the global `fetch`. */

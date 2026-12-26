@@ -324,6 +324,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       excludeIsPreference: settings.distinctFromFixer === "prefer",
       onHeld: (held) => announcePause(kit, ctx, scope, at, held),
       now: clock.now(),
+      queuedAt: job.createdAt,
       log,
     };
     const ticket = await openTicket(deps, turn);

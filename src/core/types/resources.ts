@@ -63,6 +63,8 @@ export interface ResourceIntent extends Omit<NewResource, "locator" | "generatio
    * janitor finds the child by this marker instead of by a pid it never learnt.
    */
   readonly marker: string;
+  /** What else a later look at the row needs, such as who started the process. */
+  readonly meta?: Readonly<Record<string, unknown>>;
 }
 
 /**

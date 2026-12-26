@@ -31,11 +31,20 @@ class ScriptedExec implements Exec {
 
 describe("buildGitEnv", () => {
   it("inherits only allowlisted variables, whatever their case", () => {
+    const bin = path.resolve("/bin");
     const env = buildGitEnv(
-      { Path: "/bin", HOME: "/home/hail", WIDGETS_API_KEY: "x", GIT_SSH_COMMAND: "evil" },
+      {
+        Path: ["", ".", "bin", bin].join(path.delimiter),
+        GIT_EXEC_PATH: "libexec",
+        HOME: "/home/hail",
+        WIDGETS_API_KEY: "x",
+        GIT_SSH_COMMAND: "evil",
+      },
       {},
     );
-    assert.equal(env["Path"], "/bin");
+    // An entry that would be read relative to the working directory is left out.
+    assert.equal(env["Path"], bin);
+    assert.equal(env["GIT_EXEC_PATH"], undefined);
     assert.equal(env["HOME"], "/home/hail");
     assert.equal(env["WIDGETS_API_KEY"], undefined);
     assert.equal(env["GIT_SSH_COMMAND"], undefined);

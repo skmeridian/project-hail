@@ -18,6 +18,8 @@ export class MemoryResourceTracker implements TwoPhaseResourceTracker, HoldingTr
   readonly journal: string[] = [];
   /** When set, the next `register` rejects with this error. */
   failNextRegister: Error | undefined;
+  /** Every intent as it was given. */
+  readonly intents: ResourceIntent[] = [];
   private nextId = 1;
 
   register(resource: NewResource): Promise<ResourceRecord> {
@@ -37,6 +39,7 @@ export class MemoryResourceTracker implements TwoPhaseResourceTracker, HoldingTr
   }
 
   registerIntent(intent: ResourceIntent): Promise<ResourceRecord> {
+    this.intents.push(intent);
     const failure = this.failNextRegister;
     this.failNextRegister = undefined;
     if (failure !== undefined) return Promise.reject(failure);
