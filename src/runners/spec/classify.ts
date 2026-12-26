@@ -80,6 +80,7 @@ export function classifyExit(spec: AdapterSpec, exit: ExitInfo): FailureVerdict 
       return {
         class: failure,
         detail: rule.detail ?? match[0].replace(/\s+/gu, " ").trim().slice(0, DETAIL_CHARS),
+        ...(rule.detail === undefined ? {} : { advice: rule.detail }),
         ...(resetAt === undefined ? {} : { resetAt }),
       };
     }

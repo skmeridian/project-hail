@@ -222,7 +222,7 @@ Rules are tried in order for a run that was not ok; the first match decides.
 | `unless`           | The rule does not apply when this also matches                                                            |
 | `self_exited_only` | Skip the rule when the host killed the process. Set it on every rule that can open a breaker              |
 | `exit_codes`       | Only these exit codes                                                                                     |
-| `detail`           | The sentence a person reads instead of the matched text                                                   |
+| `detail`           | A fixed sentence for people, shown in the log and in the notice. Matched text is only ever in the log     |
 | `reset`            | Reads the provider's reset time: `pattern` (capture group 1) and `as: iso`, `epoch-seconds` or `epoch-ms` |
 
 Keep patterns narrow. A wrong `usage-exhausted` pauses a healthy runner; a missed one costs one retry. Only the last 64 KiB of each stream is scanned. Three rules keep an agent's own words from pausing a runner:
