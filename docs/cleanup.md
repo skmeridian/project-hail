@@ -155,10 +155,11 @@ Two limits: a budget for everything under the managed directories together, and 
 
 It is kept longer while a job for it waits, runs or ended within the last day, while an agent runs, or while a directory of it is still to be removed.
 
-Three things stay, because a pull request can be opened again after years:
+Four things stay, because a pull request can be opened again after years:
 
 - **A hold in force.** Its row keeps who placed it and why, until somebody lifts it. It is also found when the repository was renamed meanwhile.
 - **An act whose outcome Hail does not know** (`effect` in state `attempted`), so that Hail never does it a second time.
+- **Which words of people Hail already acted on:** the ids of comments whose commands ran, of reviews that started the fixer and of findings in them that were settled, until when an `unhold` and an `on` answered earlier comments, that taking a hold out of the description did not lift it, and when the base branch changed. Otherwise an old `fix` would start another paid run, and an approval for another base branch would count again. These rows name no person. `retention.effects` does not delete them either.
 - **What the limits count over the life of a pull request:** the rounds of each step and the commits they ran at, the working time as a sum, the number of conflict attempts, the time of the first opt-in, and the extensions that were used, without the name of who gave them. So a pull request that is opened again after years is still the same one to the limits: it goes on with the rounds and the working time it had, and the notice about a reached limit counts them as well.
 
 **A pull request that is opened again after that needs an opt-in like a new one.** Hail reads it from the code host:
@@ -166,7 +167,7 @@ Three things stay, because a pull request can be opened again after years:
 - A label that is still on the pull request counts, as it does for one that is opened again earlier. Take it off when you do not want that.
 - With consent by command, nothing happens until somebody comments. Then all comments are read again, and an `on` that nobody took back counts.
 
-Reviews start anew: no verdict is left, and findings of earlier rounds are not recognised.
+Reviews start anew: no verdict is left, and findings of earlier rounds are not recognised. An approval by command and a request for changes that was cleared by command name a person, so both are forgotten: the approval has to be given again, and the request blocks the merge until it is cleared again. `retention.effects` can delete these two earlier.
 
 Deleting old deliveries also forgets their ids. The comments in them are still known by `processed_event`. Keep the delivery limit at least as long as your code host may redeliver a webhook.
 

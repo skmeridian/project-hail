@@ -135,16 +135,39 @@ const BOUGHT_PUSH = `effect.kind = 'fix-push' AND EXISTS (
     AND g.head = effect.detail->>'startHead')`;
 
 /**
+ * The kinds of `effect` that say that a person's word was already acted on.
+ * They stay for good: a pull request can be opened again after years with all
+ * its comments and reviews, and without the row an old one would count as new.
+ *
+ * Invariant: the row names no person. One that does goes with the others, and
+ * is only of a kind whose loss makes Hail ask again: an approval, a cleared
+ * review.
+ */
+export const ANSWERED_KINDS = [
+  "command", // The commands of a comment ran: an old `fix` would buy another run.
+  "unhold-at", // Until when holds are lifted: an old `hold` would hold again.
+  "on-at", // Until when an `off` is answered: an old one would stop Hail again.
+  "base-moved", // Approvals from before a change of the base branch do not count.
+  "fix-request-handed-on", // A review started the fixer: it would start it again.
+  "fix-request-answered", // What a review asks was settled: it would be work again.
+  "hold-line-gone", // Taking the line out did not lift this hold: decided once.
+] as const;
+const ANSWERED = `effect.kind IN (${ANSWERED_KINDS.map((kind) => `'${kind}'`).join(", ")})`;
+
+/** The effects that no age and no closing takes away, beside those of unknown outcome. */
+const LASTING_EFFECT = `(${ANSWERED} OR (${BOUGHT_PUSH}))`;
+
+/**
  * The rows that go when a pull request is forgotten: the table and which of
  * its rows. What stays is what the limits count over the life of the pull
  * request (`step_budget`, `loop_start`, spent extensions without the person,
- * the sums in `work_log` and `conflict_try`), every hold in force, and every
- * act whose outcome is not known.
+ * the sums in `work_log` and `conflict_try`), every hold in force, every act
+ * whose outcome is not known, and which words of people were acted on.
  */
 const FORGOTTEN: readonly (readonly [table: string, rows: string])[] = [
   ["thread_wait", "true"],
   ["hold", "hold.lifted_at IS NOT NULL"],
-  ["effect", `NOT (${UNSETTLED}) AND NOT (${BOUGHT_PUSH})`],
+  ["effect", `NOT (${UNSETTLED}) AND NOT ${LASTING_EFFECT}`],
   ["retry_budget", "true"],
   ["opt_in", "true"],
   ["limit_grant", "limit_grant.used_limit IS NULL"],
@@ -240,7 +263,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
     {
       table: "effect",
       timeColumn: "created_at",
-      where: `NOT (${BOUGHT_PUSH})`,
+      where: `NOT ${LASTING_EFFECT}`,
       keep: UNSETTLED,
       pullRequest: "must-be-closed",
       keepDays: days.effect,
