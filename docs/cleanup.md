@@ -229,7 +229,7 @@ hail gc --host-gone <name>
 
 ## Patches of interrupted runs
 
-When a fixer's run ends without a push, the worker stores its work as a patch in the database (`preserved_work`) and logs `fix.work-preserved`. Work the host refused is not stored. **Nothing hands a stored patch to a later run.** An operator can look at one:
+When a fixer's run ends without a push, the worker stores its work as a patch in the database (`preserved_work`) and logs `fix.work-preserved`. That includes work that a check or the push policy refused. Work in which a secret was found is not stored. In shadow mode `hail decisions show` names the stored patches of a pull request. **Nothing hands a stored patch to a later run.** An operator can look at one:
 
 ```bash
 hail patch list                        # newest first; --thread octo-org/widgets#7 for one pull request
