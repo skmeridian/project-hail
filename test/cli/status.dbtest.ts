@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
+import type { CliContext } from "../../src/cli/commands.js";
 import { EXIT_OK, EXIT_USAGE, runCli } from "../../src/cli/run.js";
 import { connectDb } from "../../src/core/db.js";
 import { readStatus } from "../../src/core/statusRead.js";
+import { minimal } from "../config/fixtures.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
+import { FakeConfigFiles } from "../fakes/configFiles.js";
 import { testContext } from "./support.js";
 
 const REPO = "octo-org/widgets";
@@ -52,10 +55,12 @@ describe("hail status against Postgres", () => {
   const sql = (text: string, ...params: (string | number | boolean | null)[]) =>
     scratch.db.query(text, params);
 
-  const hail = async (...argv: string[]) => {
+  const hail = async (...given: (string | Partial<CliContext>)[]) => {
+    const argv = given.filter((one) => typeof one === "string");
     const { context, out, err } = testContext({
       env: { HAIL_DATABASE_URL: testDatabaseUrl() },
       connectDb,
+      ...given.find((one) => typeof one !== "string"),
     });
     const code = await runCli(["status", ...argv, "--schema", scratch.schema], context);
     return { code, out: out(), text: out() + err() };
@@ -241,6 +246,38 @@ describe("hail status against Postgres", () => {
           assert.ok(!text.includes(part), `an answer holds a ${what}: ${text}`);
         }
       }
+    }
+  });
+
+  it("names the word that the configuration gives a command, and says when it has none", async () => {
+    const key = await thread(12);
+    await effect(key, EFFECTS.terminal, HEAD, { reason: "no-result" });
+    const files = new FakeConfigFiles({
+      "own.yaml": JSON.stringify(minimal({ repos: { [REPO]: { commands: { retry: "/again" } } } })),
+      "other.yaml": JSON.stringify(minimal({ repos: { "octo-org/gears": {} } })),
+    });
+    const ask = async (...argv: string[]) => {
+      const { text, out } = await hail({ files }, key, ...argv);
+      const [pull] =
+        (argv.includes("--json") ? (JSON.parse(out) as Json) : null)?.pullRequests ?? [];
+      return { text, pull };
+    };
+    const own = await ask("--config", "own.yaml");
+    assert.match(own.text, /comment on the pull request: \/again$/mu);
+    assert.doesNotMatch(own.text, /bot:|default command words/u);
+    const { pull } = await ask("--config", "own.yaml", "--json");
+    assert.deepEqual(
+      [pull?.["command"], pull?.["commandNote"]],
+      [...["comment on the pull request: /again", undefined]],
+    );
+    for (const [argv, said] of [
+      [[], /^((?!could not be read).)*$/su],
+      [["--config", "other.yaml"], /^((?!could not be read).)*$/su],
+      [["--config", "none.yaml"], /configuration could not be read/u],
+    ] as const) {
+      const { text } = await ask(...argv);
+      assert.match(text, /comment on the pull request: bot:retry\n\(default command words/u);
+      assert.match(text, said);
     }
   });
 

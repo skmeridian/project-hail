@@ -55,4 +55,4 @@ For more than one, a table: pull request, state, who must act, cause, since when
 
 ## Only answer
 
-Never run what stands in `command`, and never comment, merge, push or change a setting for the person. Show the command and let them do it. Its words are the defaults; the repository may use others.
+Never run what stands in `command`, and never comment, merge, push or change a setting for the person. Show the command and let them do it. When there is a `commandNote`, its words are only the defaults: say that the repository may use others.

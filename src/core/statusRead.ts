@@ -1,6 +1,6 @@
 import type { Db } from "./db.js";
 import { HOUSEKEEPING, STATUS_STATES, statusOf } from "./status.js";
-import type { Status, StatusFacts, StatusState } from "./status.js";
+import type { CommandWords, Status, StatusFacts, StatusState } from "./status.js";
 
 /** The kinds of the pipeline's effects that a status rests on. Given by the caller, because core does not know them. */
 export interface StatusEffects {
@@ -143,6 +143,8 @@ export async function readStatus(
   db: Pick<Db, "transaction">,
   filter: StatusFilter,
   effects: StatusEffects,
+  /** The command words of a repository by its name; null when nobody can say. */
+  wordsOf: (repo: string) => CommandWords | null = () => null,
 ): Promise<StatusList> {
   const { rows, readAt } = await db.transaction(async (tx) => {
     // The first statement of the transaction, as Postgres asks for.
@@ -160,7 +162,7 @@ export async function readStatus(
   const entries = rows.map((row): StatusEntry => {
     // The shape is that of the statement above, which names every key.
     const facts = JSON.parse(row.facts, revive) as StatusFacts;
-    return { facts, status: statusOf(facts, readAt) };
+    return { facts, status: statusOf(facts, readAt, wordsOf(facts.repo)) };
   });
   const rank = ({ status }: StatusEntry): number => STATUS_STATES.indexOf(status.state);
   const since = ({ status }: StatusEntry): number => status.since?.getTime() ?? 0;

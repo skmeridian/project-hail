@@ -99,6 +99,8 @@ export interface Status {
   readonly next: { readonly step: string; readonly at: Date | null } | null;
   /** What a person can write or run to move it. Never run by Hail. */
   readonly command: string | null;
+  /** True when `command` holds a default word, because nobody said how the repository calls it. */
+  readonly defaultWord: boolean;
   /** The conditions that stand against the merge, and the commit they were read at. */
   readonly gate: {
     readonly head: string | null;
@@ -141,14 +143,33 @@ export function jobRank(kind: string): 0 | 1 | 2 {
   return HOUSEKEEPING.includes(kind) ? 2 : kind.startsWith("run.") ? 0 : 1;
 }
 
-const RETRY = "comment on the pull request: bot:retry";
+/** The words of the commands that an answer can name. A repository may have words of its own. */
+export interface CommandWords {
+  readonly retry: string;
+  readonly extend: string;
+  readonly unhold: string;
+  readonly clearReview: string;
+}
 
-/** What a person can write for a stop, with the default command words. */
+const DEFAULT_WORDS: CommandWords = {
+  ...{ retry: "bot:retry", extend: "bot:extend", unhold: "bot:unhold" },
+  clearReview: "bot:clear-review",
+};
+
+/** The place of a word in a command, filled in by {@link statusOf}. */
+const WORD = /\{(retry|extend|unhold|clearReview)\}/u;
+const RETRY = "comment on the pull request: {retry}";
+
+/** What a person can write for a stop, with a place for the word. */
 function commandFor(code: string): string {
   if (/^limit-|^no-progress-|^size-limit$/u.test(code)) {
-    return "comment on the pull request: bot:extend";
+    return "comment on the pull request: {extend}";
   }
-  if (code === "hold") return "comment on the pull request: bot:unhold";
+  if (code === "hold") return "comment on the pull request: {unhold}";
+  // A second try does not lift a request for changes.
+  if (/^(queue-)?changes-requested$/u.test(code)) {
+    return "let the person who asked for changes approve, or comment on the pull request: {clearReview} <review id> (the id is in Hail's notice, or in: hail decisions show)";
+  }
   if (code === "kill-switch") return "the operator runs: hail kill-switch off";
   if (/^agent-paused$|^runners-paused|^budget|^provider-/u.test(code)) {
     return "the operator runs: hail breaker list";
@@ -156,7 +177,10 @@ function commandFor(code: string): string {
   return RETRY;
 }
 
-type Answer = Omit<Status, "gate" | "unknown" | "certainty" | "code" | "next" | "command"> &
+type Answer = Omit<
+  Status,
+  "defaultWord" | "gate" | "unknown" | "certainty" | "code" | "next" | "command"
+> &
   Partial<Pick<Status, "certainty" | "code" | "next" | "command">>;
 
 /** A stored code as the cause. A person who has to act is named, also where the code alone names nobody. */
@@ -310,10 +334,13 @@ function answer(facts: StatusFacts, now: number): Answer {
  * - A stop is over once a step was queued after it. Housekeeping is named only
  *   when there is nothing else to say.
  * - It holds no text of a pull request, a person or a code host.
+ * - A word to write is the one of `words`, or a default one and `defaultWord`
+ *   says so: a word that Hail does not listen to moves nothing.
  */
-export function statusOf(facts: StatusFacts, now: Date): Status {
+export function statusOf(facts: StatusFacts, now: Date, words: CommandWords | null = null): Status {
   const { head, decision, gate, polled } = facts;
   const found = answer(facts, now.getTime());
+  const command = found.command ?? "";
   const over = ["merged", "closed", "not-opted-in"].includes(found.state);
   const reasons = (codes: readonly string[]) =>
     [...new Set(codes)].map((code) => ({
@@ -327,6 +354,10 @@ export function statusOf(facts: StatusFacts, now: Date): Status {
   return {
     ...{ code: null, certainty: "fact", next: null, command: null },
     ...found,
+    command:
+      command.replace(WORD, (_, name: keyof CommandWords) => (words ?? DEFAULT_WORDS)[name]) ||
+      null,
+    defaultWord: words === null && WORD.test(command),
     gate: conditions
       ? {
           ...{ head: conditions.head, at: conditions.at, reasons: reasons(conditions.codes) },
