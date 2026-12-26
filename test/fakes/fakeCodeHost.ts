@@ -414,9 +414,17 @@ export class FakeCodeHost implements CodeHost {
     record.pr = { ...record.pr, ...copy(patch), updatedAt: at };
   }
 
-  /** Sets what the forge reports about mergeability. */
+  /**
+   * Sets what the forge reports about mergeability. By default it leaves
+   * `behindBase` out, as GitHub does; {@link setBehindBase} is the fact itself.
+   */
   setMergeability(pr: PrRef, mergeability: Mergeability): void {
     this.world.pr(pr).mergeability = mergeability;
+  }
+
+  /** Sets whether the base has commits the head lacks, which only `prs.behindBase` tells. */
+  setBehindBase(pr: PrRef, behind: boolean): void {
+    this.world.pr(pr).behindBase = behind;
   }
 
   /** Makes the forge refuse to merge for a policy reason (`not_mergeable`), or lifts the refusal with null. */

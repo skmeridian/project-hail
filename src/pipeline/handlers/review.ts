@@ -5,6 +5,7 @@
  * the posted result into a verdict bound to the commit the run started on.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import { errorText } from "../../core/retry.js";
 import type { HandlerContext, VerdictRecord } from "../../core/types.js";
 import type { RunResult } from "../../runners/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
@@ -91,7 +92,12 @@ async function openMaterial(
   try {
     const limits = settings.baseChanges;
     if (limits === null) return { checkout, baseChanges: null, baseUnknown: false, taken: [] };
-    const taken = await checkout.takenNames();
+    // A hint for the reviewer, no part of the verdict: without it the review goes on.
+    const taken = await checkout.takenNames().catch((error: unknown) => {
+      if (ctx.signal.aborted) throw error;
+      ctx.log.event("review.names-unread", { head: subject.headSha, error: errorText(error) });
+      return [];
+    });
     if (taken.length > 0) {
       ctx.log.event("review.names-taken", { head: subject.headSha, files: taken.length });
     }

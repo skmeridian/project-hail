@@ -1,7 +1,13 @@
 import type { DecisionFence } from "./decisionFence.js";
 import { splitOutcome } from "./followUps.js";
 import { OwnershipLostError } from "./ownershipFence.js";
-import { DEFAULT_RETRY_POLICY, decideAfterError, errorText, isUncounted } from "./retry.js";
+import {
+  DEFAULT_RETRY_POLICY,
+  decideAfterError,
+  errorText,
+  isLastAttempt,
+  isUncounted,
+} from "./retry.js";
 import type { ErrorDisposition, RetryPolicy } from "./retry.js";
 import { LOG_LOST_FREE, logLostScope, resolveRetryScope } from "./retryBudget.js";
 import type { HeadReader, RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
@@ -267,6 +273,10 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     log,
     signal: controller.signal,
     clock,
+    lastAttempt: isLastAttempt(
+      { attempt: job.attempts, agentStep: LONG_KINDS.has(job.kind) },
+      policy,
+    ),
   };
 
   /**

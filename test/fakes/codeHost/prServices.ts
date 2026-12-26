@@ -61,6 +61,10 @@ export function fakePullRequests(world: World): PullRequests {
         }),
       );
     },
+    behindBase: (pull) => {
+      world.enter("prs.behindBase", pull);
+      return Promise.resolve(world.pr(pull.ref).behindBase);
+    },
     size: (ref) => {
       world.enter("prs.size", ref);
       const record = world.pr(ref);
@@ -344,7 +348,9 @@ export function fakeBranchSync(world: World): BranchSync {
       });
       repo.branches.set(record.pr.headBranch, head);
       record.pr = { ...record.pr, headSha: head, updatedAt: at };
-      record.mergeability = { ...record.mergeability, behindBase: false };
+      record.behindBase = false;
+      const { behindBase: _updated, ...rest } = record.mergeability;
+      record.mergeability = rest;
       return Promise.resolve();
     },
   });

@@ -5,6 +5,7 @@ import type {
   BotAccounts,
   ChangedFile,
   CheckRun,
+  Mergeability,
   PullRequest,
   RepoRef,
   ReviewThread,
@@ -141,6 +142,11 @@ export interface GateFactSources {
    * the commits. False saves reading them. Absent: true.
    */
   rulesRead?(repo: RepoRef, need: "files" | "commits"): boolean;
+  /**
+   * Whether a merge in the repository needs a branch that contains the latest
+   * commit of its base. False saves asking the code host. Absent: true.
+   */
+  needsUpToDate?(repo: RepoRef): boolean;
   /** The branches Hail merges into besides the default branch, by exact name. */
   baseBranches(repo: RepoRef): readonly string[];
   /** Stable account ids whose reply answers a review thread. */
@@ -215,6 +221,28 @@ export async function attempt<T>(read: () => Promise<T>): Promise<Readable<T>> {
 function noScans(head: string): ScanFacts {
   const scan = { head, outcome: "unreadable" } as const;
   return { secrets: scan, vulnerabilities: scan, ask: null };
+}
+
+/**
+ * What the code host says about merging, with `behindBase` looked up when a
+ * merge needs it and the host left it out, as GitHub does for every branch it
+ * does not call BEHIND.
+ *
+ * Invariant: the look-up is about the head of `pull`, the one judged. One
+ * that failed leaves `behindBase` out, which is never "up to date".
+ */
+async function readMergeability(
+  host: CodeHost,
+  pull: PullRequest,
+  needed: boolean,
+): Promise<Mergeability> {
+  const said = await host.prs.mergeability(pull.ref);
+  // A conflict, or one that is still being computed, is decided first.
+  if (!needed || said.behindBase !== undefined || said.conflicts !== "none") return said;
+  const look = host.prs.behindBase?.bind(host.prs);
+  if (look === undefined) return said;
+  const behind = await attempt(() => look(pull));
+  return behind.ok ? { ...said, behindBase: behind.value } : said;
 }
 
 function failed(read: Readable<unknown>): Unread {
@@ -380,7 +408,7 @@ export async function readGateFacts(
         const starting = await requestsThatStart(deps, scope, threadKey, pull);
         return { requests, startsFixer: starting.length > 0 };
       }),
-      attempt(() => host.prs.mergeability(ref)),
+      attempt(() => readMergeability(host, pull, facts.needsUpToDate?.(repo) ?? true)),
       attempt(async () => {
         const compared = comparedBase(pull.baseBranch, facts.baseBranches(repo));
         return currentChecks(await host.checks.atCommit(repo, head, compared), head);

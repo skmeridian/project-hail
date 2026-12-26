@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import type { Job } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
+import { DEFAULT_RETRY_POLICY } from "../../../src/core/retry.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { finishedAt } from "../../../src/pipeline/handlers/finished.js";
 import { isDone } from "../../../src/pipeline/handlers/effect.js";
@@ -396,6 +397,45 @@ describe("run.merge handler: the merge executor", () => {
       assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
     });
   }
+
+  for (const kind of ["forbidden", "protected_branch", "validation"] as const) {
+    it(`ends the merge when the code host refuses the deletion (${kind}), and says why the branch stays`, async () => {
+      const s = scene();
+      s.h.host.fail("repo.deleteBranch", kind);
+      const { job, queued } = await s.merge();
+      assert.deepEqual([job.outcome?.kind, job.outcome?.reason], ["done", "merged"]);
+      assert.deepEqual(notices(queued), []);
+      assert.equal(s.h.log.events.filter(({ name }) => name === "merge.done").length, 1);
+      const reason = `refused-${kind.replace("_", "-")}`;
+      assert.equal(
+        s.h.log.events.filter(({ name }) => name === "merge.branch").at(-1)?.fields["reason"],
+        reason,
+      );
+      assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
+    });
+  }
+
+  it("tries a deletion of unknown outcome again, and never fails the merge for it", async () => {
+    const s = scene();
+    s.h.host.fail("repo.deleteBranch", "transient");
+    const job = s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha, execute: true }, "x");
+    const states: string[] = [];
+    for (let attempt = 1; attempt <= DEFAULT_RETRY_POLICY.maxAttempts; attempt += 1) {
+      const report = await s.h.run(job);
+      states.push(report.job.state);
+      if (report.job.state !== "queued") {
+        assert.deepEqual([report.job.outcome?.kind, notices(report.queued)], ["done", []]);
+      }
+      s.h.clock.advance(10 * MINUTE);
+    }
+    assert.deepEqual(states, ["queued", "queued", "queued", "queued", "queued", "done"]);
+    assert.equal(s.sent("prs.merge"), 1);
+    assert.equal(
+      s.h.log.events.filter(({ name }) => name === "merge.branch").at(-1)?.fields["reason"],
+      "outcome-unknown",
+    );
+    assert.equal(s.h.log.events.filter(({ name }) => name === "merge.done").length, 1);
+  });
 
   it("deletes a branch although a fork has an open pull request from one of that name", async () => {
     const s = scene();

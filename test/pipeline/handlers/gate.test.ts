@@ -225,7 +225,6 @@ describe("run.merge handler: the gate", () => {
     const s = scene();
     s.h.host.setMergeability(s.pr.ref, {
       conflicts: "conflicting",
-      behindBase: false,
       hostVerdict: "blocked",
     });
     const asked: LoopQuestion[] = [];
@@ -251,6 +250,65 @@ describe("run.merge handler: the gate", () => {
         conflict: true,
       },
     ]);
+  });
+
+  describe("a merge that needs an up-to-date branch", () => {
+    const upToDate = (h: StageHarness): void => {
+      h.mergeConfig = { ...h.mergeConfig, sync: { ...h.mergeConfig.sync, requireUpToDate: true } };
+    };
+    const looks = (s: Scene): unknown[] =>
+      s.h.host.calls.flatMap(({ op, args }) =>
+        op === "prs.behindBase" ? [(args[0] as PullRequest).headSha] : [],
+      );
+
+    it("passes when the code host, asked about the judged head, says that nothing is missing", async () => {
+      for (const strategy of ["squash", "fast-forward"] as const) {
+        const s = scene((h) => {
+          if (strategy === "squash") upToDate(h);
+          h.mergeConfig = { ...h.mergeConfig, strategy };
+        });
+        assert.equal((await s.run()).job.outcome?.reason, "gate-pass", strategy);
+        assert.deepEqual(looks(s), [s.pr.headSha]);
+      }
+    });
+
+    it("asks for the update of a branch that is behind although the host names another reason", async () => {
+      const s = scene(upToDate);
+      s.h.host.setMergeability(s.pr.ref, {
+        conflicts: "none",
+        hostVerdict: "blocked",
+        blockedReasons: ["protection"],
+      });
+      s.h.host.setBehindBase(s.pr.ref, true);
+      const asked: LoopQuestion[] = [];
+      s.h.governor = (question) => {
+        asked.push(question);
+        return { action: "stop", reason: "limit-update-max-rounds-per-pr", detail: "Limit." };
+      };
+      await s.run();
+      assert.deepEqual(
+        asked.map(({ step, conflict }) => [step, conflict ?? false]),
+        [["update", false]],
+      );
+    });
+
+    it("waits when the code host does not say", async () => {
+      const s = scene(upToDate);
+      s.h.host.fail("prs.behindBase", "forbidden");
+      const { job } = await s.run();
+      assert.notEqual(job.outcome?.reason, "gate-pass");
+      assert.equal((await s.h.waits.list(s.key))[0]?.reason, "base-drift-unknown");
+    });
+
+    it("costs no request when nobody needs it, or the answer is there", async () => {
+      const free = scene();
+      free.h.host.setBehindBase(free.pr.ref, true);
+      assert.equal((await free.run()).job.outcome?.reason, "gate-pass");
+      const said = scene(upToDate);
+      said.h.host.setMergeability(said.pr.ref, { conflicts: "none", behindBase: false });
+      assert.equal((await said.run()).job.outcome?.reason, "gate-pass");
+      assert.deepEqual([...looks(free), ...looks(said)], []);
+    });
   });
 
   it("route: a required stage that is switched off is a notice, never a loop", async () => {
