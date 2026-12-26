@@ -42,7 +42,9 @@ export function toRoleSettings(
   assignment: RoleAssignment,
   template: string,
   maxDataChars: number,
+  instructions: RepoConfig["instructions"],
 ): RoleSettings {
+  const rules = instructions.file === undefined ? 0 : bytes(instructions.max_size);
   const agents = [...assignment.runners, ...assignment.failover].flatMap(
     (id) => config.agents[id] ?? [],
   );
@@ -53,7 +55,7 @@ export function toRoleSettings(
     timeoutMs: Math.max(...agents.map((agent) => parseDuration(agent.timeout))),
     idleTimeoutMs: Math.max(...agents.map((agent) => parseDuration(agent.idle_timeout))),
     estimate: {
-      inputTokens: estimateTokensFromChars(template.length + maxDataChars),
+      inputTokens: estimateTokensFromChars(template.length + rules + maxDataChars),
       outputTokens: ESTIMATED_OUTPUT_TOKENS,
       estimated: true,
     },
@@ -94,6 +96,7 @@ export function toAgentRepoSettings(
             toRoleAssignment("review", "read-only", role),
             reviewerTemplate,
             bytes(repo.review.max_diff_size),
+            repo.instructions,
           ),
     baseChanges: repo.review.base_changes.enabled
       ? {
@@ -141,6 +144,7 @@ export function toFixSettings(
       toRoleAssignment("fix", "workspace-write", role),
       fixerTemplate,
       bytes(repo.review.max_diff_size),
+      repo.instructions,
     ),
     scanPush: scanPushFor(repo.security),
     // The configuration has no key for either: a claim that names no test, or a test that also

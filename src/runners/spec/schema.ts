@@ -160,6 +160,8 @@ const failureRuleSchema = z
      */
     self_exited_only: z.boolean().default(false),
     exit_codes: z.array(z.number().int()).optional(),
+    /** What a person reads instead of the matched text, when that text does not say what to do. */
+    detail: z.string().min(1).max(400).optional(),
     /** Reads the provider's reset time: capture group 1 of `pattern`, in the stated form. */
     reset: z.strictObject({ pattern, as: z.enum(["iso", "epoch-seconds", "epoch-ms"]) }).optional(),
   })
