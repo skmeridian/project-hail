@@ -476,6 +476,7 @@ test("asks again inside the push, after the commits are inspected", async (t) =>
       summary: "consent is absent (not-opted-in); nothing was done",
       followUps: [],
     });
+    assert.deepEqual(outcome.blockers, [{ id: "consent", detail: "not-opted-in" }]);
     assert.deepEqual(pushes, []);
     assert.deepEqual(w.posted(), []);
     assert.ok(w.fixCheckouts.calls.includes("preserve"));

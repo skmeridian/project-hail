@@ -124,6 +124,8 @@ function viewOf(
         settings.trust.command_authors === undefined
           ? authz.roles.maintainer.users
           : uniqueAccounts(settings.trust.command_authors),
+      // Not a role. Resolution does not fold these accounts into `authz`.
+      bot_authors: uniqueAccounts(settings.trust.bot_authors),
       body_trust: settings.trust.body_trust,
     },
     authz,

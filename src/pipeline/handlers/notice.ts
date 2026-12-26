@@ -8,7 +8,7 @@ import { endsUpdates } from "../ordering/turn.js";
 import type { Notice, NoticeKind } from "../types.js";
 
 import { TERMINAL_NOTICE_EFFECT, UPDATE_ENDED_EFFECT } from "./common.js";
-import { ignore, isOutcome, ownershipLost, readPr, scopeOf } from "./common.js";
+import { consentBlockers, ignore, isOutcome, ownershipLost, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, recordShadow, standingRow } from "./effect.js";
@@ -196,8 +196,12 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
 
   if (writeModeOf(scope.host, scope.repo) === "off") {
     // Nothing can be posted. The stop is recorded, flagged, so it is told once and stands only until writes are on.
-    if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
-      return ignore(ctx, "notice.skipped", "no-consent", "the pull request is not opted in");
+    const consent = await readConsentOrRetry(deps, scope.pr);
+    if (!consent.granted) {
+      return {
+        ...ignore(ctx, "notice.skipped", "no-consent", "the pull request is not opted in"),
+        blockers: consentBlockers(consent.reason),
+      };
     }
     if (!(await isDone(deps, scope, terminal))) {
       ctx.log.event("notice.withheld", { notice: notice.kind, reason: notice.reason, head });

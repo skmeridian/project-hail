@@ -9,10 +9,11 @@ import { AGENT_REASONS } from "../../reviewers/agent.js";
 import type { AgentReviewLauncher } from "../../reviewers/agent.js";
 import type { ReviewedAuthor } from "../../reviewers/types.js";
 import { barsFor } from "../../runners/independence.js";
+import { repoContentTrusted } from "../consent/types.js";
 import { decideVerdict } from "../verdict.js";
 import { NoAgentNowError, openTicket } from "./agentTurn.js";
 import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
-import { ignore, isOutcome } from "./common.js";
+import { consentBlockers, ignore, isOutcome } from "./common.js";
 import {
   AGENT_REVIEW_POST_EFFECT,
   readAgentReview,
@@ -177,7 +178,10 @@ export function externalAgentHandler(deps: StageDeps): Handler {
     if (review === null) {
       const consent = await readConsentOrRetry(deps, pr);
       if (!consent.granted) {
-        return ignore(ctx, EVENT, "no-consent", `consent is absent (${consent.reason})`);
+        return {
+          ...ignore(ctx, EVENT, "no-consent", `consent is absent (${consent.reason})`),
+          blockers: consentBlockers(consent.reason),
+        };
       }
       const written = await headAuthors(agents, target, threadKey, pull);
       const authors: readonly string[] = written.runners;
@@ -225,7 +229,7 @@ export function externalAgentHandler(deps: StageDeps): Handler {
           ...barsFor("reviewers.distinct_from_reviewer", settings.notReviewer, reviewers),
         ],
         look: agents.readingLook(),
-        repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
+        repoConfigTrusted: repoContentTrusted(consent, pull.headIsFork),
         // A pause that only a person can end is told in the notice of the stage.
         onCheckoutsLeft: waits.onCheckoutsLeft,
         now: clock.now(),

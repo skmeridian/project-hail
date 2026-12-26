@@ -61,12 +61,21 @@ describe("hail decisions against Postgres", () => {
       [key, head, outcome, JSON.stringify({ because, onlyIf: [], ...none }), at],
     );
   };
-  const job = (key: string, state: string, reason: string | null = null) =>
-    scratch.db.query(
+  const job = (key: string, state: string, reason: string | null = null, consent?: string) => {
+    const outcome =
+      reason === null
+        ? null
+        : {
+            kind: "ignored",
+            reason,
+            ...(consent === undefined ? {} : { blockers: [{ id: "consent", detail: consent }] }),
+          };
+    return scratch.db.query(
       `INSERT INTO job (kind, dedupe_key, thread_key, state, available_at, outcome, finished_at)
        VALUES ('run.merge', $1, $1, $2, '2031-03-04T13:00:00Z', $3::jsonb, $4)`,
-      [key, state, reason && JSON.stringify({ kind: "ignored", reason }), reason && NOW],
+      [key, state, outcome === null ? null : JSON.stringify(outcome), reason === null ? null : NOW],
     );
+  };
 
   it("shows one line per pull request with the decision at its current head, newest first", async () => {
     const twelve = await thread(12);
@@ -141,6 +150,27 @@ describe("hail decisions against Postgres", () => {
       /2b2b2b2b2b2b +- +outdated +NOTHING IS DUE .*; would-not-merge was for 1a1a1a1a1a1a/u,
     );
     assert.deepEqual(await numbers("--outcome", "would-not-merge"), [], "not of the current head");
+  });
+
+  it("names a listed bot whose opt-in does not count because of another account's commit", async () => {
+    await job(await thread(7), "done", "no-consent", "foreign-commit");
+    await job(await thread(8), "done", "no-consent", "not-opted-in");
+    await job(await thread(9), "done", "no-consent");
+    const rows = await json("--missing");
+    const due: unknown = Object.fromEntries(rows.map((row) => [row["number"], row["due"]]));
+    assert.deepEqual(due, {
+      7: { kind: "ended", reason: "no-consent", detail: "foreign-commit" },
+      8: { kind: "ended", reason: "no-consent", detail: "not-opted-in" },
+      9: { kind: "ended", reason: "no-consent" },
+    });
+    const { text } = await hail("--missing");
+    const line = (number: number) =>
+      text.split("\n").find((row) => row.includes(`#${String(number)}`)) ?? "";
+    assert.match(line(7), /listed bot/u);
+    assert.match(line(8), /left: no-consent/u);
+    assert.doesNotMatch(line(8), /listed bot/u);
+    assert.match(line(9), /left: no-consent/u);
+    assert.doesNotMatch(line(9), /listed bot/u);
   });
 
   it("a wait that is over is no wait: the pull request is stuck, unless something else goes on", async () => {

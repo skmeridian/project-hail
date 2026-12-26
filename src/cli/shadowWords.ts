@@ -199,6 +199,9 @@ export function dueSentence(due: Due, time: (at: Date) => string): string {
     case "overdue":
       return `Hail waited for something [${visible(due.reason)}]. That wait is over${due.until === null ? "" : ` since ${time(due.until)}`}, and Hail has not gone on. See whether Hail is running; if it is, ${RETRY}.`;
     case "ended":
+      if (due.reason === "no-consent" && due.detail === "foreign-commit") {
+        return "The pull request is by a listed bot, and a commit of another account, or of none that the code host knows, is on it, so the opt-in does not count while that commit is there. Take that commit out, or go on without Hail.";
+      }
       return due.reason === "no-consent"
         ? "The pull request is not opted in, so Hail left it alone. Give it the opt-in label again and Hail goes on."
         : `The pull request was closed or merged before Hail had decided [${visible(due.reason)}]. Nothing more will come.`;

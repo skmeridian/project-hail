@@ -58,13 +58,13 @@ A role from the forge lets an account command Hail and approve a merge.
 
 - `write` and less never opt in, whatever role you give those levels. If you map `maintain` or `admin` to less than `maintainer`, or set `opt-in` to `operator`, that level does not opt in either.
 - The role is read each time consent is read, so it ends when the access ends. When it cannot be read, there is no consent. Each such read is one more request to the code host.
-- Whose pull requests Hail acts on still comes only from the listed maintainers. A role never makes the author of a pull request a trusted one.
+- Whose pull requests Hail acts on is the listed maintainers, plus a bot in `trust.bot_authors` after a trusted person opts that pull request in. The listing gives the bot no role and does not make it a trusted author. A role never makes the author of a pull request a trusted one.
 - There is no separate switch for this.
 - The log names the account behind every opt-in by its id (`consent.opted-in`, field `by`).
 
 ### Bots
 
-An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other. A listed bot is no person even when it works from an ordinary user's account that is also listed as a maintainer: it opts nothing in, its approval counts for nothing, and its reply answers no review thread.
+An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. Accounts in `trust.bot_authors` are on this list as well and hold no role. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other. A listed bot is no person even when it works from an ordinary user's account that is also listed as a maintainer: it opts nothing in, its approval counts for nothing, and its reply answers no review thread.
 
 ## What each role may do
 

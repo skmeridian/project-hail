@@ -637,6 +637,19 @@ describe("evaluation order", () => {
     assert.equal(outcome(result), "refuse:hold");
   });
 
+  it("says no-consent for a listed bot, with the sentence of that refusal", () => {
+    const note = "a branch name asks no person, and a pull request by a listed bot needs one";
+    const result = mergeEligibility(
+      passingSnapshot({
+        consent: readable({ granted: false, authorTrusted: true, listedBot: true, note }),
+      }),
+      passingInputs(),
+    );
+    assert.ok(result.kind === "blocked");
+    assert.equal(result.blockers[0]?.reason, "no-consent");
+    assert.equal(result.blockers[0]?.message, note);
+  });
+
   it("stops at a skip and says nothing more", () => {
     const result = mergeEligibility(
       passingSnapshot({

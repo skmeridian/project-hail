@@ -41,7 +41,7 @@
 | `ciReruns.ts`        | GitHub Actions, the one write: starting a workflow run again, with a credential of its own; off by default       |
 | `mergeQueue.ts`      | Merge queue: enabled, entry, head-guarded enqueue, dequeue, last removal                                         |
 | `branchSync.ts`      | Update a pull request branch from its base, with the expected head                                               |
-| `editHistory.ts`     | Last editors of body and title; when and by whom a label was last applied                                        |
+| `editHistory.ts`     | Last editors of body and title; when and by whom a label was last applied; who last requested a reviewer         |
 | `pacing.ts`          | Serial, spaced writes per identity and back-off after a secondary rate limit                                     |
 | `host.ts`            | `createGitHubCodeHost`: the assembled `CodeHost` and its capabilities                                            |
 | `ghCli.ts`           | Optional operator-token source that runs `gh auth token`; a credential source, never the transport               |
