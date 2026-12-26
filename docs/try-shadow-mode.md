@@ -215,17 +215,17 @@ Keep the `-i`: without it, Ctrl+C ends Hail at once and leaves the agent running
 
 It writes one line for everything it does. Good signs in the first minute are `ownership.claimed` (it found your repository) and `poll.repo.done` (it read the pull requests).
 
-If it stops at once, the last line says why:
+If it stops at once, its last lines say why:
 
-| It says                                    | Do this                                                                            |
-| ------------------------------------------ | ---------------------------------------------------------------------------------- |
-| `HAIL_DATABASE_URL is not set`             | Type the `export` line of step 3 again.                                            |
-| `ECONNREFUSED`                             | Start the database: `docker start hail-db`.                                        |
-| `28P01`                                    | The password in `HAIL_DATABASE_URL` is wrong.                                      |
-| `migration(s) are not applied`             | Run `hail migrate`.                                                                |
-| `host-root-missing` or `ENOENT`            | Create the two directories of step 2, or correct their paths in the file.          |
-| `SecretError`                              | The path of `app-key.pem` in the file is wrong, or the file cannot be read.        |
-| `no served repository could be identified` | Check the App ID, the name of the repository, and that the app is installed on it. |
+| It says                                                              | Do this                                                                                           |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `HAIL_DATABASE_URL is not set`                                       | Type the `export` line of step 3 again.                                                           |
+| `no database answers at the host and port in HAIL_DATABASE_URL`      | Start the database: `docker start hail-db`.                                                       |
+| `the database refused the user or the password in HAIL_DATABASE_URL` | Type the `export` line of step 3 again, with the password you chose.                              |
+| `migration(s) are not applied`                                       | Run `hail migrate`.                                                                               |
+| `the workspace directories cannot be used:`                          | Create the two directories of step 2, or correct their paths in the file.                         |
+| `cannot be read:` after the name of a setting                        | The text after it says what is missing. For `private_key` it is mostly the path of `app-key.pem`. |
+| `no served repository could be identified`                           | Check the App ID, the name of the repository, and that the app is installed on it.                |
 
 ## 7. Give it a pull request
 
