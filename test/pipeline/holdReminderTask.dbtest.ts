@@ -7,6 +7,7 @@ import { runTick } from "../../src/core/tick.js";
 import type { JobNeed } from "../../src/core/types.js";
 import { HOLD_REMINDER_EFFECT } from "../../src/pipeline/handlers/holdReminder.js";
 import { createHoldReminderTask, dueReminders } from "../../src/pipeline/holdReminderTask.js";
+import { LIVE_KEY_SUFFIX } from "../../src/forge/writeGuard.js";
 import { openTestDb } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
 import { FakeClock } from "../fakes/clock.js";
@@ -35,11 +36,11 @@ describe("the look for forgotten holds", () => {
        VALUES ($1, $2, $3, '', CASE WHEN $4 THEN now() END)`,
       [key, repo, pr, closed],
     );
-  const effect = (kind: string, name: string, days: number, key = KEY) =>
+  const reminded = (name: string, { state = "confirmed", shadow = false } = {}) =>
     scratch.db.query(
-      `INSERT INTO effect (thread_key, kind, key, state, created_at)
-       VALUES ($1, $2, $3, 'confirmed', now() - make_interval(days => $4))`,
-      [key, kind, name, days],
+      `INSERT INTO effect (thread_key, kind, key, state, detail)
+       VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN '{"shadow": true}'::jsonb END)`,
+      [KEY, HOLD_REMINDER_EFFECT, name, state, shadow],
     );
   const hold = (id: string, days: number, lifted = false, key = KEY) =>
     scratch.db.query(
@@ -48,13 +49,15 @@ describe("the look for forgotten holds", () => {
                CASE WHEN $4 THEN 'u-mona' END, CASE WHEN $4 THEN now() END)`,
       [key, id, days, lifted],
     );
-  const due = async () =>
-    (await dueReminders(scratch.db, [WIDGETS], "main", AFTER_SECONDS)).map(({ hold: id }) => id);
+  const due = async (shadow = false) => {
+    const repos = [{ ref: WIDGETS, shadow }];
+    return (await dueReminders(scratch.db, repos, "main", AFTER_SECONDS)).map(({ hold: id }) => id);
+  };
 
-  const optIn = (key = KEY) =>
+  const optIn = (key = KEY, shadow = false) =>
     scratch.db.query(
-      "INSERT INTO opt_in (thread_key, shadow, opted_in_at) VALUES ($1, false, now())",
-      [key],
+      "INSERT INTO opt_in (thread_key, shadow, opted_in_at) VALUES ($1, $2, now())",
+      [key, shadow],
     );
 
   it("finds a hold by comment that is three days old, and no other hold", async () => {
@@ -65,8 +68,30 @@ describe("the look for forgotten holds", () => {
     await hold("description:1", 4);
     await hold("stop:24", 4);
     assert.deepEqual(await due(), ["comment:21"]);
-    await effect(HOLD_REMINDER_EFFECT, "comment:21", 0);
+    await reminded("comment:21");
     assert.deepEqual(await due(), [], "once per hold");
+  });
+
+  it("does not take a reminder that shadow mode held back for one that was posted", async () => {
+    await optIn(KEY, true);
+    await hold("comment:21", 4);
+    assert.deepEqual(await due(true), ["comment:21"]);
+    await reminded("comment:21", { shadow: true });
+    assert.deepEqual(await due(true), [], "once in shadow mode");
+    // The repository goes live, and the opt-in is recorded for that.
+    assert.deepEqual(await due(), []);
+    await optIn();
+    assert.deepEqual(await due(), ["comment:21"]);
+    await reminded(`comment:21${LIVE_KEY_SUFFIX}`);
+    assert.deepEqual(await due(), []);
+    assert.deepEqual(await due(true), []);
+  });
+
+  it("asks again when it is not known that the reminder was posted", async () => {
+    await optIn();
+    await hold("comment:21", 4);
+    await reminded("comment:21", { state: "attempted" });
+    assert.deepEqual(await due(), ["comment:21"]);
   });
 
   it("looks only at opted-in, open pull requests of the served repositories", async () => {
@@ -91,7 +116,7 @@ describe("the look for forgotten holds", () => {
       onExhausted: () => [],
     });
     const task = createHoldReminderTask({
-      due: () => dueReminders(scratch.db, [WIDGETS], "main", AFTER_SECONDS),
+      due: () => dueReminders(scratch.db, [{ ref: WIDGETS, shadow: false }], "main", AFTER_SECONDS),
       jobs,
       defaultForgeId: "main",
     });

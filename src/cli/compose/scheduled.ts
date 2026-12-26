@@ -26,6 +26,7 @@ import { createHoldReminderTask, dueReminders } from "../../pipeline/holdReminde
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
+import { writeModeFor } from "./forges.js";
 import type { ProcessBase } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
 import { toQueueLimits, toRetentionDays } from "./host.js";
@@ -113,9 +114,11 @@ export function holdReminderTasksOf(config: HailConfig, { forges, db }: TaskBase
   if (after === 0 || after === "0") return [];
   const { defaultForgeId } = forges;
   const seconds = Math.ceil(parseDuration(after) / 1000);
+  const modeOf = writeModeFor(config);
+  const repos = servedRefs(config).map((ref) => ({ ref, shadow: modeOf(ref) !== "live" }));
   return [
     createHoldReminderTask({
-      due: () => dueReminders(db, servedRefs(config), defaultForgeId, seconds),
+      due: () => dueReminders(db, repos, defaultForgeId, seconds),
       jobs: ingestQueueOf(config, db),
       defaultForgeId,
     }),

@@ -2,6 +2,7 @@ import type { Db } from "../core/db.js";
 import type { JobStore, TickTask } from "../core/types.js";
 import { prRefFromThreadKey } from "../forge/types.js";
 import type { RepoRef } from "../forge/types.js";
+import { LIVE_KEY_SUFFIX, SHADOW_EFFECT_FLAG } from "../forge/writeGuard.js";
 
 import { HOLD_REMINDER_EFFECT } from "./handlers/holdReminder.js";
 import { HOLD_REMINDER } from "./notices.js";
@@ -10,6 +11,13 @@ import { HOLD_REMINDER } from "./notices.js";
 export const HOLD_REMINDER_TASK_ID = "holds.remind";
 /** Most reminders one run asks for; the rest waits for the next run. */
 export const REMINDERS_PER_RUN = 50;
+
+/** A repository this installation serves. */
+export interface ServedRepo {
+  readonly ref: RepoRef;
+  /** Nothing is written there: shadow mode, or writes are off. */
+  readonly shadow: boolean;
+}
 
 /** A hold that is old enough for its reminder. */
 export interface DueReminder {
@@ -23,13 +31,16 @@ export interface DueReminder {
  * reminded of, on open pull requests of the given repositories, oldest first.
  *
  * Invariants:
- * - Only while an opt-in is on record. The job reads consent itself.
+ * - Only while an opt-in is on record for the repository's mode. The job reads
+ *   consent itself.
+ * - Reminded is what the ledger confirmed for that mode, as `isDone` reads it:
+ *   a reminder that shadow mode held back is still due once the repository is live.
  * - Holds of the description are left out: they stand in plain sight. So is
  *   an `off`: after one Hail writes nothing more.
  */
 export async function dueReminders(
   db: Pick<Db, "query">,
-  repos: readonly RepoRef[],
+  repos: readonly ServedRepo[],
   defaultForgeId: string,
   afterSeconds: number,
 ): Promise<DueReminder[]> {
@@ -37,20 +48,26 @@ export async function dueReminders(
     `SELECT h.thread_key, h.id
        FROM hold h
        JOIN thread t ON t.thread_key = h.thread_key AND t.closed_at IS NULL
-       JOIN unnest($1::text[], $2::text[]) AS served (forge, repo)
+       JOIN unnest($1::text[], $2::text[], $3::boolean[]) AS served (forge, repo, shadow)
          ON t.forge = served.forge AND lower(t.repo) = lower(served.repo)
       WHERE h.lifted_at IS NULL AND h.id LIKE 'comment:%'
-        AND h.placed_at < now() - make_interval(secs => $3)
-        AND EXISTS (SELECT 1 FROM opt_in o WHERE o.thread_key = h.thread_key)
+        AND h.placed_at < now() - make_interval(secs => $4)
+        AND EXISTS (SELECT 1 FROM opt_in o WHERE o.thread_key = h.thread_key AND o.shadow = served.shadow)
         AND NOT EXISTS (SELECT 1 FROM effect r
-                         WHERE r.thread_key = h.thread_key AND r.kind = $4 AND r.key = h.id)
+                         WHERE r.thread_key = h.thread_key AND r.kind = $5
+                           AND r.state = 'confirmed'
+                           AND (r.key = h.id OR (r.key = h.id || $6 AND NOT served.shadow))
+                           AND (served.shadow OR COALESCE(r.detail->>$7, '') <> 'true'))
       ORDER BY h.placed_at, h.thread_key, h.id
-      LIMIT $5`,
+      LIMIT $8`,
     [
-      repos.map(({ forgeId }) => (forgeId === defaultForgeId ? "" : forgeId)),
-      repos.map(({ slug }) => slug),
+      repos.map(({ ref: { forgeId } }) => (forgeId === defaultForgeId ? "" : forgeId)),
+      repos.map(({ ref }) => ref.slug),
+      repos.map(({ shadow }) => shadow),
       afterSeconds,
       HOLD_REMINDER_EFFECT,
+      LIVE_KEY_SUFFIX,
+      SHADOW_EFFECT_FLAG,
       REMINDERS_PER_RUN,
     ],
   );
