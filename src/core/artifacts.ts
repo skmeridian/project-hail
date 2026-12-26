@@ -43,6 +43,18 @@ export interface NewPreservedWork {
 /** Largest patch that is stored, in bytes, unless configured otherwise. */
 export const DEFAULT_MAX_PATCH_BYTES = 5 * 1024 * 1024;
 
+/**
+ * Begins the run id of a stored patch that holds how an agent settled a
+ * conflict with the base branch. Such a patch is for a person to read: it is
+ * the difference to git's own merge with the conflict markers in it, so it
+ * applies to no commit.
+ */
+export const SETTLED_CONFLICT_RUN = "conflict:";
+
+/** Whether a stored patch holds a settled conflict, see {@link SETTLED_CONFLICT_RUN}. */
+export const isSettledConflict = ({ runId }: Pick<PreservedWork, "runId">): boolean =>
+  runId.startsWith(SETTLED_CONFLICT_RUN);
+
 /** SHA-256 of some bytes, lowercase hex. */
 export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -63,7 +75,7 @@ export function sha256Hex(bytes: Uint8Array): string {
 export interface ArtifactStore {
   /** Stores a patch. Returns the stored entry (the earlier one if the run already saved). */
   save(work: NewPreservedWork): Promise<PreservedWorkEntry>;
-  /** The newest patch of a thread that no run has taken yet, or `null`. */
+  /** The newest patch of a thread that no run has taken yet, or `null`. Never a settled conflict. */
   latestOpen(threadKey: string): Promise<PreservedWorkEntry | null>;
   /** The patch bytes, or `null` when the entry is missing or fails its digest check. */
   read(id: string): Promise<Uint8Array | null>;
@@ -221,9 +233,9 @@ export function createArtifactStore(
     async latestOpen(threadKey: string): Promise<PreservedWorkEntry | null> {
       const result = await db.query(
         `SELECT ${COLUMNS} FROM preserved_work
-          WHERE thread_key = $1 AND taken_at IS NULL
+          WHERE thread_key = $1 AND taken_at IS NULL AND NOT starts_with(run_id, $2)
           ORDER BY created_at DESC, id DESC LIMIT 1`,
-        [threadKey],
+        [threadKey, SETTLED_CONFLICT_RUN],
       );
       const row = result.rows[0];
       return row === undefined ? null : toEntry(row);

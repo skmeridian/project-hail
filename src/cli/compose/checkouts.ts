@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { ArtifactStore } from "../../core/artifacts.js";
+import { SETTLED_CONFLICT_RUN } from "../../core/artifacts.js";
 import { MAX_SHADOW_BUNDLE_BYTES, MAX_SHADOW_PATCH_BYTES } from "../../core/shadowCommits.js";
 import type { ShadowCommitStore } from "../../core/shadowCommits.js";
 import type { Clock, Logger, ResourceTracker } from "../../core/types.js";
@@ -30,6 +31,7 @@ import { captureWork } from "../../workspace/capture.js";
 import { readChangeFacts } from "../../workspace/changeFacts.js";
 import { bundleCommit, BundleDamagedError, unbundleCommit } from "../../workspace/commitBundle.js";
 import { commitChange } from "../../workspace/commitChange.js";
+import { comparisonTree } from "../../workspace/ownChange.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
@@ -277,6 +279,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     };
     /** The merge this checkout made: the only commit it pushes. */
     let made: { readonly mergedBase: string; readonly commit: string } | null = null;
+    /** Whether a dry run accepted `made`. */
+    let accepted = false;
     const { jobId, onActivity } = request;
     const forJob = { jobId, ...(onActivity === undefined ? {} : { onActivity }) };
     const { rebuildLockfile } = options;
@@ -320,9 +324,35 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         const compareWith = fetched();
         return runFixChecks({ workspace, commit, proofs: [], compareWith, signal, ...forJob });
       },
+      keepSettled: async () => {
+        if (made === null || !accepted) throw new Error("no dry run accepted a merge to keep");
+        const { mergedBase, commit } = made;
+        const local = { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal };
+        try {
+          const own = await comparisonTree(git, local, workspace.headSha, commit, () =>
+            Promise.resolve(mergedBase),
+          );
+          const limits = { maxBytes: options.maxPatchBytes, signal };
+          const { patch } = await commitChange(git, workspace, { from: own, to: commit }, limits);
+          if (patch === null) return "too-large";
+          const id = randomUUID();
+          await artifacts.save({
+            ...{ id, threadKey: request.threadKey, runId: `${SETTLED_CONFLICT_RUN}${jobId}:${id}` },
+            ...{ headSha: workspace.headSha, baseSha: workspace.headSha },
+            ...{ patch, createdAt: clock.now() },
+          });
+          return "kept";
+        } catch (error) {
+          if (signal.aborted) throw error;
+          const reason = error instanceof Error ? error.name : "unknown";
+          options.log.event("resolve.patch-missing", { head: commit, reason });
+          return "failed";
+        }
+      },
       push: async (mode) => {
         if (made === null) throw new Error("there is no base merge to push");
         const outcome = await pushFrom(workspace, hostGit, mode, { ...made, signal });
+        accepted = outcome?.kind === "shadowed";
         return outcome === null ? { kind: "unknown" } : toFixOutcome(outcome);
       },
     };

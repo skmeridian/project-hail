@@ -1,3 +1,4 @@
+import { isSettledConflict } from "../../core/artifacts.js";
 import type { Db } from "../../core/db.js";
 import type { ShadowFile } from "../../core/shadowCommits.js";
 import type { ShadowOutcome, StoredShadowDecision } from "../../core/shadowDecisions.js";
@@ -49,9 +50,11 @@ export interface StoryComment {
   readonly at: Date;
 }
 
-/** Work of a run that ended without a fix, stored for a person (`hail patch export`). */
+/** Work that is no fix, stored for a person (`hail patch export`). */
 export interface StoryKeptWork {
   readonly id: string;
+  /** What an agent wrote to settle a conflict with the base branch. False: work of a run that ended without a fix. */
+  readonly settledConflict: boolean;
   /** The commit it was made on: one on the code host, or a stored fix. */
   readonly commit: string;
   readonly bytes: number;
@@ -243,11 +246,12 @@ export async function readStories(
   );
   const kept = await db.query<{
     readonly id: string;
+    readonly run_id: string;
     readonly base_sha: string;
     readonly bytes: number;
     readonly created_at: Date;
   }>(
-    `SELECT id, base_sha, bytes::float8 AS bytes, created_at FROM preserved_work
+    `SELECT id, run_id, base_sha, bytes::float8 AS bytes, created_at FROM preserved_work
       WHERE thread_key = $1 ORDER BY created_at, id`,
     [threadKey],
   );
@@ -255,6 +259,7 @@ export async function readStories(
     currentHead,
     kept: kept.rows.map((row) => ({
       ...{ id: row.id, commit: row.base_sha, bytes: row.bytes, at: row.created_at },
+      settledConflict: isSettledConflict({ runId: row.run_id }),
     })),
     decisions: decisions.rows.map((row) => ({
       ...{ threadKey, headSha: row.head_sha, commitSha: row.commit_sha, outcome: row.outcome },

@@ -31,7 +31,7 @@ import { SHARED_BRANCH, sharedHead } from "./sharedHead.js";
 import { consentStop } from "./stageKit.js";
 import type { StageTarget } from "./stageKit.js";
 import { firstStage, stepJob } from "./stages.js";
-import type { SyncCheckout, SyncSettings } from "./syncPorts.js";
+import type { ConflictCheckout, SyncCheckout, SyncSettings } from "./syncPorts.js";
 
 /** The record that shadow mode finished the update of a head, keyed by that head. */
 export const UPDATE_SHADOWED_EFFECT = "update-shadowed";
@@ -300,7 +300,7 @@ export async function noLongerWanted(
 export async function pushMerge(
   update: Update,
   settings: SyncSettings,
-  checkout: Pick<SyncCheckout, "push">,
+  checkout: Pick<SyncCheckout, "push"> & Partial<Pick<ConflictCheckout, "keepSettled">>,
   merged: { readonly baseSha: string; readonly head: string },
   resolvedBy: readonly string[] = [],
 ): Promise<OutcomeWithFollowUps> {
@@ -347,6 +347,9 @@ export async function pushMerge(
         throw new TransientError("the write mode changed during a dry run");
       }
       if (resolved !== null) {
+        // Nobody can see this commit on the code host, so what the agent wrote is kept here.
+        const kept = (await checkout.keepSettled?.()) ?? "failed";
+        ctx.log.event("resolve.kept", { outcome: kept, head: merged.head });
         // The dry run is all that can be confirmed here. First, so that a crash repeats it.
         await update.tries?.settled({ threadKey, ...resolved, madeHead: merged.head });
       }
