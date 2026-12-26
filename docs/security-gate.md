@@ -175,6 +175,8 @@ A scan that does not complete is tried again after 5 and after 15 minutes. If th
 
 Everything else is a real scan: the scan of the scripts, a result that blocks, changed scanner rules, a base that was force-pushed, anything git cannot answer, and a vulnerability result older than `max_age`.
 
+**A notice that is overtaken is taken back.** When the scans of the head finish and find no secret and no vulnerability that blocks, after a notice said that they did not finish, one message says so, and the pull request goes on. If a later result is missing again at the same head, that is told once more; after that Hail adds nothing.
+
 **The wait has one clock per head.** It covers both scans and starts when the gate first misses a result. A base that moves does not restart it, and failed tries are counted over all scan jobs of the head. It ends when both scans have a result. When it runs out, or a scan has failed for good, the gate refuses with one notice for that head. The notice names the missing scan and the retry command, which starts both the scans and the clock again. Until then a base that moves starts no new scan. A scan that was already on its way may still finish, and its result then counts.
 
 ### A fix that shadow mode stored

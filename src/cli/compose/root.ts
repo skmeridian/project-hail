@@ -29,7 +29,7 @@ import type {
   WorkerMode,
 } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
-import type { WorkerSummary } from "../../core/worker.js";
+import type { Worker, WorkerSummary } from "../../core/worker.js";
 import { PgWorkerPresenceStore } from "../../core/workerPresence.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
@@ -371,6 +371,21 @@ export async function composeWorker(
         const diskGate = options.capabilities.has("workspace")
           ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
           : undefined;
+        let stops = 0;
+        let stopWorker: Worker["stop"] = () => undefined;
+        // The first request lets in-flight jobs finish; a second one interrupts them.
+        const pass = (): void => {
+          const logLost = runtime.logOutput?.logLost() ?? false;
+          stopWorker(stops > 1 ? { abortInFlight: true, logLost } : {});
+        };
+        removeStop = runtime.onStop(() => {
+          stops += 1;
+          log.event("worker.stop-requested", { count: stops });
+          pass();
+        });
+        // A worker whose log is broken from the start claims nothing: this line has failed by then.
+        log.event("worker.starting", { mode: options.mode });
+        await runtime.logOutput?.settled();
         const outOfTime = window === undefined ? undefined : closing(window);
         const self = {
           ...{ workerId, instanceId, host: runtime.hostname, mode: options.mode },
@@ -415,6 +430,7 @@ export async function composeWorker(
               beforeStart: requestReserve(config, forges, log).beforeJob,
               log,
             }),
+            drainRequested: () => stops > 0,
             onJobEnd: jobCounters.onJobEnd,
             takeExpiredWaits: async () =>
               (await takeExpired()) + (await announceUnstarted(workerId)),
@@ -441,13 +457,11 @@ export async function composeWorker(
               : { shutdownGraceMs: options.shutdownGraceMs }),
           },
         );
-        let stops = 0;
-        removeStop = runtime.onStop(() => {
-          stops += 1;
-          log.event("worker.stop-requested", { count: stops });
-          // The first request lets in-flight jobs finish; a second one interrupts them.
-          worker.stop(stops > 1 ? { abortInFlight: true } : {});
-        });
+        stopWorker = (how) => {
+          worker.stop(how);
+        };
+        // A request that came while the worker was starting.
+        if (stops > 0) pass();
         const endDueWork = workerDueWork({
           ...{ config, clock, log, db, forges, mode: options.mode },
           ...{ capabilities: options.capabilities, host: runtime.hostname },

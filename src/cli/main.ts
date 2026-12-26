@@ -68,6 +68,7 @@ const code = await runCli(argv, {
   pid: process.pid,
   platform: process.platform,
   onStop: output.onStop,
+  logOutput: output,
   version: manifest.version,
 });
 process.exitCode = output.logLost() ? EXIT_FAILURE : code;

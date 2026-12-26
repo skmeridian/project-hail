@@ -1,3 +1,4 @@
+import type { OutputWatch } from "../closedPipe.js";
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
 import type { ConnectOptions, Db } from "../../core/db.js";
 import type { Migration } from "../../core/migrate.js";
@@ -34,6 +35,8 @@ export interface HostRuntime {
    * signal). Each request calls it once. @returns a function that removes it.
    */
   readonly onStop: (listener: () => void) => () => void;
+  /** The log's own output. Absent: every line arrives. */
+  readonly logOutput?: Pick<OutputWatch, "settled" | "logLost">;
 }
 
 /**
