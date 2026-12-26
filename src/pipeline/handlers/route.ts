@@ -25,6 +25,7 @@ import { arriveAtHead } from "./commandTime.js";
 import { descriptionHold } from "./holds.js";
 import { requestsThatStart } from "./requestStart.js";
 import { lookAtQueueNow } from "./queueHold.js";
+import { withdrawReviewCheck } from "./reviewCheck.js";
 import { lookAtReviewCheck, REVIEW_LOOK_MS } from "./reviewLook.js";
 import { firstStage, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
 import { voidStops } from "./startOver.js";
@@ -277,6 +278,8 @@ async function routeConsented(
   const seen = { ...deps, verdicts: deps.agentStep.verdicts };
   const rebased = await noteBase(seen, scope, threadKey, pr, async (askAgain) => {
     await allowed();
+    // First: the code host lets people merge on this check while the new review runs.
+    if (askAgain) await withdrawReviewCheck(deps, ctx, scope, threadKey, head);
     await deps.waits.clear(threadKey);
     await voidStops(deps, threadKey, head, askAgain);
   });

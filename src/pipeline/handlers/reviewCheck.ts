@@ -208,6 +208,21 @@ export async function publishReviewCheck(
   return "stands";
 }
 
+/**
+ * Takes a published answer back to pending, because the pull request was
+ * pointed at another base branch and would change something else there. Until
+ * the reviews of that are done, nobody may merge on the earlier answer.
+ */
+export function withdrawReviewCheck(
+  deps: HandlerDeps,
+  ctx: Pick<HandlerContext, "lease" | "log" | "job">,
+  scope: Scope,
+  threadKey: string,
+  head: string,
+): Promise<ReviewCheckResult> {
+  return publishReviewCheck(deps, ctx, scope, { threadKey, head, state: "pending" });
+}
+
 /** The stop for a commit whose passed reviews could not be shown on the code host. */
 export function unpublishedBlocker(name: string): Blocker {
   return {

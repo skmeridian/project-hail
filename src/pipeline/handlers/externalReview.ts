@@ -12,7 +12,7 @@ import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
-import { publishReviewCheck } from "./reviewCheck.js";
+import { publishReviewCheck, withdrawReviewCheck } from "./reviewCheck.js";
 import { answerDetail, baseDetail, readReviewedBase } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
 import { baseChange, noteBase } from "./baseSeen.js";
@@ -207,6 +207,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     }
 
     const rebased = await noteBase(deps, target, threadKey, pr, async (askAgain) => {
+      if (askAgain) await withdrawReviewCheck(deps, ctx, target, threadKey, head);
       await voidStops(deps, threadKey, head, askAgain);
     });
     if (rebased) {

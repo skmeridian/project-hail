@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import type { Job, JobKind } from "../../../src/core/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
+import { BASE_SEEN_EFFECT } from "../../../src/pipeline/handlers/baseSeen.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { REVIEW_LOOK_MS } from "../../../src/pipeline/handlers/reviewLook.js";
 import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
@@ -240,5 +241,52 @@ describe("an external answer after the check was published as passed", () => {
       await s.run("review");
       assert.deepEqual(await s.looks(), []);
     }
+  });
+});
+
+describe("a passed check and a change of the base branch", () => {
+  const retarget = (s: Scene, diff: string): void => {
+    s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+    s.h.host.setFiles(s.pr.ref, [], { diff });
+  };
+
+  it("goes back to pending as soon as the change is seen, before any review ran", async () => {
+    for (const kind of ["pr.edited", "run.external-review"] as const) {
+      const s = await passed();
+      assert.deepEqual(s.published(), ["success"], kind);
+      retarget(s, "+something else");
+      const { queued } = await s.run(kind);
+      assert.deepEqual(s.published(), ["success", "pending"], kind);
+      assert.ok(
+        queued.some((next) => next.kind === "run.internal-review"),
+        kind,
+      );
+    }
+  });
+
+  it("is taken back also when a person was told a stop", async () => {
+    const s = await passed({ secrets: "blocked" });
+    retarget(s, "+something else");
+    await s.run("pr.edited");
+    assert.deepEqual(s.published(), ["success", "pending"]);
+  });
+
+  it("stays when the pull request changes the very same on the other branch", async () => {
+    const s = await passed();
+    const diff = await s.h.host.prs.diff(s.pr.ref);
+    retarget(s, diff);
+    await s.run("pr.edited");
+    assert.deepEqual(s.published(), ["success"]);
+  });
+
+  it("is tried again when the code host did not take it, and nothing is noted before", async () => {
+    const s = await passed();
+    retarget(s, "+something else");
+    s.h.host.fail("checks.publishOwn", "transient");
+    assert.equal((await s.run("pr.edited")).result, "retry");
+    assert.deepEqual(
+      (await s.h.effects.get(s.key, BASE_SEEN_EFFECT, s.pr.headSha))?.detail?.["branch"],
+      "main",
+    );
   });
 });
