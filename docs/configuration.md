@@ -1021,7 +1021,7 @@ repos:
 
 **Why it is needed.** Hail does not let an agent program load such a file from the checkout by itself where the program can be told so, because the pull request may have changed it.
 
-**What the rules can do.** They guide how an agent judges and writes code. The prompt quotes them and says that they change no verdict rule, limit or permission. Nothing that Hail decides by itself reads them: consent, blocking severities, paths, budgets and the merge gate come from this configuration only. An agent can still be misled by a bad text, so whoever can merge into the branch that is read has some influence on what an agent finds. Protect the file as you protect your code.
+**What the rules can do.** They guide how an agent judges and writes code. Rules in the same file about the way of working (tags, comments, when to push, releases, other bots) are not for these agents: the prompt says to neither follow them nor report a finding about them. The prompt quotes them and says that they change no verdict rule, limit or permission. Nothing that Hail decides by itself reads them: consent, blocking severities, paths, budgets and the merge gate come from this configuration only. An agent can still be misled by a bad text, so whoever can merge into the branch that is read has some influence on what an agent finds. Protect the file as you protect your code.
 
 **Symbolic links.** The code host may follow a symbolic link inside the repository and return the text of its target. That is still text of the maintainers, because Hail reads it from a branch it merges into or from the default branch.
 
