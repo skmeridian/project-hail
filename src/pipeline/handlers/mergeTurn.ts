@@ -20,9 +20,6 @@ export const TURN_REASON = "merge-turn";
 /** Reason of the one comment on a pull request that lost its turn. */
 export const SKIPPED_REASON = "merge-turn-over";
 
-/** The next look is never sooner: one that waits itself may be past its time without being left behind. */
-const SOONEST_LOOK_MS = 5 * 60_000;
-
 /** Ends the key of a look because the one in front changed, so that a later look already queued cannot hold it back. */
 const TURN_LOOK = ":turn";
 
@@ -153,7 +150,8 @@ export async function inTurn(
       // False: it left while this was looking, and nobody would wake this one.
       if (!(await line.wait(threadKey, behind))) continue;
       log.event("merge-line.waiting", { front: number, shared });
-      const left = Math.max(order.maxWaitMs - entry.heldForMs, SOONEST_LOOK_MS);
+      // When its place stops counting ({@link holds}), so that the hours of a row do not add up.
+      const left = (entry.waits ? 2 : 1) * order.maxWaitMs - entry.heldForMs;
       return { decision: turnWait(new Date(deps.clock.now().getTime() + left)), wake };
     }
   } catch (error) {

@@ -161,6 +161,31 @@ describe("the merge order", () => {
     assert.equal(await s.says(c), "goes");
   });
 
+  it("lets the hours of a row not add up: nobody waits longer than one hour for each before it", async () => {
+    const s = scene();
+    // Nobody ever merges, and nobody is woken: each looks only when its own wait is over.
+    const row = [1, 2, 3, 4].map(() => s.open("a.ts"));
+    const start = s.h.clock.now().getTime();
+    const went = new Map<number, number>();
+    const look = async (pr: PullRequest) => {
+      if ((await s.says(pr)) !== "goes") return;
+      went.set(pr.ref.number, (s.h.clock.now().getTime() - start) / HOUR);
+    };
+    for (const pr of row) await look(pr);
+    for (let step = 0; step < 5 * 12; step += 1) {
+      s.h.clock.advance(HOUR / 12);
+      const due = await s.h.waits.takeExpired(s.h.clock.now(), 10);
+      // The last one asks first, which is the worst order.
+      for (const pr of row.toReversed()) {
+        if (due.some(({ threadKey }) => threadKey === s.h.threadKey(pr.ref))) await look(pr);
+      }
+    }
+    assert.deepEqual(
+      row.map(({ ref }) => went.get(ref.number)),
+      [0, 1, 2, 3],
+    );
+  });
+
   it("clears away one that waited and never asked again, and tells nobody", async () => {
     const s = scene();
     const [a, b, c] = [s.open("a.ts"), s.open("a.ts", "b.ts"), s.open("b.ts")];
@@ -214,6 +239,24 @@ describe("the merge order", () => {
       assert.equal(s.h.mergeLine.rows.has(s.h.threadKey(a.ref)), false, name);
       assert.equal(await s.says(b), "goes", name);
     }
+  });
+
+  it("looks again by itself when nobody wakes it, and sees that the one in front is closed", async () => {
+    const s = scene();
+    const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+    await s.look(a);
+    assert.equal(await s.says(b), "merge-turn");
+    // Closed, and neither the event nor a crashed job ever took it out of the line.
+    s.h.host.editPr(a.ref, { state: "closed" });
+    s.h.clock.advance(HOUR);
+    const due = await s.h.waits.takeExpired(s.h.clock.now(), 10);
+    assert.deepEqual(
+      due.map(({ threadKey, onExpiry }) => [threadKey, onExpiry]),
+      [[s.h.threadKey(b.ref), "resume"]],
+    );
+    assert.equal(await s.says(b), "goes");
+    assert.equal(s.h.mergeLine.rows.has(s.h.threadKey(a.ref)), false);
+    assert.deepEqual(s.h.host.callsTo("comments.post"), []);
   });
 
   it("does not believe a place on its own: a hold nobody told the line about", async () => {
