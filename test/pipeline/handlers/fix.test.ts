@@ -466,10 +466,16 @@ test("the loop governor is asked before every fix round and can park it", async 
   const head = w.head();
   w.agents.script(fixed());
   await run(w);
+  const [start, push] = w.governor.questions;
   assert.deepEqual(
-    w.governor.questions,
-    [{ threadKey: THREAD, headSha: head, step: "fix" }],
+    start,
+    { threadKey: THREAD, headSha: head, step: "fix" },
     "no counter is passed",
+  );
+  assert.deepEqual(
+    [push?.headSha, push?.step, push?.push?.changedLines, push?.push?.pull.changedLines],
+    [head, "fix", 10, 10],
+    "the second question is about the push",
   );
 
   // The next review finds the same problem at the new head: the governor parks the second round.
@@ -482,7 +488,7 @@ test("the loop governor is asked before every fix round and can park it", async 
     until,
   };
   const parked = await run(w);
-  assert.equal(w.governor.questions[1]?.headSha, w.head());
+  assert.equal(w.governor.questions[2]?.headSha, w.head());
   assert.equal(w.agents.calls.length, 1, "a parked round calls no model");
   assert.equal(notices(parked).length, 1);
   assert.equal(notices(parked)[0]?.["notice"], "limit-parked", "a limit, not a failed fix");
@@ -1097,6 +1103,7 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
     "fix-post",
     "fix-push",
     "fix-shadowed",
+    "fix-size",
     "fix-verified",
     "notice.terminal",
     "thread-reply",
@@ -1277,8 +1284,10 @@ test("a mode that leaves live right before the push: no push is recorded and the
   // Only what belongs to the commit that was about to leave, which no pull request has as its head.
   assert.deepEqual(
     w.effects.all().map((row) => row.kind),
-    ["fix-author", "fix-answer"],
+    ["fix-size", "fix-author", "fix-answer"],
   );
+  const size = w.effects.all()[0]?.detail?.["size"] as { landed: unknown } | undefined;
+  assert.equal(size?.landed, false, "the round counts nothing");
   assert.deepEqual(w.posted(), []);
 });
 

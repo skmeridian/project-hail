@@ -47,6 +47,7 @@ import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
+import { toLoopLimits } from "./limits.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { failingChecksAt } from "./requiredChecks.js";
 import { runLogPath } from "./runLogs.js";
@@ -329,6 +330,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       const found = repoOf(repo);
       if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");
       return toPushPolicy(found);
+    },
+    sizeExclusionsFor: (repo) => {
+      const found = repoOf(repo);
+      if (found === null) throw new AgentPortUnavailableError("size limits for this repository");
+      return toLoopLimits(found).size;
     },
     claimTests: { ...commands, settingsFor: (repo) => claimSettingsFor(config, repo) },
     fixChecks: { ...commands, settingsFor: (repo) => fixChecksFor(config, repo) },

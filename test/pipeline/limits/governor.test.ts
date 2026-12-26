@@ -248,7 +248,7 @@ describe("decideLoop", () => {
     it("a fix is told the smallest of what the limits leave", () => {
       assert.equal(room(10), PER_ROUND);
       assert.equal(room(LIMIT - 20), 20);
-      const fixes = { changedLinesAtOptIn: 100, changedLinesByFixes: 195 };
+      const fixes = { changedLinesBefore: 100, changedLinesByFixes: 195 };
       const { floorLines } = CONFIG.size.fix.maxGrowth;
       assert.equal(room(10, { size: { pr: lines(10), fixes } }), floorLines - 195);
       const spent = { ...fixes, changedLinesByFixes: floorLines };

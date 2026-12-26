@@ -26,6 +26,7 @@ export const LIMIT_BOUNDS = {
   "fix.max_changed_lines_per_round": { default: 300, ceiling: 5000 },
   "fix.max_growth.percent": { default: 50, ceiling: 500 },
   "fix.max_growth.floor_lines": { default: 200, ceiling: 5000 },
+  "fix.max_growth.max_lines": { default: 500, ceiling: 20_000 },
   "fix.max_rounds_per_head": { default: 2, ceiling: 10 },
   "fix.max_rounds_per_pr": { default: 8, ceiling: 30 },
   "review.max_rounds_per_head": { default: 2, ceiling: 10 },

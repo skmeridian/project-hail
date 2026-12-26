@@ -21,6 +21,8 @@ import type {
   FixSettings,
   PreserveOutcome,
 } from "../../../src/pipeline/handlers/fixPorts.js";
+import { measureChange } from "../../../src/pipeline/limits/measure.js";
+import type { ChangeMeasure } from "../../../src/pipeline/limits/sizeTypes.js";
 import type {
   AgentAccount,
   AgentRepoSettings,
@@ -325,6 +327,14 @@ export class FakeUnpushedCheckouts {
   }
 }
 
+/** A change of so many lines in one file. */
+const measureOf = (lines: number): ChangeMeasure =>
+  measureChange(
+    [{ path: "src/a.ts", addedLines: lines, deletedLines: 0 }],
+    { lockfiles: [], excludedPaths: [] },
+    { baseGeneratedPaths: [], manifestPaths: [], baseManifestPaths: [] },
+  );
+
 /** A checkout whose host git is a script. Every call is recorded in order. */
 export class FakeFixCheckouts {
   readonly acquired: CheckoutRequest[] = [];
@@ -343,6 +353,10 @@ export class FakeFixCheckouts {
   onPushed: (head: string) => void = () => undefined;
   /** What the checks answer, one per run; the last one stays. Not noted in `calls` while nothing is configured. */
   checkRuns: CheckRun[] = [{ kind: "none" }];
+  /** The lines the round's commit changes. */
+  changedLines = 10;
+  /** The changed lines of the whole pull request with that commit. */
+  pullLines = 10;
   /** Called while the checks run, for what a person does meanwhile. */
   duringChecks: () => void | Promise<void> = () => undefined;
   /** The commit each check and each push was asked for. */
@@ -367,6 +381,11 @@ export class FakeFixCheckouts {
       },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),
+      measure: () =>
+        Promise.resolve({
+          round: measureOf(this.changedLines),
+          pull: measureOf(this.pullLines),
+        }),
       runChecks: async (commit) => {
         this.commits.push(commit);
         const [next = { kind: "none" as const }, ...rest] = this.checkRuns;
