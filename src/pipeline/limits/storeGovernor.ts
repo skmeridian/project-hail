@@ -12,6 +12,7 @@ import { countFileTries, repeatedConflicts } from "./conflictTries.js";
 import type { ConflictTries } from "./conflictTries.js";
 import { readFixTotals } from "./fixGrowth.js";
 import type { FixTotalsDeps } from "./fixGrowth.js";
+import { forgivenRounds } from "./forgivenRounds.js";
 import { decideLoop } from "./governor.js";
 import { fixAnswers, reviewHistory, reviewedUpdates, roundCount } from "./loopFacts.js";
 import type { FixAnswers } from "./loopFacts.js";
@@ -270,6 +271,12 @@ export function storeGovernor(
       },
     };
     const shadow = deps.isShadow(threadKey);
+    const forgiven =
+      step === "fix"
+        ? await forgivenRounds(deps.effects, {
+            ...{ threadKey, head: spentAt, rounds: rounds.fix.atHead, shadow },
+          })
+        : 0;
     const answers = await answersByHead(deps.effects, threadKey, fixes, shadow);
     const unknown = Object.values(answers).reduce((sum, answer) => sum + answer.unknown, 0);
     if (unknown > 0) {
@@ -299,7 +306,7 @@ export function storeGovernor(
     const state = {
       step,
       headSha,
-      roundsAtHead: rounds[step].atHead,
+      roundsAtHead: rounds[step].atHead - forgiven,
       roundsForPr: rounds[step].forPr,
       checks: {
         review: stages.internal === "off" ? null : rounds.review.forPr,

@@ -142,6 +142,50 @@ describe("storeGovernor", () => {
     }
   });
 
+  describe("rounds whose commit the host could not check", () => {
+    const mark = (s: Awaited<ReturnType<typeof setup>>, key: string, detail: JsonObject = {}) =>
+      s.effects.record(THREAD, "fix-size", key, {
+        ...{ size: null, unjudged: "infrastructure" },
+        ...detail,
+      });
+    const STOP = "stop limit-fix-max-rounds-per-head";
+
+    it("do not count at the commit, at most two of them", async () => {
+      const s = await setup();
+      for (const key of ["h1", "h1:2"]) {
+        await s.fix("h1");
+        await mark(s, key);
+      }
+      assert.equal(await s.may("fix", "h1"), "continue");
+      for (const key of ["h1:3", "h1:4"]) {
+        await s.fix("h1");
+        await mark(s, key);
+      }
+      assert.equal(await s.may("fix", "h1"), STOP, "a host that stays broken buys no more");
+    });
+
+    it("count for the pull request", async () => {
+      const s = await setup();
+      for (let i = 0; i < MAX.fix.perPr.max; i += 1) {
+        await s.fix(`g${i}`);
+        await mark(s, `g${i}`);
+      }
+      assert.match(await s.may("fix", "h1"), /limit-fix-max-rounds-per-pr$/u);
+    });
+
+    it("only the mark of the host is one, in the mode it was made in", async () => {
+      const s = await setup();
+      for (let i = 0; i < 2; i += 1) await s.fix("h1");
+      assert.equal(await s.may("fix", "h1"), STOP, "no row");
+      await mark(s, "h1", { unjudged: "other" });
+      assert.equal(await s.may("fix", "h1"), STOP, "another value");
+      await mark(s, "h2");
+      assert.equal(await s.may("fix", "h1"), STOP, "another commit");
+      await mark(s, "h1", { shadow: true });
+      assert.equal(await s.may("fix", "h1"), STOP, "a round of shadow mode");
+    });
+  });
+
   it("a branch that is updated and reviewed again and again stops, with no fix round spent", async () => {
     const s = await setup();
     const { max } = MAX.update.perPr;
