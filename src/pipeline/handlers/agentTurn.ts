@@ -273,10 +273,10 @@ export async function runTicket(
   run: TurnRun,
 ): Promise<RunResult> {
   const { settings } = input;
-  let ended: Watched<RunResult>;
+  let ended: Watched<{ readonly result: RunResult; readonly signal: AbortSignal }>;
   try {
-    ended = await run.watch((signal) =>
-      deps.agents.run(ticket.runner, {
+    ended = await run.watch(async (signal) => ({
+      result: await deps.agents.run(ticket.runner, {
         runId: ticket.runId,
         jobId: input.jobId,
         threadKey: input.threadKey,
@@ -298,18 +298,22 @@ export async function runTicket(
         ...(ticket.model === undefined ? {} : { model: ticket.model }),
         ...(ticket.effort === undefined ? {} : { effort: ticket.effort }),
       }),
-    );
+      signal,
+    }));
   } catch (error) {
     await deps.budget.release(ticket.reservationId);
     throw error;
   }
-  const { value: result, stopped } = ended;
+  const { value, stopped } = ended;
+  const { result, signal } = value;
   if (result.processLeft === true) run.onProcessLeft();
   if (!(await deps.budget.settle(ticket.reservationId, result.usage))) {
     input.log.event("budget.settle.unrecorded", { run: ticket.runId, runner: ticket.runner.id });
     throw new Error("the usage of an agent run could not be recorded");
   }
   if (stopped !== null) throw stopped;
+  // Cut short from outside: the worker stops, or lost the job. The agent gave no answer to judge.
+  if (!result.ok) signal.throwIfAborted();
   return result;
 }
 
@@ -353,8 +357,6 @@ export async function runTurn(
     if ("kind" in ticket) return ticket;
     started.push(ticket.runner.id);
     const result = await runTicket(deps, input, ticket, run);
-    // Cut short from outside: the worker stops, or lost the job. The agent gave no answer to judge.
-    if (!result.ok) run.signal.throwIfAborted();
     const failure = result.failure;
     const event = result.ok
       ? null

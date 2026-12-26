@@ -152,8 +152,16 @@ test("a run that was interrupted from outside is no answer of the agent", async 
     stop.abort(new Error("worker is shutting down"));
     return fails("failed")(...given);
   });
-  const run = { ...RUN, signal: stop.signal };
-  await assert.rejects(runTurn(agentStepDeps(w.deps), turn(w), run), /shutting down/u);
+  const under = (signal: AbortSignal) => ({
+    ...RUN,
+    watch: async <T>(work: (signal: AbortSignal) => Promise<T>) => ({
+      ...{ value: await work(signal), stopped: null },
+    }),
+  });
+  await assert.rejects(
+    runTurn(agentStepDeps(w.deps), turn(w), under(stop.signal)),
+    /shutting down/u,
+  );
   assert.equal(w.agents.calls.length, 1, "nobody else is asked");
   assert.equal(w.budget.settled.length, 1, "what it used is still counted");
 
@@ -162,7 +170,7 @@ test("a run that was interrupted from outside is no answer of the agent", async 
     done.abort();
     return { finalMessage: "answer" };
   });
-  const late = await runTurn(agentStepDeps(w.deps), turn(w), { ...RUN, signal: done.signal });
+  const late = await runTurn(agentStepDeps(w.deps), turn(w), under(done.signal));
   assert.equal(late.kind, "ran", "an answer that was given counts");
 });
 

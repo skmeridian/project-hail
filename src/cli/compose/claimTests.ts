@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import path from "node:path";
 
 import { configFor } from "../../config/resolve.js";
@@ -13,7 +13,8 @@ import { pathMatcher } from "../../workspace/glob.js";
 import type { ClaimedTest, RunClaimedTest } from "./checkouts.js";
 import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { HostCommand, HostCommandDeps } from "./hostCommands.js";
-import { fileFailed, GROUP_SEPARATOR, parseReport, testsNamed } from "./testReport.js";
+import { readReport } from "./reportFile.js";
+import { fileFailed, GROUP_SEPARATOR, testsNamed } from "./testReport.js";
 import type { ReportFormat } from "./testReport.js";
 
 type Observed = FixClaimObservation["run"];
@@ -23,7 +24,6 @@ type RunOutcome =
   | { readonly kind: "passed"; readonly testsRun: number }
   | { readonly kind: "not-found"; readonly fileFailed: boolean };
 
-const MAX_REPORT_BYTES = 16 * 1024 * 1024;
 /** A directory with one of these is a package of its own: its tests are run from there. */
 const PACKAGE_MARKERS = [
   ...["package.json", "pyproject.toml", "setup.cfg", "setup.py", "go.mod", "Cargo.toml"],
@@ -123,12 +123,6 @@ async function packageRootOf(repoDir: string, test: string): Promise<string> {
   return "";
 }
 
-async function readReport(file: string): Promise<string | null> {
-  const found = await stat(file).catch(() => null);
-  if (found?.isFile() !== true || found.size > MAX_REPORT_BYTES) return null;
-  return readFile(file, "utf8");
-}
-
 /**
  * Builds the runner that checks a `fixed` claim by running the test it names.
  *
@@ -193,8 +187,7 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
     if ((await runOne({ ...command, run }, cwd, env, claim, tree.leave)) === null) {
       return broken("the test did not finish");
     }
-    const text = await readReport(report);
-    const tests = text === null ? null : parseReport(command.report, text);
+    const tests = await readReport(command.report, report);
     if (tests === null) return broken("the test runner wrote no readable report");
     const ran = testsNamed(tests, claim.testName, file).filter(
       (test) => test.outcome !== "skipped",

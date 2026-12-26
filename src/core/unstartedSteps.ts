@@ -10,9 +10,7 @@ import type { WorkerPresence } from "./workerPresence.js";
  * the needs of each kind, without those that another wait bounds: the gate
  * bounds the wait for a scan.
  */
-const WATCHED_KINDS = JOB_KINDS.filter(
-  (kind) => JOB_NEEDS[kind].length > 0 && kind !== "run.scan" && kind !== "run.cleanup-workspace",
-);
+const WATCHED_KINDS = JOB_KINDS.filter((kind) => JOB_NEEDS[kind].length > 0 && kind !== "run.scan");
 
 /** A step that nobody ever started, or that waits for a place in its agent's sign-in. */
 export interface UnstartedStep {

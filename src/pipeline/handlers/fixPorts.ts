@@ -105,6 +105,20 @@ export type CheckRun =
 export type CheckObstacle =
   "not-started" | "stopped" | "setup-failed" | "link-leads-out" | "out-of-time" | "unstable";
 
+/** Tests by name. The names come from a report that code of the pull request wrote: untrusted. */
+export interface TestNames {
+  /** The first ones. */
+  readonly names: readonly string[];
+  /** How many there are. */
+  readonly count: number;
+}
+
+/** A test the fixer names as the proof of a fix. Untrusted, and either part may be missing. */
+export interface ProvingTest {
+  readonly test?: string | undefined;
+  readonly testName?: string | undefined;
+}
+
 /** What saving an interrupted run's work did. */
 export type PreserveOutcome =
   | { readonly kind: "nothing-to-save" }
