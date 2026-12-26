@@ -98,6 +98,9 @@ describe("the base branch of a pull request", () => {
         told(after).map((notice) => notice["reason"]),
         ["base-not-allowed"],
       );
+      const text = JSON.stringify(told(after)[0]);
+      assert.match(text, /does not go on by itself after that: it needs a retry or a new commit/u);
+      assert.match(text, /bot:retry/u);
       assert.deepEqual(await s.h.waits.list(s.key), []);
     }
   });

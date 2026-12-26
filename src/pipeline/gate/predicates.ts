@@ -765,7 +765,7 @@ export const baseBranch: Predicate = {
       const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself.`;
       return { ...block("base-branch", BASE_STACKED, message, "park"), base };
     }
-    const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`.`;
+    const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`. Hail does not go on by itself after that: it needs a retry or a new commit.`;
     return { ...block("base-branch", "base-not-allowed", message, "refuse"), base };
   },
   onUnreadable: "wait",
