@@ -266,7 +266,8 @@ describe("the merge order", () => {
       const { job } = s.last();
       assert.deepEqual([died, job.state], [1, "queued"], name);
       s.h.clock.advance(HOUR / 4);
-      await s.raw({ ...job, dedupeKey: job.dedupeKey });
+      const { kind, threadKey, dedupeKey, payload } = job;
+      await s.raw({ kind, threadKey, dedupeKey, payload });
       assert.deepEqual(told(s.last().queued).wakes, [b.ref.number], name);
     }
   });
