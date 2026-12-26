@@ -22,6 +22,8 @@ import type { HoldDeps } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
+import { countsOnBase } from "./reviewedBase.js";
+import type { PresentBase } from "./reviewedBase.js";
 import { firstStage, stageAfter } from "./stages.js";
 import type { FirstStep } from "./stages.js";
 
@@ -270,13 +272,17 @@ export async function governRound(
   return { stopped: stopWith(notice, summary) };
 }
 
-/** The internal reviewer's records at one head, newest last. */
+/** The internal reviewer's records at one head that count on its base now, newest last. */
 export function internalAt(
   history: readonly VerdictRecord[],
   headSha: string,
+  present: PresentBase,
 ): readonly VerdictRecord[] {
   return history.filter(
-    (record) => record.source === INTERNAL_SOURCE && record.headSha === headSha,
+    (record) =>
+      record.source === INTERNAL_SOURCE &&
+      record.headSha === headSha &&
+      countsOnBase(record, present),
   );
 }
 

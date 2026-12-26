@@ -360,7 +360,7 @@ Only `approved` lets a pull request move on. Nothing else is ever read as a pass
 
 ### Commit binding
 
-A review binds to a commit. An approval counts only for the head it names.
+A review binds to a commit. An approval counts only for the head it names. A review that Hail's own reviewer made also binds to the base branch: when the pull request is pointed at another branch and would change something else there, it is reviewed again at the same commit ([ADR 0014](decisions/0014-a-review-binds-to-its-base-branch.md)).
 
 - **Commit binding (default).** The reviewer's answer names the commit it read, and that commit is the current head. Reviewers often abbreviate, so a prefix of at least seven hexadecimal digits is accepted. An approval that names a different commit is not an approval of this one.
 - **Time binding (opt-in).** Some reviewers do not say which commit they read. With `allowTimeBoundApproval` set, an approval that names no commit is accepted when it was posted strictly after the head was pushed and the push time is known. This is weaker (the reviewer may have read an earlier commit), so it is never the default, and it never overrides an answer that names a different commit. The pipeline passes no such time today, so nothing is bound by time: the first sighting of a commit is not enough, because a push followed by a force-push back would let an approval of the other commit count. Even with the right time, this binding could not protect against a reviewer that read an older commit and answered after the push.

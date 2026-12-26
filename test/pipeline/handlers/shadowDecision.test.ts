@@ -15,6 +15,7 @@ import type { NoticeKind } from "../../../src/pipeline/types.js";
 import { BOT } from "./harness.js";
 import type { StageHarness } from "./stageHarness.js";
 import { createStageHarness, PUSH_LEFT_OPEN } from "./stageHarness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 interface Scene {
   readonly h: StageHarness;
@@ -56,7 +57,7 @@ describe("the record of a shadow decision", () => {
     });
     const { headSha } = s.pr;
     const review = { threadKey: s.h.threadKey(s.pr.ref), headSha, source: "internal" };
-    await s.h.verdicts.record({ ...review, verdict: "pass", cycle: 1, detail: {} });
+    await s.h.verdicts.record({ ...review, verdict: "pass", cycle: 1, detail: ON_MAIN });
     assert.equal(await s.run(), "merge-shadowed");
     const row = await s.row();
     assert.equal(row?.outcome, "would-merge");

@@ -11,6 +11,7 @@ import { FIX_SIZE_EFFECT } from "../../../src/pipeline/limits/fixGrowth.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const COMMIT = "c".repeat(40);
 const FAILED: CheckRun = { kind: "failed", name: "unit-tests", output: "expected 2, got 3" };
@@ -36,11 +37,14 @@ async function fix(
 ) {
   await w.verdicts.record({
     ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
-    detail: verdictDetail(
-      "Problems found.",
-      [{ id: "F1", severity: "MAJOR", title: "Off by one", body: "The loop stops early." }],
-      false,
-    ),
+    detail: {
+      ...verdictDetail(
+        "Problems found.",
+        [{ id: "F1", severity: "MAJOR", title: "Off by one", body: "The loop stops early." }],
+        false,
+      ),
+      ...ON_MAIN,
+    },
   });
   w.fixCheckouts.checkRuns = checkRuns;
   w.agents.script(fixed, fixed, fixed, fixed);

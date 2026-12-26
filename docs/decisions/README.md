@@ -28,6 +28,7 @@ Write an ADR when a choice is expensive to reverse, constrains many later choice
 | [0007](0007-requirements-r1-r11.md)                  | Requirements R1 to R11                        | Accepted |
 | [0008](0008-issue-to-pull-request-builder.md)        | A builder: from an issue to a pull request    | Proposed |
 | [0010](0010-leaving-the-merge-queue-after-a-stop.md) | Leaving the merge queue after a stop          | Accepted |
+| [0014](0014-a-review-binds-to-its-base-branch.md)    | A review binds to its base branch as well     | Accepted |
 
 ## Template
 

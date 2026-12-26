@@ -26,6 +26,7 @@ import type { RunReport } from "./harness.js";
 import { storeState } from "./parity.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const MINUTE = 60_000;
 const kinds = (queued: readonly Job[]): JobKind[] => queued.map((job) => job.kind).sort();
@@ -128,7 +129,7 @@ describe("run.merge handler: the gate", () => {
       source: "internal",
       verdict: "changes",
       cycle: 1,
-      detail: {},
+      detail: ON_MAIN,
     });
     const second = await s.run();
     assert.deepEqual(kinds(second.queued), ["run.fixer", "run.internal-review"]);
@@ -143,7 +144,7 @@ describe("run.merge handler: the gate", () => {
         source,
         verdict,
         cycle: 1,
-        detail,
+        detail: { ...detail, ...ON_MAIN },
       });
     await record("internal", "changes");
     assert.ok(kinds((await s.run()).queued).includes("run.fixer"));
@@ -173,7 +174,7 @@ describe("run.merge handler: the gate", () => {
       source: "internal",
       verdict: "pass",
       cycle: 1,
-      detail: {},
+      detail: ON_MAIN,
     });
     assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
     s.h.host.pushHead(s.pr.ref);
@@ -496,7 +497,7 @@ describe("run.merge handler: the gate", () => {
       if (reviewed) {
         await s.h.verdicts.record({
           ...{ threadKey: s.key, headSha: s.pr.headSha, source: "internal" },
-          ...{ verdict: "pass", cycle: 1, detail: {} },
+          ...{ verdict: "pass", cycle: 1, detail: ON_MAIN },
         });
       }
       const { job, queued } = await s.run();
