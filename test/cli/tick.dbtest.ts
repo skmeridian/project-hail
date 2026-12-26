@@ -106,7 +106,7 @@ describe("hail tick against Postgres", () => {
     const first = await tick();
 
     assert.equal(first.code, EXIT_OK);
-    assert.deepEqual(first.tasks, ["queue.reap", "threads.unseen", "retention"]);
+    assert.deepEqual(first.tasks, ["queue.reap", "threads.unseen", "holds.remind", "retention"]);
     assert.deepEqual(
       first.seen,
       [],
@@ -145,7 +145,7 @@ describe("hail tick against Postgres", () => {
     try {
       const { code, tasks, events } = await tick();
       assert.equal(code, EXIT_FAILURE);
-      assert.deepEqual(tasks, ["queue.reap", "threads.unseen"]);
+      assert.deepEqual(tasks, ["queue.reap", "threads.unseen", "holds.remind"]);
       const failed = events.find(({ event }) => event === "tick.failed");
       assert.match(String(failed?.["error"]), /retention failed for scan_result \(42703\)/u);
       assert.equal(await count("delivery"), 0);
@@ -157,7 +157,7 @@ describe("hail tick against Postgres", () => {
   it("queues one look for lost work per repository, however many ticks run", async () => {
     const [first] = await Promise.all([tick(false, true), tick(false, true), tick(false, true)]);
     assert.deepEqual(first.tasks, [
-      ...["queue.reap", "threads.unseen", "reconcile.enqueue", "retention"],
+      ...["queue.reap", "threads.unseen", "reconcile.enqueue", "holds.remind", "retention"],
     ]);
     const jobs = await scratch.db.query("SELECT kind, thread_key, state FROM job");
     assert.deepEqual(jobs.rows, [

@@ -59,11 +59,11 @@ GitHub does not tell Hail what a fine-grained token may do, so a worker starts w
 
 ## Three roles, one program
 
-| Role       | What it does                                                                                                                                     | Needs                                                                                          | Lifetime                                     |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| **ingest** | Receives a webhook, verifies its signature over the raw bytes, normalises it, inserts a job                                                      | Postgres; an inbound HTTPS endpoint                                                            | Per request; holds nothing in memory         |
-| **worker** | Claims jobs from the queue and runs them                                                                                                         | Postgres; outbound access to the code host; for agent jobs also a workspace and the agent CLIs | A loop, one job, or until the queue is empty |
-| **tick**   | One pass of scheduled work: poll, take back jobs of dead workers, find missed closings, database retention. A running worker does this by itself | Postgres; outbound access to the code host                                                     | One short run, started by any timer          |
+| Role       | What it does                                                                                                                                                                | Needs                                                                                          | Lifetime                                     |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| **ingest** | Receives a webhook, verifies its signature over the raw bytes, normalises it, inserts a job                                                                                 | Postgres; an inbound HTTPS endpoint                                                            | Per request; holds nothing in memory         |
+| **worker** | Claims jobs from the queue and runs them                                                                                                                                    | Postgres; outbound access to the code host; for agent jobs also a workspace and the agent CLIs | A loop, one job, or until the queue is empty |
+| **tick**   | One pass of scheduled work: poll, take back jobs of dead workers, find missed closings, remind of forgotten holds, database retention. A running worker does this by itself | Postgres; outbound access to the code host                                                     | One short run, started by any timer          |
 
 These rules make the roles separable:
 
@@ -87,7 +87,8 @@ These rules make the roles separable:
 2. **Queue upkeep** (`queue.reap`): jobs whose worker went silent for `jobs.lease` go back in the queue. A waiting job of a kind that this version no longer has ends as failed (`job.retired`). Every running worker does both on its own, more often.
 3. **Closings nobody saw** (`threads.unseen`): it asks the code host about open pull requests that nothing has touched for a day, at most 20 per run, and queues the closing of those that are closed or merged. A worker does it every hour.
 4. **Lost work** (`reconcile.enqueue`), unless `reconcile.enabled` is off: one job per served repository, which looks for open, opted-in pull requests nobody works on and plans them again; see [`reconcile`](configuration.md#reconcile). The job is done by a worker, which queues it itself every hour.
-5. **Database retention** (`retention`): finished rows older than `retention.*` are deleted, in batches of `cleanup.batch_size`. A large backlog takes several ticks. What an open pull request still needs is kept; see [cleanup](cleanup.md). A worker does it every hour.
+5. **Forgotten holds** (`holds.remind`): a hold by comment that is older than `notices.stop_reminder` (three days) is told once on its pull request: this queues the job that says it, at most 50 per run. `0` turns that off. A worker does it every hour.
+6. **Database retention** (`retention`): finished rows older than `retention.*` are deleted, in batches of `cleanup.batch_size`. A large backlog takes several ticks. What an open pull request still needs is kept; see [cleanup](cleanup.md). A worker does it every hour.
 
 It needs `HAIL_DATABASE_URL`, the configuration and the code-host credentials, and it never writes to the code host. It may run late, twice or on several hosts at once: every task is idempotent and the database settles who gets which row. A task that fails does not stop the others.
 
@@ -161,12 +162,12 @@ How long a platform lets a process run is in its own documentation, and it chang
 
 What Hail counts for one job, as if every command ran into its own `timeout`:
 
-| Job    | Time                                                                                                                                                                                                                                                |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Review | Two runs of the slowest agent of the `review` role: the review, and one to repair an unreadable answer                                                                                                                                              |
-| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` and `checks.commands`, twice `checks.recheck_timeout` when there are commands (a failed one runs again, and then without the fix), and one claimed test with the fix and without it |
-| Scan   | Every audit command twice: at the head and at the commit the branch started from                                                                                                                                                                    |
-| All    | 15 minutes on top for the checkout, measuring, posting and cleaning up. A job without a workspace counts as one minute. The start of the worker counts as one more minute                                                                           |
+| Job    | Time                                                                                                                                                                                                                                                                                                       |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Review | Two runs of the slowest agent of the `review` role: the review, and one to repair an unreadable answer                                                                                                                                                                                                     |
+| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` and `checks.commands`, `checks.setup` once more in the checkout of the agent, twice `checks.recheck_timeout` when there are commands (a failed one runs again, and then without the fix), and one claimed test with the fix and without it |
+| Scan   | Every audit command twice: at the head and at the commit the branch started from                                                                                                                                                                                                                           |
+| All    | 15 minutes on top for the checkout, measuring, posting and cleaning up. A job without a workspace counts as one minute. The start of the worker counts as one more minute                                                                                                                                  |
 
 With the default `agents.*.timeout` of 2 hours a review needs 4 hours and 16 minutes. Lower the timeout if your agents are faster.
 

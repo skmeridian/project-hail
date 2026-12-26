@@ -449,11 +449,12 @@ One run plans at most 10 pull requests per repository, those longest without act
 
 ## `notices`
 
-| Key             | Default | Meaning                                                            |
-| --------------- | ------- | ------------------------------------------------------------------ |
-| `max_size`      | `48KB`  | The largest comment Hail posts. **No effect yet.**                 |
-| `quote_limit`   | `4KB`   | The most untrusted text quoted into one notice. **No effect yet.** |
-| `post_attempts` | `3`     | Retries when a notice could not be posted. **No effect yet.**      |
+| Key             | Default | Meaning                                                                                                             |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------------------------- |
+| `max_size`      | `48KB`  | The largest comment Hail posts. **No effect yet.**                                                                  |
+| `quote_limit`   | `4KB`   | The most untrusted text quoted into one notice. **No effect yet.**                                                  |
+| `post_attempts` | `3`     | Retries when a notice could not be posted. **No effect yet.**                                                       |
+| `stop_reminder` | `3d`    | After how long Hail reminds people once of a hold by comment that still stands on an open pull request. `0`: never. |
 
 Everything Hail posts also passes through its secret redactor.
 
@@ -853,7 +854,7 @@ rules:
 | `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows. **No effect yet.**                                                                                      |
 | `publish.review`        | `hail/review` | The name of the check that shows the review state. **No effect yet.**                                                                                                          |
 | `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state. **No effect yet.**                                                                                                            |
-| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                                                       |
+| `setup`                 | `[]`          | Commands run in a fresh workspace, such as installing dependencies: before the fixer starts, and before `commands`.                                                            |
 | `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                                                      |
 | `recheck_timeout`       | `30m`         | The most time for running a failed command again, and once more the same for running it without the fix. Each includes `setup`.                                                |
 | `known_failures`        | `push`        | What becomes of a fix when only tests fail that fail without it too: `push` it, or `wait` for a person. Needs a `report`; see below.                                           |
@@ -861,6 +862,14 @@ rules:
 A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the stable id of the account or app that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>` on GitHub (see [forges/github.md](forges/github.md)). Anything able to post a status can use any name, so a requirement written as a name alone is never satisfied, and the merge stops with a notice that asks you to bind it. The same holds when the `source` is a name and not an id. `hail config check` warns about both.
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`). An entry of `commands` can have a `report` too: `junit` or `jest-json`, the format of the report of its tests. Then `run` holds `{report}`, and Hail puts the path of a new file there.
+
+**Preparing the fixer's checkout.** With `fix.verify_checks` on, Hail runs `setup` in the fixer's checkout before the agent starts, once for each fix round, so the agent can run your tests without installing anything first. A correction after a failed check goes on in the same checkout and needs no second one.
+
+- Afterwards Hail puts the checkout back to its commit, with the agent's git directory. Only files that your `.gitignore` names stay, such as `node_modules`. So a lockfile that `setup` rewrites never becomes part of a fix. A submodule is empty again.
+- When a command fails, the ones after it do not run, and the agent starts all the same: the finding may be about just that. It is told the name of the command and not what it printed.
+- When the checkout cannot be put back, or a command could not be ended, the agent gets a new checkout without `setup` (event `fix.setup.unusable`).
+- A commit with a symbolic link that leads out of the repository gets no `setup` (event `fix.setup.refused`).
+- The commands have the environment allowlist of the agents, no credentials, and a home directory of their own. What they install outside the checkout may be out of reach for an agent that runs in a sandbox. The time counts in `limits.max_elapsed`.
 
 **Checking a fix before the push.** With `fix.verify_checks` on, Hail runs `setup` and then `commands`, in order, on the commit it is about to push. The first one that fails is looked at more closely, because a test can fail for reasons that are not the fix's:
 
