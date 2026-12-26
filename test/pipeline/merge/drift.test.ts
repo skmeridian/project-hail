@@ -18,6 +18,8 @@ describe("decideBaseDrift", () => {
     ["behind, required, merge-base, elsewhere", { at: "elsewhere" }, "leave"],
     ["behind, required, require-human", { policy: "require-human" }, "require-human"],
     ["behind, required, never", { policy: "never" }, "require-human"],
+    ["behind, but a queue tests it on the latest base", { baseHasQueue: true }, "proceed"],
+    ["unknown, with a queue", { behindBase: undefined, baseHasQueue: true }, "proceed"],
     ["up to date", { behindBase: false }, "proceed"],
     ["unknown, required", { behindBase: undefined }, "unknown"],
     ["behind, not required", { requireUpToDate: false }, "proceed"],

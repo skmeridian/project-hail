@@ -116,17 +116,21 @@ describe("FakeCodeHost forge behaviour", () => {
     assert.equal(await host.repo.branchHead(pr.ref.repo, pr.headBranch), null);
   });
 
-  it("refuses to merge a draft, a conflict or a policy block as not_mergeable", async () => {
+  it("refuses to merge a draft or a policy block as not_mergeable, and a conflict as conflict", async () => {
     const host = new FakeCodeHost();
     const draft = host.addPr({ draft: true });
     const conflicted = host.addPr();
     const blocked = host.addPr();
     host.setMergeability(conflicted.ref, { conflicts: "conflicting" });
     host.blockMerge(blocked.ref, "a required check is missing");
-    for (const pr of [draft, conflicted, blocked]) {
+    for (const [pr, kind] of [
+      [draft, "not_mergeable"],
+      [conflicted, "conflict"],
+      [blocked, "not_mergeable"],
+    ] as const) {
       await assert.rejects(
         host.prs.merge(pr.ref, { method: "squash", expectedHead: pr.headSha }),
-        (err) => isHostError(err, "not_mergeable"),
+        (err) => isHostError(err, kind),
       );
       assert.equal(host.peekPr(pr.ref).state, "open");
     }
@@ -259,7 +263,6 @@ describe("FakeCodeHost forge behaviour", () => {
       draft: true,
       inMergeQueue: false,
       conflicts: "none",
-      behindBase: false,
       hostVerdict: "clean",
     });
     await host.need("mergeQueue").enqueue(pr.ref, pr.headSha);
