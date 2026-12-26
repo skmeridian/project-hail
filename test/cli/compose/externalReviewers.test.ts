@@ -112,6 +112,48 @@ describe("composeExternalReviewers", () => {
     assert.notEqual(await gate(), "gate-pass", "the answer was for the earlier commit");
   });
 
+  it("takes no approval from a text that somebody else changed, and says why", async () => {
+    const helper = { login: HELPER, id: "9001", isBot: true };
+    const writer = { login: "bob", id: "2002" };
+    const scene = async () => {
+      const h = createStageHarness({ stages: { internal: "off", external: "required" } });
+      h.setup = setup({ second: SERVICE }).of();
+      const pr = h.addOptedInPr();
+      const run = () => h.run(h.jobFor("run.external-review", pr.ref, { headSha: pr.headSha }));
+      await run();
+      h.clock.advance(MINUTE);
+      const target = { kind: "pr", ...pr.ref } as const;
+      return { h, pr, target, ends: async () => (await run()).job.outcome };
+    };
+    const changed = "somebody else changed the reviewer's approval";
+    const approval = (sha: string) => `No issues found.\nReviewed commit: ${sha}`;
+    for (const [editor, counts] of [
+      [writer, false],
+      [helper, true],
+    ] as const) {
+      const byComment = await scene();
+      const { id } = byComment.h.host.addComment(byComment.target, helper, "Hello.");
+      const body = approval(byComment.pr.headSha);
+      byComment.h.host.editComment(byComment.target, id, { body, editor });
+      const byReview = await scene();
+      const { ref, headSha } = byReview.pr;
+      const review = byReview.h.host.addReview(ref, { author: helper, state: "commented" });
+      byReview.h.host.editReview(ref, review.id, {
+        ...{ body: approval(headSha), edited: true, lastEditor: editor },
+      });
+      for (const { ends, h } of [byComment, byReview]) {
+        const outcome = await ends();
+        assert.equal(outcome?.reason === "external-approved", counts);
+        const passed = (await h.verdicts.history(h.threadKey(ref))).length;
+        assert.equal(passed, counts ? 1 : 0);
+        const why = JSON.stringify(
+          h.log.events.filter(({ name }) => name === "external.uncounted"),
+        );
+        assert.equal(why.includes(changed), !counts, why);
+      }
+    }
+  });
+
   it("does not count an approval by time after the head went away and came back", async () => {
     const h = createStageHarness({ stages: { internal: "off", external: "required" } });
     const service = { ...without("commit_pattern"), allow_time_bound_approval: true };

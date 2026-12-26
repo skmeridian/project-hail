@@ -149,8 +149,14 @@ describe("gitea review threads", () => {
         reviewId: "1",
         reviewCommit: HEAD,
         replies: [
-          { author: { login: "alice" }, body: "comment 3", published: true },
-          { author: { login: "erin" }, body: "comment 4", published: false },
+          {
+            ...{ id: "3", createdAt: "2026-01-01T00:00:03Z" },
+            ...{ author: { login: "alice" }, body: "comment 3", published: true },
+          },
+          {
+            ...{ id: "4", createdAt: "2026-01-01T00:00:04Z" },
+            ...{ author: { login: "erin" }, body: "comment 4", published: false },
+          },
         ],
       },
       {
@@ -182,10 +188,11 @@ describe("gitea review threads", () => {
         .on("GET", `${R}/pulls/7/reviews/1/comments`, { json: comments });
       return createThreadReads(context).list(pr);
     };
-    assert.equal(
-      (await list([comment(1, { resolver }), comment(2, { resolver })]))[0]?.resolved,
-      true,
-    );
+    const [both] = await list([comment(1, { resolver }), comment(2, { resolver })]);
+    assert.deepEqual([both?.resolved, both?.resolvedBy], [true, { login: "alice" }]);
+    const other = comment(2, { resolver: { login: "bob" } });
+    const [mixed] = await list([comment(1, { resolver }), other]);
+    assert.deepEqual([mixed?.resolved, mixed?.resolvedBy], [true, null], "no single person");
     assert.equal((await list([comment(1, { resolver }), comment(2)]))[0]?.resolved, false);
     assert.equal((await list([comment(1, { resolver: {} })]))[0]?.resolved, false);
   });
