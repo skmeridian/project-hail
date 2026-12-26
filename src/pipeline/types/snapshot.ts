@@ -121,6 +121,8 @@ export interface ApproverRole {
   readonly accountId: string;
   /** `unread`: a source of roles could not be read, and none that was read allows it. Never an approval. */
   readonly mayApprove: "yes" | "no" | "unread";
+  /** What kept a source from being read may pass by itself: a rate limit or a fault of the code host. */
+  readonly mayPass?: true;
 }
 
 /** Approvals that were given before the pull request was pointed at another base branch. */

@@ -362,6 +362,28 @@ describe("run.merge handler: the gate", () => {
       assert.equal(await post(s), 1);
     });
 
+    it("not while a rate limit hides who opted in: no merge and no notice until it is known", async () => {
+      const s = scene(needs(BOT));
+      s.h.host.fail("editHistory.labelAppliedBy", "rate_limited", { times: 1 });
+      const limited = await s.run();
+      assert.deepEqual([limited.result, limited.job.outcome], ["requeued", null]);
+      assert.deepEqual(notices(limited.queued), []);
+      assert.deepEqual(s.h.host.callsTo("merge.merge"), []);
+      s.h.clock.advance(60_000);
+      assert.deepEqual(
+        notices((await s.run()).queued).map((job) => job.payload["reason"]),
+        ["approvals-missing"],
+      );
+    });
+
+    it("tries again when the code host fails for a moment while it says who opted in", async () => {
+      const s = scene();
+      s.h.host.fail("editHistory.labelAppliedBy", "transient", { times: 1 });
+      const { result, job } = await s.run();
+      assert.deepEqual([result, job.state, job.outcome], ["retry", "queued", null]);
+      assert.deepEqual(s.h.host.writes(), []);
+    });
+
     it("after a person's push: quiet, and one notice when the wait ends", async () => {
       const s = scene(needs({ login: "alice", id: "u-alice", isBot: false }));
       assert.deepEqual(notices((await s.run()).queued), []);

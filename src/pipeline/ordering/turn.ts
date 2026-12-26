@@ -1,7 +1,7 @@
 import type { JobKind } from "../../core/types.js";
 import type { ChangedFile } from "../../forge/types.js";
 import type { GateDecision } from "../gate/evaluate.js";
-import type { Blocker, Readable } from "../types.js";
+import type { Blocker, NoticeKind, Readable } from "../types.js";
 import type { LineEntry } from "./line.js";
 
 /**
@@ -56,28 +56,39 @@ export function holds({ heldForMs, waits }: LineEntry, { maxWaitMs }: MergeOrder
 
 const SCANS = ["secrets-clean", "vulns-within-policy"];
 
-/** Reasons of a `wait`, `retry` or `park` that end without a person: a check, a review by a machine, a read. */
+/**
+ * Reasons of a `wait`, `retry` or `park` that end without a person: a check, a
+ * review by a machine, a read that failed for the moment. One of them can be
+ * marked with `holdsNobody` when that is not so this time.
+ *
+ * `ci-scripts-pending` waits for the scan only. What the scan finds may need
+ * an approval, and then the reason is the missing approval.
+ */
 export const ENDS_BY_ITSELF: ReadonlySet<string> = new Set([
-  ...["checks-pending", "checks-transient", "checks-unreadable", "checks-wrong-head"],
-  ...["external-pending", "mergeability-unknown", "base-drift-unknown", "last-pusher-unknown"],
-  ...["new-comments", "command-role-unread", "ci-scripts-pending", "stale"],
+  ...["checks-pending", "checks-transient", "checks-wrong-head", "ci-scripts-pending"],
+  ...["external-pending", "mergeability-unknown", "new-comments", "stale"],
   ...["risky-change-approver-unread", "risky-change-stale"],
-  ...["rate-limited", "read-transient", "unreadable"],
-  ...SCANS.flatMap((id) => [`${id}-pending`, `${id}-stale`, `${id}-unreadable`]),
+  ...["rate-limited", "read-transient"],
+  ...SCANS.flatMap((id) => [`${id}-pending`, `${id}-stale`]),
 ]);
 
 /**
  * Those that need a person, or another pull request. The list decides
  * nothing: whatever is not in {@link ENDS_BY_ITSELF} leaves. It is here so
  * that a test can ask for a decision about every new reason.
+ *
+ * What is "unreadable" or "unknown" is here, because a read that fails for
+ * the moment never gets such a reason: the job is tried again, or the reason
+ * is one of a transient error or a rate limit. What is left is a missing
+ * permission or a code host that does not say it. An approval at a commit is
+ * younger than its push, so a pusher who is still unknown then stays unknown.
  */
 export const NEEDS_SOMEBODY: ReadonlySet<string> = new Set([
   ...["approvals-after-push", "approvals-missing", "risky-change-unapproved"],
   ...["base-stacked", "checks-missing", "draft", "push-permission-unknown"],
+  ...["base-drift-unknown", "checks-unreadable", "command-role-unread", "last-pusher-unknown"],
+  ...["unreadable", ...SCANS.map((id) => `${id}-unreadable`)],
 ]);
-
-/** A rule of the repository that could not be read; a rule that waits for an approval has no such ending. */
-const RULE_UNREAD = /^rule-.+-unreadable$/u;
 
 /** What a gate decision means for a pull request's place in the line. */
 export type LineMove = "turn" | "keep" | "leave";
@@ -86,11 +97,20 @@ export type LineMove = "turn" | "keep" | "leave";
 const UPDATES: readonly (JobKind | undefined)[] = ["run.resolve-conflict", "run.update-branch"];
 const REVIEWS: readonly (JobKind | undefined)[] = ["run.internal-review", "run.external-review"];
 
+/** Notices of the loop's limits: no step goes on before a person allows it. */
+const LIMITS: readonly NoticeKind[] = ["limit-reached", "limit-parked"];
+
+/** Whether a notice of this kind, posted by `step`, says that no update of the branch gets any further at its commit. Pure. */
+export function endsUpdates(kind: NoticeKind, step: string | null): boolean {
+  return UPDATES.some((update) => update === step) || LIMITS.includes(kind);
+}
+
 /** Whether Hail or another machine ends this stop, without a fix and without a person. */
-function endsByItself({ stop, reason, routeTo }: Blocker): boolean {
+function endsByItself({ stop, reason, routeTo, holdsNobody }: Blocker): boolean {
+  if (holdsNobody === true) return false;
   if (stop === "route") return UPDATES.includes(routeTo) || REVIEWS.includes(routeTo);
   if (stop === "refuse" || stop === "skip") return false;
-  return ENDS_BY_ITSELF.has(reason) || RULE_UNREAD.test(reason);
+  return ENDS_BY_ITSELF.has(reason);
 }
 
 /**

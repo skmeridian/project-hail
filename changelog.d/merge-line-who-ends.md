@@ -1,0 +1,2 @@
+Added: In the merge order (not in use yet), a pull request also gives up its place when a check waits for a person, when the external review is late, when something cannot be read for good, or when its update ended in a notice.
+Fixed: When the code host fails for a moment while Hail reads who opted a pull request in, the merge check is tried again soon and no longer waits as if that could never be read.

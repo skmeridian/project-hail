@@ -9,6 +9,13 @@ import {
 } from "../../../src/pipeline/checks/index.js";
 import { HEAD, OTHER_HEAD } from "./fixtures.js";
 
+it("keeps what the host says about a check that waits for a person, while it waits", () => {
+  const raw = { name: "deploy", headSha: HEAD, awaitsPerson: true } as const;
+  assert.equal(normaliseCheck({ ...raw, status: "queued" }, HEAD).awaitsPerson, true);
+  assert.equal(normaliseCheck({ ...raw, status: "in_progress" }, HEAD).awaitsPerson, undefined);
+  assert.equal(normaliseCheck({ ...raw, status: "queued" }, OTHER_HEAD).awaitsPerson, undefined);
+});
+
 describe("normaliseCheck", () => {
   const cases: readonly (readonly [
     raw: Omit<RawCheck, "name">,

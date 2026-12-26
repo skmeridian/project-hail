@@ -134,6 +134,15 @@ describe("checksInputOf", () => {
     checksInputOf(repoOf(configured(repo)), pull(), runs);
   const bound = { checks: { required: [{ name: "build", source: "15368" }] } };
 
+  it("says when a required check waits for a person, and nothing about one that is not required", () => {
+    const at = { headSha: HEAD, sourceId: "15368" };
+    const held = { ...at, name: "build", status: "queued", awaitsPerson: true } as const;
+    const answer = verdict(bound, { ok: true, value: [held] });
+    assert.deepEqual([answer.verdict, answer.awaitsPerson], ["pending", true]);
+    const other = verdict(bound, { ok: true, value: [run(), { ...held, name: "deploy" }] });
+    assert.deepEqual([other.verdict, other.awaitsPerson], ["green", undefined]);
+  });
+
   it("is green only for a passing result at this head from the bound producer", () => {
     assert.equal(verdict(bound, { ok: true, value: [run()] }).verdict, "green");
     const other = verdict(bound, { ok: true, value: [run({ sourceId: "999" })] });

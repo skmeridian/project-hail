@@ -215,6 +215,12 @@ export const NOTICE_EFFECT = "notice";
 /** The effect kind recording that a terminal notice stands at a head (key: the head). Written by the notice handler. */
 export const TERMINAL_NOTICE_EFFECT = "notice.terminal";
 
+/**
+ * The effect kind recording that no update of the branch gets any further at a head, because one ended in a
+ * notice there or a limit was reached (key: the head). A row of its own: the first terminal notice keeps its row.
+ */
+export const UPDATE_ENDED_EFFECT = "update-ended";
+
 /** Queued or claimed jobs of a thread other than the one running. */
 export async function otherLiveJobs(deps: HandlerDeps, self: Job): Promise<Job[]> {
   const jobs = await deps.jobs.list({ threadKey: self.threadKey, states: ["queued", "claimed"] });

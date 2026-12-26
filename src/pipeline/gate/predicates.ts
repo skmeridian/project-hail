@@ -74,6 +74,10 @@ function route(
   return { predicate, reason, message, stop: "route", routeTo };
 }
 
+/** Marks a stop that keeps no place in the merge line this time. */
+const holdsNobodyIf = (so: boolean | undefined, blocker: StrictBlocker): StrictBlocker =>
+  so === true ? { ...blocker, holdsNobody: true } : blocker;
+
 /**
  * The author is on the trusted-author allowlist. First in the list: nothing
  * else is worth evaluating for a pull request Hail may not act on. Not being
@@ -259,11 +263,14 @@ export const externalReview: Predicate = {
     }
     const verdict = read.value;
     if (verdict === null) {
-      return route(
-        "external-review",
-        "external-missing",
-        "No external review is recorded for the current commit.",
-        "run.external-review",
+      return holdsNobodyIf(
+        context.inputs.externalLate,
+        route(
+          "external-review",
+          "external-missing",
+          "No external review is recorded for the current commit.",
+          "run.external-review",
+        ),
       );
     }
     switch (verdict.kind) {
@@ -284,11 +291,14 @@ export const externalReview: Predicate = {
           "run.fixer",
         );
       case "waiting":
-        return block(
-          "external-review",
-          "external-pending",
-          "An external review is still pending.",
-          "park",
+        return holdsNobodyIf(
+          context.inputs.externalLate,
+          block(
+            "external-review",
+            "external-pending",
+            "An external review is still pending.",
+            "park",
+          ),
         );
       case "stalled":
         return block(
@@ -504,13 +514,16 @@ export const checksGreen: Predicate = {
         return "pass";
       case "pending":
         // One reason code for both, so a check that starts late does not start a new waiting time.
-        return block(
-          id,
-          "checks-pending",
-          checks.reason === "checks-not-reported"
-            ? "A required check has not reported yet."
-            : "Required checks are still running.",
-          "park",
+        return holdsNobodyIf(
+          checks.awaitsPerson,
+          block(
+            id,
+            "checks-pending",
+            checks.reason === "checks-not-reported"
+              ? "A required check has not reported yet."
+              : "Required checks are still running.",
+            "park",
+          ),
         );
       case "missing":
         if (checks.reason === "required-unbound") {
