@@ -153,7 +153,8 @@ describe("composeCheckouts", () => {
         "base work",
       );
       const found = await checkout.baseChanges(limits);
-      assert.equal(found?.baseTip, baseTip);
+      assert.ok(found !== null && found !== "unknown");
+      assert.equal(found.baseTip, baseTip);
       assert.deepEqual(
         found.files.map(({ path: file, diff }) => [file, /^\+on the base$/mu.test(diff ?? "")]),
         [["src/shared.txt", true]],

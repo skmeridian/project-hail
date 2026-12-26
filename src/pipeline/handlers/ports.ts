@@ -157,9 +157,11 @@ export interface Checkout {
   contains(sha: string): Promise<boolean>;
   /**
    * What the base branch, read from the remote now, did to the files of this
-   * change since the two parted. Null when it touched none of them.
+   * change since the two parted. Null when it touched none of them;
+   * `"unknown"` when the two have no commit in common, which is a doubt and
+   * never "none".
    */
-  baseChanges(limits: BaseChangeLimits): Promise<BaseChanges | null>;
+  baseChanges(limits: BaseChangeLimits): Promise<BaseChanges | "unknown" | null>;
   /** The new files of this change whose name or number the base, read from the remote now, has given away. */
   takenNames(): Promise<readonly TakenName[]>;
   /** The checkout's row in the resource ledger. A process that runs in it is registered as depending on it. */

@@ -264,7 +264,7 @@ export class FakeCheckouts {
   /** The commits in the history of every checked out head. */
   history: readonly string[] = [];
   /** What the base did to the files of the change, and the limits each review asked with. */
-  baseChanges: BaseChanges | null = null;
+  baseChanges: BaseChanges | "unknown" | null = null;
   readonly baseLimits: BaseChangeLimits[] = [];
   baseFailure: Error | null = null;
   taken: readonly TakenName[] = [];

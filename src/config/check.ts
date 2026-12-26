@@ -11,6 +11,7 @@ import { noPassWarnings } from "./checks/noPass.js";
 import { readTokenNotes } from "./checks/readToken.js";
 import { noRequiredCheckFindings } from "./checks/noRequiredCheck.js";
 import { secretDeclarations } from "./checks/secrets.js";
+import { sharedWordNotes } from "./checks/sharedWords.js";
 import { unboundCheckWarnings } from "./checks/unboundChecks.js";
 import { workerStartProblems } from "./checks/workerStart.js";
 import { ConfigError, formatPath, issueLines } from "./errors.js";
@@ -321,6 +322,7 @@ export function checkConfig(source: unknown): ConfigCheck {
       ...claimTestNotes(config),
       ...unreadHostRuleNotes(config),
       ...repoOffNotes(config),
+      ...sharedWordNotes(config),
       ...readTokenNotes(config),
     ],
     stages: Object.values(repos).map(stagesOf),

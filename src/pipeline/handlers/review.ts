@@ -54,6 +54,7 @@ import {
   stillNeededDetail,
   supersededQuestion,
   withBaseChangeNote,
+  withUnknownBaseNote,
 } from "./superseded.js";
 import { takenNamesFindings } from "./takenNames.js";
 import { SHADOW_FLAG } from "./effect.js";
@@ -73,6 +74,8 @@ const REVIEW_KIND = "run.internal-review";
  * Opens the checkout and reads from it what the base did to the same files.
  * `baseChanges` is null when there is nothing to ask: no such file, or an
  * earlier review among `history` or a person has answered the same.
+ * `baseUnknown` when git cannot tell: then nothing is asked either, and the
+ * review has to say so.
  */
 async function openMaterial(
   deps: AgentStepDeps,
@@ -83,13 +86,17 @@ async function openMaterial(
   const checkout = await subject.checkout();
   try {
     const limits = settings.baseChanges;
-    if (limits === null) return { checkout, baseChanges: null, taken: [] };
+    if (limits === null) return { checkout, baseChanges: null, baseUnknown: false, taken: [] };
     const taken = await checkout.takenNames();
     if (taken.length > 0) {
       ctx.log.event("review.names-taken", { head: subject.headSha, files: taken.length });
     }
     const found = await checkout.baseChanges(limits);
-    if (found === null) return { checkout, baseChanges: null, taken };
+    if (found === "unknown") {
+      ctx.log.event("review.base-unknown", { head: subject.headSha });
+      return { checkout, baseChanges: null, baseUnknown: true, taken };
+    }
+    if (found === null) return { checkout, baseChanges: null, baseUnknown: false, taken };
     const { baseTip: base, files } = found;
     const asked =
       !answeredBefore(history, found) &&
@@ -97,7 +104,7 @@ async function openMaterial(
     const shown = files.filter(({ diff }) => diff !== null).length;
     const fields = { head: subject.headSha, base, files: files.length, shown, asked };
     ctx.log.event("review.base-changed", fields);
-    return { checkout, baseChanges: asked ? found : null, taken };
+    return { checkout, baseChanges: asked ? found : null, baseUnknown: false, taken };
   } catch (error) {
     await checkout.release();
     throw error;
@@ -121,6 +128,7 @@ async function runReview(
       readonly ticket: Ticket;
       readonly rendered: RenderedPrompt;
       readonly baseChanges: BaseChanges | null;
+      readonly baseUnknown: boolean;
       readonly taken: readonly TakenName[];
     }
   | TicketRefusal
@@ -135,7 +143,7 @@ async function runReview(
     await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
     throw error;
   }
-  const { checkout, baseChanges, taken } = material;
+  const { checkout, baseChanges, baseUnknown, taken } = material;
   let processLeft = false;
   try {
     await ctx.heartbeat();
@@ -186,7 +194,7 @@ async function runReview(
       const findings = settleSuperseded(parsed.value.findings, baseChanges !== null);
       parsed = { ok: true, value: { ...parsed.value, findings } };
     }
-    return { parsed, result, ticket: used, rendered, baseChanges, taken };
+    return { parsed, result, ticket: used, rendered, baseChanges, baseUnknown, taken };
   } finally {
     await checkout.release({ processLeft });
   }
@@ -453,8 +461,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       return unusableStop(decision.reason, decision.detail);
     }
 
+    const said = ran.parsed.ok ? ran.parsed.value.summary : "";
     const summary = withIgnoredSpecNote(
-      withBaseChangeNote(ran.parsed.ok ? ran.parsed.value.summary : "", baseChanges),
+      ran.baseUnknown ? withUnknownBaseNote(said) : withBaseChangeNote(said, baseChanges),
       instructions,
     );
     const reported = [...decision.blocking, ...decision.minor];
