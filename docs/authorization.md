@@ -105,7 +105,7 @@ A role that cannot be read is never an approval. If it would decide, the gate sa
 
 **Not used by `hail worker` yet.** It does not evaluate these rules. While one of them is `required`, or a setting asks for an approval, it blocks every merge with a notice that names the setting.
 
-A request for changes is judged apart from this. It blocks the merge whatever role the person has. One by a bot does not: that is an account the code host marks as a bot, Hail's own account, or one listed under `foreign_bots`.
+A request for changes is judged apart from this. It blocks the merge when the person has write access or any role in Hail ([details](merging.md#whose-request-blocks)). One by a bot does not: that is an account the code host marks as a bot, Hail's own account, or one listed under `foreign_bots`.
 
 An [external reviewer](reviewers.md) is different: there the operator lists the accounts by id, at least one, and only their reviews count. Hail does not ask for their role, so list only people whose approval should count.
 
