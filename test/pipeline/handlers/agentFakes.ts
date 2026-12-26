@@ -28,6 +28,7 @@ import type { ChangeMeasure } from "../../../src/pipeline/limits/sizeTypes.js";
 import type {
   BaseChangeLimits,
   BaseChanges,
+  TakenName,
   AgentAccount,
   AgentRepoSettings,
   AgentStepPorts,
@@ -268,6 +269,7 @@ export class FakeCheckouts {
   baseChanges: BaseChanges | "unknown" | null = null;
   readonly baseLimits: BaseChangeLimits[] = [];
   baseFailure: Error | null = null;
+  taken: readonly TakenName[] = [];
 
   acquire(request: CheckoutRequest): Promise<Checkout> {
     if (this.failWith !== null) return Promise.reject(this.failWith);
@@ -276,6 +278,7 @@ export class FakeCheckouts {
       cwd: `checkout-${String(this.acquired.length)}`,
       scratchDir: `scratch-${String(this.acquired.length)}`,
       contains: (sha) => Promise.resolve(this.history.includes(sha)),
+      takenNames: () => Promise.resolve(this.taken),
       baseChanges: (limits) => {
         this.baseLimits.push(limits);
         if (this.baseFailure !== null) return Promise.reject(this.baseFailure);
@@ -326,6 +329,7 @@ export class FakeUnpushedCheckouts {
         : {
             contains: () => Promise.resolve(false),
             baseChanges: () => Promise.resolve(this.baseChanges),
+            takenNames: () => Promise.resolve([]),
             ...{
               cwd: "unpushed-checkout",
               scratchDir: "unpushed-scratch",
@@ -397,6 +401,7 @@ export class FakeFixCheckouts {
       scratchDir: "scratch",
       contains: () => Promise.resolve(false),
       baseChanges: () => Promise.resolve(null),
+      takenNames: () => Promise.resolve([]),
       workspaceId: "res-1",
       release: ({ processLeft = false } = {}) => {
         this.released += 1;
@@ -641,6 +646,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       checkouts,
       unpushedCheckouts,
       fixCheckouts,
+      sync: { acquire: () => Promise.reject(new Error("no branch update is scripted")) },
       hostName: "test-host",
       transcriptFor: ({ threadKey, role }) => `/host/transcripts/${threadKey}/${role}.log`,
       newNonce: () => {

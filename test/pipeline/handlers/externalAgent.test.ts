@@ -188,6 +188,17 @@ describe("run.external-agent handler", () => {
     }
   });
 
+  it("tells the agent nothing about names the base has given away, and reports none", async () => {
+    const s = scene();
+    const path = "migrations/007_widget.sql";
+    s.h.agent.checkouts.taken = [{ path, takenBy: "migrations/007_other.sql" }];
+    s.h.agent.agents.script(reviewed("pass"));
+    await s.ask();
+    assert.doesNotMatch(s.h.agent.agents.calls[0]?.request.prompt ?? "", /007_|already taken/u);
+    assert.doesNotMatch(s.comments()[0] ?? "", /007_/u);
+    assert.ok(!s.h.events().includes("review.names-taken"));
+  });
+
   it("hands blocking findings to the fixer with their text, and minor ones only to the comment", async () => {
     const s = scene();
     s.h.agent.agents.script(reviewed("changes"));

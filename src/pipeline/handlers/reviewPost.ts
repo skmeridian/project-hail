@@ -41,6 +41,8 @@ export interface ReviewPosting {
   readonly advisory: boolean;
   readonly summary: string;
   readonly findings: readonly Finding[];
+  /** How many earlier reviews of this commit found the change superseded. */
+  readonly supersededBefore: number;
   /** The external reviewer a local agent answered for, and which request it was. Absent: the internal review. */
   readonly reviewer?: { readonly id: string; readonly attempt: number };
 }
@@ -58,15 +60,16 @@ export const WRITTEN_BY_OWN_AGENT =
 export function reviewHeading({
   headSha,
   base,
+  supersededBefore,
   reviewer,
-}: Pick<ReviewPosting, "headSha" | "base" | "reviewer">): string {
+}: Pick<ReviewPosting, "headSha" | "base" | "supersededBefore" | "reviewer">): string {
   const commit = headSha.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12);
   if (reviewer !== undefined) {
     const again = reviewer.attempt > 1 ? `, request ${String(reviewer.attempt)}` : "";
     return `**External review of \`${commit}\` by \`${reviewer.id.replaceAll("`", "")}\`${again}**`;
   }
   const against = base.branch === null ? "" : ` against ${inlineName(base.branch)}`;
-  return `**Review of \`${commit}\`**${against}`;
+  return `**${supersededBefore > 0 ? "New review" : "Review"} of \`${commit}\`**${against}`;
 }
 
 /**
@@ -114,20 +117,34 @@ export function renderReview(posting: ReviewPosting, settings: PostSettings): st
   return marker === null ? body : `${body}\n\n${marker}`;
 }
 
-/** Names one post: the head, and the diff that was reviewed there, with its branch when the review is about that. */
-function postId({ headSha, base }: Pick<ReviewPosting, "headSha" | "base">): {
+/**
+ * Names one post: the head, the diff that was reviewed there, with its branch when the review is about that or follows
+ * a "superseded", and which review it is after one.
+ */
+function postId({
+  headSha,
+  base,
+  supersededBefore,
+}: Pick<ReviewPosting, "headSha" | "base" | "supersededBefore">): Readonly<
+  Record<string, string>
+> & {
   readonly head: string;
-  readonly diff: string;
 } {
-  const branch = base.branchOnly === true ? `-${diffHash(base.branch ?? "").slice(0, 8)}` : "";
-  return { head: headSha, diff: `${(base.diff ?? "").slice(0, 16)}${branch}` };
+  // After a "superseded" each branch gets a review of its own, also when both have the same diff.
+  const ownBranch = base.branchOnly === true || supersededBefore > 0;
+  const branch = ownBranch ? `-${diffHash(base.branch ?? "").slice(0, 8)}` : "";
+  return {
+    head: headSha,
+    diff: `${(base.diff ?? "").slice(0, 16)}${branch}`,
+    ...(supersededBefore > 0 ? { after: String(supersededBefore) } : {}),
+  };
 }
 
 function reviewMarker(posting: ReviewPosting, settings: PostSettings): string | null {
   const { headSha: head, reviewer } = posting;
   if (settings.markerNamespace === null) return null;
   return reviewer === undefined
-    ? formatMarker(settings.markerNamespace, "review", { ...postId(posting) })
+    ? formatMarker(settings.markerNamespace, "review", postId(posting))
     : formatMarker(settings.markerNamespace, "external-review", {
         reviewer: reviewer.id,
         head,
@@ -157,7 +174,8 @@ export interface Scene {
  *
  * Invariants (`postOnce` holds them; this names the post):
  * - Consent is read again immediately before the post.
- * - The effect ledger, keyed by thread, head and diff and fenced by the job's
+ * - The effect ledger, keyed by thread, head and diff (and apart for the
+ *   review that follows one that found the change superseded) and fenced by the job's
  *   lease and the ownership epoch, decides whether the write runs; a
  *   repeated job posts nothing.
  * - An earlier attempt whose outcome is unknown is settled by reading the
@@ -174,12 +192,12 @@ export function postReview(
 ): Promise<PostResult> {
   const { settings } = scene;
   const needle = reviewNeedle(posting, settings);
-  const { head, diff } = postId(posting);
+  const id = postId(posting);
   return postOnce(deps.kit, scene.ctx, scene.scope, {
     threadKey: scene.threadKey,
     effectKind: REVIEW_POST_EFFECT,
-    effectKey: `${head}:${diff}`,
-    head,
+    effectKey: Object.values(id).join(":"),
+    head: id.head,
     body: renderReview(posting, settings),
     isThisPost: (comment) => comment.body.includes(needle),
   });
@@ -207,11 +225,14 @@ export async function publish(
   verdict: "pass" | "changes",
   summary: string,
   findings: readonly Finding[],
+  supersededBefore: number,
 ): Promise<OutcomeWithFollowUps> {
   const { threadKey, settings } = scene;
   const { headSha } = on;
   const advisory = settings.stages.internal === "advisory";
-  const posted = await postReview(deps, scene, { ...on, verdict, advisory, summary, findings });
+  const posted = await postReview(deps, scene, {
+    ...{ ...on, verdict, advisory, summary, findings, supersededBefore },
+  });
   // The verdict is recorded: the job that comes back only posts it and routes on.
   if (posted === "not-owned") throw ownershipLost();
   if (posted === "no-consent") {
@@ -231,11 +252,8 @@ export async function publish(
   const routed = afterVerdict(settings, verdict, findings);
   if (routed.next === "onward") return done(routed.reason, onward);
   if (routed.next === "fix") return done(routed.reason, stepJob("run.fixer", threadKey, headSha));
-  return personStop(
-    routed.next,
-    { threadKey, head: headSha, retryTag: settings.retryTag },
-    findings,
-  );
+  const at = { threadKey, head: headSha, retryTag: settings.retryTag };
+  return personStop(routed.next, at, findings, scene.scope.settings.tags.review);
 }
 
 /** The one notice of a verdict that only a person can settle. */
@@ -243,8 +261,9 @@ export function personStop(
   next: "size" | "superseded",
   at: NoticeContext,
   findings: readonly Finding[],
+  reviewTag: string,
 ): OutcomeWithFollowUps {
-  return next === "size" ? sizeStop(at, findings) : supersededStop(at);
+  return next === "size" ? sizeStop(at, findings) : supersededStop(at, reviewTag);
 }
 
 /** Where a verdict sends the thread: past the review, to the fixer, or to a person. Pure. */
