@@ -103,6 +103,13 @@ async function ruleFindings(asked: Asked, branch: string): Promise<void> {
       },
       { mode, strategy },
     );
+    const onLast = rules.leftToHost?.some(({ terms }) => terms?.queueOnLast === true) === true;
+    if (settings.checks.publish.enabled && onLast) {
+      const message =
+        "the merge queue of the default branch merges a group once its last commit passes. An entry that Hail's check stops " +
+        'could still be merged with the group. Switch on "Only merge non-failing pull requests" in the merge queue rule';
+      found.warnings.push({ path, message });
+    }
     const every = "The gate refuses every merge into the default branch.";
     if (refusal !== null) found.warnings.push({ path, message: `${every} ${refusal.message}` });
     const unknown = rules.unevaluated?.length ?? 0;
