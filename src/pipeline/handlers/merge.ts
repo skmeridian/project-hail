@@ -384,7 +384,7 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
   }
   return ended(outcome.reason, "the code host did not merge", [
     tell(run, outcome.reason, "The code host refused to merge the pull request.", [
-      `Check the merge requirements on the code host, then comment \`${run.scope.settings.tags.retry}\` or merge by hand.`,
+      `Check the merge requirements on the code host, or merge by hand. When they hold, comment \`${run.scope.settings.tags.retry}\`.`,
     ]),
   ]);
 }
@@ -416,7 +416,7 @@ async function refused(
     run,
     notice ??
       stopNotice(run, reason, "A merge condition does not hold.", [
-        `Resolve the condition, then comment \`${run.scope.settings.tags.retry}\`.`,
+        `Resolve the condition. Then comment \`${run.scope.settings.tags.retry}\`.`,
       ]),
   );
   // An operator's stop of all merging has no known end, so it is a "no" and not an "if".

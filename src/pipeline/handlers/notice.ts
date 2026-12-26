@@ -15,6 +15,7 @@ import { gateDepsOf } from "./gateFacts.js";
 import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
+import { withPossibleRetry } from "./retryAdvice.js";
 import { recordStop } from "./shadowDecision.js";
 
 /** How often a stop is tried again only because its row in the list of shadow decisions could not be written. */
@@ -134,6 +135,8 @@ function invalid(ctx: HandlerContext): Outcome {
  *   outbound guard, and whom it mentions: see `postNotice`.
  * - A repository that is lost before the post goes out puts the job back in
  *   the queue; its owner then posts the notice, still only once.
+ * - It never recommends a retry that a limit would stop at once: see
+ *   `withPossibleRetry`.
  * - A stop is about one head. When the pull request has moved on, the
  *   notice is void and is not posted.
  * - A stop that was posted is recorded as the thread's terminal notice at
@@ -154,15 +157,16 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
   const { payload } = ctx.job;
   const head = text(payload, "headSha") ?? pr.headSha;
-  const notice = await noticeFor(deps, scope, threadKey, payload, head);
-  if (notice === null) return invalid(ctx);
-  const informational = INFORMATIONAL_NOTICES.includes(notice.kind);
-  if (pr.state !== "open" && notice.kind !== "merged") {
+  const asked = await noticeFor(deps, scope, threadKey, payload, head);
+  if (asked === null) return invalid(ctx);
+  const informational = INFORMATIONAL_NOTICES.includes(asked.kind);
+  if (pr.state !== "open" && asked.kind !== "merged") {
     return ignore(ctx, "notice.skipped", "pr-closed", "the pull request is not open");
   }
   if (!informational && head !== pr.headSha) {
     return ignore(ctx, "notice.skipped", "head-moved", "the stop was at a commit the head left");
   }
+  const notice = await withPossibleRetry({ deps, scope, log: ctx.log }, asked, payload);
   // A wait that runs out after a stop was announced at this head tells nobody anything new: the
   // human already has the next move, and one stop is one notice.
   const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
