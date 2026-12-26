@@ -132,6 +132,9 @@ type Scene = ReturnType<typeof conflicting>;
 function assertUntried(s: Scene, outcome: OutcomeWithFollowUps, reason: string): void {
   assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
   assert.match(s.reasons(outcome).join(), new RegExp(`"${reason}"`, "u"));
+  // Either of them takes the pull request out of the merge line.
+  const leaves = /"notice":"limit-reached"|"endedStep":"run\.(resolve-conflict|update-branch)"/u;
+  assert.match(s.reasons(outcome).join(), leaves);
   assert.equal(s.w.agents.calls.length, 0);
   assert.deepEqual(s.counted(), []);
   assert.deepEqual(s.pushes(), []);
@@ -349,6 +352,7 @@ test("an agent that fails is one notice, and not run again for the same two comm
       assert.match(said, new RegExp(`"${reason}"`, "u"));
       assert.match(said, /Conflicted before in this pull request/u);
       assert.doesNotMatch(said, /UNTRUSTED-WORDS/u);
+      assert.match(said, /"endedStep":"run\.resolve-conflict"/u, "it holds nobody back in line");
       assert.deepEqual(counted(), ["started"]);
       assert.deepEqual(pushes(), []);
       assert.equal(w.sync.released, 1);

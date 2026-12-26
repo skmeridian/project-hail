@@ -29,6 +29,7 @@ import type { ConflictCheckout, LaidOutConflict, ResolvePorts, SyncSettings } fr
 import {
   alreadyShadowed,
   barred,
+  endingStep,
   headChanged,
   idle,
   noLongerWanted,
@@ -56,7 +57,7 @@ function unsettled(
     { reason, what: "The conflict with the base branch was not resolved.", why },
     ["Merge the base branch into this branch, settle the conflict and push."],
   );
-  return stopWith(notice, "the conflict was not resolved");
+  return endingStep("run.resolve-conflict", stopWith(notice, "the conflict was not resolved"));
 }
 
 /**
@@ -292,7 +293,8 @@ async function resolve(
   });
   const turn = turnOf(deps, ctx, update, attempt);
   const ticket = await openTicket(deps, turn);
-  if ("kind" in ticket) return { outcome: refusalStop(ticket, at) };
+  if ("kind" in ticket)
+    return { outcome: endingStep("run.resolve-conflict", refusalStop(ticket, at)) };
   const evidence = { mayHaveStarted: false };
   const run: TurnRun = {
     ...{ prompt: prompt.text, nonce, headSha, evidence, watch: watchRuns(deps.kit, ctx) },
@@ -317,7 +319,8 @@ async function resolve(
   } finally {
     if (!evidence.mayHaveStarted) await tries.returned(merge);
   }
-  if (first.kind !== "ran") return { outcome: refusalStop(first, at) };
+  if (first.kind !== "ran")
+    return { outcome: endingStep("run.resolve-conflict", refusalStop(first, at)) };
   const started = [...first.started];
   const read = ({ result }: Extract<TurnOutcome, { kind: "ran" }>) =>
     result.ok ? parseResult("resolve", result.finalMessage, { nonce }) : null;
