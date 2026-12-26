@@ -319,7 +319,8 @@ export async function composeWorker(
     loopGovernor: options.loopGovernor ?? loopGovernor,
     agentStep,
     mergeStep: composeGateStep({
-      ...{ config, forges, db, clock, log, scans, runtimeConfig, registry: secrets },
+      ...{ config, forges, db, effects, clock, log, scans, runtimeConfig },
+      registry: secrets,
     }),
     metrics: {
       inc: (name, labels, value) => {

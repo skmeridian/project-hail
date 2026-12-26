@@ -14,7 +14,9 @@ import type { ChainReading } from "./externalChain.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
 import { answerDetail, baseDetail, readReviewedBase } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
-import { stepJob } from "./stages.js";
+import { baseChange, noteBase } from "./baseSeen.js";
+import { firstStage, stepJob } from "./stages.js";
+import { voidStops } from "./startOver.js";
 import { TERMINAL_NOTICE_EFFECT, ignore, isOutcome, stopJob } from "./common.js";
 import { isDone } from "./effect.js";
 import { PARK_LOOK_MS } from "./gate.js";
@@ -160,6 +162,8 @@ async function recordVerdicts(
  * - Nobody is asked before the loop governor agreed to one more `external`
  *   round, and a request that ended without a verdict spends the commit's
  *   allowance the governor reads.
+ * - On another base branch than the one last seen at this head nothing is
+ *   asked or recorded: the thread starts over, with the internal review first.
  * - `advisory`: verdicts are recorded and never block; the thread goes on to the gate.
  */
 export function externalReviewHandler(deps: StageDeps): Handler {
@@ -201,6 +205,19 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       );
     }
 
+    const rebased = await noteBase(deps, target, threadKey, pr, async (askAgain) => {
+      await voidStops(deps, threadKey, head, askAgain);
+    });
+    if (rebased) {
+      const first = stepJob(firstStage(deps.stages(ref.repo)), threadKey, head);
+      return {
+        kind: "superseded",
+        reason: "base-changed",
+        summary: "the pull request points at another base branch; the thread starts over",
+        followUps: [first],
+      };
+    }
+    const change = await baseChange(deps, target, threadKey, pr);
     const [activity, since] = await Promise.all([
       readActivity(deps, host, pr, threadKey),
       headSince(deps, target, threadKey, head),
@@ -209,7 +226,8 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     const govern = (step: "fix" | "external"): Promise<StageOutcome | null> =>
       externalLimit(deps, target, threadKey, step);
 
-    const chain = { deps, target, setup, threadKey, activity, headSince: since };
+    const at = { deps, target, setup, threadKey };
+    const chain = { ...at, activity, headSince: since, baseChange: change };
     let reading: ChainReading = await readChain(chain);
     const asks = reading.due.length > 0;
     // Consent is the last read of the code host before the first write.
