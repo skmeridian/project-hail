@@ -95,6 +95,24 @@ describe("createBudgetLedger", () => {
     ]);
   });
 
+  it("names a limit that is reached before a narrower one only this run is too large for", async () => {
+    const rule = { window: { kind: "per_day" as const }, unit: "tokens" as const, softRatio: 0.8 };
+    const rules = [
+      { ...rule, id: "repo-day", scope: "repo" as const, limit: 100 },
+      { ...rule, id: "all-day", scope: "global" as const, limit: 90 },
+    ];
+    const { budget } = createFakeBudgetLedger(rules, now);
+    const subject = { threadKey: "octo-org/widgets#7", repo: "octo-org/widgets", runner: "hosted" };
+    const size = (inputTokens: number) => ({ inputTokens, outputTokens: 0, estimated: true });
+    assert.ok((await budget.reserve({ ...subject, runId: "r1" }, size(85))).ok);
+    const narrow = await budget.reserve({ ...subject, runId: "r2" }, size(20));
+    assert.ok(!narrow.ok);
+    assert.deepEqual([narrow.status.limit.scope, narrow.status.projected], ["repo", 105]);
+    assert.ok((await budget.reserve({ ...subject, runId: "r3" }, size(5))).ok);
+    const reached = await budget.reserve({ ...subject, runId: "r4" }, size(20));
+    assert.equal(!reached.ok && reached.status.limit.scope, "global");
+  });
+
   it("holds the estimated cost on the ledger row", async () => {
     const { budget, usage } = createFakeBudgetLedger(CONTRACT_RULES, now);
     const subject = {
