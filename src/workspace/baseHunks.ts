@@ -43,6 +43,28 @@ export interface BothSides {
   readonly base: FileDiff;
 }
 
+/** Unchanged lines between a hunk of the base and the pull request's nearest one in that file; 0 where they meet. */
+const awayFrom = (own: FileDiff, hunk: FileDiff["hunks"][number]): number =>
+  Math.min(...own.hunks.map(({ from, to }) => Math.max(0, from - hunk.to, hunk.from - to)));
+
+/** The order of two distances, which can both be infinite: a side without a hunk is near nothing. */
+const byDistance = (a: number, b: number): number => (a === b ? 0 : a - b);
+
+/**
+ * The files in which the base worked nearest to the pull request, `maxFiles`
+ * at most. Files at the same distance keep their order.
+ */
+export function nearestFiles(files: readonly BothSides[], maxFiles: number): BothSides[] {
+  return files
+    .map((file) => ({
+      file,
+      away: Math.min(...file.base.hunks.map((hunk) => awayFrom(file.own, hunk))),
+    }))
+    .sort((a, b) => byDistance(a.away, b.away))
+    .slice(0, maxFiles)
+    .map(({ file }) => file);
+}
+
 /** What is shown of one file. */
 export interface ShownDiff {
   readonly text: string;
@@ -62,14 +84,10 @@ export function nearestHunks(
   const candidates = files.flatMap(({ path, own, base }) =>
     base.hunks.map((hunk, index) => ({
       ...{ path, index, base, cost: linesOf(hunk.text) },
-      away: Math.min(
-        ...own.hunks.map(({ from, to }) => Math.max(0, from - hunk.to, hunk.from - to)),
-      ),
+      away: awayFrom(own, hunk),
     })),
   );
-  const nearestFirst = candidates.sort(
-    (a, b) => (a.away === b.away ? 0 : a.away - b.away) || a.cost - b.cost,
-  );
+  const nearestFirst = candidates.sort((a, b) => byDistance(a.away, b.away) || a.cost - b.cost);
   const taken = new Map<string, Set<number>>();
   let left = maxLines;
   for (const { path, index, base, cost } of nearestFirst) {

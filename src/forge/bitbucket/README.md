@@ -10,7 +10,7 @@
 - Every network call goes through the injected transport. A pagination link is followed only when it stays under the configured API base.
 - Lists are complete or throw `truncated`. Reads throw `HostError`; they never return a default in place of an answer.
 - An account is identified by its UUID. Display names and nicknames are not unique and are never used for identity.
-- Commit ids handed to the rest of Hail are always the full 40 digits, although Bitbucket abbreviates them on pull request objects.
+- Commit ids handed to the rest of Hail are always full, although Bitbucket abbreviates them on pull request objects.
 - Tokens are held by the token provider and the transport and are never passed to agent processes.
 
 | File             | Holds                                                                  |

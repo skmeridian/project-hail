@@ -18,6 +18,7 @@
 | `vuln/commandSource.ts` | A `VulnSource` that runs an audit command through `AuditCommandRunner`                                                       |
 | `vuln/presets.ts`       | Bundled audit commands                                                                                                       |
 | `vuln/policy.ts`        | Introduced-versus-pre-existing policy                                                                                        |
+| `manifestChange.ts`     | Whether a changed `package.json` can alter what CI runs                                                                      |
 | `riskyChanges.ts`       | Risky-change path rules                                                                                                      |
 | `gate.ts`               | Gate predicates, the push decision, host-raised review findings                                                              |
 | `fromConfig.ts`         | Turns the configured `security` section into the settings these functions take                                               |

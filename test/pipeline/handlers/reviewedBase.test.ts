@@ -111,6 +111,11 @@ describe("a review counts for its base as well as for its commit", () => {
   it("a base that changes during the review: the result counts for the reviewed diff only", async () => {
     const w = world();
     w.host.setFiles(w.pr, FILES, { diff: OWN });
+    // The review is asked whether the change is still needed, about a base that is gone afterwards.
+    const file = { path: "src/widget.ts", blob: null, diff: null, partial: false };
+    w.checkouts.baseChanges = {
+      ...{ mergeBase: "a".repeat(40), baseTip: "b".repeat(40), files: [file] },
+    };
     w.agents.script((runner, request) => {
       retarget(w, "release", WITH_PARENT);
       return review("pass")(runner, request);
@@ -119,6 +124,8 @@ describe("a review counts for its base as well as for its commit", () => {
     assert.deepEqual([outcome.kind, outcome.reason], ["superseded", "base-changed"]);
     assert.deepEqual(followUpKinds(outcome), ["run.internal-review"]);
     assert.deepEqual(w.posted(), []);
+    assert.equal(w.log.events.filter(({ name }) => name === "review.retargeted").length, 1);
+    assert.equal(w.verdicts.rows[0]?.detail["stillNeededGiven"], undefined, "asked again");
     const tip = await w.host.repo.branchHead(w.pr.repo, "main");
     assert.deepEqual(bases(w), [{ branch: null, diff: diffHash(OWN), tip }]);
 

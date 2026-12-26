@@ -18,8 +18,9 @@ const REPAIR = "Repair the widget press.";
 /** The governor's own answer at a used-up limit. */
 function used(limit: LimitId, step: LoopStep, atCeiling = false): LoopVerdict {
   const halt = { limit, step, action: "stop", actual: 2, max: 2, atCeiling } as const;
-  const { reason, what, why, actions } = noticeFor(halt, "bot:extend");
-  return { action: "stop", reason, detail: [what, why, ...actions].join(" ") };
+  const { reason, what, why, actions, atCeiling: ceiling } = noticeFor(halt, "bot:extend");
+  const detail = [what, why, ...actions].join(" ");
+  return { action: "stop", reason, detail, ...(ceiling === true ? { atCeiling: true } : {}) };
 }
 
 function setup() {
@@ -87,6 +88,9 @@ describe("the advice to try again", () => {
         assert.ok(body.includes(`limits.${limit}`), body);
         assert.equal(/bot:extend/u.test(body), !atCeiling, body);
         assert.ok(body.split("\n").includes(`- ${REPAIR}`));
+        const kept = await s.harness.effects.get(s.threadKey, "notice.terminal", s.pr.headSha);
+        assert.equal(kept?.detail?.["retryLimit"], `limit-${limit.replace(/[._]/gu, "-")}`);
+        assert.equal(kept?.detail?.["retryAtCeiling"], atCeiling ? true : undefined);
         assert.ok(s.asked.every(({ planning, onlyAsking }) => planning && onlyAsking));
       }
     });
