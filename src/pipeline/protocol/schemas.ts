@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isCommitId, isFullCommitId } from "../../util/commitId.js";
 
 /**
  * Zod schemas for the JSON object inside a result block, one per role.
@@ -24,14 +25,14 @@ const fullSha = z
   .string()
   .trim()
   .toLowerCase()
-  .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u, "expected a full commit id (40 or 64 hex digits)");
+  .refine(isFullCommitId, "expected a full commit id (40 or 64 hex digits)");
 
 /** A commit id the host will look up in the workspace: 7 to 64 hex digits. */
 const anySha = z
   .string()
   .trim()
   .toLowerCase()
-  .regex(/^[0-9a-f]{7,64}$/u, "expected a commit id (7 to 64 hex digits)");
+  .refine(isCommitId, "expected a commit id (7 to 64 hex digits)");
 
 /** True for a repository-relative path that cannot point outside the repository. */
 function isSafeRelativePath(path: string): boolean {
