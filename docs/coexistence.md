@@ -46,6 +46,8 @@ defaults:
 
 A hold that Hail recorded before you switched the words off stays until the `unhold` word lifts it.
 
+**`bot:on` and `bot:off`** can have words of their own only with `consent: { mode: command }`. With a label, a comment with `bot:off` does not stop Hail yet: take Hail's label off.
+
 ## Two Hail instances
 
 Two instances may run against the same database on purpose (two hosts for capacity) or by accident (a copied configuration file, a host that was meant to be retired). For job claiming that is fine: a job is claimed by one worker. The lease covers what job claiming does not: scheduled work, reconciliation and anything else an instance starts on its own for "its" repositories.
