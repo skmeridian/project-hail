@@ -59,11 +59,11 @@ GitHub does not tell Hail what a fine-grained token may do, so a worker starts w
 
 ## Three roles, one program
 
-| Role       | What it does                                                                                                                                     | Needs                                                                                          | Lifetime                                     |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| **ingest** | Receives a webhook, verifies its signature over the raw bytes, normalises it, inserts a job                                                      | Postgres; an inbound HTTPS endpoint                                                            | Per request; holds nothing in memory         |
-| **worker** | Claims jobs from the queue and runs them                                                                                                         | Postgres; outbound access to the code host; for agent jobs also a workspace and the agent CLIs | A loop, one job, or until the queue is empty |
-| **tick**   | One pass of scheduled work: poll, take back jobs of dead workers, find missed closings, database retention. A running worker does this by itself | Postgres; outbound access to the code host                                                     | One short run, started by any timer          |
+| Role       | What it does                                                                                                                                                                | Needs                                                                                          | Lifetime                                     |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| **ingest** | Receives a webhook, verifies its signature over the raw bytes, normalises it, inserts a job                                                                                 | Postgres; an inbound HTTPS endpoint                                                            | Per request; holds nothing in memory         |
+| **worker** | Claims jobs from the queue and runs them                                                                                                                                    | Postgres; outbound access to the code host; for agent jobs also a workspace and the agent CLIs | A loop, one job, or until the queue is empty |
+| **tick**   | One pass of scheduled work: poll, take back jobs of dead workers, find missed closings, remind of forgotten holds, database retention. A running worker does this by itself | Postgres; outbound access to the code host                                                     | One short run, started by any timer          |
 
 These rules make the roles separable:
 
@@ -86,7 +86,8 @@ These rules make the roles separable:
 1. **Polling** (`ingest.poll:<forge>`), for each forge that has `polling.enabled`: the same pass as `hail poll --once`. A worker polls each forge every `polling.interval` of that forge. A repository that another process is polling at that moment is left out (`poll.repo.busy`).
 2. **Queue upkeep** (`queue.reap`): jobs whose worker went silent for `jobs.lease` go back in the queue. A waiting job of a kind that this version no longer has ends as failed (`job.retired`). Every running worker does both on its own, more often.
 3. **Closings nobody saw** (`threads.unseen`): it asks the code host about open pull requests that nothing has touched for a day, at most 20 per run, and queues the closing of those that are closed or merged. A worker does it every hour.
-4. **Database retention** (`retention`): finished rows older than `retention.*` are deleted, in batches of `cleanup.batch_size`. A large backlog takes several ticks. What an open pull request still needs is kept; see [cleanup](cleanup.md). A worker does it every hour.
+4. **Forgotten holds** (`holds.remind`): a hold by comment that is older than `notices.stop_reminder` (three days) is told once on its pull request: this queues the job that says it, at most 50 per run. `0` turns that off. A worker does it every hour.
+5. **Database retention** (`retention`): finished rows older than `retention.*` are deleted, in batches of `cleanup.batch_size`. A large backlog takes several ticks. What an open pull request still needs is kept; see [cleanup](cleanup.md). A worker does it every hour.
 
 It needs `HAIL_DATABASE_URL`, the configuration and the code-host credentials, and it never writes to the code host. It may run late, twice or on several hosts at once: every task is idempotent and the database settles who gets which row. A task that fails does not stop the others.
 
