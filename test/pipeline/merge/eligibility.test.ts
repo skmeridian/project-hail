@@ -66,7 +66,7 @@ function sources(scenario: Scenario, calls: string[] = []): MergeFactSources {
         pr: scenario.pr,
         headSince: scenario.headSince,
         queueFailure: scenario.queueFailure,
-        openPrsTargetingHead: scenario.openPrsTargetingHead,
+        branchUse: scenario.branchUse,
         title: scenario.title,
       });
     },

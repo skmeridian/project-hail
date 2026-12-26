@@ -8,6 +8,8 @@ import { readable, unreadable } from "../types.js";
 import { commandIn, countsFrom, deriveCommandConsent, unsureText } from "./command.js";
 import type { CommandPolicy } from "./command.js";
 import { evaluateConsent } from "./evaluate.js";
+import { isOutlived } from "./stops.js";
+import type { OffStop } from "./stops.js";
 import type { CommandConsentRecord, CommandConsentStore } from "./types.js";
 import type { ConsentContext, ConsentDecision, OptInByRole } from "./types.js";
 import { consentFactsFrom, isTrustedAccount, withOptInByRole } from "./types.js";
@@ -27,6 +29,8 @@ export interface ConsentReaderDeps extends ConsentContext {
    * that mode reads as unreadable and grants nothing.
    */
   labelAppliedBy?(target: Target, label: string): Promise<ConsentGrant | null>;
+  /** The stops by `off` in force on the pull request, in every mode. Throws when they cannot be read. */
+  stopsOf(pr: PrRef): Promise<readonly OffStop[]>;
   /** See {@link OptInByRole}. Without it only the installation's own list may opt in. */
   readonly optInByRole?: OptInByRole;
 }
@@ -74,6 +78,9 @@ function after(decision: ConsentDecision, failure: Omit<Failure, "read">): Conse
  *   is not trusted and no further read is made.
  * - Under `label`, who applied the label is read from the forge on every
  *   call, and only when the label is present. It is never taken from an event.
+ * - A stop by `off` ends consent in every mode, until an opt-in that is known
+ *   to be newer: the label set again, or a later `on`. A review request and a
+ *   branch name have no time, so there only lifting the stop ends it.
  * - Where an account may opt in by its role in the repository, the role is
  *   read from the forge on every call too, for the one account that opted in.
  * - Every failure (forge error, rate limit, store error, stale command state)
@@ -104,18 +111,39 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
         consentFactsFrom(pullRead, undefined, read),
         role.ctx,
       );
-      return after(decision, role.failure ?? grant);
+      const since = grant.read.ok ? (grant.read.value?.at ?? null) : null;
+      return after(await unlessStopped(deps, pr, decision, since), role.failure ?? grant);
     }
     if (policy.mode !== "command" || !authorTrusted) {
-      return evaluateConsent(policy, consentFactsFrom(pullRead), deps);
+      const decision = evaluateConsent(policy, consentFactsFrom(pullRead), deps);
+      return unlessStopped(deps, pr, decision, null);
     }
     const command = await readCommandState(deps.commandStore, deps.threadKeyOf(pr));
     const record = command.ok && command.value?.state === "on" ? command.value : null;
     const actor = record === null ? null : { login: record.by, id: record.byId };
     const role = await readOptInRole(deps, pr, actor);
     const facts = consentFactsFrom(pullRead, role.failure?.read ?? command);
-    return after(evaluateConsent(policy, facts, role.ctx), role.failure ?? {});
+    const decision = after(evaluateConsent(policy, facts, role.ctx), role.failure ?? {});
+    return unlessStopped(deps, pr, decision, record?.at ?? null);
   };
+}
+
+/** The decision, unless a stop by `off` stands against an opt-in given at `since`. Asked only when consent is granted. */
+async function unlessStopped(
+  deps: ConsentReaderDeps,
+  pr: PrRef,
+  decision: ConsentDecision,
+  since: string | null,
+): Promise<ConsentDecision> {
+  if (!decision.granted) return decision;
+  try {
+    const stops = await deps.stopsOf(pr);
+    if (stops.every((stop) => isOutlived(stop, since))) return decision;
+    return { ...decision, granted: false, reason: "opted-out" };
+  } catch {
+    const detail = "the stops by comment could not be read";
+    return { ...decision, granted: false, reason: "unreadable", detail };
+  }
 }
 
 /** The context with what the forge says now about the account that opted in, or why that could not be read. */

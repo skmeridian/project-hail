@@ -24,7 +24,7 @@ const NOT_STORED = [
 
 /** Why a branch stays after the merge, whose repository it is or that the file dropped it, and why a check was not sent: log events only, which get them through a variable. */
 const LOGGED =
-  "dependents-unreadable dropped forbidden fork-branch has-dependent-pull-requests is-base-branch not-listed not-merged not-supported protected-branch safe".split(
+  "branch-use-unreadable dropped forbidden fork-branch has-dependent-pull-requests has-other-pull-requests is-base-branch is-default-branch not-listed not-merged not-supported protected-branch safe".split(
     " ",
   );
 
