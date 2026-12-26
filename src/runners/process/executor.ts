@@ -77,6 +77,7 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
           request.onActivity?.();
         },
         onEvent: (event) => progress.event(event),
+        openCallSince: () => progress.openSince,
       };
 
       let ending: RunEnding;
@@ -193,6 +194,7 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
         idleKilled: ending.idleKilled,
         postFinalKilled: ending.postFinalKilled,
         usage,
+        ...(ending.processLeft === true ? { processLeft: true } : {}),
         ...(preservedWork === undefined ? {} : { preservedWork }),
         ...(ending.resultPath === undefined ? {} : { resultPath: ending.resultPath }),
         ...(request.headSha === undefined ? {} : { headSha: request.headSha }),

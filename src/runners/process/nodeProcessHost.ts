@@ -13,6 +13,7 @@ import { START_SLACK_MS, WINDOWS_START_SLACK_MS } from "./strays.js";
 import type { CwdReader } from "./strays.js";
 import { createTreeKiller, nodeExec } from "./tree.js";
 import type { ProcessRow, TreeKiller } from "./tree.js";
+import { TreeWork } from "./treeWork.js";
 import { jobUnavailableLine, wrapInWindowsJob } from "./windowsJob.js";
 import type { JobMode } from "./windowsJob.js";
 
@@ -329,11 +330,15 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     const slackMs = platform === "win32" ? WINDOWS_START_SLACK_MS : START_SLACK_MS;
     const descendants =
       child.pid === undefined ? null : new DescendantLog(child.pid, startedAt, slackMs);
+    const work = new TreeWork();
     const look = async (): Promise<ProcessRow[] | null> => {
       // Read before the listing: a table asked for while the root ran may still show the root.
       const ended = endedAt;
       const rows = await killer.list().catch(() => null);
       if (rows !== null) descendants?.observe(rows, ended);
+      const live = new Set(rows === null ? [] : descendants?.survivors(rows));
+      const children = rows?.filter((row) => live.has(row.pid)) ?? null;
+      if (work.observe(children, clock.now().getTime()) && !settled) spec.onWork?.();
       return rows;
     };
 
@@ -491,8 +496,11 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
 
     if (child.pid !== undefined) {
       if (limits.wallClockMs !== undefined) later(() => stop("timeout"), limits.wallClockMs);
-      if (limits.idleMs !== undefined) {
-        watchSilence(limits.idleMs, () => lastOutputAt, "idle");
+      const { idleMs } = limits;
+      if (idleMs !== undefined) {
+        const since = (): number =>
+          work.silentSince(lastOutputAt, spec.openCallSince?.() ?? null, idleMs);
+        watchSilence(idleMs, since, "idle");
       }
       if (trackIntervalMs > 0) later(track, trackIntervalMs);
       spec.signal?.addEventListener("abort", onAbort, { once: true });

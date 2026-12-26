@@ -59,6 +59,9 @@ export interface CliEndingInput {
  *   complete, not a retry.
  * - A final answer larger than the limit is rejected. It is never cut into
  *   something that might parse as a valid result.
+ * - A run whose process could not be ended has failed, whatever it answered,
+ *   and does not count as interrupted: its working tree is still being
+ *   written to, so the host takes nothing over from it.
  * - The adapter classifies only a run that ended by itself (or was silenced
  *   after its own final signal). A run the host killed is never turned into
  *   `usage-exhausted` or `auth` by text it happened to print, so a kill can
@@ -82,6 +85,11 @@ export function decideCliEnding(input: CliEndingInput): RunEnding {
   });
 
   if (exit.launchError !== undefined) return failed({ class: "launch", detail: exit.launchError });
+  // It may still write, so nothing it left is used: neither an answer nor work to be kept.
+  if (exit.killFailed === true) {
+    const failure = { class: "failed", detail: "the agent's process could not be ended" } as const;
+    return { ...failed(failure), processLeft: true };
+  }
   if (loopReason !== undefined) return failed({ class: "failed", detail: loopReason }, "loop");
   if (exit.aborted) return failed({ class: "failed", detail: "the run was aborted" }, "aborted");
 
@@ -304,6 +312,8 @@ async function runPrepared(
       maxFinalMessageBytes: maxFinalBytes,
     },
     ...(request.signal === undefined ? {} : { signal: request.signal }),
+    ...(request.onActivity === undefined ? {} : { onWork: request.onActivity }),
+    ...(request.openCallSince === undefined ? {} : { openCallSince: request.openCallSince }),
   };
   const expiresAt = new Date(
     deps.clock.now().getTime() + request.timeoutMs + (limits.ledgerSlackMs ?? 60 * MINUTE_MS),

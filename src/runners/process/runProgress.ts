@@ -34,7 +34,12 @@ export class RunProgress {
     this.lastWrite = this.lastSign.getTime();
   }
 
-  /** The agent printed something. */
+  /** When the tool call that is open longest began (epoch milliseconds), or null. */
+  get openSince(): number | null {
+    return this.calls.oldest?.since ?? null;
+  }
+
+  /** The agent printed something, or a child of it was seen working. */
   sign(): void {
     this.lastSign = this.clock.now();
     if (this.lastSign.getTime() - this.lastWrite >= PROGRESS_EVERY_MS) this.flush();

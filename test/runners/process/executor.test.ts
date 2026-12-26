@@ -132,6 +132,9 @@ describe("agent executor (CLI runners)", () => {
     assert.deepEqual(result.usage, { inputTokens: 1200, outputTokens: 80, estimated: false });
     assert.equal(result.transcriptPath, TRANSCRIPT);
     assert.ok(activity >= 5);
+    const before = activity;
+    host.spawned[0]?.spec.onWork?.();
+    assert.equal(activity, before + 1, "a working child is a sign of life");
 
     const spec = host.spawned[0]?.spec;
     assert.equal(spec?.command, "widget-agent");
@@ -176,6 +179,22 @@ describe("agent executor (CLI runners)", () => {
       /# end ok=true failure=none exit=0 ended=exited duration_ms=4000 in=1200 out=80/u,
     );
     assert.deepEqual(log.names(), ["agent.start", "agent.done"]);
+  });
+
+  it("tells the process host since when a tool call is open", async () => {
+    const { host, clock, run } = setup();
+    const open: (number | null | undefined)[] = [];
+    const ask = () => open.push(host.spawned[0]?.spec.openCallSince?.());
+    const started = clock.now().getTime();
+    await run((child) => {
+      ask();
+      child.printOut("TOOL read src/a.ts");
+      ask();
+      child.printOut("FINAL done");
+      ask();
+      child.end();
+    });
+    assert.deepEqual(open, [null, started, null]);
   });
 
   it("takes the result from the result file, and never a stale one", async () => {
@@ -278,6 +297,17 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(preserved[0]?.reason, "loop");
     assert.deepEqual(host.livePids(), []);
     assert.ok(log.names().includes("agent.work-preserved"));
+  });
+
+  it("keeps no work of a process that could not be ended", async () => {
+    const { preserved, run } = setup();
+    const result = await run((child) =>
+      child.end({ exitCode: null, timedOut: true, killFailed: true }),
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.processLeft, true);
+    assert.equal(result.preservedWork, undefined);
+    assert.deepEqual(preserved, []);
   });
 
   it("keeps the run's result when the preserve hook fails", async () => {

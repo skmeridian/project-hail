@@ -6,6 +6,7 @@ import { nodeConfigFiles } from "../config/nodeFiles.js";
 import { connectDb } from "../core/db.js";
 import { readMigrations } from "../core/migrate.js";
 import { createNewFile } from "../util/newFile.js";
+import { readFrom } from "../util/readFrom.js";
 import { NodeExec } from "../workspace/exec.js";
 import { gitCloneProbe } from "./compose/cloneProbe.js";
 import { systemClock } from "./compose/runtime.js";
@@ -40,6 +41,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
   env: process.env,
   files: nodeConfigFiles,
   createFile: createNewFile,
+  readFrom,
   connectDb,
   readMigrations: () => readMigrations(),
   fetch: (url, init) => fetch(url, init),
