@@ -276,6 +276,17 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   manual: "All conditions hold. A person has to merge it.",
   "markers-left": "The AI agent left conflict markers in a file.",
   "merge-freeze": "Merging is stopped for a freeze.",
+  "on-editor-not-trusted":
+    "A comment switched Hail on, but somebody else changed it. Write a new comment.",
+  "on-editor-unknown":
+    "A comment switched Hail on, but Hail cannot tell who changed it last. Write a new comment.",
+  "on-hidden": "A comment switched Hail on, but it is hidden. Write a new comment.",
+  "on-not-allowed": "A comment switched Hail on, and it did not count.",
+  "on-rate-limited":
+    "A comment switched Hail on, but there were too many commands. Try again later.",
+  "on-role-too-low": "A comment switched Hail on, but its author may not do that.",
+  "on-role-unread":
+    "A comment switched Hail on, but the role of its author could not be read. Write a new comment.",
   "merge-marked-ready": "It is ready. A person has to merge it.",
   "merge-outcome-unknown": "Hail asked for the merge and does not know whether it happened.",
   "merge-rejected": "The code host refused the merge.",

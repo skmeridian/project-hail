@@ -55,7 +55,7 @@ const short = (over: Partial<StatusFacts>) => {
 
 describe("statusOf", () => {
   it("calls a pull request that a person switched off `off`, before everything but its end", () => {
-    const off = { since: ago(90), notedAt: ago(80), byKnown: true };
+    const off = { since: ago(90), notedAt: ago(80), byKnown: true, refusedOn: null };
     const rest = { job: job(), holds: { count: 1, since: ago(7) }, stop: stopAt("hold", ago(5)) };
     for (const shadow of [null, true, false]) {
       assert.deepEqual(short({ off, shadow, ...rest }), ["off", "nobody", "fact", 90]);
@@ -67,8 +67,17 @@ describe("statusOf", () => {
     assert.equal(statusOf(facts({ off }), NOW).command, "comment on the pull request: bot:on");
   });
 
+  it("says why a later `on` did not count, and only while the pull request is off", () => {
+    const refusedOn = { reason: "on-hidden", at: ago(5) };
+    const off = { since: ago(90), notedAt: ago(80), byKnown: true, refusedOn };
+    const said = statusOf(facts({ off }), NOW).refusedOn;
+    assert.deepEqual([said?.code, said?.at], ["on-hidden", ago(5)]);
+    assert.match(said?.sentence ?? "", /hidden\. Write a new comment\.$/u);
+    assert.equal(statusOf(facts({ off, closedAt: ago(1) }), NOW).refusedOn, null);
+  });
+
   it("says what is not known about an `off`, and lists it all the same", () => {
-    const off = { since: null, notedAt: ago(80), byKnown: false };
+    const off = { since: null, notedAt: ago(80), byKnown: false, refusedOn: null };
     const { state, since, unknown } = statusOf(facts({ off }), NOW);
     assert.deepEqual([state, since], ["off", null]);
     assert.deepEqual(unknown.slice(0, 2), ["when it was switched off", "who switched it off"]);
