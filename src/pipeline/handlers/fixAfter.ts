@@ -18,6 +18,7 @@ import type { CheckNotes, FixCheckout, FixSettings } from "./fixPorts.js";
 import type { FixThread } from "./fixThreads.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
+import { requireAbsent } from "./postAbsent.js";
 import type { PostResult } from "./post.js";
 import { ownershipLost } from "./shared.js";
 import { THREAD_RESOLVE_EFFECT, recordSettledReply } from "./threadRecord.js";
@@ -315,19 +316,19 @@ export async function answerThreads(
         return "unread";
       }
     };
+    const replyKey = {
+      ...{ threadKey, kind: THREAD_REPLY_EFFECT, head: newHead, text },
+      key: `${newHead}:${thread.id}${after === null ? "" : `:${after}`}`,
+    };
     const replied = await effect(
-      deps.kit,
-      ctx,
-      scope,
-      {
-        ...{ threadKey, kind: THREAD_REPLY_EFFECT, head: newHead, text },
-        key: `${newHead}:${thread.id}${after === null ? "" : `:${after}`}`,
-      },
+      ...([deps.kit, ctx, scope, replyKey] as const),
       () => host.threads.reply(pr, thread.id, text),
       async () => {
         // A read that fails throws: it does not say that the reply is missing.
         const now = (await host.threads.list(pr)).find((item) => item.id === thread.id);
-        return { happened: published(now, selfIds, needle, after) !== null };
+        if (published(now, selfIds, needle, after) !== null) return { happened: true };
+        await requireAbsent(deps.kit, replyKey);
+        return { happened: false };
       },
     );
     if (replied.status === "not-owned") throw ownershipLost();

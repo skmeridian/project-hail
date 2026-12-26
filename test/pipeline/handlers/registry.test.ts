@@ -165,7 +165,7 @@ describe("effect and scope helpers", () => {
 
   it("posts again only after two spaced reads found nothing, for each attempt", async () => {
     const { harness, pr, post } = setup();
-    const missing = { name: "TransientError" };
+    const missing = { name: "PostUnsettledError" };
     harness.host.fail("comments.post", "transient", { times: 2 });
     const sent = (): number => harness.host.callsTo("comments.post").length;
     await assert.rejects(post());
@@ -185,7 +185,7 @@ describe("effect and scope helpers", () => {
   it("finds a post that the code host shows a moment later", async () => {
     const { harness, pr, post, threadKey } = setup();
     harness.effects.seed(threadKey, "test.post", "k1", "attempted");
-    await assert.rejects(post(), { name: "TransientError" });
+    await assert.rejects(post(), { name: "PostUnsettledError" });
     harness.clock.advance(45_000);
     await harness.host.comments.post({ kind: "pr", ...pr.ref }, "Hello from the host.");
     assert.equal(await post(), "already");
@@ -196,7 +196,7 @@ describe("effect and scope helpers", () => {
     const { harness, pr, post, threadKey } = setup();
     harness.host.addComment({ kind: "pr", ...pr.ref }, BOB, "Hello from the host.");
     harness.effects.seed(threadKey, "test.post", "k1", "attempted");
-    await assert.rejects(post(), { name: "TransientError" });
+    await assert.rejects(post(), { name: "PostUnsettledError" });
     harness.clock.advance(45_000);
     assert.equal(await post(), "posted");
   });

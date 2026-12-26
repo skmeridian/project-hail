@@ -982,6 +982,8 @@ test("without markers, an earlier round's reply is not taken for this round's", 
       threadReplies: [{ ...reply, resolves: true }],
     }),
   );
+  await assert.rejects(run(w), { name: "PostUnsettledError" });
+  w.clock.advance(30_000);
   await run(w);
   assert.equal(w.host.peekThreads(w.pr)[0]?.replies.length, 2, "this round's reply was missing");
 });

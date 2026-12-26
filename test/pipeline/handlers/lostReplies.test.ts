@@ -4,8 +4,9 @@ import { test } from "node:test";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
 import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
+import { decideAfterError } from "../../../src/core/retry.js";
 import { LeaseLostError } from "../../../src/core/types.js";
-import { HostError } from "../../../src/forge/types.js";
+import { HostError, isHostError } from "../../../src/forge/types.js";
 import type { Actor } from "../../../src/forge/types.js";
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
@@ -110,6 +111,20 @@ for (const [name, job] of [
   });
 }
 
+test("a review whose comment may be lost comes back without a new run and keeps its last try", async () => {
+  const w = world({ runners: [fakeRunner("alpha"), fakeRunner("beta")] });
+  w.agents.script(verdict("pass"));
+  w.host.fail("comments.post", "transient", { times: 1 });
+  await assert.rejects(review(w), (error) => isHostError(error, "transient"));
+  const error: unknown = await review(w).catch((thrown: unknown) => thrown);
+  const input = { attempt: 2, agentStep: true, createdAt: w.clock.now(), now: w.clock.now() };
+  assert.equal(decideAfterError(error, input).action, "requeue");
+  w.clock.advance(30_000);
+  await review(w);
+  assert.equal(w.posted().length, 1);
+  assert.equal(w.agents.calls.length, 1);
+});
+
 const READER = { login: "second-reader", id: "5150" };
 
 test("a recovered reply goes only to a thread the fixer could read and may read now", async () => {
@@ -140,6 +155,41 @@ test("a reply that arrived before the crash is found by its marker and not repea
   await fix(w);
   assert.deepEqual(replies(w), [1, 1]);
 });
+
+for (const arrived of [true, false]) {
+  const what = arrived ? "shows late is not written again" : "never got is written once more";
+  test(`a reply that the code host ${what}, and the fix job neither runs nor pushes again`, async () => {
+    const { w, threads } = await reviewed();
+    const head = w.head();
+    w.host.fail("threads.reply", "transient", { times: 1 });
+    await assert.rejects(fix(w), (error) => isHostError(error, "transient"));
+    const pushed = w.head();
+    assert.notEqual(pushed, head);
+    const work = () => [
+      w.agents.calls.length,
+      w.fixCheckouts.calls.filter((call) => call.startsWith("push")).length,
+      w.head(),
+    ];
+    const before = work();
+
+    // One empty read is no proof. The job comes back without spending a try of the recovery.
+    for (let look = 0; look < 3; look += 1) {
+      await assert.rejects(fix(w), { name: "PostUnsettledError", retryClass: "paused" });
+    }
+    assert.deepEqual(replies(w), [0, 0]);
+    if (arrived) {
+      const marks = { markerNamespace: "hail", commandTags: [] };
+      const body = renderThreadReply({ threadId: threads[0], body: "Done." }, null, pushed, marks);
+      await w.host.threads.reply(w.pr, threads[0], body);
+    }
+    w.clock.advance(30_000);
+    await fix(w);
+    assert.deepEqual(replies(w), [1, 1]);
+    assert.equal(summaries(w).length, 1);
+    assert.deepEqual(work(), before);
+    assert.ok(!w.log.names().includes("fix.answer.given-up"));
+  });
+}
 
 /** External review only: one thread of the reviewer, a fix that answers it, and a crash after the push. */
 async function crashedExternalOnly() {

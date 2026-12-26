@@ -39,6 +39,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "ci-scripts-pending": "Hail waits for the scan of the scripts that CI runs.",
   clean: "The review found nothing.",
   "comment-gone": "The comment with the command was deleted.",
+  "comment-not-visible-yet":
+    "Hail does not know whether a comment of its own arrived. It looks again before it posts it once more.",
   "command-role-unread":
     "The role of an account that switched Hail on or off in a comment could not be read. Hail asks again.",
   "contains-base": "The branch already holds everything of its base branch.",
