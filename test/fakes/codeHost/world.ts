@@ -37,7 +37,7 @@ import type {
 
 /** Every operation of the fake, named `<service>.<method>`. Failure injection and the call log use these names. */
 export type FakeOp =
-  | `prs.${"get" | "list" | "mergeability" | "size" | "files" | "commits" | "mergedWith" | "diff" | "create" | "update" | "setDraft" | "merge"}`
+  | `prs.${"get" | "list" | "mergeability" | "behindBase" | "size" | "files" | "commits" | "mergedWith" | "diff" | "create" | "update" | "setDraft" | "merge"}`
   | `comments.${"post" | "list" | "get"}`
   | `labels.${"list" | "add" | "remove" | "ensure" | "find"}`
   | `reviews.${"list" | "texts" | "dismissals" | "approve" | "approvals" | "requestReview"}`
@@ -104,6 +104,8 @@ export interface PrRecord {
   diff: string | null;
   size: PrSize | null;
   mergeability: Mergeability;
+  /** Whether the base has commits the head lacks, whatever `mergeability` says about it. */
+  behindBase: boolean;
   /** A scripted policy refusal: merge throws `not_mergeable` with this reason. */
   mergeBlock: string | null;
   reviews: Review[];
@@ -388,7 +390,8 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     files: [],
     diff: null,
     size: null,
-    mergeability: { conflicts: "none", behindBase: false, hostVerdict: "clean" },
+    mergeability: { conflicts: "none", hostVerdict: "clean" },
+    behindBase: false,
     mergeBlock: null,
     reviews: [],
     reviewEdits: new Map(),

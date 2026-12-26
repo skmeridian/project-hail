@@ -23,6 +23,7 @@
 | `map.ts`             | Pure mappers from GitHub JSON to domain types                                                                    |
 | `pulls.ts`           | Pull request reads: get, list, mergeability, size, files, diff, and the merged one that brought in a commit      |
 | `lastPusher.ts`      | Who pushed the current head of a pull request, from the repository activity                                      |
+| `behindBase.ts`      | Whether the base branch has commits a head lacks, from the comparison of the two                                 |
 | `unsignedCommits.ts` | The commits of a pull request GitHub does not call verified                                                      |
 | `bodyHistory.ts`     | Who last edited a pull request body, and every version of it; absent when not certain or not complete            |
 | `comments.ts`        | Comment reads with edit state, last editor and minimized flag; posting a comment                                 |

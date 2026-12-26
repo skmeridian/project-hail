@@ -127,13 +127,13 @@ Everything in a fix result is a claim. The fixer cannot post, resolve a thread, 
 
 ## Resolve
 
-| Field      | Type                   | Notes                                                 |
-| ---------- | ---------------------- | ----------------------------------------------------- |
-| `resolved` | boolean                | Required.                                             |
-| `summary`  | text                   | Required.                                             |
-| `commit`   | commit id              | Required when `resolved` is `true`: the merge commit. |
-| `files`    | list of relative paths | Files whose conflicts were resolved by judgment.      |
-| `reason`   | text                   | Required when `resolved` is `false`.                  |
+| Field      | Type                       | Notes                                                                                                             |
+| ---------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `resolved` | boolean                    | Required.                                                                                                         |
+| `summary`  | text                       | Required.                                                                                                         |
+| `files`    | list of relative paths     | Files whose conflicts were resolved by judgment.                                                                  |
+| `choices`  | list of `{ path, choice }` | For a conflict without markers, such as a file only one side deleted: `keep` or `delete`. Each file at most once. |
+| `reason`   | text                       | Required when `resolved` is `false`.                                                                              |
 
 ## For runner authors
 

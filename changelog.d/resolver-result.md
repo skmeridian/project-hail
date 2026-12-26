@@ -1,0 +1,1 @@
+Changed: The conflict resolver's prompt and result: the host makes the merge commit, so the result names none, and for a conflict without markers it states the choice, `keep` or `delete`. No conflict is handed to an agent yet.
