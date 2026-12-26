@@ -17,6 +17,8 @@ const NAME = "hail/review";
 /** The commit the queue built for the pull request, and the one it built after a change. */
 const BUILT = "b".repeat(40);
 const REBUILT = "c".repeat(40);
+/** The commit the queue built for the pull request ahead. */
+const BUILT_AHEAD = "8".repeat(40);
 
 interface Scene {
   readonly h: StageHarness;
@@ -24,8 +26,8 @@ interface Scene {
   verdict(verdict: "pass" | "changes"): Promise<void>;
   /** Runs the job that follows the entry. */
   look(): Promise<RunReport>;
-  /** Hail's own check on another pull request's head, as its own job publishes it. */
-  own(pr: PullRequest, state: "success" | "failure" | "pending"): Promise<void>;
+  /** Hail's own check on another pull request's head, or on `sha`, as its own job publishes it. */
+  own(pr: PullRequest, state: "success" | "failure" | "pending", sha?: string): Promise<void>;
   /** What stands at the queue's commits, as `state@commit`, in the order it was published. */
   atQueue(): string[];
 }
@@ -69,8 +71,8 @@ async function queued(
   return {
     ...{ h, pr, verdict },
     look: () => run(true),
-    own: async (other, state) =>
-      h.host.checks.publishOwn?.(repo, { name: NAME, sha: other.headSha, state, summary: "own" }),
+    own: async (other, state, sha = other.headSha) =>
+      h.host.checks.publishOwn?.(repo, { name: NAME, sha, state, summary: "own" }),
     atQueue: () =>
       h.host
         .callsTo("checks.publishOwn")
@@ -84,7 +86,7 @@ async function queued(
 function eight(h: StageHarness): PullRequest {
   const pr = h.addOptedInPr({ number: 8 });
   h.host.setQueueState(pr.ref, "awaiting_checks");
-  h.host.setQueueCommit(pr.ref, "8".repeat(40));
+  h.host.setQueueCommit(pr.ref, BUILT_AHEAD);
   return pr;
 }
 
@@ -255,11 +257,32 @@ describe("Hail's own check on the commit of a merge queue", () => {
     });
     await s.look();
     assert.deepEqual(s.atQueue(), []);
+    await s.own(other, "success", BUILT_AHEAD);
     await s.own(other, "success");
     await s.look();
     assert.deepEqual(s.atQueue(), ["success@built"]);
     await s.own(other, "failure");
     assert.equal(nextLook(s, await s.look()), RECHECK_MS);
+    assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+  });
+
+  it("waits for Hail's success on the queue's commit of every one ahead, and goes when that goes back", async () => {
+    let other: PullRequest | undefined;
+    const s = await queued(undefined, (h) => (other = eight(h)));
+    assert.ok(other !== undefined);
+    s.h.host.setQueueCommit(s.pr.ref, BUILT);
+    await s.own(other, "success");
+    // Its reviews passed, but something is in its way, so its own commit has no success.
+    assert.equal(nextLook(s, await s.look()), RECHECK_MS);
+    await s.own(other, "pending", BUILT_AHEAD);
+    await s.look();
+    assert.deepEqual(s.atQueue(), []);
+    await s.own(other, "success", BUILT_AHEAD);
+    await s.look();
+    assert.deepEqual(s.atQueue(), ["success@built"]);
+    // A person's hold takes it back there, and the commit behind it holds the same changes.
+    await s.own(other, "pending", BUILT_AHEAD);
+    await s.look();
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
   });
 

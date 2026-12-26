@@ -83,8 +83,10 @@ const NOTHING: AtQueue = {
  *
  * Invariants:
  * - `success` only when the reviews of this head passed by the gate's own
- *   conditions, and Hail's own check is a success at this head and at the
- *   head of every entry ahead. The reviews and the entries are read again
+ *   conditions, and Hail's own check is a success at this head, and at the
+ *   head and at the queue's commit of every entry ahead. The second says that
+ *   nothing was in the way of that entry when Hail last looked; a commit that
+ *   is not built or not known counts as no success. The reviews and the entries are read again
  *   right before the write; any difference publishes nothing.
  * - `success` also needs the opt-in, a trusted author, no hold, no `off`, no request for changes, no open
  *   thread and the kill switch off. The queue merges without asking the gate again.
@@ -233,8 +235,8 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
   const state = stateOf(facts);
   if (state === null) return NOTHING;
   const allPassed = async (): Promise<boolean> => {
-    for (const sha of [head, ...line.ahead.map((entry) => entry.headSha)]) {
-      if ((await standingAt(scope, sha)) !== "success") return false;
+    for (const sha of [head, ...line.ahead.flatMap((entry) => [entry.headSha, entry.commit])]) {
+      if (sha === null || (await standingAt(scope, sha)) !== "success") return false;
     }
     return true;
   };

@@ -99,6 +99,8 @@ export interface MergeQueueEntry {
 export interface QueuedAhead {
   readonly pr: PrRef;
   readonly headSha: Sha;
+  /** The commit the queue built for it, or null while there is none or the forge does not say. */
+  readonly commit: Sha | null;
 }
 
 /**

@@ -46,6 +46,7 @@ describe("GitHub merge queue", () => {
   it("reads what the queue's commit stands for: the entry and everything ahead of it", async () => {
     const node = (id: string, position: number, number: number) => ({
       ...{ id, position, pullRequest: { number, headRefOid: String(number).repeat(40) } },
+      headCommit: { oid: String(number).repeat(39) + "f" },
     });
     const own = { ...node("MQE_1", 2, 7), pullRequest: { number: 7, headRefOid: HEAD } };
     const whole = [node("MQE_0", 1, 5), own, node("MQE_2", 3, 9)];
@@ -56,10 +57,17 @@ describe("GitHub merge queue", () => {
       transport.onGraphql("entries(first", () => entryReply(HEAD, entry));
       return host.mergeQueue.line(pr);
     };
-    const ahead = [{ pr: { repo, number: 5 }, headSha: "5".repeat(40) }];
+    const five = { pr: { repo, number: 5 }, headSha: "5".repeat(40), commit: `${"5".repeat(39)}f` };
+    const ahead = [five];
     const full = { id: "MQE_1", headSha: HEAD, commit: BASE, ahead, complete: true };
     assert.deepEqual(await read(whole, false, { oid: BASE }), full);
     assert.deepEqual(await read(whole, false, null), { ...full, commit: null });
+    // The queue has not built the one ahead yet, or GitHub does not say.
+    for (const headCommit of [null, undefined]) {
+      const unbuilt = [{ ...node("MQE_0", 1, 5), headCommit }, own];
+      const line = { ...full, ahead: [{ ...five, commit: null }] };
+      assert.deepEqual(await read(unbuilt, false, { oid: BASE }), line);
+    }
     // More pages, no word about them, a gap, or a list without the entry itself: more may be ahead.
     for (const [nodes, more] of [
       [whole, true],

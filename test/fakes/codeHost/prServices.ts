@@ -400,7 +400,9 @@ export function fakeMergeQueue(world: World): MergeQueue {
         .slice(0, Math.max(0, place))
         .map((number) => world.pr({ ...ref, number }))
         .filter((other) => other.queue !== null && other.pr.baseBranch === pr.baseBranch)
-        .map((other) => ({ pr: other.pr.ref, headSha: other.pr.headSha }));
+        .map((other) => ({
+          ...{ pr: other.pr.ref, headSha: other.pr.headSha, commit: other.queueCommit },
+        }));
       return Promise.resolve({
         ...{ id: queue.id ?? "", headSha: pr.headSha, commit: queueCommit, ahead },
         complete: !queueCut,

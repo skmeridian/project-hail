@@ -54,7 +54,7 @@ const LINE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
         mergeQueue {
           entries(first: 100) {
             pageInfo { hasNextPage }
-            nodes { id position pullRequest { number headRefOid } }
+            nodes { id position headCommit { oid } pullRequest { number headRefOid } }
           }
         }
       }
@@ -86,7 +86,8 @@ function lineOf(pr: PrRef, pull: Record<string, unknown>): QueueLine | null {
     else if (reqInt(node, "position", WHAT) <= position) {
       const number = reqInt(node, "pullRequest.number", WHAT);
       const headSha = reqSha(node, "pullRequest.headRefOid", WHAT);
-      ahead.push({ pr: { repo: pr.repo, number }, headSha });
+      const commit = optSha(node, "headCommit.oid", WHAT) ?? null;
+      ahead.push({ pr: { repo: pr.repo, number }, headSha, commit });
     }
   }
   const headSha = reqSha(pull, "headRefOid", WHAT);
