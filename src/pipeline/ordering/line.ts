@@ -40,7 +40,7 @@ export interface MergeLineStore {
     threadKey: string,
     at: { readonly base: string; readonly head: string; readonly paths: readonly string[] | null },
   ): Promise<readonly LineEntry[]>;
-  /** Records what it waits for. False, and nothing recorded, when that one has left the line. */
+  /** Records what it waits for. False, and nothing recorded, when that one has left the line or is in that of another base branch. */
   wait(threadKey: string, behind: Behind): Promise<boolean>;
   /** Forgets which files it changes, after a new commit. It keeps its place. */
   forgetPaths(threadKey: string): Promise<void>;

@@ -1,6 +1,7 @@
+import type { JobKind } from "../../core/types.js";
 import type { ChangedFile } from "../../forge/types.js";
 import type { GateDecision } from "../gate/evaluate.js";
-import type { Readable } from "../types.js";
+import type { Blocker, Readable } from "../types.js";
 import type { LineEntry } from "./line.js";
 
 /**
@@ -81,37 +82,30 @@ const RULE_UNREAD = /^rule-.+-unreadable$/u;
 /** What a gate decision means for a pull request's place in the line. */
 export type LineMove = "turn" | "keep" | "leave";
 
+/** The steps that bring a branch up to date, and those of a review. */
+const UPDATES: readonly (JobKind | undefined)[] = ["run.resolve-conflict", "run.update-branch"];
+const REVIEWS: readonly (JobKind | undefined)[] = ["run.internal-review", "run.external-review"];
+
+/** Whether Hail or another machine ends this stop, without a fix and without a person. */
+function endsByItself({ stop, reason, routeTo }: Blocker): boolean {
+  if (stop === "route") return UPDATES.includes(routeTo) || REVIEWS.includes(routeTo);
+  if (stop === "refuse" || stop === "skip") return false;
+  return ENDS_BY_ITSELF.has(reason) || RULE_UNREAD.test(reason);
+}
+
 /**
  * Pure. `turn`: it is about to merge or to be brought up to date, so it
  * joins and may have to wait. `keep`: a machine is at work on it (a check, a
  * review of the new commit) and it keeps the place it has, without getting
  * one. `leave`: it needs a fix or a person, so it holds nobody back, and
- * comes back at the end. The reason decides, not the kind of stop: a pending
- * check and a missing approval are both a `park`.
+ * comes back at the end.
+ *
+ * The reason decides, not the kind of stop: a pending check and a missing
+ * approval are both a `park`. And every reason counts, not only the one the
+ * gate acts on: with a pending check and a missing approval a person is needed.
  */
 export function lineMove(decision: GateDecision): LineMove {
-  switch (decision.kind) {
-    case "merge":
-      return "turn";
-    case "wait":
-    case "retry":
-    case "park": {
-      const { reason } = decision.blocker;
-      return ENDS_BY_ITSELF.has(reason) || RULE_UNREAD.test(reason) ? "keep" : "leave";
-    }
-    case "route":
-      switch (decision.routeTo) {
-        case "run.resolve-conflict":
-        case "run.update-branch":
-          return "turn";
-        case "run.internal-review":
-        case "run.external-review":
-          return "keep";
-        default:
-          return "leave";
-      }
-    case "refuse":
-    case "skip":
-      return "leave";
-  }
+  if (decision.kind === "merge") return "turn";
+  if (!decision.blockers.every(endsByItself)) return "leave";
+  return decision.kind === "route" && UPDATES.includes(decision.routeTo) ? "turn" : "keep";
 }

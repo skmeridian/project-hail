@@ -46,7 +46,9 @@ export class MemoryMergeLine implements MergeLineStore {
 
   wait(threadKey: string, behind: Behind): Promise<boolean> {
     const row = this.rows.get(threadKey);
-    if (row === undefined || !this.rows.has(behind.threadKey)) return Promise.resolve(false);
+    const front = this.rows.get(behind.threadKey);
+    const together = repoOf(threadKey) === repoOf(behind.threadKey) && row?.base === front?.base;
+    if (row === undefined || front === undefined || !together) return Promise.resolve(false);
     this.rows.set(threadKey, { ...row, behind, paths: behind.paths });
     return Promise.resolve(true);
   }
