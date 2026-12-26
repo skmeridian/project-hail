@@ -185,7 +185,7 @@ function accountsOf({ config, settings }: Asked): { maintainers: Named[]; others
   };
 }
 
-/** Whether every configured account id is an account, and whether anybody is left who can opt in. */
+/** Whether every configured account id is an account, and whether anybody is left whose work can be opted in. */
 async function accountFindings(asked: Asked, ask: AskAccount): Promise<void> {
   const { config, settings, found } = asked;
   const look = async ({ path, entry: { id, login } }: Named): Promise<Actor | null | undefined> => {
@@ -209,8 +209,8 @@ async function accountFindings(asked: Asked, ask: AskAccount): Promise<void> {
   const forge = config.forges[settings.forge];
   const bots = forge === undefined ? { ids: [], logins: [] } : listedBots(forge);
   const blocked = new Set(settings.authz.blocked.map(({ id }) => id));
-  let able = settings.authz.roles.maintainer.teams.length > 0;
-  able ||= settings.authz.forge_permission.enabled;
+  // Neither a team nor a role on the code host puts an author on the allowlist.
+  let able = false;
   for (const named of maintainers) {
     const account = await look(named);
     const { id, login } = named.entry;
@@ -223,7 +223,7 @@ async function accountFindings(asked: Asked, ask: AskAccount): Promise<void> {
   found.problems.push({
     path: rolePath(settings, "maintainer"),
     message:
-      "names nobody who can opt a pull request in: each account does not exist, is a bot or is in authz.blocked",
+      "names nobody whose pull request can be opted in: the author has to be listed here by account id, and an account that does not exist, is a bot or is in authz.blocked does not count",
   });
 }
 

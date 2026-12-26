@@ -30,7 +30,7 @@ describe("gitlab merge request reads", () => {
     const transport = new StubTransport().on("GET", MR, ok(mergeRequest()));
     const got = await reads.gitlabPullRequestReads(apiOver(transport)).get(pr);
     assert.deepEqual(got, {
-      ref: pr,
+      ref: { ...pr, repo: { ...pr.repo, id: "31" } },
       hostId: "9001",
       state: "open",
       draft: false,
