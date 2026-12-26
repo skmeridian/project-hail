@@ -70,6 +70,11 @@ export type SecretsConfig = DeepReadonly<Root["secrets"]>;
 export interface TrustConfig {
   readonly maintainers: readonly AccountEntry[];
   readonly command_authors: readonly AccountEntry[];
+  /**
+   * Other bots whose pull requests Hail may work on, matched by stable id.
+   * Empty unless the file lists some. Not a role and not a trusted author.
+   */
+  readonly bot_authors: readonly AccountEntry[];
   readonly body_trust: Settings["trust"]["body_trust"];
 }
 

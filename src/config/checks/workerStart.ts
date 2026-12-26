@@ -1,6 +1,7 @@
 import { formatPath, type ConfigIssue } from "../errors.js";
 import { routeRepo } from "../resolve.js";
 import type { HailConfig } from "../types.js";
+import { botAuthorProblems } from "./botAuthors.js";
 
 type Enforcement = "prompt-only" | "tool-policy" | "sandboxed";
 
@@ -103,5 +104,6 @@ export function workerStartProblems(config: HailConfig, agentJobs: boolean): Con
         "a live run needs (see docs/deployment.md). Set mode: shadow",
     );
   }
+  problems.push(...botAuthorProblems(config));
   return problems;
 }

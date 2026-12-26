@@ -409,6 +409,16 @@ export async function verifyGitHubReads(
         return grant === null ? "no record of who added it" : "account id and time found";
       },
     ],
+    [
+      "editHistory.reviewRequestedBy",
+      "GraphQL query pullRequest { timelineItems(REVIEW_REQUESTED_EVENT) { actor } }",
+      async () => {
+        const me = await host.identity.whoami("bot", repo);
+        if (me.id === undefined) throw new Skip("the bot account has no id");
+        const grant = await host.editHistory.reviewRequestedBy(target, me.id);
+        return grant === null ? "no record of who requested Hail" : "account id and time found";
+      },
+    ],
   ];
   for (const [capability, call, run] of prSteps) {
     await step(capability, call, async () => {

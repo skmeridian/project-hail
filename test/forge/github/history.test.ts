@@ -64,6 +64,41 @@ describe("GitHub edit history", () => {
     assert.equal(await host.editHistory.labelAddedAt(target, "bot"), "2026-01-05T00:00:00Z");
     assert.equal(await host.editHistory.labelAddedAt(target, "absent"), null);
   });
+
+  it("names who last requested one account as a reviewer", async () => {
+    const { transport, host } = setup();
+    const asked = (at: string, login: string, id: number, reviewer: number): unknown => ({
+      createdAt: at,
+      actor: {
+        __typename: login.endsWith("[bot]") ? "Bot" : "User",
+        login: login.replace(/\[bot\]$/u, ""),
+        databaseId: id,
+      },
+      requestedReviewer: { databaseId: reviewer },
+    });
+    transport.onGraphql("REVIEW_REQUESTED_EVENT", () =>
+      data({
+        repository: {
+          pullRequest: {
+            timelineItems: page([
+              asked("2026-01-02T00:00:00Z", "bob", 1003, 9001),
+              { createdAt: "2026-01-02T00:00:01Z", actor: null, requestedReviewer: {} },
+              asked("2026-01-03T00:00:00Z", "alice", 1001, 9001),
+              asked("2026-01-04T00:00:00Z", "builder-bot[bot]", 9001, 4000),
+            ]),
+          },
+        },
+      }),
+    );
+    const grant = await host.editHistory.reviewRequestedBy(target, "9001");
+    assert.equal(grant?.actor.id, "1001");
+    assert.equal(grant?.actor.login, "alice");
+    assert.equal(grant?.at, "2026-01-03T00:00:00Z");
+    const byBot = await host.editHistory.reviewRequestedBy(target, "4000");
+    assert.equal(byBot?.actor.id, "9001");
+    assert.equal(byBot?.actor.isBot, true);
+    assert.equal(await host.editHistory.reviewRequestedBy(target, "9002"), null);
+  });
 });
 
 describe("GitHub label consent record", () => {

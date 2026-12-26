@@ -9,6 +9,7 @@ import { AGENT_REASONS } from "../../reviewers/agent.js";
 import type { AgentReviewLauncher } from "../../reviewers/agent.js";
 import type { ReviewedAuthor } from "../../reviewers/types.js";
 import { barsFor } from "../../runners/independence.js";
+import { repoContentTrusted } from "../consent/types.js";
 import { decideVerdict } from "../verdict.js";
 import { NoAgentNowError, openTicket } from "./agentTurn.js";
 import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
@@ -225,7 +226,7 @@ export function externalAgentHandler(deps: StageDeps): Handler {
           ...barsFor("reviewers.distinct_from_reviewer", settings.notReviewer, reviewers),
         ],
         look: agents.readingLook(),
-        repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
+        repoConfigTrusted: repoContentTrusted(consent, pull.headIsFork),
         // A pause that only a person can end is told in the notice of the stage.
         onCheckoutsLeft: waits.onCheckoutsLeft,
         now: clock.now(),

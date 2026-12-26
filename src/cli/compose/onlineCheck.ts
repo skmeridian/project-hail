@@ -254,6 +254,7 @@ async function accountFindings(asked: Asked, ask: AskAccount): Promise<void> {
   };
   const { maintainers, others } = accountsOf(asked);
   for (const named of others) await look(named);
+  await botAuthorFindings(asked, ask);
   const forge = config.forges[settings.forge];
   const bots = forge === undefined ? { ids: [], logins: [] } : listedBots(forge);
   const blocked = new Set(settings.authz.blocked.map(({ id }) => id));
@@ -273,6 +274,43 @@ async function accountFindings(asked: Asked, ask: AskAccount): Promise<void> {
     message:
       "names nobody whose pull request can be opted in: the author has to be listed here by account id, and an account that does not exist, is a bot or is in authz.blocked does not count",
   });
+}
+
+/**
+ * Each `trust.bot_authors` entry, asked on its own so a login that differs or
+ * an account that is not a bot is a problem. A lookup that fails is a warning.
+ */
+async function botAuthorFindings(asked: Asked, ask: AskAccount): Promise<void> {
+  const { settings, found } = asked;
+  if (settings.trust.bot_authors.length === 0) return;
+  const path = formatPath(["repos", settings.slug, "trust", "bot_authors"]);
+  for (const { id, login } of settings.trust.bot_authors) {
+    try {
+      const account = await ask(asked, id);
+      if (account === undefined) {
+        found.warnings.push({
+          path,
+          message: `could not look up the account ${id} (the code host cannot be asked)`,
+        });
+        continue;
+      }
+      if (account === null) {
+        found.problems.push({ path, message: `the code host has no account with the id ${id}` });
+        continue;
+      }
+      if (account.isBot !== true) {
+        found.problems.push({ path, message: `the account ${id} is not a bot` });
+      }
+      if (login !== undefined && plain(account.login) !== plain(login)) {
+        found.problems.push({
+          path,
+          message: `the account ${id} has another login than the one written beside it. The id decides; check that it is the account you mean`,
+        });
+      }
+    } catch (error) {
+      found.warnings.push({ path, message: `could not look up the account ${id} (${why(error)})` });
+    }
+  }
 }
 
 /** The account with an id; undefined where the code host cannot be asked. */

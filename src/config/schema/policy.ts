@@ -41,6 +41,12 @@ export const trust = z
     maintainers: z.array(account).min(1).optional(),
     /** Accounts (by stable id) that may issue command tags. Omitted: the maintainers. */
     command_authors: z.array(account).min(1).optional(),
+    /**
+     * Other bots, by stable id, whose pull requests Hail may work on in shadow
+     * mode after a trusted person opts each one in. Empty: nothing changes.
+     * The account holds no role and its text is trusted nowhere.
+     */
+    bot_authors: z.array(account).default([]),
     /** Whose pull request body is trusted: the last editor's, the author's, or nobody's. */
     body_trust: z.enum(["last-editor", "author", "none"]).default("last-editor"),
   })
