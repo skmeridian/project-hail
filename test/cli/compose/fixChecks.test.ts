@@ -331,9 +331,15 @@ describe("the checks before a push", () => {
       notItsFault: { names: [OLD], count: 1 },
     });
     // Nothing loads with the fix.
-    const broken = suite("unit", "if (fixed) process.exit(1); t.red = false; t.counts = true");
-    assert.deepEqual(await checkProved({ commands: [broken] }), {
+    const broken = (before: string) =>
+      suite("unit", `if (fixed) { ${before} process.exit(1); } t.red = false; t.counts = true`);
+    const empty = 'fs.writeFileSync(process.argv[1], "<testsuite></testsuite>");';
+    assert.deepEqual(await checkProved({ commands: [broken(empty)] }), {
       ...{ kind: "failed", name: "unit", output: "" },
+    });
+    // Without any report nobody knows why.
+    assert.deepEqual(await checkProved({ commands: [broken("")] }), {
+      ...{ kind: "undecided", name: "unit", obstacle: { name: "unit", why: "tests-unclear" } },
     });
   });
 
