@@ -2,7 +2,12 @@
 import * as fs from "node:fs/promises";
 import path from "node:path";
 
-import type { JanitorDeps, LeaseReader, LostRunMarker } from "../../src/core/janitorRun.js";
+import type {
+  JanitorDeps,
+  LeaseReader,
+  LostRunMarker,
+  OpenRunReader,
+} from "../../src/core/janitorRun.js";
 import { ensureManagedRoot } from "../../src/core/janitorScan.js";
 import type { JanitorPolicy } from "../../src/core/janitorTypes.js";
 import { DEFAULT_JANITOR_POLICY } from "../../src/core/janitorTypes.js";
@@ -40,11 +45,17 @@ export class FakeLeases implements LeaseReader {
 }
 
 /** Runs a test declares abandoned; ending one takes its lease away. */
-export class FakeRuns implements LostRunMarker {
+export class FakeRuns implements LostRunMarker, OpenRunReader {
   readonly abandoned = new Set<string>();
   failing = false;
   readonly asked: number[] = [];
+  /** Runs of open pull requests, with the pull request of each. */
+  readonly open = new Map<string, string>();
   constructor(private readonly leases: FakeLeases) {}
+  openRuns(runIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    if (this.failing) return Promise.reject(new Error("run table unreachable"));
+    return Promise.resolve(new Map([...this.open].filter(([id]) => runIds.includes(id))));
+  }
   markLost(staleSeconds: number): Promise<readonly string[]> {
     this.asked.push(staleSeconds);
     if (this.failing) return Promise.reject(new Error("run table unreachable"));
