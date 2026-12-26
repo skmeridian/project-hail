@@ -18,6 +18,7 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `150`-`159` | State of the job handlers, by mode                           |
 | `160`-`169` | Security scan results                                        |
 | `170`-`179` | Commits of shadow mode                                       |
+| `200`-`209` | Decisions of shadow mode                                     |
 
 The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
 
@@ -50,6 +51,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `011_agent_run.sql`            | `agent_run`: one supervised agent run, recorded before its process exists                                                                                        | `src/core/agentRunsPg.ts`                               |
 | `017_thread_former_keys.sql`   | Adds `thread.former_keys`: the keys a thread had before a rename                                                                                                 | `src/core/threadNames.ts`                               |
 | `018_job_wait_reason.sql`      | Adds `job.wait_reason`: what a job waits for, or what it waited for when that ended it                                                                           | `src/core/queue.ts`, `src/core/breakerClear.ts`         |
+| `020_hold_said_at.sql`         | Adds `hold.said_at`: when the comment that asked for a hold was written, in the code host's time                                                                 | `src/core/holds.ts`                                     |
 | `100_resource.sql`             | `resource`, `resource_host`: the resource ledger and the hosts that own resources                                                                                | `src/core/resourcesPg.ts`                               |
 | `110_usage.sql`                | `usage_ledger`: one row per agent run, reserved before the run and settled after                                                                                 | `src/core/usageStore.ts`                                |
 | `111_breakers.sql`             | `breaker`, `breaker_audit`: durable pauses of agent work per scope                                                                                               | `src/core/breakerStore.ts`                              |
@@ -71,6 +73,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `158_thread_closed.sql`        | Adds `thread.closed_at`: since when the pull request has been closed, for the retention of `conflict_try`                                                        | `src/core/threads.ts`                                   |
 | `160_scan_result.sql`          | `scan_result`: the newest conclusive secret and vulnerability scan of a pull request, bound to head, base and settings                                           | `src/core/scanResultsPg.ts`                             |
 | `170_shadow_commit.sql`        | `shadow_commit`: the commits a fix made in shadow mode, as git bundles                                                                                           | `src/core/shadowCommits.ts`                             |
+| `200_shadow_decision.sql`      | `shadow_decision`: what Hail would have done with a pull request in shadow mode, one row per pull request and head                                               | `src/core/shadowDecisions.ts`                           |
 
 ## Status
 

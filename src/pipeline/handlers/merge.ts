@@ -1,5 +1,6 @@
 import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
-import type { Handler } from "../../core/types.js";
+import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import type { Handler, HandlerContext } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { planMerge } from "../merge/plan.js";
 import { interpretMergeResult, resumeMerge } from "../merge/result.js";
@@ -7,6 +8,7 @@ import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
 import { ignore, isOutcome, ownership, ownershipLost, scopeOf } from "./common.js";
+import type { Scope } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
@@ -16,15 +18,16 @@ import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
-import { storeMergeState, tell, tellNotice } from "./mergeRun.js";
+import { noticeOf, stopNotice, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
-import { resumeEviction } from "./queueRerun.js";
 import { postOnce } from "./post.js";
 import { entryIdentity, isFollowed } from "./queueEntry.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
+import { resumeEviction } from "./queueRerun.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
+import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shadowDecision.js";
 import { stepJob } from "./stages.js";
-import { consentStop, gateMissing, writesOff } from "./stageKit.js";
+import { consentStop, gateMissing, stopJob, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 const EVENT = "merge.skipped";
@@ -75,6 +78,8 @@ async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
  * - Shadow mode makes the same transitions with every record flagged and
  *   nothing sent, whatever the mode is by the time they are written; once the
  *   repository is live the merge is made for real under a key of its own. `dry-run` logs the plan and records nothing.
+ * - In shadow mode the row of `recordDecision` says how the merge would have
+ *   ended, for every ending but a return to the gate, which decides again.
  * - Every ending leaves one state: a queued job, one notice job, or the
  *   merged (or handed over) pull request.
  */
@@ -94,71 +99,105 @@ export function mergeHandler(deps: GateDeps): Handler {
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
     const outOfQueue = await leaveQueueWhenHeld({ deps, ctx, scope, threadKey, head });
     if (outOfQueue !== null) return outOfQueue;
-    // Every fact is read in this job, and the gate (its rule predicates included) is rebuilt from them.
-    const fresh = await factsOrFollow({ deps, ctx, scope, threadKey, head });
-    if ("kind" in fresh) return fresh;
-    const setup = deps.gateFor(scope.repo, fresh.rules);
-    if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
-    const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
-    const liveKey = await liveKeyOf(deps, key);
-    const open = (await deps.effects.get(threadKey, MERGE_EFFECT, liveKey))?.state === "attempted";
-    // An open attempt is settled in either mode. Otherwise shadow uses the plain key, which is the
-    // live key too unless a held-back row stands there, and then nothing is called.
-    const rowKey = writes === "shadow" && !open ? head : liveKey;
-    const run: MergeRun = { deps, ctx, scope, setup, threadKey, head, rowKey };
-
-    const row = await deps.effects.get(threadKey, MERGE_EFFECT, rowKey);
-    const { mode } = setup.merge;
-    switch (resumeMerge(row?.state ?? "absent")) {
-      case "done": {
-        const state = row?.detail?.["state"];
-        if (row?.detail?.[SHADOW_FLAG] === true) return finishShadowed(run, "merge-already-done");
-        if (state === "merged") return finishMerged(run, "merge-already-done");
-        if (state === "requested" && row?.detail?.["mode"] === "queue") {
-          return trackQueue(run, () => settle(run, "queue", { kind: "unknown" }));
-        }
-        const evicted = state === "evicted" ? row?.detail : undefined;
-        if (evicted?.["waitingSince"] !== undefined || evicted?.["why"] !== undefined) {
-          return resumeEviction(run, evicted, () => settle(run, "queue", { kind: "unknown" }));
-        }
-        return ended("merge-already-done", "this head was already handled");
-      }
-      case "confirm-by-read":
-        // An earlier job sent the call and never learned the answer: read, do not call again.
-        return settle(run, mode, { kind: "unknown" });
-      case "plan":
-        break;
-    }
-
-    const plan = await decide(run, fresh);
-    if (plan.kind !== "plan") return plan;
-    if (plan.mode === "dry-run") {
-      ctx.log.event("effect.would", { effect: MERGE_EFFECT, head, strategy: plan.strategy });
-      return ended("merge-dry-run", "dry run: the merge was planned and not sent");
-    }
-    if (plan.mode === "manual") {
-      const last = await lastLook(run, fresh);
-      return last.kind === "plan" ? markReady(run) : last;
-    }
-
-    // In shadow mode too: until the answer is in, nobody knows that the call was not a real one.
-    const held = await deps.effects.reserve(threadKey, MERGE_EFFECT, rowKey, head);
-    if (!held.reserved && held.existing.state !== "reserved") {
-      throw new TransientError("the merge of this head is being settled by another job");
-    }
-    const last = await lastLook(run, fresh);
-    if (last.kind !== "plan") {
-      await deps.effects.release(threadKey, MERGE_EFFECT, rowKey);
-      return last;
-    }
-    // Fenced by the lease. A row left `reserved` was never sent, so the next holder plans again.
-    if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease))) {
-      throw new LeaseLostError();
-    }
-    const sent = await sendMerge(scope, last, writes);
-    return sent.kind === "held-back" ? shadowMerged(run, last) : settle(run, last.mode, sent);
+    return orUndecided({ deps, ctx, scope, threadKey, head }, () =>
+      mergeHead(deps, ctx, scope, head, writes),
+    );
   };
 }
+
+/** Plans the merge of `head` and carries it out. */
+async function mergeHead(
+  deps: GateDeps,
+  ctx: HandlerContext,
+  scope: Scope,
+  head: string,
+  writes: "live" | "shadow",
+): Promise<StageOutcome> {
+  const { threadKey } = ctx.job;
+  // Every fact is read in this job, and the gate (its rule predicates included) is rebuilt from them.
+  const fresh = await factsOrFollow({ deps, ctx, scope, threadKey, head });
+  if ("kind" in fresh) return fresh;
+  const setup = deps.gateFor(scope.repo, fresh.rules);
+  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
+  const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
+  const liveKey = await liveKeyOf(deps, key);
+  const open = (await deps.effects.get(threadKey, MERGE_EFFECT, liveKey))?.state === "attempted";
+  // An open attempt is settled in either mode. Otherwise shadow uses the plain key, which is the
+  // live key too unless a held-back row stands there, and then nothing is called.
+  const rowKey = writes === "shadow" && !open ? head : liveKey;
+  const run: MergeRun = { deps, ctx, scope, setup, threadKey, head, rowKey };
+
+  const row = await deps.effects.get(threadKey, MERGE_EFFECT, rowKey);
+  const { mode } = setup.merge;
+  switch (resumeMerge(row?.state ?? "absent")) {
+    case "done": {
+      const state = row?.detail?.["state"];
+      if (row?.detail?.[SHADOW_FLAG] === true) {
+        // The gate passed this head again, or the worker died before it recorded the first time.
+        await recordDecision(run, { ...reviewsUsed(fresh.snapshot), outcome: "would-merge" });
+        return finishShadowed(run, "merge-already-done");
+      }
+      if (state === "merged") return finishMerged(run, "merge-already-done");
+      if (state === "requested" && row?.detail?.["mode"] === "queue") {
+        return trackQueue(run, () => settle(run, "queue", { kind: "unknown" }));
+      }
+      const evicted = state === "evicted" ? row?.detail : undefined;
+      if (evicted?.["waitingSince"] !== undefined || evicted?.["why"] !== undefined) {
+        return resumeEviction(run, evicted, () => settle(run, "queue", { kind: "unknown" }));
+      }
+      return ended("merge-already-done", "this head was already handled");
+    }
+    case "confirm-by-read":
+      // An earlier job sent the call and never learned the answer: read, do not call again.
+      return settle(run, mode, { kind: "unknown" });
+    case "plan":
+      break;
+  }
+
+  const plan = await decide(run, fresh);
+  if (plan.kind !== "plan") return plan;
+  if (plan.mode === "dry-run") {
+    ctx.log.event("effect.would", { effect: MERGE_EFFECT, head, strategy: plan.strategy });
+    await recordDecision(run, {
+      ...reviewsUsed(fresh.snapshot),
+      ...onlyIf("merge-mode", "dry-run"),
+    });
+    return ended("merge-dry-run", "dry run: the merge was planned and not sent");
+  }
+  if (plan.mode === "manual") {
+    const last = await lastLook(run, fresh);
+    if (last.kind !== "plan") return last;
+    await recordDecision(run, {
+      ...reviewsUsed(fresh.snapshot),
+      ...onlyIf("merge-mode", "manual"),
+    });
+    return markReady(run);
+  }
+
+  // In shadow mode too: until the answer is in, nobody knows that the call was not a real one.
+  const held = await deps.effects.reserve(threadKey, MERGE_EFFECT, rowKey, head);
+  if (!held.reserved && held.existing.state !== "reserved") {
+    throw new TransientError("the merge of this head is being settled by another job");
+  }
+  const last = await lastLook(run, fresh);
+  if (last.kind !== "plan") {
+    await deps.effects.release(threadKey, MERGE_EFFECT, rowKey);
+    return last;
+  }
+  // Fenced by the lease. A row left `reserved` was never sent, so the next holder plans again.
+  if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease))) {
+    throw new LeaseLostError();
+  }
+  const sent = await sendMerge(scope, last, writes);
+  if (sent.kind !== "held-back") return settle(run, last.mode, sent);
+  return shadowMerged(run, last, fresh);
+}
+
+/** A merge that waits for one more thing, which is no fault of the pull request. */
+const onlyIf = (condition: string, reason: string) => ({
+  outcome: "would-merge-if" as const,
+  onlyIf: [{ condition, reason }],
+});
 
 /** Plans the merge on `gateFacts`, or returns the outcome that ends the job because it may not be made. */
 async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | StageOutcome> {
@@ -169,7 +208,7 @@ async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | 
   }
   const plan = planMerge(facts, setup.merge, setup.capabilities, deps.clock.now());
   if (plan.kind === "plan") return plan;
-  return refused(run, plan, facts.eligibility.result.kind === "blocked");
+  return refused(run, plan, facts.eligibility.result.kind === "blocked", gateFacts);
 }
 
 /**
@@ -209,10 +248,15 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
  * mode is by now, because what the plan held back was not a merge. When the
  * mode has changed, the job plans again and merges for real.
  */
-async function shadowMerged(run: MergeRun, plan: MergePlan): Promise<StageOutcome> {
+async function shadowMerged(
+  run: MergeRun,
+  plan: MergePlan,
+  { snapshot }: GateFacts,
+): Promise<StageOutcome> {
   // No queue entry exists to follow, so a shadow enqueue ends where the queue would have: merged.
   const detail = { mode: plan.mode, state: "merged", [SHADOW_FLAG]: true };
   await run.deps.effects.confirm(run.threadKey, MERGE_EFFECT, run.rowKey, detail);
+  await recordDecision(run, { ...reviewsUsed(snapshot), outcome: "would-merge" });
   return finishShadowed(run, "merge-shadowed");
 }
 
@@ -346,26 +390,43 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
  * merge knows (the operator's stop, windows, the queue) is handled here, and
  * every such refusal carries its notice.
  */
-function refused(run: MergeRun, refusal: MergeRefusal, byGate: boolean): StageOutcome {
-  const { reason, stop, notice, retryAt } = refusal;
+async function refused(
+  run: MergeRun,
+  refusal: MergeRefusal,
+  byGate: boolean,
+  { snapshot }: GateFacts,
+): Promise<StageOutcome> {
+  const { reason, stop, notice, retryAt, predicate } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
   if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
-  if (stop === "retry") throw new TransientError(`merge: ${reason}`);
+  if (stop === "retry") {
+    throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason });
+  }
   if (byGate) return replan(run, run.head, reason, RECHECK_MS);
-  const said =
-    notice === null
-      ? tell(run, reason, "A merge condition does not hold.", [
-          `Resolve the condition, then comment \`${run.scope.settings.tags.retry}\`.`,
-        ])
-      : tellNotice(run, notice);
+  const said = noticeOf(
+    run,
+    notice ??
+      stopNotice(run, reason, "A merge condition does not hold.", [
+        `Resolve the condition, then comment \`${run.scope.settings.tags.retry}\`.`,
+      ]),
+  );
+  // An operator's stop of all merging has no known end, so it is a "no" and not an "if".
+  const opens = (stop === "wait" || stop === "park") && reason !== KILL_SWITCH_REASON;
+  await recordDecision(run, {
+    ...reviewsUsed(snapshot),
+    ...(opens
+      ? onlyIf(predicate, reason)
+      : { outcome: "would-not-merge", because: [{ condition: predicate, reason }] }),
+    notice: said,
+  });
   if (stop === "wait" && retryAt !== undefined) {
     // Say so once and come back then. The job says what it waits for, so that what ends the wait early can find it.
     const wait = Math.max(RECHECK_MS, retryAt.getTime() - run.deps.clock.now().getTime());
     const next = later(run, wait);
     return ended(reason, "waiting for a known time", [
-      said,
+      stopJob(said),
       { ...next, payload: { ...next.payload, waitsFor: reason } },
     ]);
   }
-  return ended(reason, "refused", [said]);
+  return ended(reason, "refused", [stopJob(said)]);
 }

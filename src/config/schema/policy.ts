@@ -14,6 +14,7 @@ import {
   text,
 } from "./primitives.js";
 import { fillHead } from "../../util/headPlaceholder.js";
+import { isLineAnchored } from "../../util/lineAnchor.js";
 import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.js";
 
 /**
@@ -214,7 +215,8 @@ const groupsIn = (source: string): number =>
  * Where a reviewer names the commit it reviewed. The capture group is what is
  * compared with the head, so there is exactly one. The pattern must hold some
  * of the reviewer's own wording: one that matches a bare commit id would take
- * any link or number in an answer for the reviewed commit.
+ * any link or number in an answer for the reviewed commit. It holds only from
+ * the start of a line, so the same words inside other text do not count.
  */
 const commitPattern = pattern
   .refine((source) => source.length <= 500, "must be at most 500 characters")
@@ -224,7 +226,11 @@ const commitPattern = pattern
   )
   .refine(
     (source) => !compiles(source) || !new RegExp(source, "iu").test(BARE_COMMIT),
-    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as Reviewed commit:\\s*([0-9a-f]{7,40})",
+    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as ^Reviewed commit:\\s*([0-9a-f]{7,40})",
+  )
+  .refine(
+    (source) => !compiles(source) || isLineAnchored(source),
+    "must match from the start of a line, or a sentence quoted inside other text could pass for the reviewer's own; begin with ^ and then the reviewer's own words, with nothing but spaces or marks such as \\*\\* in between, and put alternatives in a group (?:...)",
   );
 
 const reviewerPolicy = {
@@ -235,8 +241,10 @@ const reviewerPolicy = {
   summon_identity: z.enum(["bot", "operator"]).default("bot"),
   /** The reviewer reviews every push by itself, so no summon is posted. */
   auto_reviews_on_push: z.boolean().default(false),
-  /** Accept an approval that names no commit when it came after the head was pushed. Weaker, so opt-in. */
-  /** Accepted, and without effect until an adapter reports when a pull request last came to its head. */
+  /**
+   * Meant to accept an approval that names no commit when it came after the head was pushed.
+   * Without effect until an adapter reports when a pull request last came to its head.
+   */
   allow_time_bound_approval: z.boolean().default(false),
 };
 
