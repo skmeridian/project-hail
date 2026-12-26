@@ -30,7 +30,7 @@ import { readPushFacts } from "./inspect.js";
 import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
 import type { OpenMerge } from "./openMerge.js";
-import { readConflicts, whyUnsettled } from "./openMerge.js";
+import { readConflicts, readSettlement } from "./openMerge.js";
 import { importAgentCommit } from "./quarantine.js";
 import { assertFullSha, assertSafeBranchName } from "./refs.js";
 import { withScratch } from "./remove.js";
@@ -48,6 +48,7 @@ import type {
   PushCheck,
   PushOutcome,
   PushRequest,
+  UnresolvedReason,
   Workspace,
 } from "./types.js";
 import { PushOutcomeUnknownError } from "./types.js";
@@ -515,9 +516,9 @@ export class GitHost implements HostGit {
     // From an index the host just made: only the working tree is somebody else's.
     await this.rebuildIndex(workspace, merge.tree, signal);
     const staged = await stageTree(git, target);
-    const reasons = await whyUnsettled(git, local, merge, staged.after);
-    if (staged.nested > 0 && !reasons.includes("outside-conflict"))
-      reasons.push("outside-conflict");
+    const { reasons: found, untouched } = await readSettlement(git, local, merge, staged.after);
+    const nested: UnresolvedReason[] = staged.nested > 0 ? ["outside-conflict"] : [];
+    const reasons = [...new Set([...found, ...nested])];
     // Asked first: a command is run only in a tree that is settled apart from the lockfiles.
     if (reasons.length > 0) return { kind: "unresolved", reasons };
 
@@ -541,7 +542,7 @@ export class GitHost implements HostGit {
     const plain = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text"];
     const range = ["--src-prefix=a/", "--dst-prefix=b/", merge.tree, settled];
     const diff = (await git.run(["diff", ...plain, ...range], local)).stdout;
-    return { kind: "merged", head, diff, regenerated: merge.lockfiles };
+    return { kind: "merged", head, diff, regenerated: merge.lockfiles, untouched };
   }
 
   /**
