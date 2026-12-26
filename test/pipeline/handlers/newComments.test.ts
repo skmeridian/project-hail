@@ -41,7 +41,7 @@ interface Scene {
   readonly target: { readonly kind: "pr" } & PullRequest["ref"];
   /** Runs the gate, or the merge with the gate's pass. What the last run queued for it is set aside. */
   run(execute?: boolean): Promise<RunReport>;
-  comment(author: { login: string; id: string }, body: string): Comment;
+  comment(author: { login: string; id?: string }, body: string): Comment;
   /** Queues the event of a comment as ingest does. */
   event(comment: Pick<Comment, "id" | "createdAt">, more?: JsonObject): Promise<unknown>;
   /** Runs the job of a comment. */
@@ -216,6 +216,34 @@ describe("a comment whose author's role cannot be read", () => {
       assert.equal(reason(await s.run()), expected);
     });
   }
+});
+
+describe("a comment by an account without an id", () => {
+  it("counts for nothing, whoever else wrote or edited one, as for its event", async () => {
+    const s = scene(ROLE_FROM_HOST);
+    s.h.permissions.setPermission(MONA.id, "admin");
+    s.comment({ login: MONA.login }, "bot:off");
+    s.comment({ login: EVE.login }, "bot:off");
+    assert.equal(reason(await s.run()), "gate-pass");
+    const [first] = await s.h.host.comments.list(s.target);
+    assert.ok(first);
+    assert.equal((await s.handle(first)).job.outcome?.reason, "denied");
+  });
+
+  it("does not vouch for the text of a maintainer that it edited", async () => {
+    const { settings } = createHarness(ROLE_FROM_HOST);
+    assert.ok(settings);
+    const authz = { ...settings.authz, edited: "trusted-editor" as const };
+    const s = scene({ settings: { authz } });
+    s.h.permissions.setPermission(MONA.id, "admin");
+    for (const login of [MONA.login, EVE.login]) {
+      const { id } = s.comment(MONA, "Thank you!");
+      s.h.host.editComment(s.target, id, { body: "bot:retry", editor: { login } });
+    }
+    assert.equal(reason(await s.run()), "gate-pass");
+    s.comment(MONA, "bot:retry");
+    assert.equal(reason(await s.run()), "new-comments", "a maintainer's own text still counts");
+  });
 });
 
 describe("a comment that nobody handled yet, right before the merge", () => {

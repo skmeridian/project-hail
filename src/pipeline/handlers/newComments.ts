@@ -7,6 +7,7 @@ import { deriveCommandConsent } from "../consent/index.js";
 
 import { commandFacts, commandsIn, editOf, judgeCommand } from "./commandRead.js";
 import type { CommandFacts, CommandName } from "./commandRead.js";
+import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
@@ -68,6 +69,18 @@ function alreadyRead(job: Job, comments: ReadonlyMap<string, Comment>): boolean 
 }
 
 /**
+ * Whose roles decide about a comment, as a key to read them once per account.
+ * Null when the author or the editor has no id: nothing shows that two such
+ * accounts are one, so what is known about them is never shared. Pure.
+ */
+function accountsOf(comment: Comment): string | null {
+  const author = accountOf(comment.author).id;
+  const edit = editOf(comment);
+  if (edit.kind !== "edited") return author === "" ? null : JSON.stringify([author]);
+  return author === "" || edit.editor.id === "" ? null : JSON.stringify([author, edit.editor.id]);
+}
+
+/**
  * The comments with a command that counts and that no job handled.
  *
  * Invariants:
@@ -106,10 +119,10 @@ async function unhandled(
       commandEffectKey(comment.id),
     );
     if (row !== null && !queued.some(({ id }) => id === row.detail?.["jobId"])) continue;
-    const edit = editOf(comment);
-    const who = `${author.id ?? ""} ${edit.kind === "edited" ? edit.editor.id : ""}`;
-    const facts = roles.get(who) ?? (await commandFacts(deps, scope, comment));
-    roles.set(who, facts);
+    const who = accountsOf(comment);
+    const facts =
+      (who === null ? undefined : roles.get(who)) ?? (await commandFacts(deps, scope, comment));
+    if (who !== null) roles.set(who, facts);
     optIn ??= await deps.optIns.get(threadKey);
     const counts = names.filter((name) => {
       const known = { ok: true, value: optIn ?? null } as const;
