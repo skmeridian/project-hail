@@ -171,6 +171,7 @@ const JOBS: Readonly<Record<string, string>> = {
   "run.internal-review": "the review",
   "run.fixer": "the fix",
   "run.external-review": "the external review",
+  "run.external-agent": "the external review by an agent",
   "run.merge": "the look at the merge conditions",
   "run.scan": "the security scan",
   "run.update-branch": "the update of the branch",

@@ -43,18 +43,32 @@ export interface ReviewPosting {
   readonly findings: readonly Finding[];
   /** How many earlier reviews of this commit found the change superseded. */
   readonly supersededBefore: number;
+  /** The external reviewer a local agent answered for, and which request it was. Absent: the internal review. */
+  readonly reviewer?: { readonly id: string; readonly attempt: number };
 }
 
+/** The settings a review comment is rendered with. */
+export type PostSettings = Pick<AgentStepSettings, "markerNamespace" | "commandTags">;
+
 const MAX_FIELD_CHARS = 2_000;
+
+/** Stands under the heading of a review that an agent run by Hail wrote for an external reviewer. */
+export const WRITTEN_BY_OWN_AGENT =
+  "Written by an AI agent that Hail runs for this reviewer, not by an outside service.";
 
 /** The first line of a review comment; also how a posted review is found again on a forge without markers. */
 export function reviewHeading({
   headSha,
   base,
   supersededBefore,
-}: Pick<ReviewPosting, "headSha" | "base" | "supersededBefore">): string {
-  const against = base.branch === null ? "" : ` against ${inlineName(base.branch)}`;
+  reviewer,
+}: Pick<ReviewPosting, "headSha" | "base" | "supersededBefore" | "reviewer">): string {
   const commit = headSha.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12);
+  if (reviewer !== undefined) {
+    const again = reviewer.attempt > 1 ? `, request ${String(reviewer.attempt)}` : "";
+    return `**External review of \`${commit}\` by \`${reviewer.id.replaceAll("`", "")}\`${again}**`;
+  }
+  const against = base.branch === null ? "" : ` against ${inlineName(base.branch)}`;
   return `**${supersededBefore > 0 ? "New review" : "Review"} of \`${commit}\`**${against}`;
 }
 
@@ -67,13 +81,14 @@ export function reviewHeading({
  * hidden marker are host-written and added after the guard, so model text
  * can neither forge nor break them.
  */
-export function renderReview(posting: ReviewPosting, settings: AgentStepSettings): string {
+export function renderReview(posting: ReviewPosting, settings: PostSettings): string {
   const guard = (text: string, maxChars = MAX_FIELD_CHARS): string =>
     guardOutbound(text, { origin: "untrusted", maxChars, commandTags: settings.commandTags }).text;
   const oneLine = (text: string): string => guard(text.replace(/\s+/gu, " ").trim(), 300);
   const verdict = posting.verdict === "pass" ? "passed" : "changes requested";
   const lines = [
     `${reviewHeading(posting)}: ${verdict}${posting.advisory ? " (advisory, does not block)" : ""}`,
+    ...(posting.reviewer === undefined ? [] : ["", WRITTEN_BY_OWN_AGENT]),
     "",
     guard(posting.summary.trim()),
   ];
@@ -125,10 +140,25 @@ function postId({
   };
 }
 
-function reviewMarker(posting: ReviewPosting, settings: AgentStepSettings): string | null {
-  return settings.markerNamespace === null
-    ? null
-    : formatMarker(settings.markerNamespace, "review", postId(posting));
+function reviewMarker(posting: ReviewPosting, settings: PostSettings): string | null {
+  const { headSha: head, reviewer } = posting;
+  if (settings.markerNamespace === null) return null;
+  return reviewer === undefined
+    ? formatMarker(settings.markerNamespace, "review", postId(posting))
+    : formatMarker(settings.markerNamespace, "external-review", {
+        reviewer: reviewer.id,
+        head,
+        attempt: String(reviewer.attempt),
+      });
+}
+
+/**
+ * Text by which a posted review is recognised among the bot's own comments:
+ * its hidden marker, or its heading on a forge without markers. The internal
+ * review and each external one of the same commit differ.
+ */
+export function reviewNeedle(posting: ReviewPosting, settings: PostSettings): string {
+  return reviewMarker(posting, settings) ?? reviewHeading(posting);
 }
 
 /** What the review handler knows about the job it runs for. */
@@ -161,7 +191,7 @@ export function postReview(
   posting: ReviewPosting,
 ): Promise<PostResult> {
   const { settings } = scene;
-  const needle = reviewMarker(posting, settings) ?? reviewHeading(posting);
+  const needle = reviewNeedle(posting, settings);
   const id = postId(posting);
   return postOnce(deps.kit, scene.ctx, scene.scope, {
     threadKey: scene.threadKey,
