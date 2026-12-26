@@ -78,6 +78,7 @@ export const FORGE_METHOD_ACCESS = {
     stableId: "read",
     defaultBranch: "read",
     branchHead: "read",
+    fileAt: "read",
     deleteBranch: "write",
     cloneUrl: "read",
     prHeadRefspec: "read",
