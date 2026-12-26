@@ -34,6 +34,8 @@ export interface FakeGitHubWorld {
   readonly gitDir: string;
   /** The repository is private: git must send this password. Undefined: it is public. */
   readonly gitPassword?: string | undefined;
+  /** How many requests of this hour's 5000 are left. Omitted: nearly all. */
+  readonly requestsLeft?: number | undefined;
 }
 
 const API = "/api/v3";
@@ -116,6 +118,13 @@ export async function startFakeGitHub(world: FakeGitHubWorld): Promise<FakeGitHu
     }
     note(method !== "GET");
     const path = url.pathname.startsWith(API) ? url.pathname.slice(API.length) : url.pathname;
+    if (path === "/rate_limit") {
+      const reset = Math.ceil(Date.now() / 1000) + 1800;
+      json(200, {
+        resources: { core: { limit: 5000, remaining: world.requestsLeft ?? 4990, reset } },
+      });
+      return;
+    }
     const value = method === "GET" ? world.rest(path, request.headers.accept ?? "") : undefined;
     if (value === undefined) notKnown(`${method} ${path}`);
     else if (typeof value === "string") response.writeHead(200).end(value);

@@ -86,8 +86,10 @@ function asSetupProblem(directory: string, error: unknown): unknown {
 
 const REFUSED_ROOT: Partial<Record<RootState, string>> = {
   foreign:
-    "belongs to another Hail installation; give each installation its own workspace.root and " +
-    "workspace.host_root",
+    "belongs to another Hail installation, which is one with another database; give each " +
+    "installation its own workspace.root and workspace.host_root. If your database is new and no " +
+    "other installation uses these directories, stop the workers, empty both and start again " +
+    '(docs/cleanup.md, "A new database with old directories")',
   linked:
     "is a link; make it a directory, or point workspace.root or workspace.host_root at the other disk",
 };
