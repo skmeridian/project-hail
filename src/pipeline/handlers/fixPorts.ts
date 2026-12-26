@@ -17,6 +17,7 @@ import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
  * - `would-push`: a dry run passed the diff policy; nothing left the host.
  * - `nothing-to-push`: the agent made no commit.
  * - `refused`: the host's diff policy found violations; nothing left the host.
+ * - `remote-refused`: the code host did not take the commit and will not later either.
  * - `head-moved`: someone else pushed first; nothing left the host.
  * - `unknown`: the push was sent and the remote could not be read afterwards.
  * - `tampered`: the host's git directory changed during the run; it is not used.
@@ -40,6 +41,7 @@ export type FixPushOutcome =
         };
       }[];
     }
+  | { readonly kind: "remote-refused"; readonly because: "workflow-files" | "branch-rules" }
   | { readonly kind: "head-moved"; readonly remoteHead: string | null }
   | { readonly kind: "unknown" }
   | { readonly kind: "tampered" };

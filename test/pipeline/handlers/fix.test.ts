@@ -307,6 +307,14 @@ test("every push outcome is answered", async (t) => {
       preserved: false,
     },
     {
+      name: "refused by the code host for good: one notice that says why, the work is kept",
+      push: { kind: "remote-refused", because: "workflow-files" },
+      kind: "done",
+      reason: "workflow-push-refused",
+      next: ["run.notice"],
+      preserved: true,
+    },
+    {
       name: "the remote head moved: no notice, planned again at the new head",
       push: { kind: "head-moved", remoteHead: "d".repeat(40) },
       kind: "superseded",

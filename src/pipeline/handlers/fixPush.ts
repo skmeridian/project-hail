@@ -43,6 +43,7 @@ import { leftBehind, stillUnpushed } from "./reviewSubject.js";
 import { watchRuns } from "./runWatch.js";
 import { unpushedFixJob } from "./shadowLoop.js";
 import { stepJob } from "./stages.js";
+import { remoteRefusedText } from "./remoteRefused.js";
 
 /** The step name under which unusable fix results are counted per head. */
 export const FIX_STEP = "fix";
@@ -457,6 +458,11 @@ export async function finishInCheckout(
           helperText(push.violations),
       );
       return stopWith(notice, "the push policy refused the change");
+    }
+    case "remote-refused": {
+      const { reason, why } = remoteRefusedText(push);
+      const notice = fixRejectedNotice(at, reason, why);
+      return stopWith(notice, "the code host refused the push");
     }
     case "head-moved":
       return replan(push.remoteHead);

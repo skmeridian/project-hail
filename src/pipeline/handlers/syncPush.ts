@@ -16,8 +16,10 @@ import { isDone, markDone, standingRow } from "./effect.js";
 import { authorsOf, recordAuthors, UPDATE_PUSH_EFFECT } from "./fixAuthor.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import { agentStepDeps } from "./ports.js";
+import { remoteRefusedText } from "./remoteRefused.js";
 import { endOnOff } from "./runWatch.js";
 import { stopNotice, stopWith } from "./shared.js";
+import { SHARED_BRANCH, sharedHead } from "./sharedHead.js";
 import { consentStop } from "./stageKit.js";
 import type { StageTarget } from "./stageKit.js";
 import { firstStage, stepJob } from "./stages.js";
@@ -100,15 +102,11 @@ async function stackOf({ target }: Update, pull: PullRequest): Promise<string | 
 }
 
 /**
- * The stop for a pull request nothing may be merged into now, or null: one on
- * hold, or part of a stack. `pull` must have been read just now; ask before
- * any work and again before the push.
- *
- * Invariants: holds that cannot be read throw, so nothing is pushed on a
- * guess. A hold is told with the kind and the reason of the gate's own
- * notice, so it is told once per head.
+ * The stop for a pull request on hold, or null. Holds that cannot be read
+ * throw. It has the kind and the reason of the gate's own notice, so a hold
+ * is told once per head.
  */
-export async function barred(
+export async function onHold(
   update: Update,
   pull: PullRequest,
 ): Promise<OutcomeWithFollowUps | null> {
@@ -118,6 +116,24 @@ export async function barred(
     const why = "This pull request is on hold.";
     return stop(update, "hold", why, describeHolds(holds, target.settings));
   }
+  return null;
+}
+
+/**
+ * The stop for a pull request nothing may be merged into now, or null: one on
+ * hold, one whose own branch others work from, or part of a stack. `pull`
+ * must have been read just now; ask before any work and again before the push.
+ *
+ * Invariant: whatever cannot be read throws, so nothing is pushed on a guess.
+ */
+export async function barred(
+  update: Update,
+  pull: PullRequest,
+): Promise<OutcomeWithFollowUps | null> {
+  const held = await onHold(update, pull);
+  if (held !== null) return held;
+  const shared = await sharedHead(update.target, pull);
+  if (shared !== null) return stop(update, SHARED_BRANCH, shared);
   const how = await stackOf(update, pull);
   if (how === null) return null;
   const why = `This pull request is stacked: ${how}. Hail updates no branch of a stack.`;
@@ -290,6 +306,10 @@ export async function pushMerge(
         reason: "update-shadowed",
         summary: "shadow mode: the update passed every check and nothing was pushed",
       };
+    case "remote-refused": {
+      const { reason, why } = remoteRefusedText(push);
+      return stop(update, reason, why);
+    }
     case "head-moved":
       return headChanged(update, headSha, push.remoteHead);
     case "unknown":

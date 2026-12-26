@@ -13,6 +13,7 @@ import {
   barred,
   headChanged,
   idle,
+  onHold,
   pushMerge,
   stop,
   UPDATE_SKIPPED_EVENT,
@@ -65,7 +66,8 @@ function conflicted(update: Update): OutcomeWithFollowUps {
  *   Everything else goes back to the gate, after a delay and only a bounded
  *   number of times per head, then to a person.
  * - The host never rebases and never forces a push, and never pushes to a
- *   fork, to a branch that waits in a merge queue or to one of a stack.
+ *   fork, to a branch others work from, to one that waits in a merge queue or
+ *   to one of a stack.
  * - The governor is asked with the tip that was merged, before the push.
  * - Holds and an `off` nobody handled yet are looked for before any work.
  *   Right before the push they are read again, and with them consent,
@@ -147,6 +149,6 @@ export function createConflictHandler(kit: HandlerDeps): StepHandler {
     const { host, pr, pull } = update.target;
     const { conflicts } = await host.prs.mergeability(pr);
     if (conflicts !== "conflicting") return idle(update, settings, "no-conflict");
-    return (await barred(update, pull)) ?? conflicted(update);
+    return (await onHold(update, pull)) ?? conflicted(update);
   };
 }

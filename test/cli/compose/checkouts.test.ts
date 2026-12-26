@@ -468,6 +468,26 @@ describe("composeCheckouts", () => {
       });
     });
 
+    it("reports a push the remote refuses for good as an answer, with the branch where it was", async () => {
+      const request = await requestFor();
+      await moveBase({ "src/refused.txt": "r\n" });
+      const hook = path.join(origin.url, "hooks", "pre-receive");
+      await mkdir(path.dirname(hook), { recursive: true });
+      await writeFile(hook, "#!/bin/sh\necho no >&2\nexit 1\n", { mode: 0o755 });
+      try {
+        await updating(request, async (checkout) => {
+          assert.equal((await checkout.mergeBase()).kind, "merged");
+          assert.deepEqual(await checkout.push("send"), {
+            kind: "remote-refused",
+            because: "branch-rules",
+          });
+        });
+      } finally {
+        await rm(hook);
+      }
+      assert.equal(await remoteHead(request.branch), request.headSha);
+    });
+
     it("pushes nothing after a conflict, without a merge, or when somebody pushed first", async () => {
       const request = await requestFor();
       const baseSha = await moveBase({ "src/a.txt": "the base's own line\n" });

@@ -164,6 +164,9 @@ const AUTHOR: Readonly<Record<string, string>> = {
   conflict: "The branch conflicts with its base branch.",
   draft: "The pull request is still a draft.",
   "fork-head": "The branch is in a fork, and Hail never pushes to a fork.",
+  "branch-rule-refused": "The code host refused the push: a rule for the branch does not allow it.",
+  "workflow-push-refused":
+    "The new commit changes a workflow file, and Hail has no permission to push one.",
   "shared-branch":
     "Its branch is one that others work from, such as the default branch, and Hail never pushes to that.",
   "not-open": "The pull request is not open.",

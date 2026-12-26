@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
-import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -34,7 +32,6 @@ import type { TestDb } from "../core/support/testDb.js";
 import { BASE, HEAD, pullJson } from "../forge/github/restFixtures.js";
 import { pullRequestBody } from "../forge/github/webhookFixtures.js";
 import { memoryFetch, testRuntime } from "../cli/support.js";
-import { makeTempRoot } from "../workspace/support/harness.js";
 
 // The first end-to-end path: a migrated database, one event through webhook
 // ingest, and `worker --mode once` on the composed graph, with the real
@@ -260,36 +257,23 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     );
   });
 
-  it("ends a step this worker cannot carry out as failed, with its notice job in the same write", async () => {
-    const worker = await compose();
-    try {
-      await queueOf(worker).enqueue({
-        kind: "run.update-branch",
-        threadKey: THREAD,
-        dedupeKey: `${THREAD}:run.update-branch`,
-        payload: { headSha: HEAD },
-      });
-    } finally {
-      await worker.close();
-    }
-    const offered = new Set(["workspace"] as const);
-    // A worker that offers a workspace does not start without its two directories.
-    const root = await makeTempRoot();
-    try {
-      const [work, host] = [path.join(root.dir, "work"), path.join(root.dir, "host")];
-      await mkdir(work);
-      await mkdir(host);
-      const settings = {
-        ...config,
-        workspace: { ...config.workspace, root: work, host_root: host },
-      };
-      const ended = await once(offered, settings);
-      assert.deepEqual(ended, { claimed: 1, failed: 1 }, "it reports its failed job");
-    } finally {
-      await root.dispose();
-    }
+  it("ends a step that fails for good as failed, with its notice job in the same write", async () => {
+    // The code host answers the read of the pull request with an error that no retry changes.
+    const fetch: HostRuntime["fetch"] = async (url, init) => {
+      const answer = await network.fetch(url, init);
+      return url === PULL_URL ? { ...answer, status: 422 } : answer;
+    };
+    const worker = await compose(scratch.schema, { fetch });
+    await queueOf(worker).enqueue({
+      kind: "run.merge",
+      threadKey: THREAD,
+      dedupeKey: `${THREAD}:run.merge`,
+      payload: { headSha: HEAD },
+    });
+    const { claimed, failed: failures } = await worker.run();
+    assert.deepEqual([claimed, failures], [1, 1], "it reports its failed job");
     const all = await jobs();
-    const failed = only(all, "run.update-branch");
+    const failed = only(all, "run.merge");
     assert.equal(failed.state, "failed");
     assert.equal(failed.outcome?.reason, "handler-error");
     const notice = only(all, "run.notice");

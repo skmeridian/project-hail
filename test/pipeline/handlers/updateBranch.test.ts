@@ -135,7 +135,8 @@ test("a conflict is one notice with its own reason, whichever step met it", asyn
     assert.equal(outcome.reason, "update-conflict");
     assert.match(JSON.stringify(notices(outcome)[0]), /settle the conflict and push/u);
   }
-  assert.deepEqual(notices(outcomes[0] ?? {})[0], notices(outcomes[1] ?? {})[0]);
+  const [first, second] = outcomes.map((outcome) => notices(outcome)[0]);
+  assert.deepEqual(first, second);
   assert.deepEqual([...pushes(met), ...seen.sync.calls], []);
   assert.deepEqual(met.governor.questions, []);
   assert.equal(met.sync.released, 1);
@@ -318,7 +319,12 @@ test("a job that died right after its push is finished by the next attempt, once
 test("the agents that wrote the old head are the authors of the updated one", async () => {
   const w = behind();
   const deps = agentStepDeps(w.deps);
-  const scope = { host: w.deps.forges.get(w.pr.repo.forgeId), repo: w.pr.repo };
+  const { settings } = w.harness;
+  assert.ok(settings !== null);
+  const scope = {
+    ...{ host: w.deps.forges.get(w.pr.repo.forgeId), repo: w.pr.repo, pr: w.pr, settings },
+    ...{ epoch: w.harness.epoch, permissions: w.deps.permissions(w.pr.repo.forgeId) },
+  };
   const from = w.head();
   await recordAuthors(deps, scope, THREAD, from, ["alpha", "beta"], "c".repeat(40));
   await run(w);
@@ -360,6 +366,46 @@ test("a base that moves on during the run is updated again from the new head, as
     [BASE, next],
   );
   assert.deepEqual(await cleanUpdates(w), { [MERGED]: 1, [second]: 1 });
+});
+
+test("never pushes to a branch others work from, asked again before the push", async () => {
+  const protect = (w: World) => (): void => {
+    const { settings } = w.harness;
+    assert.ok(settings !== null);
+    const namedBranches = { baseBranches: [], protectedBranches: [w.pull().headBranch] };
+    w.harness.settings = { ...settings, namedBranches };
+  };
+  const listed = behind();
+  protect(listed)();
+  const release = behind({
+    head: { branch: "main", sha: "c".repeat(40), cloneUrl: "https://git.example.test/w.git" },
+  });
+  release.host.editPr(release.pr, { baseBranch: "release" });
+  for (const w of [listed, release]) {
+    const outcome = await run(w);
+    assert.equal(outcome.reason, "shared-branch");
+    assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+    assert.deepEqual(w.sync.calls, []);
+  }
+  // The default branch is read anew before the push: when that fails, nothing is sent.
+  const unknown = behind();
+  unknown.sync.onMerged = () => unknown.host.fail("repo.defaultBranch", "transient");
+  await assert.rejects(run(unknown));
+  assert.deepEqual(pushes(unknown), []);
+});
+
+test("a push the code host refuses for good is one notice that says why, and is not tried again", async () => {
+  for (const [because, reason] of [
+    ["workflow-files", "workflow-push-refused"],
+    ["branch-rules", "branch-rule-refused"],
+  ] as const) {
+    const w = behind();
+    w.sync.pushOutcome = { kind: "remote-refused", because };
+    const outcome = await run(w);
+    assert.equal(outcome.reason, reason);
+    assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+    assert.deepEqual(await cleanUpdates(w), {});
+  }
 });
 
 test("every refused push is one notice, and a moved head is none", async (t) => {
