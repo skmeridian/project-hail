@@ -171,6 +171,7 @@ export const humanApprovals = defineRule({
   needs: ["pr", "approval", "approverRoles"],
   fixable: false,
   waivableBy: "operator",
+  waitsForApproval: true,
   notice: {
     what: "The current commit lacks human approvals.",
     why: "This repository requires people who may approve merges to approve the exact commit that is merged.",

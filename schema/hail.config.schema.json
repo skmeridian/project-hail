@@ -324,7 +324,8 @@
         "audit": { "default": "365d", "$ref": "#/$defs/__schema3" },
         "shadow_commits": { "default": "7d", "$ref": "#/$defs/__schema3" },
         "shadow_patches": { "default": "14d", "$ref": "#/$defs/__schema3" },
-        "usage": { "default": "400d", "$ref": "#/$defs/__schema3" }
+        "usage": { "default": "400d", "$ref": "#/$defs/__schema3" },
+        "preserved_work": { "default": "30d", "$ref": "#/$defs/__schema3" }
       },
       "additionalProperties": false
     },
@@ -1107,7 +1108,17 @@
             { "type": "boolean" }
           ]
         },
-        "max_diff_size": { "default": "256KB", "$ref": "#/$defs/__schema33" }
+        "max_diff_size": { "default": "256KB", "$ref": "#/$defs/__schema33" },
+        "base_changes": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": { "default": true, "type": "boolean" },
+            "max_files": { "default": 20, "$ref": "#/$defs/__schema12" },
+            "max_lines": { "default": 200, "$ref": "#/$defs/__schema12" }
+          },
+          "additionalProperties": false
+        }
       },
       "additionalProperties": false
     },
@@ -1201,7 +1212,7 @@
         "allow": {
           "default": [],
           "type": "array",
-          "items": { "type": "string", "enum": ["harness-changes", "test-changes"] }
+          "items": { "type": "string", "enum": ["harness-changes", "test-changes", "test-helpers"] }
         },
         "max_changed_lines": { "type": "integer", "minimum": 1, "maximum": 5000 }
       },

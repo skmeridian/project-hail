@@ -4,7 +4,7 @@
  * only the threads whose claims held.
  */
 import type { HandlerContext } from "../../core/types.js";
-import type { ReviewThread } from "../../forge/types.js";
+import type { ReviewThread, ThreadReply } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { formatMarker } from "../../util/markers.js";
 import { guardOutbound } from "../outboundGuard.js";
@@ -20,21 +20,15 @@ import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
 import { ownershipLost } from "./shared.js";
+import { THREAD_RESOLVE_EFFECT, recordSettledReply } from "./threadRecord.js";
+import { newestShown, saysMoreThanShown } from "./threadVoices.js";
 import { recordVerifiedFix } from "./verifiedFix.js";
 
 /** Effect kinds of the fix step's outward writes. */
 export const FIX_POST_EFFECT = "fix-post";
 export const THREAD_REPLY_EFFECT = "thread-reply";
-export const THREAD_RESOLVE_EFFECT = "thread-resolve";
 /** The record that shadow mode held a resolve back, keyed `<commit>:<thread>`: a live run would have resolved it. */
 export const WOULD_RESOLVE_EFFECT = "thread-would-resolve";
-/**
- * The record that the host's reply on a review thread declines or defers the
- * finding in the canonical form, keyed by the thread. The merge gate goes by
- * this and not by the words, which others can change on the code host.
- */
-export const THREAD_SETTLED_EFFECT = "thread-settled";
-
 /** The host's judgement of one disposition. */
 export interface JudgedClaim {
   /** The finding id, or the id of the review thread the disposition answers. */
@@ -226,25 +220,29 @@ function replyMarker(
 }
 
 /**
- * True when the thread carries this round's reply: published, written by one
+ * This round's reply in the thread: published, written by one
  * of the bot's own account ids, and carrying the hidden marker for this head
  * and thread. The body is not compared: a forge may normalise text it
  * stores. Where the forge keeps no markers, the host-written line naming the
  * head stands in for one: it differs for every round of the same thread.
+ * A round at an unchanged head answers a newer comment, so only a reply after
+ * the comment `after`, the newest one the fixer was shown, is this round's.
  */
 function published(
   thread: ReviewThread | undefined,
   selfIds: readonly string[],
   needle: string,
-): boolean {
-  return (
-    thread?.replies.some((reply) => {
-      const id = reply.author?.id;
-      return (
-        reply.published && id !== undefined && selfIds.includes(id) && reply.body.includes(needle)
-      );
-    }) === true
-  );
+  after: string | null,
+): ThreadReply | null {
+  const replies = thread?.replies ?? [];
+  const from = after === null ? 0 : replies.findIndex(({ id }) => id === after) + 1;
+  const mine = replies.slice(from).find((reply) => {
+    const id = reply.author?.id;
+    return (
+      reply.published && id !== undefined && selfIds.includes(id) && reply.body.includes(needle)
+    );
+  });
+  return mine ?? null;
 }
 
 /**
@@ -262,8 +260,16 @@ function published(
  *   resolved, is dropped.
  * - Only a thread in `readable` is answered: the fixer never saw the text of
  *   another. One it saw only in part is answered and left open.
- * - A verified claim is recorded for its thread (`recordVerifiedFix`) before
- *   the reply names it.
+ * - An answer is recorded only after its reply was read back: a verified claim
+ *   for its thread (`recordVerifiedFix`), a decline or a deferral for that very
+ *   reply (`recordSettledReply`). A crash in between leaves the thread
+ *   unanswered.
+ * - Hail never overrules what the fixer did not see. When somebody whose word
+ *   counts wrote or changed something before the reply that the fixer was not
+ *   shown (`saysMoreThanShown`), nothing is recorded. The thread is read again
+ *   right before the resolve, and such a text anywhere in it leaves it open.
+ * - One reply per round, and one resolve per newest reply, so a thread that
+ *   was opened again can be answered and resolved again.
  * - In shadow mode nothing is sent: the reply and the resolve it would have
  *   earned are both logged as `effect.would`.
  *
@@ -298,23 +304,15 @@ export async function answerThreads(
       continue;
     }
     const claim = claimOfThread(thread.id, findingIds, judged);
-    if (claim?.sha !== undefined && claim.test !== undefined) {
-      const { sha: commit, test } = claim;
-      const at = { threadKey, thread: thread.id, head: newHead };
-      await recordVerifiedFix(deps.kit, scope, { ...at, commit, test });
-    }
     const text = renderThreadReply(reply, claim, newHead, settings);
     const needle = replyMarker(thread.id, newHead, settings) ?? checkedAt(newHead);
-    const readBack = async (): Promise<boolean | null> => {
+    const after = newestShown(seen.shown);
+    /** The thread as it is now, null when it is not there, or `unread`. */
+    const readNow = async (): Promise<ReviewThread | null | "unread"> => {
       try {
-        const threads = await host.threads.list(pr);
-        return published(
-          threads.find((item) => item.id === thread.id),
-          selfIds,
-          needle,
-        );
+        return (await host.threads.list(pr)).find((item) => item.id === thread.id) ?? null;
       } catch {
-        return null;
+        return "unread";
       }
     };
     const replied = await effect(
@@ -323,22 +321,42 @@ export async function answerThreads(
       scope,
       {
         ...{ threadKey, kind: THREAD_REPLY_EFFECT, head: newHead, text },
-        key: `${newHead}:${thread.id}`,
+        key: `${newHead}:${thread.id}${after === null ? "" : `:${after}`}`,
       },
       () => host.threads.reply(pr, thread.id, text),
-      async () => ({ happened: (await readBack()) === true }),
+      async () => {
+        const now = await readNow();
+        return {
+          happened:
+            now !== "unread" && published(now ?? undefined, selfIds, needle, after) !== null,
+        };
+      },
     );
     if (replied.status === "not-owned") throw ownershipLost();
-    if (claim?.answer !== undefined && claim.claimed !== "fixed") {
-      const row = { threadKey, kind: THREAD_SETTLED_EFFECT, key: thread.id, head: newHead };
-      await markDone(deps.kit, scope, row, { claimed: claim.claimed });
-    }
     // In shadow mode no reply exists to read back; the resolve it would earn is logged the same way.
     const shadow = replied.status === "shadowed";
+    const back = await readNow();
+    const read = back === null || back === "unread" ? null : back;
+    const posted = shadow || read === null ? null : published(read, selfIds, needle, after);
+    const id = posted?.id;
+    // Without a reply (shadow mode) every text counts. After a reply the gate judges by itself.
+    const heard =
+      read !== null &&
+      (shadow || posted !== null) &&
+      !(await saysMoreThanShown(deps.kit, scope, read, seen.shown, id));
+    if (heard && claim?.sha !== undefined && claim.test !== undefined) {
+      const { sha: commit, test } = claim;
+      const at = { threadKey, thread: thread.id, head: newHead };
+      await recordVerifiedFix(deps.kit, scope, { ...at, commit, test });
+    }
+    if (heard && claim?.answer !== undefined && claim.claimed !== "fixed" && id !== undefined) {
+      const about = { thread: thread.id, reply: id, head: newHead };
+      await recordSettledReply(deps.kit, scope, threadKey, about);
+    }
     const decision = decideThreadResolution({
       requested: reply.resolves,
       claim: resolutionClaim(claim),
-      replyPublished: shadow ? true : await readBack(),
+      replyPublished: shadow || (back === "unread" ? null : posted !== null),
     });
     const canResolve = host.threads.setResolved !== undefined;
     const canonical = claim?.answer !== undefined;
@@ -355,11 +373,25 @@ export async function answerThreads(
       });
       continue;
     }
+    // Read once more: somebody may have written since the reply was posted.
+    const last = heard ? await readNow() : null;
+    if (
+      last === null ||
+      last === "unread" ||
+      (await saysMoreThanShown(deps.kit, scope, last, seen.shown))
+    ) {
+      ctx.log.event("fix.thread.left-open", {
+        reason: last === "unread" ? "not-read-again" : "comment-not-shown",
+      });
+      continue;
+    }
+    const newest = last.replies.findLast(({ published: out }) => out)?.id;
+    const key = newest === undefined ? thread.id : `${thread.id}:${newest}`;
     const done = await effect(
       deps.kit,
       ctx,
       scope,
-      { threadKey, kind: THREAD_RESOLVE_EFFECT, key: thread.id, head: newHead },
+      { threadKey, kind: THREAD_RESOLVE_EFFECT, key, head: newHead },
       async () => {
         await host.threads.setResolved?.(pr, thread.id, true);
       },
@@ -371,10 +403,15 @@ export async function answerThreads(
     if (done.status === "not-owned") throw ownershipLost();
     if (writeModeOf(host, scope.repo) === "shadow") {
       // Per round: the row above names the thread only, and stands from an earlier round too.
-      const key = { threadKey, kind: WOULD_RESOLVE_EFFECT, key: `${newHead}:${thread.id}` };
-      await markDone(deps.kit, scope, { ...key, head: newHead });
+      const would = { threadKey, kind: WOULD_RESOLVE_EFFECT, key: `${newHead}:${thread.id}` };
+      await markDone(deps.kit, scope, { ...would, head: newHead });
     }
     if (done.status === "shadowed") continue;
+    if (done.status === "already" && !last.resolved) {
+      // Hail resolved it after this very reply, and somebody opened it again since.
+      ctx.log.event("fix.thread.left-open", { reason: "opened-again" });
+      continue;
+    }
     resolved += 1;
   }
   return resolved;
