@@ -42,7 +42,9 @@ export function passingSnapshot(over: Partial<PrSnapshot> = {}): PrSnapshot {
       requiredEvidence: [],
     }),
     approval: readable({ state: "none", approvers: [] }),
-    changeRequests: readable({ standing: [], uncounted: [], clearTag: "bot:clear-review" }),
+    changeRequests: readable({
+      ...{ standing: [], uncounted: [], clearTag: "bot:clear-review", fixTag: "bot:fix" },
+    }),
     approverRoles: readable([]),
     mergeability: readable({ conflicts: "none" }),
     checks: readable([]),
