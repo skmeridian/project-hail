@@ -8,14 +8,15 @@ import { composeForges, forgesInUse, writeModeFor } from "../../../src/cli/compo
 import { exhaustedNotice, failureNotice } from "../../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../../src/cli/compose/root.js";
 import {
+  assertGitVersion,
   assertRootIsolation,
   assertSchemaCurrent,
   servedRepos,
   warnUncheckedFixes,
-  weakestWriteEnforcement,
 } from "../../../src/cli/compose/startChecks.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
+import { weakestWriteEnforcement } from "../../../src/config/checks/workerStart.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import type { Db } from "../../../src/core/db.js";
@@ -73,6 +74,45 @@ async function refusal(run: () => Promise<unknown>): Promise<string> {
   }
   return assert.fail("expected composition to be refused");
 }
+
+describe("the git a worker finds", () => {
+  const check = (capabilities: readonly ("workspace" | "agent")[], output: string | null) => {
+    const warnings: string[] = [];
+    let asked = 0;
+    const gitVersion = (): Promise<string> => {
+      asked += 1;
+      return output === null ? Promise.reject(new Error("not found")) : Promise.resolve(output);
+    };
+    const warn = (text: string): number => warnings.push(text);
+    const run = () =>
+      assertGitVersion({}, { capabilities: new Set(capabilities), warn, gitVersion });
+    return { run, warnings, asked: () => asked };
+  };
+
+  it("must be new enough for a worker that makes checkouts", async () => {
+    for (const version of ["2.38.0", "2.39.5", "3.0.0"]) {
+      const found = check(["workspace"], `git version ${version}\n`);
+      await found.run();
+      assert.deepEqual(found.warnings, []);
+    }
+    const old = check(["workspace", "agent"], "git version 2.37.9");
+    assert.match(await refusal(old.run), /git 2\.37 is too old: install 2\.38/u);
+    const none = check(["workspace"], null);
+    assert.match(await refusal(none.run), /needs git 2\.38 or later/u);
+  });
+
+  it("is only warned about when it names no version", async () => {
+    const found = check(["workspace"], "something else");
+    await found.run();
+    assert.match(found.warnings.join(""), /^WARNING: .*names no version/u);
+  });
+
+  it("is not asked for by a worker for short jobs", async () => {
+    const found = check([], "git version 1.0");
+    await found.run();
+    assert.equal(found.asked(), 0);
+  });
+});
 
 describe("writeModeFor", () => {
   it("is live or shadow only for a listed, served repository on its own forge", () => {
@@ -202,6 +242,28 @@ describe("composeForges", () => {
     assert.ok(!Object.values(ENV).includes(pushing.password), "shadow mode gave out a push token");
   });
 
+  it("names the setting of a credential that cannot be read, is empty or is no key", async () => {
+    const refusedWith = async (auth: Raw, secrets: Raw): Promise<string> => {
+      const cfg = config("shadow", { secrets, forges: { main: { ...MAIN_FORGE, auth } } });
+      return refusal(() => deps(cfg).build());
+    };
+    const token = { type: "token", token: "${secret:bot}" };
+    assert.equal(
+      await refusedWith(token, { bot: "env:HAIL_NOT_SET" }),
+      "forges.main.auth.token cannot be read: secret 'bot': environment variable HAIL_NOT_SET is not set",
+    );
+    const reader = { ...token, read_token: "${secret:reader}" };
+    assert.match(
+      await refusedWith(reader, { bot: "env:HAIL_BOT_CREDENTIAL", reader: "file:/no/such.txt" }),
+      /^forges\.main\.auth\.read_token cannot be read: secret 'reader': the file does not exist/u,
+    );
+    const app = { type: "app", app_id: 1001, private_key: "${secret:key}" };
+    assert.equal(
+      await refusedWith(app, { key: "env:HAIL_BOT_CREDENTIAL" }),
+      "forges.main.auth.private_key: the app private key could not be parsed as a PEM private key",
+    );
+  });
+
   it("refuses a forge kind that is not composed, but only when a served repository needs it", async () => {
     const gitlab = {
       kind: "gitlab",
@@ -299,8 +361,35 @@ describe("workspace isolation preflight", () => {
 
   it("refuses write roles when the roots are not configured", async () => {
     const message = await refusal(check(config("shadow"), workspace).run);
-    assert.match(message, /roots-not-configured/u);
-    assert.match(message, /roles that write a workspace are refused/u);
+    assert.match(message, /^ {2}- workspace\.root is not set$/mu);
+    assert.match(message, /^ {2}- workspace\.host_root is not set$/mu);
+  });
+
+  it("says everything that is wrong with the directories at once, whatever the roles are", async () => {
+    const missing: RootProbe = { ...probe(true), stat: () => Promise.resolve(null) };
+    const nested = config("shadow", {
+      workspace: { root: "/srv/hail", host_root: "/srv/hail/host" },
+    });
+    const options = { capabilities: workspace, warn: () => undefined, rootProbe: missing };
+    const message = await refusal(() => assertRootIsolation(nested, options));
+    assert.match(message, /^ {2}- workspace\.root: the directory does not exist/mu);
+    assert.match(message, /^ {2}- workspace\.host_root: the directory does not exist/mu);
+    assert.match(message, /^ {2}- workspace\.root and workspace\.host_root: .*roots-overlap/mu);
+    assert.doesNotMatch(message, /host-root-missing/u, "one problem is said once");
+
+    const reviewOnly = config("shadow", {
+      defaults: {
+        trust: { maintainers: [{ id: "1001" }] },
+        roles: { review: { agents: ["helper"] } },
+        fix: { enabled: false },
+      },
+      workspace: roots,
+    });
+    assert.match(
+      await refusal(() => assertRootIsolation(reviewOnly, options)),
+      /workspace\.root:/u,
+    );
+    await check(reviewOnly, workspace).run();
   });
 
   it("refuses when an unsandboxed agent can write the host root, unless detection only is accepted", async () => {
@@ -326,7 +415,7 @@ describe("workspace isolation preflight", () => {
 });
 
 describe("composeWorker refusals", () => {
-  it("refuses agent jobs without the two workspace directories, and closes the database", async () => {
+  it("refuses agent jobs without the two workspace directories before it opens the database", async () => {
     // No role writes a workspace here, so the isolation check has nothing to say.
     const noFixer = config("shadow", {
       defaults: {
@@ -335,32 +424,26 @@ describe("composeWorker refusals", () => {
         fix: { enabled: false },
       },
     });
-    let closed = 0;
-    const db: Db = {
-      query: () => Promise.resolve({ rows: [], rowCount: 0 }),
-      retry: (_safety, fn) => fn(1),
-      transaction: () => assert.fail("nothing may be written"),
-      close: () => {
-        closed += 1;
-        return Promise.resolve();
-      },
-    };
-    const { runtime } = testRuntime({ env: ENV, connectDb: () => db });
+    const { runtime } = testRuntime({
+      env: ENV,
+      connectDb: () => assert.fail("the database is not opened"),
+    });
     const message = await refusal(() =>
       composeWorker(noFixer, runtime, {
         mode: "once",
         capabilities: new Set(["workspace", "agent"]),
         warn: () => undefined,
+        gitVersion: () => Promise.resolve("git version 2.38.0"),
       }),
     );
     assert.match(message, /workspace\.root and workspace\.host_root/u);
-    assert.equal(closed, 1);
   });
 
   const compose = (
     cfg: HailConfig,
     env: Record<string, string> = ENV,
     capabilities: ReadonlySet<"workspace" | "agent"> = new Set(),
+    git = "2.38.0",
   ) => {
     const warnings: string[] = [];
     const { runtime, lines } = testRuntime({ env });
@@ -372,9 +455,21 @@ describe("composeWorker refusals", () => {
           mode: "once",
           capabilities,
           warn: (text) => warnings.push(text),
+          gitVersion: () => Promise.resolve(`git version ${git}`),
         }),
     };
   };
+
+  it("does not start for agent jobs with an old git, before it opens anything", async () => {
+    const roots = { root: "/srv/hail/work", host_root: "/srv/hail/host" };
+    const cfg = config("shadow", { workspace: { ...roots, accept_detection_only: true } });
+    const agent = compose(cfg, ENV, new Set(["workspace", "agent"]), "2.37.1");
+    assert.match(await refusal(agent.run), /^git 2\.37 is too old: install 2\.38 or later/u);
+    assert.deepEqual(agent.lines, [], "nothing may be logged or opened after a refusal");
+    // A worker for short jobs runs no git: it gets as far as the next thing that is missing.
+    const short = compose(cfg, {}, new Set(), "2.37.1");
+    assert.doesNotMatch(await refusal(short.run), /git/u);
+  });
 
   it("warns about fixes without a check before it opens anything", async () => {
     const roots = { root: "/srv/hail/work", host_root: "/srv/hail/host" };
@@ -386,7 +481,7 @@ describe("composeWorker refusals", () => {
 
   it("needs routing.instance_id", async () => {
     const cfg = config("shadow", { routing: {} });
-    assert.match(await refusal(compose(cfg).run), /routing\.instance_id is required/u);
+    assert.match(await refusal(compose(cfg).run), /routing\.instance_id: is required/u);
   });
 
   it("runs shadow mode only: a live served repository is refused before anything is built", async () => {
@@ -403,8 +498,10 @@ describe("composeWorker refusals", () => {
     assert.equal(await refusal(compose(config("shadow"), env).run), "HAIL_DATABASE_URL is not set");
   });
 
-  it("refuses when no repository is served", async () => {
-    assert.match(await refusal(compose(config("off")).run), /serves no repository/u);
+  it("asks the database before it refuses because no repository is served", async () => {
+    // It may still have merge-queue entries to take out; the refusal itself is tested end to end.
+    const attempt = compose(config("off"));
+    await assert.rejects(attempt.run, /no database in this test/u);
   });
 });
 

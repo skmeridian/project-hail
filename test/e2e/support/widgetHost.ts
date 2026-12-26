@@ -20,6 +20,11 @@ const BODY = "Adds a widget.";
 export class WidgetHost implements FakeGitHubWorld {
   readonly gitDir: string;
   readonly base: string;
+  /** What an external reviewer that answers with a check reported at every commit; null: nothing yet. */
+  secondOpinion: "success" | "failure" | null = null;
+
+  /** Whether the pull request was closed without a merge. */
+  closed = false;
 
   private constructor(origin: Origin, base: string) {
     this.gitDir = origin.url;
@@ -27,10 +32,14 @@ export class WidgetHost implements FakeGitHubWorld {
     this.git("update-ref", "refs/pull/7/head", this.head);
   }
 
-  /** A pull request with one commit, on a branch of its own. */
-  static async open(origin: Origin): Promise<WidgetHost> {
+  /** A pull request with one commit, on a branch of its own. The fake agents call widget 2 closed. */
+  static async open(origin: Origin, widget = 1): Promise<WidgetHost> {
     const base = await origin.branch(BRANCH, "main");
-    await origin.commit(BRANCH, { "src/widget.ts": "const widget = 1;\n" }, "add a widget");
+    await origin.commit(
+      BRANCH,
+      { "src/widget.ts": `const widget = ${String(widget)};\n` },
+      "add a widget",
+    );
     return new WidgetHost(origin, base);
   }
 
@@ -61,22 +70,26 @@ export class WidgetHost implements FakeGitHubWorld {
       base: { ref: "main", sha: this.base, repo },
       ...{ changed_files: files.length, additions: sum("additions"), deletions: sum("deletions") },
       merge_commit_sha: null,
+      ...(this.closed ? { state: "closed", closed_at: "2026-01-02T01:00:00Z" } : {}),
     });
   }
 
-  private checkRun(sha: string): unknown {
-    return {
-      ...{ id: 1, name: "build", head_sha: sha, status: "completed", conclusion: "success" },
+  private checkRuns(sha: string): unknown {
+    const run = (id: number, name: string, app: number, conclusion: string) => ({
+      ...{ id, name, head_sha: sha, status: "completed", conclusion },
       ...{ started_at: "2026-01-02T00:00:00Z", completed_at: "2026-01-02T00:01:00Z" },
-      ...{ app: { id: 4242, slug: "example-ci", name: "Example CI" }, check_suite: { id: 2 } },
-    };
+      ...{ app: { id: app, slug: `example-${name}`, name }, check_suite: { id: id + 100 } },
+    });
+    const runs = [run(1, "build", 4242, "success")];
+    if (this.secondOpinion !== null) runs.push(run(2, "second-opinion", 4343, this.secondOpinion));
+    return { total_count: runs.length, check_runs: runs };
   }
 
   rest(path: string, accept: string): unknown {
     const commit = /\/commits\/([0-9a-f]{40})\/(check-runs|statuses)$/u.exec(path);
     if (commit !== null) {
       const [, sha = "", what] = commit;
-      return what === "statuses" ? [] : { total_count: 1, check_runs: [this.checkRun(sha)] };
+      return what === "statuses" ? [] : this.checkRuns(sha);
     }
     const range = `${this.base}...${this.head}`;
     switch (path) {
@@ -86,6 +99,11 @@ export class WidgetHost implements FakeGitHubWorld {
         return { ref: "refs/heads/main", object: { sha: this.git("rev-parse", "main") } };
       case `/repos/${SLUG}/git/ref/heads/${BRANCH}`:
         return { ref: `refs/heads/${BRANCH}`, object: { sha: this.head } };
+      // Nothing is required by a rule of the code host.
+      case `/repos/${SLUG}/branches/main`:
+        return { name: "main", protected: false };
+      case `/repos/${SLUG}/rules/branches/main`:
+        return [];
       case `/repos/${SLUG}/pulls`:
         return [this.pull()];
       case PULL:

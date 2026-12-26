@@ -38,25 +38,26 @@ The required set for a head is:
 
 > the checks the code host requires for the base branch (when the adapter can read them) ∪ (`checks.required` − `checks.ignore`)
 
-- An entry is a check name, or a glob where `*` matches any run of characters and `?` exactly one. Nothing else is special. Names the code host reports as required are always taken literally.
-- **What the code host requires is read from it, not guessed from what reported.** So a check that the host requires and that has not started yet is waited for, also when the configuration does not name it. GitHub can be asked today; for the other adapters this is a stated gap (`requiredChecks` in their capability tables).
+- An entry is a check name, or a glob where `*` matches any run of characters and `?` exactly one. Nothing else is special. Names the code host requires are taken literally, except where that host has patterns itself (Gitea, Forgejo).
+- **What the code host requires is read from it, not guessed from what reported.** So a check that the host requires and that has not started yet is waited for, also when the configuration does not name it. GitHub, Gitea and Forgejo can be asked; for the other adapters this is a stated gap (`requiredChecks` in their capability tables).
 - **Every configured entry is bound to a producer.** A requirement is satisfied only by a result from the producer id it names. A result posted under the same name by anything else neither satisfies it nor hides the real one. A requirement that names no producer is never satisfied: the verdict is `missing` with reason `required-unbound` and a merge stops with a notice asking the operator to bind it. An entry of the code host follows the host's own rule: it is met by the app it names, or by any identified producer when it names none. `checks.ignore` never removes a check the code host itself requires.
 - A configured name, or a glob that matches nothing, stays in the set. That is what makes a check that never reports `missing` instead of forgotten.
-- With `checks.scope: all`, every reported check that is not ignored is required too, from the producer that reported it.
 - A read of the code host's list that failed for a passing reason (a rate limit, a timeout) is repeated; until then the whole set is unreadable.
-- **A list Hail may not read is not an empty list.** When a permission is missing or an answer is unusable, the gate refuses with `required-unread`, and the log says once what was not read (`checks.required_unread`). The reason: the code host stops a merge only for an account that is bound by its rules, and Hail may be on a bypass list it cannot see. Only when the code host says that the account cannot bypass the rules does the gate go on with what it can see. GitHub says so only per ruleset, by an id that comes with the rules, so on GitHub every lasting failure refuses. The remedy is the read permission that the notice names. Naming the checks in `checks.required` does not lift the refusal, because nobody knows whether the list is complete. `checks.use_branch_protection: false` stops asking the code host at all; then only the checks you name count.
+- **A rule Hail reads and cannot evaluate refuses too.** On GitHub that is a required workflow (`required-workflow`) or a type of rule Hail does not know (`unknown-rule`); see [GitHub](forges/github.md#required-checks).
+- **A rule Hail leaves to the code host** (a required deployment, a code scanning result) refuses with `host-rules-bypass`, unless the code host says that the bot account cannot bypass it. Approvals, signed commits, the merge method and the merge queue are checked by Hail; see [the rules of the code host](merging.md#the-rules-of-the-code-host).
+- **A list Hail may not read is not an empty list.** When a permission is missing or an answer is unusable, the gate refuses with `required-unread` (the conditions `checks-green` and `host-rules` both do, and the notice says it once), and the log says once what was not read (`checks.required_unread`). The reason: the code host stops a merge only for an account that is bound by its rules, and Hail may be on a bypass list it cannot see. Only when the code host says that the account cannot bypass the rules does the gate go on with what it can see. GitHub says so only per ruleset, by an id that comes with the rules, so on GitHub every lasting failure refuses. The remedy is the read permission that the notice names. Naming the checks in `checks.required` does not lift the refusal, because nobody knows whether the list is complete. `checks.use_branch_protection: false` leaves out the checks and workflows the code host requires; then only the checks you name count. It does not switch off anything else: Hail still reads the rules, still refuses for a part it cannot read or a rule it does not know, and still holds the merge to the [rules about approvals and the merge itself](merging.md#the-rules-of-the-code-host).
 
 ## The verdict for a head
 
 The checks verdict always names the head commit it is for and says nothing about any other commit.
 
-| Verdict      | When                                                                                             |
-| ------------ | ------------------------------------------------------------------------------------------------ |
-| `unreadable` | The checks, the required set or the head could not be read. Treated as "not green": fail closed. |
-| `red`        | At least one required check failed, was cancelled or timed out.                                  |
-| `pending`    | Nothing failed and at least one required check is queued or running.                             |
-| `missing`    | Nothing failed or is running, and at least one required check is `missing` or `stale`.           |
-| `green`      | Every required check passed for exactly this head.                                               |
+| Verdict      | When                                                                                                                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unreadable` | The checks, the required set or the head could not be read. Treated as "not green": fail closed.                                                                                                       |
+| `red`        | At least one required check failed, was cancelled or timed out.                                                                                                                                        |
+| `pending`    | Nothing failed and at least one required check is queued or running.                                                                                                                                   |
+| `missing`    | Nothing failed or is running, and at least one required check is `missing` or `stale`; or a result does not count because of [its workflow file](#a-result-with-another-version-of-the-workflow-file). |
+| `green`      | Every required check passed for exactly this head.                                                                                                                                                     |
 
 The first row that applies wins. Three points deserve attention:
 
@@ -130,13 +131,28 @@ Every block has a stable reason code and says what a person can do. The notice i
 | `checks-timeout`           | Required checks did not finish before the deadline.                               |
 | `checks-stuck`             | A required check has been queued or running for too long.                         |
 | `checks-missing`           | Required checks never reported for this commit.                                   |
+| `checks-other-workflow`    | The branch holds another version of a required check's workflow file.             |
 | `no-checks-configured`     | Nothing is required and merging without checks is not allowed.                    |
 | `checks-unreadable`        | The checks could not be read before the deadline.                                 |
 | `checks-head-mismatch`     | The verdict and the waiting period are for different commits.                     |
 
+## A result with another version of the workflow file
+
+A pull request can change a workflow and with it its own checks. A result counts only when the branch holds the same version of that file as the default branch has now; see [GitHub](forges/github.md#check-identity). Otherwise the check looks green on the pull request and still counts for nothing. No waiting changes that, so the gate does not wait: it refuses at once, also while other checks run, and says which file it is. A passing check of the same name from another workflow does not stand in for it.
+
+| Reason                     | What is known                                                                                                     | What helps                                                                                               |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `checks-workflow-outdated` | The pull request goes into the default branch and does not change the file. Only the default branch has moved on. | Bring the branch up to date: merge the base into it and push. The checks then run with the current file. |
+| `checks-workflow-changed`  | The pull request changes the file (or adds it).                                                                   | A person has to look at that change and merge. The pull request's own checks cannot vouch for it.        |
+| `checks-workflow-differs`  | Neither is known, or the pull request goes into another branch than the default one.                              | Compare the two versions. Bring the default branch's into this branch, or let a person merge.            |
+
+- **Hail does not update the branch by itself yet.** No handler for branch updates exists.
+- **A check that has not started is something else.** It is waited for (`checks-pending`), with one waiting time for all checks.
+- In shadow mode the decision is `would-not-merge` with one of these reasons, also for a stored fix: Hail asks for no permission to push a workflow file, so its commit would run the same version.
+
 ## Hail's own statuses
 
-Where the code host allows, Hail publishes two statuses on the head commit, so branch protection can require them and people can see the state at a glance:
+**Not built yet.** Hail publishes no status today, whatever `checks.publish` says, so do not require either of these on the code host: every pull request would wait for it. The design is two statuses on the head commit, so branch protection can require them and people can see the state at a glance:
 
 - `hail/review`: `pending` while a review is queued or running, `success` for a recorded pass at this head (or when a rule decided no review was needed), `failure` when changes were requested, `error` when the review produced no usable result.
 - `hail/gate`: `success` when every merge condition holds for this head, `pending` while waiting, `failure` when blocked, `error` when the conditions could not be evaluated.
@@ -151,7 +167,6 @@ These are the keys the logic expects. The configuration loader is a separate mod
 | ---------------------------------- | ------------------------------------------------------------------ |
 | `checks.required`                  | Names or globs, each bound to a producer id.                       |
 | `checks.ignore`                    | Names or globs removed from the configured required set.           |
-| `checks.scope`                     | `required` or `all`.                                               |
 | `checks.allow_no_checks`           | Whether an empty required set is green. Keep it `false`.           |
 | `checks.skipped_passes`            | Whether `skipped` counts as passed.                                |
 | `checks.neutral_passes`            | Whether `neutral` counts as passed.                                |

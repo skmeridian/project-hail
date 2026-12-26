@@ -338,5 +338,90 @@ describe("checks and merge", () => {
       /distinct/u,
     );
     assertIssue(inDefaults({ commands: { fix: "bot fix" } }), "defaults.commands.fix", /one word/u);
+    assertIssue(
+      inDefaults({ commands: { unhold: "bot:extend" } }),
+      "defaults.commands.unhold",
+      /distinct/u,
+    );
+    assertIssue(
+      inDefaults({ commands: { clear_review: "bot:review" } }),
+      "defaults.commands.clear_review",
+      /distinct/u,
+    );
+  });
+
+  it("keeps the words of consent apart from the commands", () => {
+    const own = { mode: "command", on: "own:on", off: "own:off" };
+    const clash = (consent: object | undefined, fix: string): unknown =>
+      inDefaults({ ...(consent === undefined ? {} : { consent }), commands: { fix } });
+    for (const raw of [
+      clash(own, "own:on"),
+      clash(own, "Own:Off"),
+      // Both are heard whatever gives consent.
+      clash(undefined, "bot:off"),
+      clash(undefined, "bot:on"),
+    ]) {
+      assertIssue(raw, "defaults.commands.fix", /same tag as consent\.o/u);
+    }
+    parseConfig(clash(own, "bot:off"));
+  });
+
+  it("gives no other command a word that always holds", () => {
+    for (const unhold of ["bot:hold", "Bot:Hold-Merge"]) {
+      assertIssue(
+        inDefaults({ commands: { hold: "own:hold", unhold } }),
+        "defaults.commands.unhold",
+        /holds a pull request/u,
+      );
+    }
+    parseConfig(inDefaults({ commands: { hold: "bot:hold", unhold: "own:go" } }));
+  });
+
+  it("refuses a hold word that another word begins with", () => {
+    const own = { default_hold_words: false, hold: "x", unhold: "go" };
+    for (const [patch, other] of [
+      [{ commands: { ...own, fix: "x:fix" } }, "commands.fix"],
+      [{ commands: { ...own, retry: "X.retry" } }, "commands.retry"],
+      [{ commands: { ...own, require_evidence: "x:evidence" } }, "commands.require_evidence"],
+      [{ commands: own, consent: { mode: "command", on: "x:on" } }, "consent.on"],
+      [{ commands: { ...own, hold: "bot" } }, "consent.off"],
+      [{ commands: { ...own, hold: "hail" } }, "markers.prefix"],
+    ] as const) {
+      assertIssue(
+        inDefaults(patch),
+        "defaults.commands.hold",
+        new RegExp(`and ${other} begins`, "u"),
+      );
+    }
+    // Another word, not the same one with something behind it.
+    parseConfig(
+      inDefaults({ commands: { ...own, fix: "x-fix", review: "xreview", retry: "y:x" } }),
+    );
+
+    const behindDefault = { hold: "own:hold", unhold: "bot:hold:off" };
+    assertIssue(
+      inDefaults({ commands: behindDefault }),
+      "defaults.commands.unhold",
+      /while commands\.default_hold_words is true/u,
+    );
+    parseConfig(inDefaults({ commands: { ...behindDefault, default_hold_words: false } }));
+    parseConfig(inDefaults({}));
+  });
+
+  it("switches the default hold words off only for a word of one's own", () => {
+    for (const hold of [undefined, "bot:hold", "BOT:hold-merge"]) {
+      assertIssue(
+        inDefaults({ commands: { default_hold_words: false, ...(hold ? { hold } : {}) } }),
+        "defaults.commands.default_hold_words",
+        /another word/u,
+      );
+    }
+    const commands = { default_hold_words: false, hold: "own:hold" };
+    parseConfig(inDefaults({ commands }));
+    assertIssue(
+      inDefaults({ commands: { ...commands, fix: "bot:hold" } }),
+      "defaults.commands.fix",
+      /holds a pull request/u,
+    );
   });
 });

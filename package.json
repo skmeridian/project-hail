@@ -41,6 +41,7 @@
     "changelog:check": "node --import tsx scripts/changelog-collect.ts --check",
     "changelog:collect": "node --import tsx scripts/changelog-collect.ts",
     "status:check": "node --import tsx scripts/status.ts --check",
+    "reader:write": "node --import tsx scripts/reader-codes.ts",
     "status:write": "node --import tsx scripts/status.ts",
     "db:up": "docker compose up --detach --wait postgres",
     "db:down": "docker compose down",

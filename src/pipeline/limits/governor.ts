@@ -14,7 +14,14 @@ import type {
   LoopWarning,
 } from "./loopTypes.js";
 import { detectNoProgress } from "./progress.js";
-import { evaluateSizeLimits, lineBounds, linesPerRound, SIZE_CEILING } from "./size.js";
+import {
+  evaluateSizeLimits,
+  fixPushFindings,
+  lineBounds,
+  linesPerRound,
+  pullPushFindings,
+  SIZE_CEILING,
+} from "./size.js";
 import { NOT_MEASURED_YET } from "./sizeTypes.js";
 import type { SizeFacts, SizeLimitsConfig, UnmeasuredSize } from "./sizeTypes.js";
 import { workingMs } from "./workingTime.js";
@@ -157,8 +164,8 @@ function check(
 }
 
 /**
- * Checks the working time of the loop: the time since it started in which one
- * of its jobs was running. A grant allows its amount of working time from the moment it was
+ * Checks the working time over the life of the pull request: the time since its
+ * first opt-in in which one of its jobs was running. A grant allows its amount of working time from the moment it was
  * given, however long the loop had run by then. The ceiling is on the whole.
  */
 function checkElapsed(grants: Grants, state: LoopState, base: number): Omit<Halt, "action"> | null {
@@ -221,8 +228,9 @@ function fixRoom(
   config: SizeLimitsConfig,
 ): { readonly halts: readonly Halt[]; readonly lines: number } {
   const halts: Halt[] = [];
-  let lines = linesPerRound(config);
-  for (const { limit, action, actual, max } of lineBounds(size, config)) {
+  const perRound = "fix.max_changed_lines_per_round";
+  let lines = Math.min(SIZE_CEILING[perRound], linesPerRound(config) + grants.inForce(perRound));
+  for (const { limit, action, actual, max, ...more } of lineBounds(size, config)) {
     const ceiling = SIZE_CEILING[limit];
     const halt = check(grants, limit, actual + 1, max, ceiling, { counter: false });
     if (halt === null) {
@@ -230,7 +238,7 @@ function fixRoom(
       continue;
     }
     const configured = action === "park" ? "park" : "stop";
-    const finding = { limit, action: configured, fixable: false, actual, max } as const;
+    const finding = { limit, action: configured, fixable: false, actual, max, ...more } as const;
     halts.push({ ...halt, actual, action: actionOf(halt, configured), finding, noRoom: true });
   }
   return { halts, lines };
@@ -268,6 +276,60 @@ function unmeasurable(size: UnmeasuredSize): Halt[] {
 }
 
 /**
+ * Whether the commit a fixer made may be pushed: by the two limits on what a
+ * fixer pushes, and by the limits on the whole pull request, which would
+ * otherwise stop the next step at a commit that is already there. They are
+ * judged like before a round: `warn` lets it pass, an extension raises the
+ * limit, and past the hard ceiling the answer is always `stop`.
+ */
+function decidePush(
+  state: LoopState,
+  { changedLines, pull, fixes }: NonNullable<LoopState["push"]>,
+  config: LoopLimitsConfig,
+): LoopDecision {
+  const grants = new Grants(state);
+  const warnings: LoopWarning[] = [];
+  const halts: Halt[] = [];
+  const findings = [
+    ...fixPushFindings(changedLines, fixes, config.size),
+    ...pullPushFindings(pull, config.size),
+  ];
+  for (const finding of findings) {
+    const { limit, action, actual, max } = finding;
+    if (action === "warn") {
+      warnings.push({ key: `limit.${limit}`, finding });
+      continue;
+    }
+    const halt = check(grants, limit, actual, max, SIZE_CEILING[limit], { counter: false });
+    if (halt !== null) {
+      halts.push({ ...halt, action: actionOf(halt, action), finding, refusedPush: true });
+    }
+  }
+  return (
+    conclude(halts, warnings, config) ?? { kind: "continue", warnings, consume: grants.uses() }
+  );
+}
+
+/** The stop or park for the limits that were reached; null when none was. */
+function conclude(
+  halts: readonly Halt[],
+  warnings: readonly LoopWarning[],
+  config: LoopLimitsConfig,
+): LoopDecision | null {
+  const decisive = halts.find((halt) => halt.action === "stop") ?? halts[0];
+  if (decisive === undefined) return null;
+  return {
+    kind: decisive.action,
+    limit: decisive.limit,
+    reached: [decisive.limit, ...halts.filter((halt) => halt !== decisive).map((h) => h.limit)],
+    notice: noticeFor(decisive, config.extendCommand),
+    ...(decisive.progress === undefined ? {} : { progress: decisive.progress }),
+    ...(decisive.finding === undefined ? {} : { finding: decisive.finding }),
+    warnings,
+  };
+}
+
+/**
  * The loop governor: the one decision made before every review, fix and
  * external-review round. It combines the round counts of the step (at this
  * head and over the pull request's life), working time, the size limits and
@@ -286,6 +348,9 @@ function unmeasurable(size: UnmeasuredSize): Halt[] {
  *   no round is left for that review.
  * - No fix starts without room for one more line under the size limits, and
  *   a `continue` for a fix says how many lines it may change.
+ * - Before a push (`state.push`) only the size limits are judged, on the commit
+ *   that would be pushed: the round has run, so whether it may start is no
+ *   question any more.
  * - A size finding never routes to a fixer: it stops, parks or warns.
  * - A change that could not be measured never continues: it stops when no
  *   later attempt could measure it, and is otherwise `unmeasured`. The one
@@ -296,6 +361,7 @@ function unmeasurable(size: UnmeasuredSize): Halt[] {
  * - Pure: same state and configuration, same decision.
  */
 export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDecision {
+  if (state.push !== undefined) return decidePush(state, state.push, config);
   const grants = new Grants(state);
   const halts: Halt[] = [];
   const warnings: LoopWarning[] = [];
@@ -383,22 +449,12 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     }
   }
 
-  const decisive = halts.find((halt) => halt.action === "stop") ?? halts[0];
-  if (decisive === undefined && unmeasured !== null && unmeasured !== NOT_MEASURED_YET) {
+  const halted = conclude(halts, warnings, config);
+  if (halted !== null) return halted;
+  if (unmeasured !== null && unmeasured !== NOT_MEASURED_YET) {
     return { kind: "unmeasured", reason: unmeasured.unmeasured, warnings };
   }
-  if (decisive === undefined) {
-    const room = lineAllowance === undefined ? {} : { lineAllowance };
-    const used = extension === undefined ? {} : { extension };
-    return { kind: "continue", warnings, consume: grants.uses(), ...room, ...used };
-  }
-  return {
-    kind: decisive.action,
-    limit: decisive.limit,
-    reached: [decisive.limit, ...halts.filter((halt) => halt !== decisive).map((h) => h.limit)],
-    notice: noticeFor(decisive, config.extendCommand),
-    ...(decisive.progress === undefined ? {} : { progress: decisive.progress }),
-    ...(decisive.finding === undefined ? {} : { finding: decisive.finding }),
-    warnings,
-  };
+  const room = lineAllowance === undefined ? {} : { lineAllowance };
+  const used = extension === undefined ? {} : { extension };
+  return { kind: "continue", warnings, consume: grants.uses(), ...room, ...used };
 }

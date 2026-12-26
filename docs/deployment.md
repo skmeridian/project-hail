@@ -2,21 +2,74 @@
 
 Project Hail is one codebase that runs in three shapes: on a virtual machine, as containers, or with serverless webhook ingest. This page explains the roles, which role can run where, and the files under [`deploy/`](../deploy/README.md) for each shape.
 
-> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. `hail worker --mode loop|once|drain` runs, in shadow mode only (see [What the worker can do today](#what-the-worker-can-do-today)). `hail poll --once` queues jobs for changes it finds by polling (see [Installations without inbound webhooks](#installations-without-inbound-webhooks)). The other commands named below (`hail serve`, `hail tick`, `hail gc`) and the ingest function are **not implemented yet**; their names, flags and settings may change before v0.1. Nothing here has been run in production.
+> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. `hail worker --mode loop|once|drain` runs, in shadow mode only (see [What the worker can do today](#what-the-worker-can-do-today)). `hail poll --once` queues jobs for changes it finds by polling (see [Installations without inbound webhooks](#installations-without-inbound-webhooks)). `hail serve` receives webhooks and queues jobs (see [Receiving webhooks](#receiving-webhooks)). `hail tick` runs the scheduled work once (see [Scheduled work](#scheduled-work-hail-tick)). `hail gc` cleans the host it runs on ([cleanup.md](cleanup.md#running-it)). Names, flags and settings may change before v0.1. Nothing here has been run in production.
+
+## The simplest set-up
+
+**For a first trial follow [Try Hail in shadow mode](try-shadow-mode.md).** It has every step and a complete configuration.
+
+One worker and a Postgres database are a whole installation:
+
+1. Set `routing.instance_id` and `forges.<id>.polling.enabled: true` in the configuration, and the connection string in `HAIL_DATABASE_URL`.
+2. Run `hail migrate`.
+3. Run `hail worker --mode loop --capabilities agent`. It takes short jobs and agent jobs, and needs `git`, a workspace and the agent CLIs you configured (see [What the worker can do today](#what-the-worker-can-do-today)).
+
+By itself the worker asks the code host for changes every `polling.interval`, takes back the jobs of dead workers, and deletes old rows from the database. **It needs no timer, no public address and no webhook.** It also cleans the disk of its own host. In this build it runs in shadow mode only.
+
+### A private repository
+
+In shadow mode Hail clones only with a credential that cannot write. On GitHub there are two ways.
+
+A GitHub App (recommended). Hail asks for a short-lived read-only token for each clone by itself:
+
+```yaml
+forges:
+  main:
+    kind: github
+    auth: { type: app, app_id: 12345, private_key: "${env:HAIL_APP_KEY}" }
+```
+
+Or a token, with a second one of the same account that can only read. Hail reads and clones with the second one:
+
+```yaml
+forges:
+  main:
+    kind: github
+    auth:
+      type: token
+      token: ${env:HAIL_TOKEN}
+      read_token: ${env:HAIL_READ_TOKEN}
+      # Only after you checked in the token's settings that every permission is a read one.
+      accept_unproven_read_token: true
+```
+
+The read token must be a fine-grained one, because a classic token that can read a private repository can write to it too. According to GitHub's documentation a fine-grained token cannot read the check runs of a private repository, because there is no such permission for it. Hail then cannot see that a required check is green, so use an App where checks count. [The permissions](forges/github.md#app-permissions-by-operation) of an App are listed there.
+
+**With `token` alone a private repository cannot be cloned in shadow mode.** The log then says `credential.withheld`, and no review starts.
+
+GitHub does not tell Hail what a fine-grained token may do, so a worker starts with one as `read_token` only when you [accept that](forges/github.md#a-token-that-can-only-read) with `accept_unproven_read_token`. An App needs no such trust.
+
+### When to add a part
+
+| Add                      | When                                                                                              |
+| ------------------------ | ------------------------------------------------------------------------------------------------- |
+| `hail serve`             | Hail should react within seconds: it [receives webhooks](#receiving-webhooks).                    |
+| More workers             | One host is not enough, or short jobs should not wait for agent jobs.                             |
+| `hail tick` from a timer | No worker runs in loop mode, and the scheduled work should not wait for the next run-once worker. |
 
 ## Three roles, one program
 
-| Role       | What it does                                                                                    | Needs                                                                                          | Lifetime                                     |
-| ---------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| **ingest** | Receives a webhook, verifies its signature over the raw bytes, normalises it, inserts a job     | Postgres; an inbound HTTPS endpoint                                                            | Per request; holds nothing in memory         |
-| **worker** | Claims jobs from the queue and runs them                                                        | Postgres; outbound access to the code host; for agent jobs also a workspace and the agent CLIs | A loop, one job, or until the queue is empty |
-| **tick**   | One pass of scheduled work: reconcile after lost webhooks, reap stale leases, janitor retention | Postgres; outbound access to the code host                                                     | One short run, started by any timer          |
+| Role       | What it does                                                                                                                                                                | Needs                                                                                          | Lifetime                                     |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| **ingest** | Receives a webhook, verifies its signature over the raw bytes, normalises it, inserts a job                                                                                 | Postgres; an inbound HTTPS endpoint                                                            | Per request; holds nothing in memory         |
+| **worker** | Claims jobs from the queue and runs them                                                                                                                                    | Postgres; outbound access to the code host; for agent jobs also a workspace and the agent CLIs | A loop, one job, or until the queue is empty |
+| **tick**   | One pass of scheduled work: poll, take back jobs of dead workers, find missed closings, remind of forgotten holds, database retention. A running worker does this by itself | Postgres; outbound access to the code host                                                     | One short run, started by any timer          |
 
 These rules make the roles separable:
 
 - **All state lives in Postgres.** Local disk is cache and scratch only. A container, VM disk or function instance can disappear at any moment without losing work or a decision.
 - **No role assumes it is long-lived or runs beside another.** Ingest and workers never talk to each other; they meet in the database.
-- **Nothing depends on an in-process timer.** Scheduled work is the idempotent `hail tick`, safe to run late, twice or concurrently, so cron, a systemd timer, a Kubernetes CronJob or a cloud scheduler can drive it.
+- **No timer holds state.** What is due stands in Postgres. A running worker does it, and `hail tick` does the same from cron, a systemd timer, a Kubernetes CronJob or a cloud scheduler. It is safe to run late, twice or concurrently.
 
 ### Worker modes
 
@@ -25,6 +78,22 @@ These rules make the roles separable:
 | `--mode loop`  | Claim and run jobs until stopped                     | VM services, long-running containers               |
 | `--mode once`  | Claim one job, run it, exit                          | A container or function started per job            |
 | `--mode drain` | Run until the queue has nothing claimable, then exit | Cron, scheduled container jobs, serverless workers |
+
+### Scheduled work: `hail tick`
+
+`hail tick [--config <file>] [--schema <name>]` runs the scheduled work once and exits. **An installation with a running worker does not need it:** every worker does the work that is due by itself. A worker in loop mode asks the database every minute; one in once or drain mode asks after its last job and spends at most about a minute on it, or less when its `--time-limit` leaves less. The database hands each piece of work to one worker (`scheduled_task`), so more workers do not repeat it. A timer is useful where no worker runs for a long time. The work, in this order:
+
+1. **Polling** (`ingest.poll:<forge>`), for each forge that has `polling.enabled`: the same pass as `hail poll --once`. A worker polls each forge every `polling.interval` of that forge. A repository that another process is polling at that moment is left out (`poll.repo.busy`).
+2. **Queue upkeep** (`queue.reap`): jobs whose worker went silent for `jobs.lease` go back in the queue. A waiting job of a kind that this version no longer has ends as failed (`job.retired`). Every running worker does both on its own, more often.
+3. **Closings nobody saw** (`threads.unseen`): it asks the code host about open pull requests that nothing has touched for a day, at most 20 per run, and queues the closing of those that are closed or merged. A worker does it every hour.
+4. **Forgotten holds** (`holds.remind`): a hold by comment that is older than `notices.stop_reminder` (three days) is told once on its pull request: this queues the job that says it, at most 50 per run. `0` turns that off. A worker does it every hour.
+5. **Database retention** (`retention`): finished rows older than `retention.*` are deleted, in batches of `cleanup.batch_size`. A large backlog takes several ticks. What an open pull request still needs is kept; see [cleanup](cleanup.md). A worker does it every hour.
+
+It needs `HAIL_DATABASE_URL`, the configuration and the code-host credentials, and it never writes to the code host. It may run late, twice or on several hosts at once: every task is idempotent and the database settles who gets which row. A task that fails does not stop the others.
+
+Exit codes: 0 when every task did its work, 1 when one failed or the command could not start. A worker's own exit code does not depend on this work. `hail tick` does everything whether or not it is due, and tells the workers so. The log says what was done: `tick.done`, `tick.failed` and `tick.skipped` for each task, `retention.table` for each table.
+
+It does not clean the disk. Of the events that were lost while webhooks are in use it finds only closings.
 
 ### Worker capabilities: which jobs run where
 
@@ -38,19 +107,22 @@ What it is not yet:
 
 - **Shadow mode only.** A served repository with `mode: live` is refused at start. In shadow mode every write to the code host is logged as `effect.would` and nothing is sent.
 - **All state is in Postgres.** Jobs, threads, waits, effects, holds, retry budgets, the ownership lease, the audit log, command spend, opt-in times, limit grants, command consent, verdicts and step counts are kept in Postgres. The handler that reads commands from comments is registered, but no test has run it through the worker yet. Nothing is kept in memory between jobs.
+- **A worker whose log cannot be written stops,** because nobody would hear what it goes on doing: the reader of its output is gone (`hail worker | head`), or the disk is full. It notices with the next line it writes. It then interrupts its agents, gives its jobs back without counting the attempt, and exits with code 1. `serve`, `poll`, `tick` and `gc` stop in the same way.
+- **A worker that cannot write its log does not start agents without end** when a supervisor restarts it each time. If the output is broken from the start, it claims nothing. If it breaks during an agent run, the attempt stays free three times for the same pull request, commit and step. After that it counts like a temporary failure: the agent runs once more after a delay, and then the job stops with one notice. `bot:retry` then gives it one more run, and a new commit starts the count again.
+- **An interruption by you or by a service manager is no failed attempt.** A second Ctrl+C or a second stop signal counts as a deferral, and the job ends with one notice when it passes `jobs.max_deferrals` (200) at one commit. A worker that is killed, for example because the grace period ran out, can write nothing any more: after three such ends of the same step at the same commit, the job is not started again and posts one notice.
 - **A wait that runs out is taken up by the next worker run.** A pull request can wait for an answer, for example an external reviewer's. The worker looks for waits that ran out when it starts, about once a minute while it runs, and before a `--mode drain` run ends. A host that runs `hail worker` from a schedule therefore needs no other command for this, but nothing happens between two runs.
-- **The code host must name each repository by an immutable id.** The ownership lease is keyed by that id, read at start, and never by the repository name, which can change hands. The worker refuses to start when the adapter cannot read ids or when not one served repository could be identified; a single repository that cannot be read is logged (`ownership.identity-unknown`), left alone, and tried again at the next lease renewal.
+- **The code host must name each repository by an immutable id.** The ownership lease is keyed by that id, read at start, and never by the repository name, which can change hands. The worker refuses to start when the adapter cannot read ids or when not one served repository could be identified; a single repository that cannot be read is logged (`ownership.identity-unknown`), left alone, and tried again at the next lease renewal. **A name that now belongs to another repository is held** until you [confirm it](configuration.md#when-a-repository-name-changes-hands).
 - **GitHub only.** A served repository on another forge kind is refused at start.
-- **Few handlers.** The notice step (`run.notice`) is real. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
-- **Reviews and fixes run in shadow mode only.** A worker with `--capabilities agent` measures a pull request, then reviews and fixes it within the `limits` section. A fix is made and checked, and the log says what would have been pushed.
-- **The object cache is not cleaned.** Measuring and the review share one bare copy per repository under `workspace.host_root`. It is recorded with an expiry, but no janitor runs in this build, so neither the expiry nor `workspace.cache.max_size` is enforced. Set `workspace.cache.enabled: false` to keep none.
-- **No metrics export and no scheduled work.** Metrics are recorded in memory; `hail tick`, `hail gc` and `hail serve` do not exist.
+- **Some handlers are missing.** Bringing a branch up to date and settling a merge conflict (`run.update-branch`, `run.resolve-conflict`) have none yet. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
+- **Reviews and fixes run in shadow mode only.** A fix job in a repository in another mode stops before any agent runs, with one notice (`fix-live-unsupported`). A worker with `--capabilities agent` measures a pull request, then reviews and fixes it within the `limits` section. A fix is made and checked, and the log says what would have been pushed.
+- **The object cache is cleaned.** Measuring and the review share one bare copy per repository under `workspace.host_root`. It is recorded with an expiry that each use extends (`workspace.ttl`). A cleaning pass removes one that has expired, or that must go for `workspace.cache.max_size` or `workspace.max_disk`, and never one in use. Set `workspace.cache.enabled: false` to keep none.
+- **Metrics are off until you choose an exporter.** A run-once worker needs `otlp`, because no scrape finds it. See [metrics.md](metrics.md).
+- **Cleaning needs no timer.** A worker removes what its own jobs made when they end. What a crashed worker left goes when a worker runs on that host again, or with `hail gc` there ([cleanup.md](cleanup.md#running-it)). In a container that means the same container or volume; the files of a container that is gone went with it.
 - A worker started with `--capabilities agent` needs `workspace.root` and `workspace.host_root` and reads every configured agent at start. It refuses to start, naming the agent, when an adapter file cannot be read or a setting cannot be honoured. A relative `adapter` path is relative to the configuration file.
+- It makes its directories in those two and marks each as this installation's (`.hail-root`). It refuses to start when one belongs to another installation or is itself a link ([cleanup.md](cleanup.md)). After you made the database anew, the old directories belong to another installation too: [what to do then](cleanup.md#a-new-database-with-old-directories).
 - It also checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
 
-The manifests under `deploy/` still show the target command lines (`--loop`, `--once`, `--drain`); they are marked as not runnable yet.
-
-Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`. The default is `short`. If no worker runs with `--capabilities agent`, review and fix jobs stay in the queue. `hail config check` says so when a repository has such jobs, and a `short` worker prints a warning when it starts; when you run both kinds of worker, that warning is expected. A repository that uses only an external review needs one worker with `--capabilities agent` too: each change is measured with git before a reviewer is asked.
+Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`. The default is `short`. If no worker runs with `--capabilities agent`, review and fix jobs stay in the queue, and after a while a running worker posts one message on the pull request ([a step that no worker starts](#a-step-that-no-worker-starts)). `hail config check` says so when a repository has such jobs, and a `short` worker prints a warning when it starts; when you run both kinds of worker, that warning is expected. A repository that uses only an external review needs one worker with `--capabilities agent` too: each change is measured with git before a reviewer is asked.
 
 | Capability | Jobs                                                                                       | Needs                                                                                 | Time                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -63,30 +135,180 @@ The merge gate is a short job, but the security scans it waits for (`run.scan`) 
 
 Where each can run:
 
-| Platform                                                                               |        ingest         |          `short` worker           |                                     `agent` worker                                     |             tick              |
-| -------------------------------------------------------------------------------------- | :-------------------: | :-------------------------------: | :------------------------------------------------------------------------------------: | :---------------------------: |
-| VM (systemd)                                                                           |          yes          |                yes                |                                          yes                                           |              yes              |
-| Long-running container (Compose, Kubernetes Deployment)                                |          yes          |                yes                |                                          yes                                           |   yes (as a scheduled job)    |
-| Scheduled or on-demand container job (Kubernetes Job or CronJob, cloud container jobs) |          no           |    yes (`--drain` or `--once`)    | yes (`--once` or `--drain`), if the job's time limit is longer than `agents.*.timeout` |              yes              |
-| Function platform (AWS Lambda, Azure Functions)                                        | yes: wrappers shipped | by design; **no wrapper shipped** |       no: needs a workspace, agent CLIs and more time than function limits allow       | by design; no wrapper shipped |
+| Platform                                                                               |        ingest         |          `short` worker           |                               `agent` worker                               |             tick              |
+| -------------------------------------------------------------------------------------- | :-------------------: | :-------------------------------: | :------------------------------------------------------------------------: | :---------------------------: |
+| VM (systemd)                                                                           |          yes          |                yes                |                                    yes                                     |              yes              |
+| Long-running container (Compose, Kubernetes Deployment)                                |          yes          |                yes                |                                    yes                                     |   yes (as a scheduled job)    |
+| Scheduled or on-demand container job (Kubernetes Job or CronJob, cloud container jobs) |          no           |  yes (`--mode drain` or `once`)   |            yes (`--mode once` or `drain`), with `--time-limit`             |              yes              |
+| Function platform (AWS Lambda, Azure Functions)                                        | yes: wrappers shipped | by design; **no wrapper shipped** | no: needs a workspace, agent CLIs and more time than function limits allow | by design; no wrapper shipped |
 
-Two notes on the agent worker:
+### A host that ends the process after a time
+
+Some hosts end a process when its time is up, whatever it is doing. Tell the worker how much time it has with `--time-limit <duration>`, for example `hail worker --mode drain --time-limit 6h`.
+
+| Way of running                                                             | `--time-limit`                                                                                             |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| VM or another machine of your own                                          | Not needed.                                                                                                |
+| Long-running container                                                     | Not needed, unless the platform replaces the container on a schedule.                                      |
+| Container job (Kubernetes `activeDeadlineSeconds`, a cloud's job time-out) | Needed: the same time as the job's limit, or a little less.                                                |
+| Function                                                                   | Needed, for a worker with `--capabilities short`. An agent job rarely fits in the time a function may run. |
+
+How long a platform lets a process run is in its own documentation, and it changes: look it up, and set both values together.
+
+- **It counts from the start of the process,** not from the first job, and works with every `--mode`.
+- **A job is claimed only when it still fits.** Near the end the worker leaves long jobs in the queue (`worker.claim.closing` in the log), goes on with shorter ones, then gives its leases back and ends with exit code 0. A later worker takes what is left.
+- **It refuses to start when a kind of job could never fit,** because such a job would wait for ever. The message says how much time is needed.
+
+What Hail counts for one job, as if every command ran into its own `timeout`:
+
+| Job    | Time                                                                                                                                                                                                                                                                                                       |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Review | Two runs of the slowest agent of the `review` role: the review, and one to repair an unreadable answer                                                                                                                                                                                                     |
+| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` and `checks.commands`, `checks.setup` once more in the checkout of the agent, twice `checks.recheck_timeout` when there are commands (a failed one runs again, and then without the fix), and one claimed test with the fix and without it |
+| Scan   | Every audit command twice: at the head and at the commit the branch started from                                                                                                                                                                                                                           |
+| All    | 15 minutes on top for the checkout, measuring, posting and cleaning up. A job without a workspace counts as one minute. The start of the worker counts as one more minute                                                                                                                                  |
+
+With the default `agents.*.timeout` of 2 hours a review needs 4 hours and 16 minutes. Lower the timeout if your agents are faster.
+
+A fix job may go through more than one round: when `checks.commands` fail on the fixer's commits, it corrects them. The table counts one round. Before each correction the worker looks at the time again. If another round does not fit, it keeps the work, puts the job back (`fix.correction-put-off` in the log) and claims no more fix jobs. The next worker starts a new round from the pull request's head, without the output of the failed check. The rounds that ran stay counted, so `limits.fix` holds across workers. Give the worker time for two or three rounds if your checks often fail.
+
+A job can still take longer: when a second agent takes over because the first one's allowance ran out, when more than one command fails in the same round, or when many claimed tests run into their time-out. If the host then ends the process, what the agent did in that job is lost, and its tokens are spent. The job's lease runs out and another worker starts it again. Such a claim counts: after three of them for one step at one commit, the next one ends the job with one notice (`claims-abandoned`).
+
+Three notes on the agent worker:
 
 - A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
-- The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. The janitor (`hail gc`) runs at worker start and from the tick.
+- The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. A worker cleans it by itself ([cleanup.md](cleanup.md#running-it)).
+- Install **git 2.38 or later**. Merging the base branch and checking a change before a push use `git merge-tree --write-tree`, which older versions do not have. With an older git a worker that takes agent jobs does not start, and says which version it found. When `git --version` names no version, it starts with a warning. A `short` worker, `hail serve` and `hail tick` do not need git.
+
+**Repositories with SHA-256 commit ids** (64 digits instead of 40) need no setting. The commit a job is about says which format the repository has, and Hail makes its mirror and its checkouts in that format. When a repository is replaced by one of the other format under the same name, the mirror is removed and made again. This was tried with real git against local repositories only, in both formats. It was not tried on any code host: not on GitHub, GitLab, Gitea, Forgejo, Bitbucket or Azure DevOps.
+
+### A step that no worker starts
+
+A step that needs an agent or a workspace waits in the queue until a worker takes it. When that takes too long, a running worker posts one message on the pull request, at most one per commit. The step stays queued and starts by itself later. When the message could not be posted, it is tried again after 6 hours, at most three times in all.
+
+| What Hail sees                                                                 | The message comes after                                                                |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| No worker that can take the step is running                                    | 30 minutes (`jobs.notify_no_worker_after`)                                             |
+| Such workers run, and none is free                                             | 2 hours (`jobs.notify_busy_after`)                                                     |
+| Workers take the step and find the sign-in of its agent in use by other runs   | 2 hours (`jobs.notify_busy_after`)                                                     |
+| Such workers come as scheduled `once` or `drain` runs, and none is running now | twice the time between the last two runs, and never less than `jobs.notify_busy_after` |
+| The same, and only one run is known so far                                     | 26 hours, or `jobs.notify_busy_after` when that is longer                              |
+
+For the operator the worker writes `step.waiting` to its log, first with the message and then at growing intervals of up to 6 hours, for as long as a step waits. Each worker does that for itself, and starts over after a restart. If no worker runs at all, there is neither a message nor a log line: watch the process itself.
+
+Hail knows its workers by the sign of life that each `hail worker` renews about once a minute. A worker of a version before that has none and counts as not running, so upgrade all workers together.
+
+### A host name that stays
+
+Hail knows a machine by its host name. A container gets a new one each time it is made, unless you set it. **When the workspace is on a volume that outlives the container, give the container a fixed host name**: `hostname:` in Compose, a StatefulSet in Kubernetes. Otherwise the new container takes what the old one left for the property of another machine, and keeps it for a week ([cleanup.md](cleanup.md#a-host-that-is-gone)). With an `emptyDir` or a `tmpfs` it does not matter, because the files go with the container.
+
+**Two workers that run at the same time on different machines must never have the same name.** A worker looks for the processes of its own name on its own machine, and takes them for ended when it does not find them. So do not scale a service with a fixed host name; give each copy its own.
+
+### Several repositories
+
+Repositories take turns. A free worker slot goes to the repository that was served longest ago, however many jobs another one has queued, and heavy work (agent runs, security scans, measuring) and short jobs take separate turns. This holds across all workers, because the last turn is stored in Postgres. Within one repository jobs run first in, first out, at most one per pull request.
+
+An operator can put pull requests at the front of their own repository's queue with the runtime setting `queue.priority_threads`, a list of thread keys such as `octo-org/widgets#7`. It never takes another repository's turn, and every other turn of its own repository still goes to the job that waited longest. There is no command to set it yet.
+
+### When a worker does not start
+
+It says why on standard error, exits 1 and has claimed nothing. No message contains a credential, a host name or a user name; it names the setting.
+
+| Message                                                                     | What to do                                                                                              |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `Hail needs Node ... or newer`                                              | Update Node.                                                                                            |
+| `the configuration does not allow it`, then one line for each setting       | `hail config check` shows the same list, without a database or a credential.                            |
+| `the workspace directories cannot be used:`, then one line for each problem | Create the directories, or correct `workspace.root` and `workspace.host_root`. Hail does not make them. |
+| `forges.main.auth.token cannot be read: ...`                                | The text after the colon names the variable, the file or the declared secret that is missing.           |
+| `the database refused the user or the password in HAIL_DATABASE_URL`        | Correct the variable. It is a URL: a special character in the password has to be percent-encoded.       |
+| `no database answers at the host and port in HAIL_DATABASE_URL`             | Start Postgres, or correct the variable. In a container `localhost` is the container itself.            |
+| `the database schema is not current`                                        | Run `hail migrate`, or the newer build that migrated it.                                                |
 
 ### Memory
 
 On a host that runs agents, memory is usually what runs out first: each agent job is an agent process plus whatever the repository's checks start. Two settings keep a worker inside its host:
 
-- `jobs.concurrency` is the most agent jobs one worker runs at a time.
+- `jobs.concurrency` is the most heavy jobs one worker runs at a time: agent runs, and the security scans and measuring, which clone the repository and may take minutes.
 - `jobs.min_free_memory` (default `2GB`) must be free before a worker that already runs an agent starts another. An agent that started less than a minute ago has not taken its memory yet, so the same amount is set aside for it as well.
 
-Below the minimum the worker logs `worker.claim.hold` once, leaves agent jobs in the queue for itself later or for another host, and goes on running short jobs. A worker that runs no agent always takes one, so a small host is slow but never stuck.
+Below the minimum the worker logs `worker.claim.hold` once, leaves heavy jobs in the queue for itself later or for another host, and goes on running short jobs. A worker that runs no heavy job always takes one, so a small host is slow but never stuck.
+
+Several workers of one installation, on one host or on many, use the same `routing.instance_id` and the same database. They share the [ownership of the repositories](coexistence.md), and one that ends or starts does not disturb the runs of the others. One exception, once: during the upgrade that applies migration `183`, a worker of the old version that ends still gives up the repositories for all, so a run in progress on another worker may be done again.
 
 **Run one agent worker per host** and set its `jobs.concurrency` to what the host can carry. What a worker sets aside for agents that have just started is known to that worker only, so two workers on one host can both take a job against the same free memory. Containers whose memory limits together fit the host do not have this problem: each measures its own limit.
 
-What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. The gate and the setting exist; no released command runs them yet.
+What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. `hail worker` applies it.
+
+### Limits across workers
+
+`jobs.concurrency` limits one worker. Two more limits are counted in Postgres over every worker, so they hold however many workers run:
+
+| Setting                             | Default | Why this default                                                                                                                                                      |
+| ----------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jobs.max_heavy_jobs`               | `8`     | Agents share provider accounts, and every push they make starts a CI run. This is four workers at their default. Raise it when the accounts and the CI can take more. |
+| `queue.max_working`, per repository | `4`     | The more pull requests of one repository are worked on at once, the more often one merge makes the others out of date.                                                |
+| `queue.max_sync`, per repository    | `1`     | Bringing a branch up to date starts a CI run and nobody waits for it.                                                                                                 |
+
+A pull request counts only while a heavy job of it is running, not while it is open and waiting. A job kept back by a limit stays in the queue in its place, spends no attempt, and causes no notice; short jobs are never limited. A worker that died still counts until its lease is reaped.
+
+Every worker claims under the same limits. A worker stores the ones from its configuration in the database when it starts, and all workers read them from there before each claim. If the files of two workers differ, the worker started last decides, and it logs `worker.limits.replaced.warn`. Limits of repositories that only another instance lists are kept. After a change of these settings one restarted worker is enough.
+
+When a worker has a free place and jobs are due but it may claim none, it logs `worker.claim.waiting`, so a queue that stands still does not look like an empty one. The line has the number of due jobs, how many each reason holds back, the repositories at their limit or not owned, and the longest wait. A job counts under every reason that applies to it:
+
+| Field               | What holds the jobs back                                                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------- |
+| `overall_limit`     | `jobs.max_heavy_jobs`                                                                                     |
+| `repository_limit`  | `queue.max_working` or `queue.max_sync` of the job's repository                                           |
+| `not_owned`         | Another instance serves the repository, or this one does not hold its lease at the moment                 |
+| `agents_paused`     | Jobs that were put back because an agent, the repository or everything is paused; see `hail breaker list` |
+| `memory`            | `jobs.min_free_memory` on this host                                                                       |
+| `worker_paused`     | The runtime setting `worker.max_jobs` or `worker.max_long_jobs` is `0`                                    |
+| `excluded`          | This host cannot take the kind now, for example because its disk is full                                  |
+| `unexplained`       | None of these, at two looks in a row. Please report it                                                    |
+| `worker_limit`      | This worker's own places for heavy jobs are taken. Ordinary, so it gives no line alone                    |
+| `pull_request_busy` | Another job of the same pull request is running. Ordinary as well                                         |
+
+`reasons` lists the ones that gave cause for the line. A worker looks at most once a minute and repeats the line at growing intervals of up to 6 hours; a reason it has not named yet is logged at once. An empty queue gives no line.
+
+A job of a repository that this instance does not hold is left out of the claim. It takes no turn, spends nothing and stays due for the instance that serves the repository. A job whose agents are paused is still claimed, because that is how the pull request is told. It is then put back until the pause is expected to end, or for half an hour when no end is known, and takes no turn meanwhile.
+
+How many runs may share one vendor sign-in is a limit of its own ([`accounts`](configuration.md#accounts)). A runner that reports a usage or capacity limit is paused by its breaker (see [budgets](budgets.md)).
+
+## Receiving webhooks
+
+**For a trial you need none of this.** A worker in loop mode that polls is the simplest way to start: no public address, no webhook, no secret for one. See [The simplest set-up](#the-simplest-set-up). Webhooks are for reacting within seconds.
+
+`hail serve [--host <address>] [--port <number>] [--config <file>] [--schema <name>]` receives deliveries, checks the signature over the raw bytes, and queues a job. It does nothing else; a worker does the work. It serves GitHub only in this build.
+
+To set it up:
+
+1. Put the webhook secret where the configuration names it (`forges.<id>.webhook.secret`), and the connection string in `HAIL_DATABASE_URL`. **It needs no credential for the code host,** no agent and no workspace. Do not give it any: this is the process that faces the network.
+2. Run `hail migrate`, then `hail serve`. It listens on `127.0.0.1`, port 8080. In a container, use `--host 0.0.0.0`.
+3. Put a reverse proxy with TLS in front of it. `hail serve` speaks plain HTTP.
+4. On GitHub, set the webhook URL to `https://<your host>/webhook/<id>`, where `<id>` is the forge's key under `forges`. Choose the content type `application/json`, the same secret, and these events: issue comments, pull requests, pull request reviews, pushes, check suites and workflow runs.
+
+What to know when running it:
+
+- **A lost delivery stays lost.** GitHub does not send a failed delivery again by itself. Run at least two copies, or set `polling.enabled` for the same forge as well: a running worker then finds what was lost. A change that arrives both ways is queued once.
+- **A repository you add to the file needs no restart of `hail serve`.** It looks a repository it does not know up in the file as it is then. While the file cannot be read or is not valid, a delivery for such a repository is answered with 503 and shows as failed on GitHub, where you can send it again. Everything else (a new code host, a secret, `default_forge`) is read at start only, and a configuration in `HAIL_CONFIG` cannot change while a process runs.
+- **To stop Hail for a repository, take it out of the file or set it to `mode: off`.** No restart is needed. A running worker looks at the file before every job and before every write, and does nothing for that repository from then on.
+  - **Its jobs wait.** The worker looks at each of them again every five minutes. When the repository is back in the file, they go on by themselves. They end after two weeks, or when a worker starts without the repository.
+  - **Entries in a merge queue come out first.** A running worker takes the entries Hail made out of the queue, within about a minute, and drops the repository then ([ADR 0012](decisions/0012-ending-what-hail-started-before-a-repository-is-dropped.md)). It logs `merge.queue_leaving` with the pull request numbers and `merge.queue_left` for each one that is out. When one does not come out, it posts one notice on that pull request. A worker that starts after the change does the same, when its instance (`routing.instance_id`) held the repository last and no other instance holds it now. Where it cannot, it logs `merge.queue_left_behind.warn` or `merge.queue_left_elsewhere` once, with the pull request numbers: look at those yourself. While no worker runs, nothing takes an entry out, and the queue can merge it. So with workers that run once and exit (`--mode once` or `drain`), set `mode: shadow` first and switch the repository off when the entries are gone.
+  - An agent that is running at that moment runs to its end, and nothing is done with its answer.
+  - `hail serve` and polling may still take events of the repository in. Those jobs wait too.
+  - **Replace the file by renaming a finished one** (`mv hail.yaml.new hail.yaml`). A file that is read while it is being written can look valid and lack a repository. A text that removes or restricts a repository is therefore read again after half a second, and counts when it is still the same. When writing takes longer than that, the jobs of that repository then wait for up to five minutes, and the answer of an agent that ended just then is lost; the agent runs again.
+  - **The file has to stay valid.** While it cannot be read or used, a worker goes on with what it read before, so that a typing mistake does not stop every repository. A repository taken out, or set to `off` or `shadow`, in the same edit is then **still served as before**. The worker says so once on standard error and as `config.reread-failed.warn`; `hail config check` finds the mistake before that.
+  - The worker keeps the repository's lease until it restarts. Restart it when another instance is to take the repository over.
+  - To stop one pull request, take the opt-in label off. A configuration in `HAIL_CONFIG` cannot change while a process runs: stop the worker instead.
+- **`mode: shadow` also counts at once.** A worker that started with `live` sends nothing more after its next look at the file, before the next job or write. A job that is running then goes back to the queue and starts over in shadow mode; one that began in shadow mode stays in it to its end. A commit that exists only in shadow mode is never taken for a pushed one: once the repository is live again, the pull request is reviewed at its real head. When you set the repository back to `live`, the same worker sends again, without a restart. This build refuses to start a worker with a `live` repository, so for now this only prepares live mode.
+- **Everything else in the file is read by `hail worker` at start only,** also a new repository, and `live` for a repository that was in shadow mode when the worker started. Restart the workers first and then add the webhook: a worker that does not know a repository ends its jobs without doing anything.
+- **What was missed before a repository was in the file** comes back only through polling. With `polling.enabled` for its forge a worker looks at the open pull requests by itself. Without polling, the next event of each pull request brings it in.
+- **To change the secret,** set the new one as `webhook.secret` and the old one as `webhook.previous_secret`, and restart. Then change it on GitHub, and remove `previous_secret` at the next restart. Both are read at start only.
+- **Limits.** A body may have 5 MiB, a request may take 30 seconds, and 128 connections may be open at once.
+- **`GET /health`** answers 200 while the process runs. **`GET /ready`** answers 200 only while the database answers and no stop was requested.
+- **A stop request** (an interrupt or terminate signal) ends it after the requests in flight, or after 10 seconds. It then exits with code 0.
+- **It refuses to start** without the database, with a schema that is not current, or when a webhook secret is empty or cannot be read. The message names the setting.
+- **The log** holds the forge, the delivery id, the kind of event and the repository. It never holds a body, a header or a secret.
 
 ## Topology 1: one VM
 
@@ -95,14 +317,14 @@ Everything on one machine (or a few), supervised by systemd. Files: [`deploy/sys
 ```
 code host --HTTPS--> reverse proxy --> hail-ingest.service ----+
                                                                v
-hail-tick.timer --> hail-tick.service ---------------------> Postgres
+                                                            Postgres
                                                                ^
 hail-worker@short, hail-worker@agent (worker services) --------+
 ```
 
 - `hail-ingest.service` runs `hail serve` behind a TLS-terminating reverse proxy.
-- The template unit `hail-worker@.service` is started once per capability, as `hail-worker@short` and `hail-worker@agent`; each runs `hail worker --loop --capabilities <name>`. The queue guarantees one job in flight per pull request however many workers run.
-- `hail-tick.timer` starts `hail-tick.service` every minute.
+- The template unit `hail-worker@.service` is started once per capability, as `hail-worker@short` and `hail-worker@agent`; each runs `hail worker --mode loop --capabilities <name>`. `hail-worker@agent` alone is enough: it takes short jobs as well. The queue guarantees one job in flight per pull request however many workers run.
+- There is no timer: the workers do the [scheduled work](#scheduled-work-hail-tick).
 - Settings live in `/etc/hail/hail.env` (mode 0600). The `hail` user owns only `/var/lib/hail`, which is scratch.
 - Native Windows is a supported worker host; the units here are Linux-only, and a Windows service definition is not shipped yet.
 
@@ -120,17 +342,15 @@ docker run --rm hail --version
 - **Health check.** The image's `HEALTHCHECK` probes the URL in `HAIL_HEALTHCHECK_URL` and is healthy only on a 2xx answer. Set it on ingest containers (for example `http://127.0.0.1:8080/health`). When it is unset, as on workers and one-shot jobs that have no listener, the check only proves that the runtime starts. It never reads a local file. Kubernetes ignores the image health check; the manifests use HTTP probes instead.
 - **Read-only root.** The container runs with a read-only root file system. Agent workers mount scratch space at `/var/lib/hail` and `/tmp`.
 - **Agent CLIs are not in the image.** Build your own image `FROM` the Hail image and install the CLIs your configuration names.
-- **Compose** runs Postgres, a one-shot `migrate`, `ingest`, `worker-short` and `worker-agent`; the `tick` service is run from a host scheduler with `docker compose run --rm tick`.
-- **Kubernetes** uses a Deployment and Service for ingest, a Deployment for the agent worker, a CronJob for the short worker in drain mode, a CronJob for the tick and a Job for migrations.
+- **Compose** runs Postgres, a one-shot `migrate`, `ingest`, `worker-short` and `worker-agent`.
+- **Kubernetes** uses a Deployment and Service for ingest, a Deployment for the agent worker, a CronJob for the short worker in drain mode and a Job for migrations.
 
 ## Topology 3: serverless ingest, container workers
 
-The webhook endpoint is a function; workers and the tick run as containers or on a VM. This suits installations that do not want an always-on public endpoint. Files: [`deploy/aws-lambda/`](../deploy/aws-lambda/README.md), [`deploy/azure-functions/`](../deploy/azure-functions/README.md).
+The webhook endpoint is a function; workers run as containers or on a VM. This suits installations that do not want an always-on public endpoint. Files: [`deploy/aws-lambda/`](../deploy/aws-lambda/README.md), [`deploy/azure-functions/`](../deploy/azure-functions/README.md).
 
 ```
 code host --HTTPS--> function (ingest wrapper) --insert--> Postgres <--claim-- container or VM workers
-                                                              ^
-                              cloud scheduler --> tick -------+
 ```
 
 Ingest can be a function because it is stateless and exposed as a framework-free function:
@@ -148,11 +368,11 @@ The `node:http` server is one adapter around it; the wrappers in [`src/deploy`](
 
 Each wrapper's README lists exactly what was checked against the vendor's documentation, on which date, and what was not verified. Neither has been deployed to a live account.
 
-Things this topology leaves to you: network reachability from the function to Postgres, connection pooling for many short-lived function instances, and a scheduler for the tick.
+Things this topology leaves to you: network reachability from the function to Postgres and connection pooling for many short-lived function instances.
 
 ### Installations without inbound webhooks
 
-Where the code host cannot reach any endpoint, polling ingest lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. Set `forges.<id>.polling.enabled` and run `hail poll --once` from an external timer (cron, a systemd timer, a scheduled container); it makes one pass over every served repository on such a forge and exits. It only reads the code host, and running it late, twice or on two hosts at once queues each change once. It also puts jobs whose worker went silent for `jobs.lease` back in the queue, as every running worker does. It exits 1 when a repository could not be read. `polling.interval` and `polling.lookback` are not used by it: the timer sets the interval, and the stored cursor says how far back to look. It has not been run against github.com.
+Where the code host cannot reach any endpoint, polling ingest lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. Set `forges.<id>.polling.enabled` and a running worker polls every `polling.interval`. Without one, run `hail tick` or `hail poll --once` from an external timer (cron, a systemd timer, a scheduled container). `hail poll --once` makes one pass over every served repository on such a forge and exits. It only reads the code host, and running it late, twice or on two hosts at once queues each change once. It also puts jobs whose worker went silent for `jobs.lease` back in the queue, as every running worker does. It exits 1 when a repository could not be read. `polling.interval` is not used by it, because the timer sets the interval. Nothing uses `polling.lookback`: the stored cursor says how far back to look. It has not been run against github.com.
 
 ## Configuration without a file
 
@@ -163,3 +383,5 @@ Whatever the platform: secrets come from the platform's secret store at run time
 ## Upgrades
 
 Hail does not reload code in place. Run the migration step, start workers of the new version, and let the old ones finish their current job and exit (a stop signal lets a worker complete or release its job; the unit and the agent manifest allow 130 minutes, more than the 2 hour default of `agents.*.timeout`). Ingest instances can be replaced at any time.
+
+While both versions run, a job of a kind that only the new one knows waits for a new worker; the old ones leave it alone. A waiting job of a kind that the new version no longer has is ended by the new one, and one that an old worker is running is left to it.

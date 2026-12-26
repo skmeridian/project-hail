@@ -1,8 +1,8 @@
 import type { EffectLedger, EffectProbe, HandlerContext } from "../../core/types.js";
 import { currentChecks } from "../../forge/types.js";
-import type { CodeHost, Comment, PullRequest, Target } from "../../forge/types.js";
+import type { CodeHost, Comment, PrRef, PullRequest, Target } from "../../forge/types.js";
 import { isShadowId, writeModeOf } from "../../forge/writeGuard.js";
-import { evaluateChain } from "../../reviewers/chain.js";
+import { evaluateChain, noVerdictReason } from "../../reviewers/chain.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import { canSummonAgain, decideSummon } from "../../reviewers/summonBudget.js";
 import { createSummonContext } from "../../reviewers/summonContext.js";
@@ -10,9 +10,19 @@ import type { ChainVerdict, ExternalReviewer, PrActivity } from "../../reviewers
 import type { ReviewerPolicy, SummonReceipt, SummonRecord } from "../../reviewers/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
+import { answersSince } from "./baseSeen.js";
+import type { BaseChange } from "./baseSeen.js";
 import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
-import { describeEffect, effect, isDone, isShadowRow, markDone, standingRow } from "./effect.js";
+import {
+  describeEffect,
+  effect,
+  isDone,
+  isShadowRow,
+  markDone,
+  shadowText,
+  standingRow,
+} from "./effect.js";
 import { HEAD_SEEN_EFFECT } from "./stageKit.js";
 import type { ExternalReviewSetup, StageDeps } from "./stageKit.js";
 
@@ -65,22 +75,55 @@ function grantedPolicy(reviewer: ExternalReviewer, retries: number): ReviewerPol
 const summonKey = (reviewerId: string, head: string, attempt: number): string =>
   `${reviewerId}:${head}:${String(attempt)}`;
 
+/** The configured name of the reviewer in the key of a {@link SUMMON_EFFECT} row, or null. */
+export function reviewerOfSummon(key: string, head: string | null): string | null {
+  const end = head === null ? -1 : key.lastIndexOf(`:${head}:`);
+  return end < 1 ? null : key.slice(0, end);
+}
+
+/**
+ * Reviews with the text and its edit state as the code host has them now.
+ * Both come from one read, so the state is about exactly the text beside it.
+ * Where the code host cannot say, the state is left out and the text approves nothing.
+ */
+async function reviewsWithTexts(host: CodeHost, pr: PrRef): Promise<PrActivity["reviews"]> {
+  const reviews = await host.reviews.list(pr);
+  if (host.reviews.texts === undefined || reviews.every(({ body }) => body.trim() === "")) {
+    return reviews;
+  }
+  const texts = new Map((await host.reviews.texts(pr)).map((text) => [text.reviewId, text]));
+  return reviews.map((review) => {
+    const text = texts.get(review.id);
+    if (text === undefined) return review;
+    const { edited, lastEditor, minimized, body } = text;
+    return {
+      ...review,
+      body,
+      ...(edited === undefined ? {} : { edited }),
+      ...(lastEditor === undefined ? {} : { lastEditor }),
+      ...(minimized === undefined ? {} : { minimized }),
+    };
+  });
+}
+
 /**
  * Everything the reviewers judge, read from the code host now.
  *
  * Invariant: the activity names the head it was read for, and only checks
  * reported for that head are in it, so no reviewer can judge another commit.
+ * `listed` is the read of its comments when the caller has just made it.
  */
 export async function readActivity(
   deps: Pick<StageDeps, "agentReviews">,
   host: CodeHost,
   pr: PullRequest,
   threadKey: string,
+  listed?: Promise<Comment[]>,
 ): Promise<PrActivity> {
   const head = pr.headSha;
   const [comments, reviews, threads, checks, agentReviews] = await Promise.all([
-    host.comments.list({ kind: "pr", ...pr.ref }),
-    host.reviews.list(pr.ref),
+    listed ?? host.comments.list({ kind: "pr", ...pr.ref }),
+    reviewsWithTexts(host, pr.ref),
     host.threads.list(pr.ref),
     host.checks.atCommit(pr.ref.repo, head),
     deps.agentReviews?.(threadKey, head),
@@ -210,6 +253,8 @@ export interface ChainRun {
   readonly activity: PrActivity;
   /** When the head was first seen: silence of a reviewer that is never summoned starts here. */
   readonly headSince: Date;
+  /** The change of the base branch that an answer must be newer than, or null. */
+  readonly baseChange: BaseChange | null;
   /**
    * The job that may summon. Absent: read only (the gate), and nobody is asked.
    */
@@ -230,6 +275,8 @@ export interface ChainReading {
   readonly unasked: readonly string[];
   /** Reviewer ids with an answer at the head although Hail, in shadow mode, never asked them. */
   readonly unrequested: readonly string[];
+  /** Reviewers whose newest answer is no verdict, each with the host's reason: `<id>: <reason>`. */
+  readonly uncounted: readonly string[];
   /** When the next reviewer falls silent, or null when none is being timed. */
   readonly nextSilenceAt: Date | null;
 }
@@ -240,6 +287,8 @@ export interface ChainReading {
  *
  * Invariants:
  * - A verdict counts only for the head the activity was read for.
+ * - After a change of the base branch only newer answers count, and a
+ *   reviewer that was asked before it is asked again.
  * - A summon goes through `effect()`: ownership re-asked, keyed in the
  *   ledger, fenced by the lease. One whose outcome was never learned is run
  *   again only because the reviewer reads its own summon back before
@@ -257,7 +306,8 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   // `activity.headPushedAt` stays unset, so no approval is bound by time alone: no code host
   // adapter reports when the pull request last came to this head, and `headSince` is the first
   // time only. After a push and a force-push back it would admit an approval of the other commit.
-  const { deps, target, setup, threadKey, activity, ctx } = run;
+  const { deps, target, setup, threadKey, baseChange, ctx } = run;
+  const activity = answersSince(run.activity, baseChange);
   const head = activity.head;
   const now = deps.clock.now();
   const members: MemberState[] = [];
@@ -266,6 +316,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const unanswered: string[] = [];
   const unasked: string[] = [];
   const unrequested: string[] = [];
+  const uncounted: string[] = [];
   const shadow = writeModeOf(target.host, target.repo) === "shadow";
   let nextSilenceAt: Date | null = null;
   const retries = await retriesGranted(deps.effects, threadKey, head);
@@ -282,20 +333,32 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     const implicit: SummonReceipt = { head, attempt: 0, at: run.headSince.toISOString() };
     const newest = (): SummonReceipt | null =>
       receipts.at(-1) ?? (reviewer.policy.autoReviewsOnPush ? implicit : null);
-    const judge = (): { verdict: MemberState["verdict"]; silent: boolean } => {
+    // Asked about another base: nobody waits for that answer. The request counts as one without a
+    // verdict, so changing the base back and forth buys no requests beyond the limit.
+    const outdated = (): boolean => {
+      const last = receipts.at(-1);
+      return last !== undefined && baseChange !== null && last.at < baseChange.noted;
+    };
+    const judge = (): Pick<MemberState, "verdict" | "silent"> & { reason: string | null } => {
       if (heldBack) {
         const said = reviewer.verdictAt(activity, head, null);
-        return { verdict: isAnswer(said) ? said : { kind: "none" }, silent: false };
+        // Somebody else's answer is not held against the reviewer, but people are told why it did not count.
+        const reason = noVerdictReason(said);
+        return { verdict: isAnswer(said) ? said : { kind: "none" }, silent: false, reason };
       }
       const since = newest();
       const verdict = reviewer.verdictAt(activity, head, since);
-      return { verdict, silent: since !== null && reviewer.isSilent(activity, since, now) };
+      const silent = since !== null && (outdated() || reviewer.isSilent(activity, since, now));
+      return { verdict, silent, reason: noVerdictReason(verdict) };
     };
 
     let state = judge();
     const last = receipts.at(-1);
     const refusal = state.verdict.kind === "declined" || state.verdict.kind === "unavailable";
-    if (last !== undefined && (refusal || state.silent)) {
+    // An answer that a change of the base overtook was counted as a round when it came.
+    const answered =
+      outdated() && last !== undefined && isAnswer(reviewer.verdictAt(run.activity, head, last));
+    if (last !== undefined && !answered && (refusal || state.silent)) {
       unanswered.push(summonKey(id, head, last.attempt));
     }
     const next =
@@ -307,9 +370,15 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
       const receipt = await summon(run, reviewer, next.attempt, summons.unsettled, ctx);
       summoned.push(id);
       receipts = [...receipts, receipt];
+      // Why the answer before this request did not count is still worth saying.
+      const { reason: before } = state;
       state = judge();
+      state = { ...state, reason: state.reason ?? before };
     }
-    members.push({ id, ...state, canSummonAgain: canSummonAgain(policy, receipts, head) });
+    const { verdict: said, silent, reason } = state;
+    const again = canSummonAgain(policy, receipts, head);
+    members.push({ id, verdict: said, silent, canSummonAgain: again });
+    if (reason !== null) uncounted.push(`${id}: ${reason}`);
     if (heldBack && isAnswer(state.verdict)) unrequested.push(id);
     else if (heldBack && receipts.length > 0) unasked.push(id);
 
@@ -322,7 +391,17 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     }
   }
   const verdict = evaluateChain(setup.chain, members, head);
-  return { verdict, members, summoned, due, unanswered, unasked, unrequested, nextSilenceAt };
+  return {
+    verdict,
+    members,
+    summoned,
+    due,
+    unanswered,
+    unasked,
+    unrequested,
+    uncounted,
+    nextSilenceAt,
+  };
 }
 
 /**
@@ -385,6 +464,7 @@ async function summon(
     return ids;
   };
   const record = summonRecord(deps.effects, threadKey, { key, head }, taken, live);
+  const asked: { text?: string } = {};
   // Built only by the reviewers' own helper, from the guarded host: a summon obeys the write mode.
   const context = createSummonContext(host, {
     pr: ref,
@@ -394,12 +474,15 @@ async function summon(
     markerNamespace: settings.markerNamespace ?? "hail",
     summonRecord: record,
     listOwnComments: async () => (await host.comments.list(prTarget)).filter(isOwn),
-    outbound: (body) =>
-      guardOutbound(body, {
+    outbound: (body) => {
+      const { text } = guardOutbound(body, {
         origin: "host",
         maxChars: DEFAULT_MAX_COMMENT_CHARS,
         commandTags: Object.values(settings.tags),
-      }).text,
+      });
+      asked.text = text;
+      return text;
+    },
   });
 
   /**
@@ -437,6 +520,8 @@ async function summon(
     prior?.sent === true || result.status === "already"
       ? (prior?.since ?? context.now)
       : context.now;
-  await describeEffect(deps, target, named, { at: at.toISOString() });
+  const heldBack =
+    result.status === "shadowed" && asked.text !== undefined ? shadowText(asked.text) : {};
+  await describeEffect(deps, target, named, { at: at.toISOString(), ...heldBack });
   return { head, attempt, at: at.toISOString() };
 }

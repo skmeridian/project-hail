@@ -1,0 +1,1 @@
+Added: `docs/metrics.md` says how to look at Hail with Prometheus and Grafana, or with any OTLP receiver. The example Prometheus rules, scrape job and collector configuration were accepted by the real programs.

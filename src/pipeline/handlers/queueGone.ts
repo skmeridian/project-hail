@@ -1,9 +1,14 @@
 import type { EffectRecord } from "../../core/types.js";
-import type { QueueRemoval } from "../../forge/types.js";
+import type { PullRequest, QueueRemoval } from "../../forge/types.js";
 
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
-import { MERGE_EFFECT, MERGE_READ_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
+import {
+  MERGE_EFFECT,
+  MERGE_READ_EFFECT,
+  QUEUED_BASE_EFFECT,
+  QUEUE_FAILURE_EFFECT,
+} from "./mergeIo.js";
 import type { MergeJob } from "./mergeRun.js";
 import { queuedAt } from "./queueEntry.js";
 
@@ -55,15 +60,23 @@ async function askedFor(
  * queues it again. Nobody is told here, because after some stops Hail may post
  * nothing: the merge plan refuses the head later, with its one notice.
  *
- * @param changed Whether the pull request is closed or at another commit now.
+ * Except on another base branch than the head was queued for: what the queue
+ * of the old branch decided says nothing about the new one, and the thread
+ * starts over there.
+ *
+ * @param pull The pull request, read after the entry was found gone.
  */
 export async function forgetEntry(
   run: Pick<MergeJob, "deps" | "ctx" | "scope" | "threadKey" | "head">,
   row: EffectRecord,
-  changed = false,
+  pull: Pick<PullRequest, "state" | "headSha" | "baseBranch">,
 ): Promise<void> {
   const { deps, ctx, scope, threadKey, head } = run;
   const at = queuedAt(row);
+  // Closing it or pushing to it takes it out as well.
+  const changed = pull.state !== "open" || pull.headSha !== head;
+  const branch = (await deps.effects.get(threadKey, QUEUED_BASE_EFFECT, head))?.detail?.["branch"];
+  const rebased = typeof branch === "string" && branch !== pull.baseBranch;
   const explained = changed || (await askedFor(run, `${row.head ?? row.key}:${at}`));
   const last = async (): Promise<QueueRemoval | null | "unreadable"> => {
     try {
@@ -73,7 +86,7 @@ export async function forgetEntry(
       return "unreadable";
     }
   };
-  if (thrownOutByQueue(explained, explained ? await last() : null, at)) {
+  if (!rebased && thrownOutByQueue(explained, explained ? await last() : null, at)) {
     ctx.log.event("merge.queue_evicted", { head });
     await deps.effects.reserve(threadKey, QUEUE_FAILURE_EFFECT, head, head);
     await deps.effects.confirm(threadKey, QUEUE_FAILURE_EFFECT, head, { reason: "queue-evicted" });

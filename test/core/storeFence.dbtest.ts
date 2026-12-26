@@ -27,6 +27,7 @@ import { createUsageLedger, exclusiveLedger } from "../../src/core/usageStore.js
 import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { PgWaitStore } from "../../src/core/waits.js";
 import { PgShadowCommitStore } from "../../src/core/shadowCommits.js";
+import { PgShadowDecisionStore } from "../../src/core/shadowDecisions.js";
 import { createBudgetLedger } from "../../src/pipeline/budgetLedger.js";
 import {
   PgCommandConsentStore,
@@ -54,11 +55,14 @@ const TABLES = [
   "retry_budget",
   "preserved_work",
   "opt_in",
+  "loop_start",
   "limit_grant",
   "command_consent",
   "verdict",
   "step_budget",
   "shadow_commit",
+  "shadow_patch",
+  "shadow_decision",
   "conflict_try",
   "scan_result",
   "usage_ledger",
@@ -111,6 +115,7 @@ function stores(fence: WriteFence) {
     jobs: new PgJobStore(testDb.db, { fence, onExhausted: stopNotice }),
     budget: new PgRetryBudgetStore(strict, { fence }),
     shadowCommits: new PgShadowCommitStore(strict, { ...state, isShadow: () => true }),
+    shadowDecisions: new PgShadowDecisionStore(strict, { ...state, isShadow: () => true }),
     artifacts: createArtifactStore(rowsOf(strict), { fence }),
     usage: createBudgetLedger({
       rules: [],
@@ -274,6 +279,17 @@ const CASES: Readonly<Record<string, Case>> = {
   "steps.spend": {
     write: (s) => s.steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" }),
   },
+  "shadowDecisions.record": {
+    write: (s) =>
+      s.shadowDecisions.record(
+        {
+          ...{ threadKey: KEY, headSha: "a".repeat(40), commitSha: "a".repeat(40) },
+          ...{ outcome: "would-merge", because: [], onlyIf: [] },
+          ...{ review: null, external: null, resolvedByFix: 0, notice: null },
+        },
+        new Date(),
+      ),
+  },
   "shadowCommits.save": {
     write: (s) =>
       s.shadowCommits.save(
@@ -282,6 +298,7 @@ const CASES: Readonly<Record<string, Case>> = {
           ...{ headSha: "a".repeat(40), parentSha: "b".repeat(40), remoteSha: "b".repeat(40) },
           bundle: new Uint8Array([1]),
         },
+        { files: [], patch: null },
         PAST,
       ),
   },
@@ -313,9 +330,10 @@ async function contents(): Promise<string> {
 }
 
 async function lease(instanceId: string, repo = REPO): Promise<OwnershipFence> {
-  const claim = await createRepoOwnershipStore({
-    query: async (text, values) => testDb.db.query(text, values as string[]),
-  }).claim(repo, instanceId, 600_000);
+  const claim = await createRepoOwnershipStore(
+    { query: async (text, values) => testDb.db.query(text, values as string[]) },
+    "process-1",
+  ).claim(repo, instanceId, 600_000);
   assert.ok(claim.held, `${instanceId} takes the lease`);
   return claim.ownership;
 }
@@ -678,7 +696,7 @@ describe("a repository takes the name of a renamed one", () => {
     };
     await ledger(KEY, "octo-org/widgets");
     const all = await parkedUnder(KEY);
-    assert.equal(all.length, 10, all.join(", "));
+    assert.equal(all.length, 11, all.join(", "));
 
     const other = await see(KEY, "202");
     assert.deepEqual([other.threadKey, other.repoId, other.cycle], [KEY, "202", 0]);

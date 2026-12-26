@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ApprovalRecord } from "../../../src/forge/types.js";
-import { approvalBy, HEAD } from "../fixtures.js";
+import { evaluateRule } from "../../../src/policy/rules/index.js";
+import { approvalBy, HEAD, rolesOf } from "../fixtures.js";
 import { findings, pullRequest } from "./support.js";
 
 const titled = (title: string, params: unknown = {}): number =>
@@ -117,31 +118,62 @@ describe("branch-naming", () => {
 });
 
 describe("human-approvals", () => {
-  const bob: ApprovalRecord = { ...approvalBy("bob", HEAD), approver: { login: "bob", id: "2" } };
-  const approvals = (approvers: ApprovalRecord[], count = 1): number =>
-    findings(
+  const [bob, carol] = [approvalBy("bob", HEAD), approvalBy("carol", HEAD)];
+  const judge = (
+    approvers: ApprovalRecord[],
+    count = 1,
+    roles = rolesOf(["bob", "carol", "alice", "helper", "hail-bot[bot]"]),
+    bots = { ids: [] as string[], logins: ["hail-bot[bot]"] },
+  ) =>
+    evaluateRule(
       "human-approvals",
       { count },
       {
-        pr: pullRequest({ author: { login: "alice", id: "1" } }),
+        bots,
+        pr: pullRequest({ author: { login: "alice", id: "u-alice" } }),
         approval: { state: "approved", approvers },
+        approverRoles: roles,
       },
-    ).length;
+    );
+  const approvals = (...args: Parameters<typeof judge>): number => {
+    const outcome = judge(...args);
+    assert.equal(outcome.kind, "evaluated");
+    return outcome.kind === "evaluated" ? outcome.findings.length : -1;
+  };
 
-  it("counts a human approval of exactly the head", () => {
+  it("counts an approval of exactly the head by somebody who may approve merges", () => {
     assert.equal(approvals([bob]), 0);
     assert.equal(approvals([]), 1);
     assert.equal(approvals([bob], 2), 1);
-    assert.equal(approvals([bob, { ...bob, approver: { login: "carol", id: "3" } }], 2), 0);
+    assert.equal(approvals([bob, carol], 2), 0);
+    assert.equal(approvals([bob], 1, rolesOf(["bob"], "no")), 1);
+    assert.equal(approvals([bob, carol], 2, [...rolesOf(["bob"]), ...rolesOf(["carol"], "no")]), 1);
   });
 
-  it("ignores bots, the author, other commits, unbound approvals and duplicates", () => {
+  it("ignores bots, the author, accounts without an id, other commits, unbound approvals and duplicates", () => {
     assert.equal(approvals([approvalBy("hail-bot[bot]", HEAD)]), 1);
     assert.equal(approvals([approvalBy("helper", HEAD, true)]), 1);
-    assert.equal(approvals([{ ...bob, approver: { login: "alice2", id: "1" } }]), 1);
+    assert.equal(approvals([{ ...bob, approver: { login: "alice2", id: "u-alice" } }]), 1);
+    assert.equal(approvals([{ ...bob, approver: { login: "bob" } }]), 1);
     assert.equal(approvals([approvalBy("bob", "b".repeat(40))]), 1);
     assert.equal(approvals([approvalBy("bob")]), 1);
     assert.equal(approvals([bob, bob], 2), 1);
+  });
+
+  it("counts no listed bot, by id or by login, whatever its role says", () => {
+    const roles = rolesOf(["bob"]);
+    assert.equal(approvals([bob], 1, roles, { ids: ["u-carol"], logins: ["carol"] }), 0);
+    assert.equal(approvals([bob], 1, roles, { ids: [bob.approver.id ?? ""], logins: [] }), 1);
+    assert.equal(approvals([bob], 1, roles, { ids: [], logins: ["BOB"] }), 1);
+  });
+
+  it("says that a role was not read only when that role decides", () => {
+    const mixed = [...rolesOf(["bob"]), ...rolesOf(["carol"], "unread")];
+    assert.equal(approvals([bob, carol], 1, mixed), 0);
+    assert.equal(approvals([bob, carol], 3, mixed), 1);
+    const unread = { kind: "unreadable", missing: ["the role of an account that approved"] };
+    assert.deepEqual(judge([bob, carol], 2, mixed), unread);
+    assert.deepEqual(judge([bob], 1, []), unread, "a role nobody handed over");
   });
 
   it("lets a later request for changes withdraw an approval", () => {
@@ -166,6 +198,13 @@ describe("commit-signoff", () => {
       },
     );
     assert.match(result[0]?.message ?? "", /^2 commit/u);
+  });
+
+  it("asks for none in a commit that Hail pushed itself", () => {
+    const own = { ...commit("Fix the widget"), own: true };
+    assert.equal(findings("commit-signoff", {}, { commits: [commit(signed), own] }).length, 0);
+    const [found] = findings("commit-signoff", {}, { commits: [commit("Add a widget"), own] });
+    assert.match(found?.message ?? "", /^1 commit/u);
   });
 
   it("skips merge commits unless told otherwise", () => {

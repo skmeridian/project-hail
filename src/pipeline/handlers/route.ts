@@ -1,6 +1,4 @@
-import { assertCoverage } from "../../core/coverage.js";
 import { selfEventPreflight } from "../../core/selfEvents.js";
-import { TransientError } from "../../core/types.js";
 import type { HandlerContext, JobKind, NewJob, WaitTrigger } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
@@ -17,14 +15,19 @@ import {
   readPr,
   scopeOf,
 } from "./common.js";
-import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
-import type { HandlerDeps } from "./deps.js";
-import { isDone } from "./effect.js";
+import { coverageOf, WORK_KINDS } from "./carried.js";
+import type { HandlerDeps, OptInTime } from "./deps.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
+import { noteBase } from "./baseSeen.js";
+import { arriveAtHead } from "./commandTime.js";
+import { descriptionHold } from "./holds.js";
+import { requestsThatStart } from "./requestStart.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
+import { voidStops } from "./startOver.js";
+import { liftStops } from "./stops.js";
 
 /** The event kinds the router handles: everything ingest enqueues about one pull request except comments. */
 export const ROUTED_KINDS = [
@@ -39,18 +42,6 @@ export const ROUTED_KINDS = [
   "check_suite",
   "workflow_run",
 ] as const satisfies readonly JobKind[];
-
-/** Agent job kinds ended when a pull request closes or loses consent. */
-export const WORK_KINDS: readonly JobKind[] = [
-  "run.internal-review",
-  "run.fixer",
-  "run.external-review",
-  "run.measure",
-  "run.scan",
-  "run.merge",
-  "run.resolve-conflict",
-  "run.update-branch",
-];
 
 /**
  * The wait triggers an event stands for, when it can wake a parked thread.
@@ -89,15 +80,15 @@ export async function standDown(
 }
 
 /** The facts of an opt-in: when it began and, where the forge names one, the account id that gave it. */
-export interface OptInFacts {
-  readonly at: string;
+export interface OptInFacts extends OptInTime {
   readonly byId?: string;
 }
 
 /**
  * When the current opt-in began, and who gave it.
  *
- * The time is the forge's label time where it has one, otherwise now. The
+ * The time is the one the forge states, of the label or of the `on`, and
+ * otherwise now, which `stated` tells apart. The
  * account is who applied the label, or who gave the command in force. It is
  * for the record only: consent is decided by the consent reader, so an
  * account that cannot be read is left out and stops nothing.
@@ -109,7 +100,9 @@ export async function optInFacts(
 ): Promise<OptInFacts> {
   const { consent } = scope.settings;
   const facts = (at: string | null | undefined, byId: string | undefined): OptInFacts => ({
-    at: at == null || Number.isNaN(Date.parse(at)) ? deps.clock.now().toISOString() : at,
+    ...(at == null || Number.isNaN(Date.parse(at))
+      ? { at: deps.clock.now().toISOString(), stated: false }
+      : { at, stated: true }),
     ...(byId === undefined || byId === "" ? {} : { byId }),
   });
   try {
@@ -124,7 +117,9 @@ export async function optInFacts(
     }
     if (consent.mode === "command") {
       const { record, stale } = await deps.commandConsent.get(threadKey);
-      return facts(null, stale || record?.state !== "on" ? undefined : record.byId);
+      return stale || record?.state !== "on"
+        ? facts(null, undefined)
+        : facts(record.at, record.byId);
     }
   } catch {
     // The later time is the stricter one: fewer comments count as commands.
@@ -196,11 +191,17 @@ export async function planStep(
   return [stepJob(next, threadKey, head)];
 }
 
-async function routeOpen(
+/**
+ * Routes one open pull request: the next step, unless something carries it
+ * already or consent is gone. The invariants are those of {@link routeHandler}.
+ * `reopened`: the caller's own job opened the opt-in, so it is a new one.
+ */
+export async function routeOpen(
   deps: HandlerDeps,
   ctx: HandlerContext,
   scope: Scope,
   pr: PullRequest,
+  reopened = false,
 ): Promise<OutcomeWithFollowUps> {
   const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
 
@@ -208,10 +209,15 @@ async function routeOpen(
   // label removed while this job runs stops it at the next step, with the thread stood down.
   const allowed = (): Promise<void> => requireConsent(deps, scope.pr);
   try {
-    return await routeConsented(deps, ctx, scope, pr, threadKey, allowed);
+    return await routeConsented(deps, ctx, scope, pr, { threadKey, reopened }, allowed);
   } catch (error) {
     if (!(error instanceof ConsentWithdrawnError)) throw error;
     const followUps = await standDown(deps, threadKey, "no-consent", pr.headSha);
+    // Taking the request away answers an `off`, so that asking again starts afresh. The code host
+    // does not say when a review was requested, so it has to be seen gone.
+    if (scope.settings.consent.mode === "reviewer" && error.consent.reason === "not-opted-in") {
+      await liftStops(deps, threadKey, null, { id: "", login: "" });
+    }
     ctx.log.event("route.ignored", { reason: "no-consent", consent: error.consent.reason });
     return {
       kind: "ignored",
@@ -228,7 +234,7 @@ async function routeConsented(
   ctx: HandlerContext,
   scope: Scope,
   pr: PullRequest,
-  threadKey: string,
+  { threadKey, reopened }: { readonly threadKey: string; readonly reopened: boolean },
   allowed: () => Promise<void>,
 ): Promise<OutcomeWithFollowUps> {
   const head = pr.headSha;
@@ -239,19 +245,27 @@ async function routeConsented(
     scope.pr.number,
     pr.ref.repo.id,
   );
-  const fresh = (await deps.optIns.get(threadKey)) === null;
-  if (fresh) {
-    const { at, byId } = await optInFacts(deps, scope, threadKey);
+  const closed = (await deps.optIns.get(threadKey)) === null;
+  const fresh = closed || reopened;
+  if (closed) {
+    const { at, byId, stated } = await optInFacts(deps, scope, threadKey);
     await allowed();
-    await deps.optIns.open(threadKey, at, byId);
+    // Consent stands, so this opt-in is newer than whatever stopped the pull request before.
+    await liftStops(deps, threadKey, new Date(at), { id: byId ?? "", login: "" });
+    await deps.optIns.open(threadKey, at, byId, stated);
+    // Whoever opts in starts paid work, so the log names the account, by its id.
+    ctx.log.event("consent.opted-in", { by: byId ?? "unknown" });
   }
-  const moved = thread.headSha !== head;
-  if (moved) {
+  const moved = await arriveAtHead(deps, scope, threadKey, thread.headSha, pr, allowed);
+  // Another base branch is another change: the thread starts over at the same commit.
+  const seen = { ...deps, verdicts: deps.agentStep.verdicts };
+  const rebased = await noteBase(seen, scope, threadKey, pr, async (askAgain) => {
     await allowed();
-    if (!(await deps.threads.setHead(threadKey, head, thread.headSha))) {
-      throw new TransientError("the recorded head changed while routing");
-    }
-  }
+    await deps.waits.clear(threadKey);
+    await voidStops(deps, threadKey, head, askAgain);
+  });
+  // Recorded at the first sight, so that it outlives its line. A hold only stops.
+  await descriptionHold(deps, scope, threadKey, pr);
 
   // A wait decided on another head is void. The store drops it (without its follow-up) when one
   // of its triggers is resumed at the current head; a wait at this head hands its follow-up over.
@@ -270,39 +284,28 @@ async function routeConsented(
     resumed += (await deps.waits.resume(threadKey, trigger, head)).length;
   }
 
-  const covered = async (planned: readonly NewJob[]): Promise<string> => {
-    const jobs = [
-      ...(await otherLiveJobs(deps, ctx.job)),
-      ...planned.map(() => ({ threadKey, state: "queued" as const })),
-    ];
-    const terminal = await isDone(deps, scope, {
-      threadKey,
-      kind: TERMINAL_NOTICE_EFFECT,
-      key: head,
-      head,
-    });
-    const report = assertCoverage({
-      threads: [{ threadKey, head }],
-      jobs,
-      waits: await deps.waits.list(threadKey),
-      notices: terminal ? [{ threadKey, head, terminal: true }] : [],
-      now: deps.clock.now(),
-    });
-    return report.threads[0]?.state ?? "uncovered";
-  };
+  const covered = (planned: readonly NewJob[]): Promise<string> =>
+    coverageOf(deps, scope, ctx.job, { threadKey, head }, planned);
 
   let followUps: NewJob[] = [];
   const before = await covered([]);
-  // A new head or a new opt-in always starts the loop; otherwise only a thread nothing carries.
-  if (moved || fresh || before === "uncovered") {
+  // A new head, a new base or a new opt-in always starts the loop; otherwise only a thread nothing carries.
+  if (moved || fresh || rebased || before === "uncovered") {
     const stage = firstStage(deps.stages(scope.repo));
     followUps = await planStep(deps, ctx, threadKey, head, stage, allowed, () =>
       baseTipOf(scope, pr),
     );
   }
-  // A hold written while the pull request sits in the merge queue: take it out now, whatever else follows.
-  if (bodyHolds(pr.body, scope.settings.holdMarker).length > 0) {
+  // A hold written or a review given while the pull request sits in the merge queue: look now, whatever else follows.
+  if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarkers).length > 0) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
+  }
+  if (ctx.job.kind === "review" && followUps.length === 0) {
+    // A request may start the fixer. The gate decides that, unless a job of the thread leads there anyway.
+    const idle = (await otherLiveJobs(deps, ctx.job)).length === 0;
+    if (idle && (await requestsThatStart(deps, scope, threadKey, pr)).length > 0) {
+      followUps = [stepJob("run.merge", threadKey, head)];
+    }
   }
   const state = await covered(followUps);
   if (state === "uncovered") {
@@ -311,7 +314,7 @@ async function routeConsented(
   }
   // The follow-ups are stored with this job's ending: the last look before they exist.
   await allowed();
-  ctx.log.event("route.done", { head, state, moved, fresh, resumed });
+  ctx.log.event("route.done", { head, state, moved, fresh, rebased, resumed });
   return {
     kind: "done",
     summary:
@@ -358,19 +361,9 @@ export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
     await standDown(deps, threadKey, "pr-closed");
     await deps.threads.setClosed(threadKey, true);
     ctx.log.event("route.closed", { state: pr.state });
-    const cleanup: NewJob = {
-      kind: "run.cleanup-workspace",
-      threadKey,
-      dedupeKey: `${threadKey}:run.cleanup-workspace`,
-      payload: {},
-    };
-    const outcome: OutcomeWithFollowUps = {
-      kind: "done",
-      summary: `the pull request is ${pr.state}`,
-      reason: "pr-closed",
-      followUps: [cleanup],
-    };
-    return outcome;
+    // No job removes files: a job releases what it made when it ends, and what a crashed worker
+    // left can only be removed on its own host, by the cleaning pass there.
+    return { kind: "done", summary: `the pull request is ${pr.state}`, reason: "pr-closed" };
   }
   await deps.threads.setClosed(threadKeyFor(scope.pr, deps.forges.defaultForgeId), false);
   return routeOpen(deps, ctx, scope, pr);

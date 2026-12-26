@@ -3,10 +3,11 @@ import { describe, it } from "node:test";
 
 import type { PullRequest, QueueRemoval } from "../../../src/forge/types.js";
 import { thrownOutByQueue } from "../../../src/pipeline/handlers/queueGone.js";
-import { MONA } from "./harness.js";
+import { BOB, MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
+const BY = { id: "u-mona", login: "mona" };
 const HELD = "Adds a widget.\n\nbot:hold-merge until Friday";
 
 interface Scene {
@@ -20,6 +21,7 @@ interface Scene {
 /** Hail queued the head, and (with `gone`) the queue threw it out before Hail looked again. */
 async function thrownOut(gone = true): Promise<Scene> {
   const h = createStageHarness({ stages: { internal: "off", external: "off" } });
+  h.permissions.setPermission("u-bob", "write");
   h.mergeConfig = { ...h.mergeConfig, mode: "queue" };
   const pr = h.addOptedInPr();
   const labels = [...pr.labels];
@@ -42,7 +44,13 @@ async function thrownOut(gone = true): Promise<Scene> {
 
 /** How a stop begins, and how it ends. */
 const STOPS: Readonly<Record<string, (s: Scene, on: boolean) => unknown>> = {
-  "a hold": ({ h, pr }, on) => h.host.editPr(pr.ref, { body: on ? HELD : "Adds a widget." }),
+  "a hold": async ({ h, pr }, on) => {
+    h.host.editPr(pr.ref, { body: on ? HELD : "Adds a widget." });
+    const key = h.threadKey(pr.ref);
+    if (!on) for (const { id } of await h.holds.active(key)) await h.holds.lift(key, id, BY);
+  },
+  "a request for changes": ({ h, pr }, on) =>
+    h.host.addReview(pr.ref, { author: BOB, state: on ? "changes_requested" : "approved" }),
   "the kill switch": ({ h }, on) => {
     h.world.killSwitch = on;
   },
@@ -60,9 +68,9 @@ describe("a head the merge queue threw out just before a stop", () => {
   for (const [what, set] of Object.entries(STOPS)) {
     it(`${what}: is not queued again when the stop is over, until a person asks`, async () => {
       const s = await thrownOut();
-      set(s, true);
+      await set(s, true);
       await s.look();
-      set(s, false);
+      await set(s, false);
       const reasons: unknown[] = [];
       for (let round = 0; round < 3; round += 1) {
         await s.look(false);
@@ -79,14 +87,24 @@ describe("a head the merge queue threw out just before a stop", () => {
 
     it(`${what}: an entry Hail took out itself is queued again`, async () => {
       const s = await thrownOut(false);
-      set(s, true);
+      await set(s, true);
       await s.look();
       assert.equal(sent(s, "mergeQueue.dequeue"), 1);
-      set(s, false);
+      await set(s, false);
       await s.look(false);
       assert.equal(await s.look(), "merge-enqueued");
     });
   }
+
+  it("pointed at another base branch meanwhile, it is queued there", async () => {
+    const s = await thrownOut();
+    s.h.world.baseBranches = ["release"];
+    s.h.host.enableMergeQueue(s.pr.ref.repo, "release");
+    s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+    assert.equal(await s.look(), "base-changed");
+    await s.look(false);
+    assert.equal(await s.look(), "merge-enqueued");
+  });
 
   for (const [reason, enqueued] of [
     ["checks-failed", 1],

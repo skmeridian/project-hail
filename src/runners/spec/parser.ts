@@ -7,7 +7,7 @@
  * on as text for the result protocol to validate.
  */
 import type { AgentEvent, ExitInfo, StreamParser } from "../types.js";
-import { asCount, asText, matchesConditions, readPath } from "./jsonPath.js";
+import { asText, matchesConditions, readCount, readFields, readPath } from "./jsonPath.js";
 import type { AdapterSpec, EventRule } from "./schema.js";
 
 /** What one pass over the output collected, beyond the events themselves. */
@@ -27,6 +27,10 @@ function build(rule: EventRule, source: unknown, state: ParseState): AgentEvent 
     const path = rule.fields[key];
     return path === undefined ? undefined : readPath(source, path);
   };
+  const fields = (key: string): unknown => {
+    const paths = rule.fields[key];
+    return paths === undefined ? undefined : readFields(source, paths);
+  };
   const text = asText(field("text"));
   switch (rule.emit) {
     case "ignore":
@@ -42,7 +46,7 @@ function build(rule: EventRule, source: unknown, state: ParseState): AgentEvent 
       return { kind: rule.emit, text };
     case "tool": {
       const id = asText(field("id"));
-      const input = field("input");
+      const input = fields("input");
       return {
         kind: "tool",
         name: asText(field("name")) ?? "unknown",
@@ -53,18 +57,23 @@ function build(rule: EventRule, source: unknown, state: ParseState): AgentEvent 
     case "tool-result": {
       const id = asText(field("id"));
       const ok = field("ok");
-      const output = field("output");
+      const name = asText(field("name"));
+      const exitCode = field("exitCode");
+      const output = fields("output");
       return {
         kind: "tool-result",
         ...(id === undefined ? {} : { id }),
+        ...(name === undefined ? {} : { name }),
         ...(typeof ok === "boolean" ? { ok } : {}),
+        ...(typeof exitCode === "number" ? { exitCode } : {}),
         ...(output === undefined ? {} : { output }),
       };
     }
     case "usage": {
       const usage: Record<string, number> = {};
       for (const key of ["inputTokens", "outputTokens", "cachedInputTokens", "costUsd", "turns"]) {
-        const value = asCount(field(key));
+        const path = rule.fields[key];
+        const value = path === undefined ? undefined : readCount(source, path);
         if (value !== undefined) usage[key] = value;
       }
       return Object.keys(usage).length === 0 ? null : { kind: "usage", ...usage };

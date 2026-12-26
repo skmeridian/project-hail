@@ -3,6 +3,7 @@
  * redact, trim, cut, in that order. Pure.
  */
 import { findSecrets } from "../../util/redact.js";
+import { startOfLastRun } from "../../util/textEnd.js";
 import { DEFAULT_LOG_TRIM, trimFailureLog } from "./log.js";
 
 /** Half-open range of UTF-16 offsets. */
@@ -117,9 +118,8 @@ function keyRemains(text: string): TextSpan[] {
     const close = KEY_END.exec(line);
     if (close !== null) {
       // On the line itself, what stands directly before the marker belongs to the key as well.
-      const run = /[A-Za-z0-9+/=\\]*$/u.exec(line.slice(0, close.index))?.[0].length ?? 0;
-      const whole = close.index === run;
-      const first = whole && from !== null ? from : start + close.index - run;
+      const run = startOfLastRun(line.slice(0, close.index), /[A-Za-z0-9+/=\\]/u);
+      const first = run === 0 && from !== null ? from : start + run;
       spans.push({ start: first, end: start + close.index + close[0].length });
     } else if (KEY_LINE.test(line)) {
       from ??= start;
@@ -163,12 +163,13 @@ export function redactLogText(text: string, locate: SecretLocator): string {
   return out + text.slice(at);
 }
 
-/** The part of a multi-job log that belongs to the job with this name; the whole log when it has none. */
-function jobSection(log: string, name: string): string {
+/** The part of a multi-job log that belongs to the job with this name, or null when it names none or several. */
+function jobSection(log: string, name: string): string | null {
   const lines = log.split("\n");
   const isHeader = (line: string): boolean => /^=== job .* \(\d+\) ===$/u.test(line);
-  const from = lines.findIndex((line) => isHeader(line) && line.startsWith(`=== job ${name} (`));
-  if (from === -1) return log;
+  const isOurs = (line: string): boolean => isHeader(line) && line.startsWith(`=== job ${name} (`);
+  const from = lines.findIndex(isOurs);
+  if (from === -1 || lines.slice(from + 1).some(isOurs)) return null;
   const length = lines.slice(from + 1).findIndex(isHeader);
   return lines.slice(from, length === -1 ? undefined : from + 1 + length).join("\n");
 }
@@ -178,29 +179,56 @@ const CUT = "\n[... cut ...]";
 function hardCut(text: string, maxBytes: number): string {
   const room = Math.max(0, maxBytes - CUT.length);
   const kept = Buffer.from(text, "utf8").subarray(0, room).toString("utf8");
-  return (kept.replace(/\uFFFD+$/u, "") + CUT).slice(0, Math.max(0, maxBytes));
+  return (kept.slice(0, startOfLastRun(kept, /\uFFFD/u)) + CUT).slice(0, Math.max(0, maxBytes));
+}
+
+/** What the log of a failed check says. Untrusted text, with credentials removed. */
+export interface FailureLog {
+  /** The part to show; null when nothing is left to show. */
+  readonly text: string | null;
+  /**
+   * The log of the check's own job as the runner wrote it, not trimmed. Null
+   * when that part cannot be told apart from the logs of other jobs.
+   */
+  readonly job: string | null;
 }
 
 /**
- * The part of a failed check's log to hand to the fixer, or null when
- * nothing is left to show.
+ * The part of a failed check's log to hand to the fixer, and the whole log
+ * of its job for rules that need to know which step a line belongs to.
  *
  * Invariants:
  * - Redaction comes before every cut, so no cut can leave half a credential
  *   that would no longer be recognised.
- * - The result is at most `maxBytes` long in UTF-8, and says where it was cut.
- * - The result is still untrusted text: it belongs in a quoted data block.
+ * - `text` is at most `maxBytes` long in UTF-8, and says where it was cut.
+ * - Both are still untrusted text: they belong in a quoted data block.
  */
+export function readFailureLog(
+  raw: string,
+  options: { readonly check: string; readonly maxBytes: number; readonly locate: SecretLocator },
+): FailureLog {
+  const clean = redactLogText(plainLogText(raw), options.locate);
+  const own = jobSection(clean, options.check);
+  return {
+    text: trimmedTo(own ?? clean, options.maxBytes),
+    // Without the header line, which Hail's own reader wrote.
+    job: own === null ? null : own.split("\n").slice(1).join("\n"),
+  };
+}
+
+/** {@link readFailureLog} for a caller that only shows the log. */
 export function failureLogText(
   raw: string,
   options: { readonly check: string; readonly maxBytes: number; readonly locate: SecretLocator },
 ): string | null {
-  const clean = redactLogText(plainLogText(raw), options.locate);
-  const section = jobSection(clean, options.check);
+  return readFailureLog(raw, options).text;
+}
+
+function trimmedTo(section: string, maxBytes: number): string | null {
   if (section.trim() === "") return null;
   for (let maxLines = DEFAULT_LOG_TRIM.maxLines; ; maxLines = Math.floor(maxLines / 2)) {
     const { text } = trimFailureLog(section, { ...DEFAULT_LOG_TRIM, maxLines });
-    if (Buffer.byteLength(text) <= options.maxBytes) return text;
-    if (maxLines <= 2) return hardCut(text, options.maxBytes);
+    if (Buffer.byteLength(text) <= maxBytes) return text;
+    if (maxLines <= 2) return hardCut(text, maxBytes);
   }
 }

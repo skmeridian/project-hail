@@ -14,24 +14,33 @@ import { MemoryLogger } from "../fakes/logger.js";
 import { FakeRepoOwnershipStore } from "../fakes/repoOwnershipStore.js";
 import { repoOwnershipContract } from "./repoOwnership.contract.js";
 
-function clocked(): { store: FakeRepoOwnershipStore; advance: (ms: number) => Promise<void> } {
+function clocked() {
   let now = new Date("2026-03-01T12:00:00Z").getTime();
   const store = new FakeRepoOwnershipStore(() => new Date(now));
-  return { store, advance: (ms) => Promise.resolve(void (now += ms)) };
+  const advance = (ms: number): Promise<void> => Promise.resolve(void (now += ms));
+  return { store, sibling: store.sibling("process-2"), advance };
 }
 
 repoOwnershipContract("in-memory fake", () => Promise.resolve(clocked()));
 
 const REPO = "https://forge.example#id:101";
+const SHARE = { process: "process-1", since: "then" };
 const lease = (instanceId: string, repoId = REPO): RepoOwnership => ({
   repoId,
   instanceId,
   epoch: 7,
   claimedAt: new Date("2026-03-01T12:00:00Z"),
   expiresAt: new Date("2026-03-01T12:01:00Z"),
+  share: SHARE,
 });
 const mine: OwnershipReading = { readable: true, owner: lease("hail-a") };
 const live: OwnershipConfig = { instanceId: "hail-a", repo: { mode: "live", owned: true } };
+
+it("refuses a process whose own share ran out, although its instance holds the lease", () => {
+  const owner = { ...lease("hail-a"), share: null };
+  const refused = { allowed: false, reason: "lease-lapsed" };
+  assert.deepEqual(mayActOn(REPO, { readable: true, owner }, live), refused);
+});
 
 describe("repoOwnershipId", () => {
   it("uses the immutable id and folds the forge address", () => {
@@ -63,10 +72,15 @@ describe("repoOwnershipId", () => {
 
 describe("mayActOn", () => {
   it("allows the holder, in the repository's mode and under the lease's epoch", () => {
-    assert.deepEqual(mayActOn(REPO, mine, live), { allowed: true, mode: "live", epoch: 7 });
+    assert.deepEqual(mayActOn(REPO, mine, live), {
+      allowed: true,
+      mode: "live",
+      epoch: 7,
+      share: SHARE,
+    });
     assert.deepEqual(
       mayActOn(REPO, mine, { instanceId: "hail-a", repo: { mode: "shadow", owned: true } }),
-      { allowed: true, mode: "shadow", epoch: 7 },
+      { allowed: true, mode: "shadow", epoch: 7, share: SHARE },
     );
   });
 

@@ -1,0 +1,14 @@
+{
+  "item": "GitHub: consent modes",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "docs/forges/github.md",
+    "test/forge/github/history.test.ts",
+    "test/forge/github/conformance.test.ts",
+    "test/e2e/workerReview.dbtest.ts",
+    "test/e2e/shadowOnce.dbtest.ts"
+  ],
+  "limits": "Who applied a label, and when, is read from label events; that read ran live, read-only, on 2026-12-24. No consent decision was ever made on a real pull request, and `reviewer`, `command` and `branch` consent have no GitHub-specific code. Through `hail worker`, `label` and `branch` consent are tested."
+}

@@ -7,6 +7,8 @@ import { DEFAULT_NO_PROGRESS } from "./progress.js";
 import type { NoProgressConfig, Progress, ReviewRound } from "./progress.js";
 import { DEFAULT_SIZE_LIMITS } from "./sizeTypes.js";
 import type {
+  ChangeMeasure,
+  FixTotals,
   SizeReading,
   UnmeasuredSize,
   SizeFinding,
@@ -176,9 +178,21 @@ export interface LoopState {
   readonly history: readonly ReviewRound[];
   /** The measured change, or why it could not be measured. */
   readonly size: SizeReading;
+  /**
+   * Set when the round has run and its commit is about to be pushed: only the
+   * size limits are judged then, not whether a round may start.
+   */
+  readonly push?: {
+    /** The lines this round changed. */
+    readonly changedLines: number;
+    /** The whole pull request as it would be with this commit. */
+    readonly pull: ChangeMeasure;
+    /** All pushes of the fixer, this round included. */
+    readonly fixes: FixTotals;
+  };
   /** When a job of the thread was running. Only that time counts towards `max_elapsed`. */
   readonly work: readonly WorkSpan[];
-  /** When the loop started: opt-in, or the last command that restarted it. */
+  /** When the loop started: the first opt-in of the pull request in this mode. No later one moves it. */
   readonly loopStartedAt: Date;
   readonly now: Date;
   readonly grants: readonly ExtendGrant[];
@@ -199,6 +213,8 @@ export interface LoopNotice {
   readonly why: string;
   /** What a human can do. Never empty. */
   readonly actions: readonly string[];
+  /** Set when no `extend` lifts it: the limit is at its hard ceiling, or it is a check that no command skips. */
+  readonly atCeiling?: true;
 }
 
 /** The governor's answer. */

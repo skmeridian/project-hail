@@ -1,0 +1,12 @@
+{
+  "item": "GitHub: authentication (app JWT, installation tokens, personal access token)",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "src/forge/README.md",
+    "test/forge/github/auth.test.ts",
+    "test/cli/compose/forges.test.ts"
+  ],
+  "limits": "`hail worker` and `hail poll` compose both kinds of sign-in. The installation token of a GitHub App has been exchanged with the real code host and used for reads only, in shadow mode. No write has been made with one."
+}

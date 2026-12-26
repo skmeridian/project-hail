@@ -1,6 +1,6 @@
 import { parseDocument } from "yaml";
 import type { z } from "zod";
-import { looksLikeSecret } from "../util/redact.js";
+import { findSecrets, looksLikeSecret } from "../util/redact.js";
 import { ConfigError } from "./errors.js";
 import { IssueList } from "./issues.js";
 import { isPlainObject } from "./merge.js";
@@ -50,6 +50,22 @@ export function readYaml(text: string): unknown {
   }
 }
 
+/** Settings that are a directory. A long path has the characters and the length of an opaque token. */
+const DIRECTORIES: ReadonlySet<string> = new Set(["workspace.root", "workspace.host_root"]);
+
+/**
+ * True for a value that must not stand in the file. A directory is judged
+ * folder by folder: `/srv/Data/hail-1/work` is not a token, but a token used
+ * as the name of a folder is.
+ */
+function isInlineSecret(value: string, path: readonly PropertyKey[]): boolean {
+  if (parseSecretRef(value) !== null) return false;
+  if (!DIRECTORIES.has(path.join(".")) || !/^([/\\]|[A-Za-z]:)/u.test(value)) {
+    return looksLikeSecret(value);
+  }
+  return findSecrets(value).length > 0 || value.split(/[/\\]/u).some(looksLikeSecret);
+}
+
 /**
  * Finds values that look like a credential written into the file. Secrets
  * enter configuration only by reference, so anything shaped like a token is
@@ -57,7 +73,7 @@ export function readYaml(text: string): unknown {
  */
 function findInlineSecrets(value: unknown, path: PropertyKey[], issues: IssueList): void {
   if (typeof value === "string") {
-    if (parseSecretRef(value) === null && looksLikeSecret(value)) {
+    if (isInlineSecret(value, path)) {
       issues.add(
         path,
         "looks like an inline secret; reference it instead with ${env:NAME} or file:<path>",
@@ -80,6 +96,14 @@ function depth(issues: readonly SchemaIssue[]): number {
   return Math.max(0, ...issues.map((issue) => issue.path.length));
 }
 
+/** Settings that existed once, and what an operator who still has one should do. */
+const REMOVED_SETTINGS: ReadonlyMap<string, string> = new Map([
+  [
+    "cleanup.delete_merged_branches",
+    "no longer exists; remove it, and set merge.delete_branch under defaults or a repository to delete merged branches",
+  ],
+]);
+
 /**
  * Turns schema issues into configuration issues with full paths.
  *
@@ -96,7 +120,10 @@ function recordSchemaIssues(
   for (const issue of found) {
     const path = [...prefix, ...issue.path];
     if (issue.code === "unrecognized_keys") {
-      for (const key of issue.keys) issues.add([...path, key], "unknown key");
+      for (const key of issue.keys) {
+        const at = [...path, key];
+        issues.add(at, REMOVED_SETTINGS.get(at.map(String).join(".")) ?? "unknown key");
+      }
     } else if (issue.code === "invalid_key") {
       issues.add(path, `invalid key: ${issue.issues[0]?.message ?? issue.message}`);
     } else if (issue.code === "invalid_union" && issue.errors.length > 0) {

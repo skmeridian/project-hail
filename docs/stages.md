@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) can review a pull request, ask an outside reviewer, fix what they find, and merge. Each repository chooses which of these run. Any mix is possible.
 
-**Hail is pre-alpha.** The settings on this page load and are checked today. No command runs the whole loop yet; [status.md](status.md) says what works. Hail acts only on pull requests that already exist.
+**Hail is pre-alpha.** The settings on this page load and are checked today. `hail worker` runs them in shadow mode only; [status.md](status.md) says what works. Hail acts only on pull requests that already exist.
 
 ## The four switches
 
@@ -48,7 +48,7 @@ The two scan lines say what the [security gate](security-gate.md) asks of a merg
 
 ## Examples
 
-Each file is complete and passes `hail config check --strict`.
+Each file is complete, except for one choice that `hail config check` asks you to make: `workspace.accept_detection_only`, explained in the file.
 
 | File                                                                           | Stages                                                          |
 | ------------------------------------------------------------------------------ | --------------------------------------------------------------- |
@@ -90,7 +90,7 @@ Then only your checks and the person who merges look at the work. Hail holds on 
 
 - **A person merges,** unless you set `merge.allow_unreviewed: true`. With it, Hail merges on checks alone, and `hail config check` warns, so `--strict` fails. When a person merges, it is a note instead.
 - **Everything that is not a review stays.** The opt-in, holds, required checks, the [security gate](security-gate.md), [budgets](budgets.md), [limits](limits.md) and shadow mode do not depend on the reviews.
-- **A person's review still counts.** A person who requests changes blocks the merge in every combination.
+- **A person's review still counts.** A person with write access or a role in Hail who requests changes blocks the merge in every combination. See [merging.md](merging.md#when-a-person-requests-changes).
 
 Name your required checks (`checks.required`), because nothing else catches a mistake before the person does.
 
@@ -111,4 +111,4 @@ Rounds, budgets, holds and the opt-in limit the fixer in the same way whether or
 ## Not finished yet
 
 - The merge step exists as library code. No command runs it yet.
-- A person's review and the text after `bot:fix` do not reach the fixer as work. When nothing is open, the command gets an answer that says so. The fixer is shown the open review threads, but only the comments of configured external reviewers and of accounts that may use `bot:fix`; see [authorization.md](authorization.md#whose-review-comments-the-fixer-reads). A person's request for changes blocks the merge with a notice.
+- The text after `bot:fix` does not reach the fixer. When nothing is open, the command gets an answer that says so. The fixer is shown the open review threads, but only the comments of configured external reviewers and of accounts that may use `bot:fix`; see [authorization.md](authorization.md#whose-review-comments-the-fixer-reads). A review by an account that may use `bot:fix` and that requests changes is work for the fixer; see [merging.md](merging.md#when-a-person-requests-changes).

@@ -1,0 +1,9 @@
+{
+  "item": "`hail supervise`",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["src/cli/README.md"],
+  "limits": "Would run the hot-reload supervisor.",
+  "covers": ["planned-command:supervise"]
+}

@@ -1,6 +1,5 @@
 import { EffectNotSentError, TransientError } from "../../core/types.js";
 import type { EffectRecord, JsonObject } from "../../core/types.js";
-import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { decideBranchDeletion, forecastBranchDeletion } from "../merge/plan.js";
 import { nextQueueStep } from "../merge/queue.js";
@@ -8,31 +7,22 @@ import { buildNotice } from "../notices.js";
 import { readable, unreadable } from "../types.js";
 import type { Readable } from "../types.js";
 
+import { stopJob } from "./common.js";
 import { effect, recordShadow } from "./effect.js";
 import type { EffectKey } from "./effect.js";
 import { attempt } from "./gateFacts.js";
-import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts } from "./mergeIo.js";
+import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts, readBranchUse } from "./mergeIo.js";
 import { QUEUE_POLL_MS, ended, followQueue, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { readConsentOrRetry } from "./post.js";
 import { UNREADABLE_CLOCK, clockOf, isGone, readOwner, stopClock } from "./queueEntry.js";
-import { evictionText, readEviction } from "./queueEviction.js";
-import { stopJob } from "./stageKit.js";
+import { followEviction } from "./queueRerun.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Effect kind of the head branch's deletion after a merge: key = the merged head. */
 export const BRANCH_DELETE_EFFECT = "merge-branch-delete";
 /** Effect kind of taking a pull request out of the merge queue: key = the head and when it was enqueued. */
 export const DEQUEUE_EFFECT = "merge-dequeue";
-
-/** How many other open pull requests target the head branch of `pull`. */
-function dependentsOf(run: MergeRun, pull: PullRequest): Promise<Readable<number>> {
-  const { host, repo } = run.scope;
-  return attempt(async () => {
-    const open = await host.prs.list(repo, { state: "open", baseBranch: pull.headBranch });
-    return open.filter((other) => other.ref.number !== pull.ref.number).length;
-  });
-}
 
 /** Whether the branch still points at the merged head. Unreadable counts as moved. */
 async function unmoved(run: MergeRun, branch: string): Promise<boolean> {
@@ -47,13 +37,14 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
   const read = () => attempt(() => host.prs.get(scope.pr));
   const first = await read();
   const branch = first.ok ? first.value.headBranch : null;
-  const dependents: Readable<number> = first.ok ? await dependentsOf(run, first.value) : first;
   const still = branch !== null && (await unmoved(run, branch));
   const { granted } = await readConsentOrRetry(deps, scope.pr);
-  // The last read: that the pull request IS merged. A record of a merge is no proof of one.
+  // Next to last: that the pull request IS merged. A record of a merge is no proof of one.
   const now = await read();
+  // Last: that nothing else uses the branch. Another pull request can be pointed at it at any time.
+  const use = now.ok ? await attempt(() => readBranchUse(host, now.value)) : now;
   const facts = now.ok ? readable(prFacts(now.value)) : now;
-  const decided = decideBranchDeletion(facts, head, dependents, setup.merge);
+  const decided = decideBranchDeletion(facts, head, use, setup.merge);
   const same = still && now.ok && now.value.headBranch === branch;
   const remove = decided.delete && same && granted;
   const kept = !decided.delete ? decided.reason : same ? "no-consent" : "branch-moved";
@@ -77,8 +68,9 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
  * - The branch is deleted only when the pull request, read directly before
  *   the deletion, is merged at this head (`decideBranchDeletion`). The
  *   ledger's word for it is not enough.
- * - A branch another open pull request targets is never deleted, and "could
- *   not find out" counts as targeted; both are read here, after the merge.
+ * - A branch that another open pull request merges into or comes from is
+ *   never deleted, nor the default branch, and "could not find out" counts
+ *   as used; all of it is read after the merge, right before the deletion.
  * - Only a branch that still points at the merged head is deleted, so a
  *   commit pushed after the merge is not lost.
  * - Consent is read again before the deletion.
@@ -117,8 +109,8 @@ export async function finishShadowed(run: MergeRun, reason: string): Promise<Sta
     : undefined;
   if (pull?.ok === true) {
     const { headBranch } = pull.value;
-    const dependents = await dependentsOf(run, pull.value);
-    const { wouldDelete } = forecastBranchDeletion(prFacts(pull.value), dependents, setup.merge);
+    const use = await attempt(() => readBranchUse(scope.host, pull.value));
+    const { wouldDelete } = forecastBranchDeletion(prFacts(pull.value), use, setup.merge);
     const safe = wouldDelete && (await unmoved(run, headBranch));
     if (safe && (await readConsentOrRetry(deps, scope.pr)).granted) {
       ctx.log.event("effect.would", { effect: BRANCH_DELETE_EFFECT, head });
@@ -280,17 +272,13 @@ export async function trackQueue(
       ]);
     case "evicted": {
       const { reason } = step.failure;
-      // Read before anything is recorded: a job that ends here is run again and still tells it.
-      const why =
-        reason === "queue-evicted"
-          ? evictionText(await readEviction(run, enqueuedAt))
-          : "The merge queue rejected the pull request.";
+      if (reason === "queue-evicted") return followEviction(run, enqueuedAt, null);
       await deps.effects.reserve(threadKey, QUEUE_FAILURE_EFFECT, head, head);
       await deps.effects.confirm(threadKey, QUEUE_FAILURE_EFFECT, head, { reason });
       if (step.dequeue) await dequeue();
       await storeMergeState(run, "queue", "evicted");
       return ended(reason, "the merge queue rejected the pull request", [
-        tell(run, reason, why, [
+        tell(run, reason, "The merge queue rejected the pull request.", [
           "Fix what the queue rejected and push a new commit, or merge by hand.",
           `Comment \`${scope.settings.tags.retry}\` to queue this commit once more.`,
         ]),

@@ -1,5 +1,5 @@
 import type { Actor, ChangedFile, ForgeCapabilities } from "../../../src/forge/types.js";
-import type { ForgeKind, PullRequest, Sha } from "../../../src/forge/types.js";
+import type { ForgeKind, PermissionLookup, PullRequest, Sha } from "../../../src/forge/types.js";
 
 /** Capabilities of the fake unless a test overrides them: everything on, so a test opts out of a feature on purpose. */
 export const FULL_CAPABILITIES: ForgeCapabilities = {
@@ -32,6 +32,8 @@ export interface FakeCodeHostOptions {
   readonly webhookSecret?: string;
   /** Clone URL of every repository, for tests over a real git repository. */
   readonly cloneUrl?: string;
+  /** What the forge says about accounts. Without it the host has no such service. */
+  readonly permissionLookup?: PermissionLookup;
   /** Source of timestamps. Without it each stamped event is one second after the previous one. */
   readonly now?: () => Date;
   /** Optional services that no capability flag governs. All default to true. */
@@ -40,6 +42,8 @@ export interface FakeCodeHostOptions {
     readonly graph?: boolean;
     readonly ci?: boolean;
     readonly ciReruns?: boolean;
+    /** `reviews.texts`. */
+    readonly reviewTexts?: boolean;
   };
 }
 

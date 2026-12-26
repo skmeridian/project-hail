@@ -149,6 +149,21 @@ describe("Hail's entry in the merge queue after a stop", () => {
       }
     });
 
+    it(`${reason}: a lease that cannot be read ends the job before the request, and it runs again`, async () => {
+      const s = await inQueue();
+      await stop(s);
+      const heartbeat = s.h.store.heartbeat.bind(s.h.store);
+      s.h.store.heartbeat = () => Promise.reject(new Error("connection refused"));
+      const { result } = await s.look();
+      assert.equal(result, "retry");
+      assert.equal(s.sent("mergeQueue.dequeue"), 0);
+      assert.ok(!s.h.log.names().includes("merge.queue_leave_failed"));
+      assert.ok(!s.h.log.names().includes("effect.after_stop"), "nothing is logged as sent");
+      s.h.store.heartbeat = heartbeat;
+      await s.look();
+      assert.equal(await s.queued(), false, "the next look takes it out");
+    });
+
     it(`${reason}: a merge that was faster is recorded as a merge`, async () => {
       const s = await inQueue();
       await s.h.host.prs.merge(s.pr.ref, { method: "squash", expectedHead: s.pr.headSha });

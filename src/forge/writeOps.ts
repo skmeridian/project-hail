@@ -54,6 +54,9 @@ export const FORGE_METHOD_ACCESS = {
     get: "read",
     list: "read",
     mergeability: "read",
+    lastPusher: "read",
+    unsignedCommits: "read",
+    commits: "read",
     size: "read",
     files: "read",
     diff: "read",
@@ -63,13 +66,21 @@ export const FORGE_METHOD_ACCESS = {
     merge: "write",
   },
   comments: { post: "write", list: "read", get: "read" },
-  reviews: { list: "read", approve: "write", approvals: "read", requestReview: "write" },
+  reviews: {
+    list: "read",
+    texts: "read",
+    dismissals: "read",
+    approve: "write",
+    approvals: "read",
+    requestReview: "write",
+  },
   threads: { list: "read", reply: "write", setResolved: "write" },
-  checks: { atCommit: "read", requiredFor: "read" },
+  checks: { atCommit: "read", requiredFor: "read", annotations: "read" },
   repo: {
     stableId: "read",
     defaultBranch: "read",
     branchHead: "read",
+    fileAt: "read",
     deleteBranch: "write",
     cloneUrl: "read",
     prHeadRefspec: "read",
@@ -77,6 +88,7 @@ export const FORGE_METHOD_ACCESS = {
   },
   identity: {
     whoami: "read",
+    account: "read",
     isSelf: "read",
     isBotAccount: "read",
     gitCredentials: "read",
@@ -84,7 +96,7 @@ export const FORGE_METHOD_ACCESS = {
     rateBudget: "read",
   },
   webhooks: { verify: "read", parse: "read" },
-  labels: { list: "read", add: "write", remove: "write", ensure: "write" },
+  labels: { list: "read", add: "write", remove: "write", ensure: "write", find: "read" },
   issues: { get: "read", list: "read", create: "write", update: "write" },
   branchSync: { updateFromBase: "write" },
   graph: { behindBy: "read", isAncestor: "read", commit: "read", changedFiles: "read" },
@@ -99,10 +111,11 @@ export const FORGE_METHOD_ACCESS = {
   },
   editHistory: {
     lastEditors: "read",
-    bodyEditor: "read",
+    bodyHistory: "read",
     labelAddedAt: "read",
     labelAppliedBy: "read",
   },
+  permissionLookup: { permissionOf: "read", isTeamMember: "read" },
 } as const satisfies AccessShape;
 
 type AccessTable = typeof FORGE_METHOD_ACCESS;
@@ -300,4 +313,5 @@ export const WRITE_SPECS: WriteSpecs = {
     dequeue: (pr) => ({ repo: pr.repo, target: prTarget(pr), detail: {} }),
   },
   editHistory: {},
+  permissionLookup: {},
 };

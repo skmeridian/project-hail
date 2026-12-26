@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -8,11 +8,16 @@ import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifacts.js";
 import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
+import { fullerDisk } from "../../core/diskGate.js";
+import { countLeftCheckouts } from "../../core/leftCheckouts.js";
+import { systemMemoryProbe } from "../../core/memoryProbe.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
 import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
-import type { CodeHost, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
+import type { BodyHistory, BodyRevision, CodeHost } from "../../forge/types.js";
+import type { ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
@@ -20,7 +25,7 @@ import type { FixCheckoutPort, FixSettings } from "../../pipeline/handlers/fixPo
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
-import { assessBody, DEFAULT_BODY_MARKERS, isSelf } from "../../pipeline/trust.js";
+import { isSelf } from "../../pipeline/trust.js";
 import type { StoredBodyState } from "../../pipeline/trust.js";
 import { pauseFor, readBreakers } from "../../runners/breakers.js";
 import { createAgentExecutor } from "../../runners/process/executor.js";
@@ -37,15 +42,22 @@ import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
 import { toTrustPolicy } from "./access.js";
-import { toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
+import { smallestRunOf, toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
+import type { BudgetedRole } from "./agentSettings.js";
+import { trustOfBody } from "./bodyTrust.js";
 import { composeCheckouts } from "./checkouts.js";
 import { claimSettingsFor } from "./claimTests.js";
 import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
+import type { OnExhaustionOptions } from "./exhaustion.js";
+import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
+import { toLoopLimits } from "./limits.js";
 import { toPushPolicy } from "./pushPolicy.js";
+import { readRepoInstructions } from "./repoInstructions.js";
 import { failingChecksAt } from "./requiredChecks.js";
+import { runLogPath } from "./runLogs.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
 
 const HOUR_MS = 3_600_000;
@@ -76,15 +88,16 @@ export interface AgentStepInput {
   readonly tracker: TwoPhaseResourceTracker;
   readonly clock: Clock;
   readonly log: Logger;
+  readonly metrics: OnExhaustionOptions["metrics"];
   readonly hostname: string;
-  /** The platform the commands that check a fix claim run on. */
+  /** The platform the agents and the commands that check a fix claim run on. */
   readonly platform: NodeJS.Platform;
   /** The host's environment. An agent sees only the names its own policy allows. */
   readonly env: ConfigEnv;
   /** Registers a credential for redaction; see `composeSecrets`. */
   readonly protect: (value: string) => void;
-  /** The registry `protect` writes to: finds known credentials in text an agent is about to get. */
-  readonly registry: Pick<SecretValueRegistry, "spans">;
+  /** The registry `protect` writes to: finds known credentials in text an agent is about to get, and removes them from its log. */
+  readonly registry: Pick<SecretValueRegistry, "spans" | "scrub">;
   /** Where agents work. Must exist. */
   readonly workRoot: string;
   /** Where only the host writes; outside `workRoot`. Must exist. */
@@ -131,46 +144,33 @@ export async function readInstructions(
     readonly defaultForgeId: string;
   },
 ): Promise<TrustedInstructions> {
-  const editor =
-    pull.bodyLastEditor === undefined
-      ? await from.host.editHistory?.bodyEditor?.(pull)
-      : pull.bodyLastEditor;
+  const { editor, revisions }: BodyHistory = (await from.host.editHistory?.bodyHistory?.(pull)) ?? {
+    editor: pull.bodyLastEditor,
+  };
   if (editor === undefined) return instructionsOf(config, repo, pull);
   const byHail = isSelf(editor ?? pull.author, toTrustPolicy(config, repo));
   const stored = byHail
     ? storedBodyOf(await from.history(threadKeyFor(pull.ref, from.defaultForgeId)))
     : null;
-  return instructionsOf(config, repo, { ...pull, bodyLastEditor: editor }, stored);
+  return instructionsOf(config, repo, { ...pull, bodyLastEditor: editor }, stored, revisions);
 }
 
 /**
  * What may instruct the agent for a pull request. Pure.
  *
  * Invariant: `Spec:` lines come only from a body whose last editor may
- * instruct. The forge reports the editor in the same read as the body, so
- * nobody's trust is lent to text someone else wrote in between. A forge that
- * does not say who edited the body last gives no lines.
+ * instruct, and only those that such an account brought in. The forge reports
+ * both in the same read as the body, so nobody's trust is lent to text
+ * someone else wrote. A forge that does not say gives no lines.
  */
 export function instructionsOf(
   config: HailConfig,
   repo: RepoConfig,
   pull: PullRequest,
   stored: StoredBodyState | null = null,
+  revisions?: readonly BodyRevision[],
 ): TrustedInstructions {
-  const { body, author, bodyLastEditor } = pull;
-  const { specLines, ignoredSpecLines } = assessBody(
-    {
-      ...{ body, author, stored },
-      lastEditor: bodyLastEditor ?? null,
-      editHistoryKnown: bodyLastEditor !== undefined,
-    },
-    toTrustPolicy(config, repo),
-    {
-      ...DEFAULT_BODY_MARKERS,
-      hold: repo.commands.hold,
-      requireEvidence: repo.commands.require_evidence,
-    },
-  );
+  const { specLines, ignoredSpecLines } = trustOfBody(config, repo, pull, stored, revisions);
   return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
 }
 
@@ -226,9 +226,10 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const runners = await composeRunners(config, {
     files: input.files,
     configDir: input.configDir,
+    platform: input.platform,
     processHost: host,
   });
-  agentKeyValues(config, env).forEach(input.protect);
+  agentKeyValues(config, env, runners.tokenEnv).forEach(input.protect);
   const readPrompt = input.readPrompt ?? readBundledPrompt;
   const reviewer = await readPrompt(PROMPT_FILES.reviewer);
   const fixer = await readPrompt(PROMPT_FILES.fixer);
@@ -251,8 +252,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     const found = repoOf(repo);
     return found === null ? null : toAgentRepoSettings(config, found, reviewer);
   };
+  // The second line of defence behind `fixUnsupported` below, which ends the step with a notice.
+  // Whoever lets the fixer run in live mode changes both in the same pull request.
   const assertShadow = (repo: RepoRef): void => {
-    if (routeRepo(config, repo.slug) !== "shadow") {
+    // The guard's own answer: a worker that started live may have been taken down to shadow.
+    if (writeModeOf(forges.get(repo.forgeId), repo) !== "shadow") {
       throw new AgentPortUnavailableError(
         "the fix role for a repository that is not in shadow mode",
       );
@@ -270,7 +274,14 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     return settings;
   };
   // Settings that cannot be honoured stop the worker here, not the first fix job.
-  for (const repo of Object.values(config.repos)) fixSettingsOf(repo);
+  const budgetedRoles = Object.entries(config.repos).flatMap(([slug, repo]): BudgetedRole[] => {
+    const fix = fixSettingsOf(repo)?.fix ?? null;
+    if (routeRepo(config, slug) === "drop") return [];
+    const { review } = toAgentRepoSettings(config, repo, reviewer);
+    return [review, fix].flatMap((settings) =>
+      settings === null ? [] : [{ repo: slug, settings }],
+    );
+  });
   const assignmentOf = (repo: RepoRef, role: string): RoleAssignment | undefined => {
     const found = repoOf(repo);
     if (found === null) return undefined;
@@ -311,7 +322,14 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const executor = createAgentExecutor({
     ...{ host, ledger: tracker, runs: stores.runs, hostName: hostname, clock, log },
     ...{ hostEnv: env, fs: nodeScratchFs, gitVersion, agentGitIdentity: identity },
-    hostScratchRoot: path.join(layout.hostRoot, "runs"),
+    hostScratchRoot: layout.hostRuns,
+    transcriptRoot: layout.transcripts,
+    scrub: (text) => input.registry.scrub(text),
+    transcriptMaxBytes: bytes(config.cleanup.transcripts.max_file_size),
+    freeSpace: async () => ({
+      disk: (await fullerDisk([input.workRoot, input.hostRoot]))?.freeBytes ?? null,
+      memory: systemMemoryProbe().sample().availableBytes,
+    }),
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
   });
   /** How the operator's commands are run, for the checks and for claims. */
@@ -333,6 +351,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");
       return toPushPolicy(found);
     },
+    sizeExclusionsFor: (repo) => {
+      const found = repoOf(repo);
+      if (found === null) throw new AgentPortUnavailableError("size limits for this repository");
+      return toLoopLimits(found).size;
+    },
     claimTests: { ...commands, settingsFor: (repo) => claimSettingsFor(config, repo) },
     fixChecks: { ...commands, settingsFor: (repo) => fixChecksFor(config, repo) },
   });
@@ -346,14 +369,22 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   return {
     settingsFor,
     fixSettingsFor,
+    // Goes in the same pull request as `assertShadow` above, once the fixer may run in live mode.
+    fixUnsupported: (repo) => {
+      const found = repoOf(repo);
+      const wanted = found !== null && fixSettingsOf(found) !== null;
+      return wanted && writeModeOf(forges.get(repo.forgeId), repo) !== "shadow";
+    },
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
       if (repo === null) return { specLines: [] };
-      return readInstructions(config, repo, pull, {
-        host: forges.get(pull.ref.repo.forgeId),
+      const from = forges.get(pull.ref.repo.forgeId);
+      const given = await readInstructions(config, repo, pull, {
+        host: from,
         history: (threadKey) => stores.verdicts.history(threadKey),
         defaultForgeId: forges.defaultForgeId,
       });
+      return { ...given, ...(await readRepoInstructions(repo, pull, from)) };
     },
     steps: stores.steps,
     verdicts: stores.verdicts,
@@ -362,9 +393,13 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     breakers,
     runners: runners.registry,
     runnerAuth: (id) => runners.authOf(id),
+    accountOf: (id) => runners.accountOf(id),
+    leftCheckouts: (threadKey) => countLeftCheckouts(db, { host: hostname, threadKey }),
     onExhaustion: createOnExhaustion({
-      ...{ breakers, clock, log, candidates },
+      ...{ breakers, clock, log, candidates, metrics: input.metrics },
       policy: toExhaustionConfig(config),
+      smallestRun: (limit) =>
+        smallestRunOf(budgetedRoles, limit, config.budgets.unpriced_reservation_usd),
     }),
     agents: {
       run: (runner, request) => {
@@ -390,6 +425,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     },
     fixCheckouts,
     hostName: hostname,
+    transcriptFor: (run) => runLogPath(layout.transcripts, run, clock.now(), randomUUID()),
     newNonce: () => randomBytes(24).toString("base64url"),
   };
 }

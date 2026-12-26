@@ -1,0 +1,8 @@
+{
+  "item": "Write guard for shadow mode",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": ["test/forge/writeGuard.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
+  "limits": "Composed around the GitHub host in `hail worker`: the end-to-end test checks that a write is logged as `effect.would` and that only reads reach the (in-memory) network. In a run in shadow mode against GitHub itself it held every write back."
+}

@@ -8,6 +8,7 @@ import { withoutUndefined } from "./json.js";
 import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 import type { WritePacer } from "./pacing.js";
 import { pullNode, pullVariables } from "./pulls.js";
+import { ownValue } from "../../util/ownValue.js";
 
 const WHAT = "GitHub response";
 
@@ -74,6 +75,8 @@ const STATES: Readonly<Record<string, MergeQueueEntry["state"]>> = {
  *   commit the queue had built, which is where the checks of the batch ran.
  * - `enqueue` and `dequeue` are idempotent: a pull request already in the
  *   queue at that head, or already out of it, is left alone.
+ * - `dequeue` goes out during a pause of writes, because the queue may merge
+ *   meanwhile. No other write does.
  */
 export function createMergeQueue(api: GitHubApi, pacer: WritePacer): Required<MergeQueue> {
   async function read(
@@ -87,7 +90,7 @@ export function createMergeQueue(api: GitHubApi, pacer: WritePacer): Required<Me
           pr,
           // Not the entry's own `headCommit`: that is the batch commit the queue built and tests.
           headSha: head,
-          state: STATES[reqString(raw, "state", WHAT)] ?? "unknown",
+          state: ownValue(STATES, reqString(raw, "state", WHAT)) ?? "unknown",
           enqueuedAt: optString(raw, "enqueuedAt", WHAT),
           id: optString(raw, "id", WHAT),
           enqueuedBy: graphqlActor(raw["enqueuer"]) ?? undefined,
@@ -142,7 +145,12 @@ export function createMergeQueue(api: GitHubApi, pacer: WritePacer): Required<Me
     async dequeue(pr: PrRef): Promise<void> {
       const before = await read(pr);
       if (before.entry === null) return;
-      await pacer.run(undefined, () => api.graphql(DEQUEUE, { id: before.id }, { repo: pr.repo }));
+      const past = { pastWritePause: true } as const;
+      await pacer.run(
+        undefined,
+        () => api.graphql(DEQUEUE, { id: before.id }, { repo: pr.repo, ...past }),
+        past,
+      );
     },
 
     async lastRemoval(pr: PrRef): Promise<QueueRemoval | null> {

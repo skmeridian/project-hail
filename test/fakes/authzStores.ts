@@ -28,12 +28,6 @@ export class MemoryCommandSpendStore implements CommandSpendStore {
     return Promise.resolve(decision);
   }
 
-  prune(before: Date, limit: number): Promise<number> {
-    const doomed = this.rows.filter((row) => row.at.getTime() < before.getTime()).slice(0, limit);
-    this.rows = this.rows.filter((row) => !doomed.includes(row));
-    return Promise.resolve(doomed.length);
-  }
-
   /** Number of spend records. */
   get size(): number {
     return this.rows.length;
@@ -81,16 +75,5 @@ export class MemoryAuditStore implements AuditStore {
       .reverse()
       .slice(0, filter.limit ?? 100);
     return Promise.resolve(rows);
-  }
-
-  prune(olderThan: Date, limit: number): Promise<number> {
-    const doomed = new Set(
-      this.rows
-        .filter((row) => row.at.getTime() < olderThan.getTime())
-        .slice(0, limit)
-        .map((row) => row.id),
-    );
-    this.rows = this.rows.filter((row) => !doomed.has(row.id));
-    return Promise.resolve(doomed.size);
   }
 }

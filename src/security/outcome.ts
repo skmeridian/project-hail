@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 
 import { redact } from "../util/redact.js";
 import type { SecuritySettings } from "./fromConfig.js";
+import { manifestChangesCi, ROOT_MANIFEST } from "./manifestChange.js";
+import { normalisePath } from "./pathMatch.js";
+import { CI_DEFINITION_PATHS, scriptsCalledByCi } from "./riskyChanges.js";
 import { SECRET_RULES } from "./rules.js";
 import type { SecretScanResult } from "./scan.js";
 import type { VulnEvaluation } from "./vuln/policy.js";
@@ -52,6 +55,34 @@ export function vulnScanDigest(
   settings: Pick<SecuritySettings, "commands" | "forgeSources" | "vulnPolicy">,
 ): string {
   return digest([SCANNER_VERSION, settings.commands, settings.forgeSources, settings.vulnPolicy]);
+}
+
+/** Identifies how the scripts that CI calls are found. */
+export function scriptScanDigest(): string {
+  return digest([SCANNER_VERSION, "scripts", CI_DEFINITION_PATHS]);
+}
+
+/**
+ * Judges which changed files the CI definitions of the base branch call.
+ * `blocked` means that there is one: it is not refused, a person has to
+ * approve it. The root manifest counts only when the change can alter what CI
+ * runs ({@link manifestChangesCi}); without its text it always counts.
+ */
+export function judgeCalledScripts(
+  changed: readonly string[],
+  definitions: Parameters<typeof scriptsCalledByCi>[0],
+  manifest?: { readonly before: string | null; readonly after: string | null },
+): JudgedScan {
+  const called = new Set(scriptsCalledByCi(definitions));
+  if (manifest !== undefined && !manifestChangesCi(manifest.before, manifest.after)) {
+    called.delete(ROOT_MANIFEST);
+  }
+  const findings = changed
+    .filter((path) => called.has(normalisePath(path)))
+    .sort()
+    // A path is text from the pull request, and could itself be shaped like a secret.
+    .map((path) => ({ path: redact(path) }));
+  return { outcome: findings.length > 0 ? "blocked" : "clean", findings };
 }
 
 /** Judges a secret scan. A hit blocks also when the scan was incomplete; without one, incomplete is unreadable. */

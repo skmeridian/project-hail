@@ -1,6 +1,6 @@
 import { RateLimited } from "../../src/forge/types.js";
-import type { Actor, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
-import type { Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
+import type { Actor, EditState, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
+import type { CheckAnnotation, Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
 import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
@@ -11,7 +11,8 @@ import type {
   Mergeability,
   QueueRemoval,
 } from "../../src/forge/types.js";
-import type { NormalisedEvent, PipelineRun, PrRef, PrSize } from "../../src/forge/types.js";
+import type { NormalisedEvent, PermissionLookup, PipelineRun } from "../../src/forge/types.js";
+import type { PrRef, PrSize } from "../../src/forge/types.js";
 import type { PullRequest, PullRequests, RateBudget, RepoGraph } from "../../src/forge/types.js";
 import type {
   RepoMeta,
@@ -84,6 +85,7 @@ export class FakeCodeHost implements CodeHost {
   readonly ciReruns?: CiReruns;
   readonly mergeQueue?: MergeQueue;
   readonly editHistory?: EditHistory;
+  readonly permissionLookup?: PermissionLookup;
   private readonly world: World;
 
   constructor(options: FakeCodeHostOptions = {}) {
@@ -110,7 +112,7 @@ export class FakeCodeHost implements CodeHost {
     this.world = world;
     this.prs = fakePullRequests(world);
     this.comments = fakeComments(world);
-    this.reviews = fakeReviews(world);
+    this.reviews = fakeReviews(world, options.services?.reviewTexts);
     this.threads = fakeReviewThreads(world);
     this.checks = fakeChecks(world);
     this.repo = fakeRepoMeta(world, options.cloneUrl);
@@ -124,6 +126,7 @@ export class FakeCodeHost implements CodeHost {
     if (options.services?.graph !== false) this.graph = fakeRepoGraph(world);
     if (options.services?.ci !== false) this.ci = fakeCiPipelines(world);
     if (options.services?.ciReruns !== false) this.ciReruns = fakeCiReruns(world);
+    if (options.permissionLookup !== undefined) this.permissionLookup = options.permissionLookup;
   }
 
   // ---- seeding (not recorded as calls) ----
@@ -242,6 +245,14 @@ export class FakeCodeHost implements CodeHost {
     return copy(next);
   }
 
+  /** Deletes a comment as an account would on the forge. */
+  deleteComment(target: Target, commentId: string): void {
+    const list = this.world.commentsOf(target);
+    const index = list.findIndex((entry) => entry.id === commentId);
+    if (index < 0) throw new Error(`no comment ${commentId} to delete`);
+    list.splice(index, 1);
+  }
+
   /** Adds a submitted review. Without a `commit` it is bound to the current head. */
   addReview(
     pr: PrRef,
@@ -260,7 +271,30 @@ export class FakeCodeHost implements CodeHost {
     return copy(review);
   }
 
-  /** Adds a review thread, unresolved unless stated. */
+  /** Changes the text of a review, or hides it, as an account would on the forge. */
+  editReview(pr: PrRef, id: string, change: EditState & { readonly body?: string }): void {
+    const { reviews, reviewEdits } = this.world.pr(pr);
+    const index = reviews.findIndex((review) => review.id === id);
+    const review = reviews[index];
+    if (review === undefined) throw new Error(`no review ${id}`);
+    const { body = review.body, ...state } = change;
+    reviews[index] = { ...review, body };
+    reviewEdits.set(id, state);
+  }
+
+  /** Dismisses a review, as `by` or, with `stale`, as the code host does it after a push. */
+  dismissReview(pr: PrRef, id: string, by: Actor | null, options: { stale?: boolean } = {}): void {
+    const record = this.world.pr(pr);
+    const index = record.reviews.findIndex((review) => review.id === id);
+    const review = record.reviews[index];
+    if (review === undefined) throw new Error(`no review ${id}`);
+    const previous =
+      review.state === "pending" || review.state === "dismissed" ? null : review.state;
+    record.reviews[index] = { ...review, state: "dismissed" };
+    record.dismissals.push({ reviewId: id, by, previous, stale: options.stale ?? false });
+  }
+
+  /** Adds a review thread, unresolved and never edited unless stated. */
   addThread(
     pr: PrRef,
     seed: Partial<Omit<ReviewThread, "id" | "author">> & { author?: string | Actor } = {},
@@ -273,13 +307,29 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(seed.author ?? "bob"),
       body: seed.body ?? "Please rename this.",
       createdAt: seed.createdAt ?? this.world.now(),
-      replies: [...(seed.replies ?? [])],
+      replies: (seed.replies ?? []).map((reply) => ({
+        ...{ id: this.world.nextId("reply"), edited: false },
+        ...reply,
+      })),
+      edited: seed.edited ?? false,
+      ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
+      ...(seed.minimized === undefined ? {} : { minimized: seed.minimized }),
+      ...(seed.resolvedBy === undefined ? {} : { resolvedBy: seed.resolvedBy }),
       ...(seed.outdated === undefined ? {} : { outdated: seed.outdated }),
       ...(seed.reviewId === undefined ? {} : { reviewId: seed.reviewId }),
       ...(seed.reviewCommit === undefined ? {} : { reviewCommit: seed.reviewCommit }),
     };
     this.world.pr(pr).threads.push(thread);
     return copy(thread);
+  }
+
+  /** Changes a thread on the forge, as people there do: resolves it, opens it or adds replies. */
+  changeThread(pr: PrRef, id: string, change: Partial<Omit<ReviewThread, "id">>): void {
+    const { threads } = this.world.pr(pr);
+    const index = threads.findIndex((thread) => thread.id === id);
+    const current = threads[index];
+    if (current === undefined) throw new Error(`no thread ${id} to change`);
+    threads[index] = { ...current, ...change };
   }
 
   /** Sets or replaces one check result at a commit (latest per name wins, as on a forge). */
@@ -289,9 +339,24 @@ export class FakeCodeHost implements CodeHost {
     checks.set(sha, [...others, { headSha: sha, ...run }]);
   }
 
+  /** Sets the remarks of the check result with this `CheckRun.annotationsId`. */
+  setAnnotations(repo: RepoRef, id: string, annotations: readonly CheckAnnotation[]): void {
+    this.world.repo(repo).annotations.set(id, annotations);
+  }
+
   /** Sets what the forge answers when asked which checks a branch requires. */
   setRequiredChecks(repo: RepoRef, branch: string, required: RequiredChecks): void {
     this.world.repo(repo).requiredChecks.set(branch, required);
+  }
+
+  /** A label the repository offers, whether a pull request carries it or not. */
+  addLabel(repo: RepoRef, name: string): void {
+    this.world.repo(repo).labelDefs.set(name, { color: "ededed" });
+  }
+
+  /** An account the forge shows when asked for its id. */
+  addAccount(actor: Actor & { readonly id: string }): void {
+    this.world.accounts.set(actor.id, actor);
   }
 
   /** Simulates a push to the pull request branch: the head moves and earlier verdicts no longer apply to it. */
@@ -323,8 +388,7 @@ export class FakeCodeHost implements CodeHost {
     const record = this.world.pr(pr);
     const actor = editor === undefined ? record.pr.author : asActor(editor);
     if (patch.body !== undefined) {
-      record.bodyEditor = actor;
-      record.bodyEdited = true;
+      record.bodies.unshift({ body: patch.body, editor: actor, editedAt: this.world.now() });
     }
     if (patch.title !== undefined) record.titleEditor = actor;
     const at = this.world.now();
@@ -367,6 +431,11 @@ export class FakeCodeHost implements CodeHost {
     record.files = [...files];
     record.diff = extra.diff ?? null;
     record.size = extra.size ?? null;
+  }
+
+  /** Puts a file into a commit, for `repo.fileAt`. */
+  setFile(repo: RepoRef, commit: Sha, path: string, text: string): void {
+    this.world.repo(repo).files.set(`${commit}:${path}`, text);
   }
 
   /** Sets a branch head (or deletes the branch with null) and records the commit. */

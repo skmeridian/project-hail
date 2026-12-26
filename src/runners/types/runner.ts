@@ -53,6 +53,13 @@ export interface ProbeResult {
   readonly detail?: string;
 }
 
+/** The commands with which a person signs a CLI in again. Shown, never run. */
+export interface SignInHelp {
+  readonly command: string;
+  /** Makes a new token, for a CLI whose sign-in may come from a variable. */
+  readonly tokenCommand?: string;
+}
+
 /** What every runner declares, whichever family it belongs to. */
 export interface RunnerInfo {
   /** The runner id from configuration. */
@@ -73,6 +80,8 @@ export interface RunnerInfo {
    * off the allowlist). Absent or empty: no such mode. Assignment enforces it.
    */
   readonly requiresTrustedRepoConfig?: readonly AuthMode[];
+  /** How a person signs in again, for the auth modes in which that is what a refused run needs. */
+  readonly signIn?: Readonly<Partial<Record<AuthMode, SignInHelp>>>;
   /** Cheap health check used by `hail doctor` and by breaker re-probes. Starts no agent session. */
   probe?(): Promise<ProbeResult>;
 }
@@ -120,7 +129,15 @@ export interface ModelClient {
   post(
     path: string,
     body: unknown,
-    options?: { readonly signal?: AbortSignal },
+    options?: {
+      readonly signal?: AbortSignal;
+      /**
+       * Protocol headers of the request, such as the API version, by
+       * lowercase name. Never a credential: the host adds that itself, over
+       * anything given here.
+       */
+      readonly headers?: Readonly<Record<string, string>>;
+    },
   ): Promise<ModelResponse>;
 }
 

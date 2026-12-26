@@ -1,7 +1,7 @@
 /** Rules over the pull request itself: its title, description, labels, branch, approvals and commits. */
 import { globToRegExp } from "../paths.js";
 import { RULE_PARAMS } from "./params.js";
-import { humanApprovalsAtHead, visibleText } from "./text.js";
+import { APPROVER_ROLE, approvalState, humanApprovalsAtHead, visibleText } from "./text.js";
 import { defineRule } from "./types.js";
 
 const TITLE = /^([a-z][a-z0-9-]*)(?:\(([^()\r\n]+)\))?!?: \S/u;
@@ -165,23 +165,29 @@ export const humanApprovals = defineRule({
   defaultMode: "off",
   params: RULE_PARAMS["human-approvals"],
   paramHelp: {
-    count: "Approvals needed. Bots, the author and approvals of an earlier commit do not count.",
+    count:
+      "Approvals needed. Only accounts that may `approve-merge` count, never the author or a bot, and only for the current commit.",
   },
-  needs: ["pr", "approval"],
+  needs: ["pr", "approval", "approverRoles"],
   fixable: false,
   waivableBy: "operator",
+  waitsForApproval: true,
   notice: {
     what: "The current commit lacks human approvals.",
-    why: "This repository requires people to approve the exact commit that is merged.",
-    actions: ["Ask a reviewer to approve the current head commit."],
+    why: "This repository requires people who may approve merges to approve the exact commit that is merged.",
+    actions: [
+      "Ask somebody other than the author who may approve merges (a maintainer by default) to approve the current head commit.",
+    ],
   },
-  check({ pr, approval, botLogins }, params) {
-    const have = humanApprovalsAtHead(pr, approval, botLogins);
-    return have >= params.count
+  check({ pr, approval, approverRoles, bots }, params) {
+    const have = humanApprovalsAtHead(pr, approval, approverRoles, bots);
+    const state = approvalState(have, params.count);
+    if (state === "unread") return { unread: APPROVER_ROLE };
+    return state === "met"
       ? []
       : [
           {
-            message: `${String(have)} of ${String(params.count)} required human approval(s) of the current commit.`,
+            message: `${String(have.count)} of ${String(params.count)} required approval(s) of the current commit by people who may approve merges.`,
           },
         ];
   },
@@ -189,7 +195,10 @@ export const humanApprovals = defineRule({
 
 const SIGN_OFF = /^Signed-off-by: \S[^<>\r\n]* <[^<>\s]+>[ \t]*$/mu;
 
-/** Every commit carries a `Signed-off-by:` trailer. */
+/**
+ * Every commit of a person carries a `Signed-off-by:` trailer. A sign-off is
+ * a person's statement, so Hail makes none for the commits it pushed itself.
+ */
 export const commitSignoff = defineRule({
   id: "commit-signoff",
   title: "Every commit is signed off",
@@ -203,12 +212,14 @@ export const commitSignoff = defineRule({
     what: "A commit has no `Signed-off-by:` line.",
     why: "This repository requires contributors to sign off every commit.",
     actions: [
-      "Add commits with `git commit --signoff`; Hail never rewrites history, so a maintainer decides about the earlier commits.",
+      "Sign off new commits with `git commit --signoff`.",
+      "For commits that are already here, their author can rewrite the branch (`git rebase --signoff`) and push it again. Hail never rewrites history.",
     ],
   },
   check({ commits }, params) {
     const unsigned = commits.filter(
       (commit) =>
+        commit.own !== true &&
         !(params.ignore_merges && commit.parents > 1) &&
         !SIGN_OFF.test(commit.message.slice(0, 16_384).replace(/\r\n?/gu, "\n")),
     );

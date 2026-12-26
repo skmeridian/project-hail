@@ -36,7 +36,9 @@ before(async () => {
   log = new PgWorkLog(testDb.db);
 });
 after(() => testDb.close());
-beforeEach(() => testDb.db.query(`TRUNCATE thread, job, work_log, retry_budget`));
+beforeEach(() =>
+  testDb.db.query(`TRUNCATE thread, job, work_log, retry_budget, loop_start, limit_grant`),
+);
 
 /** Claims a job that was queued two hours ago, and lets it run for some minutes. */
 async function run(minutes: number, lastHeartbeat = 0): Promise<ClaimedJob> {
@@ -106,12 +108,58 @@ describe("PgWorkLog", () => {
     assert.deepEqual(await minutes(), []);
   });
 
-  it("is pruned by retention", async () => {
-    const job = await run(5);
-    await jobs.finish(job.lease, { kind: "done", summary: "ok" });
-    await testDb.db.query(`UPDATE work_log SET ended_at = now() - interval '200 days'`);
+  it("becomes one sum long after its pull request closed, and never while it is open", async () => {
+    const threads = new PgThreadStore(testDb.db, { fence: unfenced("work log tests") });
+    await threads.ensure(KEY, "octo-org/widgets", 7);
+    for (const length of [5, 7]) {
+      const job = await run(length);
+      await jobs.finish(job.lease, { kind: "done", summary: "ok" });
+    }
+    await testDb.db.query(
+      `UPDATE work_log SET started_at = started_at - interval '200 days',
+                           ended_at = ended_at - interval '200 days'`,
+    );
+    const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter((r) => r.table === "work_log");
+    const pass = async () => {
+      const [result] = await runRetention(driver, rules);
+      return [result?.status, result?.rows];
+    };
+    assert.deepEqual(await pass(), ["done", 0]);
+    assert.deepEqual((await minutes()).sort(), [5, 7], "an open pull request keeps every stretch");
+    await threads.setClosed(KEY, true);
+    assert.deepEqual(await pass(), ["done", 0], "closed only now");
+    await testDb.db.query("UPDATE thread SET closed_at = now() - interval '200 days'");
+    assert.deepEqual(await pass(), ["done", 2]);
+    assert.deepEqual(await minutes(), [12], "the time still counts when it is opened again");
+    assert.deepEqual(await pass(), ["done", 0], "a sum is not added up again");
+  });
+
+  it("keeps the sums on both sides of a first opt-in and of an extension apart", async () => {
+    const threads = new PgThreadStore(testDb.db, { fence: unfenced("work log tests") });
+    await threads.ensure(KEY, "octo-org/widgets", 7);
+    const hour = (n: number) => `now() - interval '300 days' + interval '${String(n)} hours'`;
+    await testDb.db.query(
+      `INSERT INTO work_log (thread_key, kind, started_at, ended_at)
+       SELECT $1, 'run.fixer', at, at + interval '10 minutes'
+       FROM unnest(ARRAY[${[0, 1, 3, 4, 6].map(hour).join(", ")}]) AS at`,
+      [KEY],
+    );
+    await testDb.db.query(
+      `INSERT INTO loop_start (thread_key, shadow, started_at) VALUES ($1, false, ${hour(2)})`,
+      [KEY],
+    );
+    await testDb.db.query(
+      `INSERT INTO limit_grant (thread_key, shadow, comment_id, head, granted_by_id,
+                                granted_by_login, granted_at, write_id)
+       VALUES ($1, false, '1', 'h1', '1001', 'octo-maintainer', ${hour(5)}, 'w1')`,
+      [KEY],
+    );
+    await testDb.db.query("UPDATE thread SET closed_at = now() - interval '200 days'");
     const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter((r) => r.table === "work_log");
     const [result] = await runRetention(driver, rules);
-    assert.deepEqual([result?.status, result?.rows], ["done", 1]);
+    assert.equal(result?.rows, 5);
+    const spans = [...(await log.spans(KEY))].sort((a, b) => a.from.getTime() - b.from.getTime());
+    const lengths = spans.map(({ from, to }) => ((to?.getTime() ?? 0) - from.getTime()) / MINUTE);
+    assert.deepEqual(lengths, [20, 20, 10]);
   });
 });

@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { isValidRepoSlug } from "../../util/threadKey.js";
 import { authz } from "./access.js";
-import { agent, roles } from "./agents.js";
+import { account, agent, roles } from "./agents.js";
 import { budgets, exhaustion } from "./budgets.js";
-import { checks, merge, sync } from "./delivery.js";
+import { checks, merge, queue, sync } from "./delivery.js";
 import { forge } from "./forges.js";
 import { limits } from "./limits.js";
 import { cleanup, jobs, notices, reconcile, retention, workspace } from "./host.js";
@@ -14,6 +14,7 @@ import {
   externalReview,
   fix,
   gate,
+  instructions,
   markers,
   mentions,
   review,
@@ -48,6 +49,8 @@ const repoSettingsShape = {
   security,
   merge,
   sync,
+  queue,
+  instructions,
 };
 
 /** Names of the per-repository sections, in documentation order. */
@@ -98,6 +101,8 @@ export const root = z.strictObject({
   default_forge: forgeId.optional(),
   forges: z.record(forgeId, forge).refine(nonEmpty, "must configure at least one forge"),
   agents: z.record(id, agent).refine(nonEmpty, "must configure at least one agent"),
+  /** Vendor accounts, by a name of your choice. Needed when a sign-in is used on more than one host. */
+  accounts: z.record(id, account).default({}),
   reviewers: z.record(id, reviewer).default({}),
   budgets,
   exhaustion,

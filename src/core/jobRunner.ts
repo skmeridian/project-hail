@@ -1,14 +1,21 @@
 import type { DecisionFence } from "./decisionFence.js";
 import { splitOutcome } from "./followUps.js";
 import { OwnershipLostError } from "./ownershipFence.js";
-import { DEFAULT_RETRY_POLICY, decideAfterError, errorText } from "./retry.js";
+import { DEFAULT_RETRY_POLICY, decideAfterError, errorText, isUncounted } from "./retry.js";
 import type { ErrorDisposition, RetryPolicy } from "./retry.js";
-import { resolveRetryScope } from "./retryBudget.js";
+import { LOG_LOST_FREE, logLostScope, resolveRetryScope } from "./retryBudget.js";
 import type { HeadReader, RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
 import { REASON_REQUEUE_LIMIT } from "./jobRow.js";
 import { defaultFailureNotice, defaultReplanJob, fallbackFailureNotice } from "./jobEndings.js";
 import type { FailureNoticeOf, ReplanJobOf } from "./jobEndings.js";
-import { classifyError, LeaseLostError, LONG_KINDS } from "./types.js";
+import { withSendCheck } from "../util/sendCheck.js";
+import {
+  classifyError,
+  LeaseLostError,
+  LeaseUnreadableError,
+  LONG_KINDS,
+  TransientError,
+} from "./types.js";
 import type {
   ClaimedJob,
   Clock,
@@ -16,6 +23,7 @@ import type {
   HandlerContext,
   HandlerRegistry,
   JobErrorHook,
+  JobKind,
   JobStore,
   Logger,
   NewJob,
@@ -51,6 +59,15 @@ export {
 } from "./jobEndings.js";
 export type { FailureNoticeOf, FreshHead, HeadBoundFields, ReplanJobOf } from "./jobEndings.js";
 
+/** The reason of a shutdown signal whose worker stops because it cannot write its log. */
+export class LogLostError extends Error {
+  override readonly name = "LogLostError";
+
+  constructor() {
+    super("the worker cannot write its log");
+  }
+}
+
 /** Dependencies of {@link runJob}. */
 export interface JobRunnerDeps {
   readonly store: JobLeaseStore;
@@ -74,6 +91,8 @@ export interface JobRunnerDeps {
    * on this call, because a crash right after the failure skips it.
    */
   readonly onJobError?: JobErrorHook;
+  /** Called once for every run of a job, whatever came of it. For metrics only, like `onJobError`. */
+  readonly onJobEnd?: JobEndHook;
   readonly heartbeatMs?: number;
   readonly retryPolicy?: RetryPolicy;
   /**
@@ -103,7 +122,8 @@ export interface JobRunnerDeps {
   /**
    * Aborted when in-flight work must stop because the worker is shutting
    * down. A job interrupted this way goes back to the queue with its attempt
-   * refunded; being interrupted is not the job's fault.
+   * refunded; being interrupted is not the job's fault. With the reason
+   * {@link LogLostError} that holds only {@link LOG_LOST_FREE} times.
    */
   readonly shutdown?: AbortSignal;
 }
@@ -123,6 +143,17 @@ export type JobRunResult =
   | "lease-lost"
   | "write-error";
 
+/** One run of a job, as {@link JobRunnerDeps.onJobEnd} hears of it. */
+export interface JobEnd {
+  readonly kind: JobKind;
+  readonly result: JobRunResult;
+  /** From the start of the run to its recorded end. */
+  readonly durationMs: number;
+}
+
+/** Hears of every run of a job. A throw is logged and changes nothing. */
+export type JobEndHook = (end: JobEnd) => void;
+
 type Settled =
   | { readonly returned: true; readonly outcome: Outcome; readonly followUps: readonly NewJob[] }
   | { readonly returned: false; readonly error: unknown };
@@ -134,7 +165,9 @@ type Settled =
  *
  * Invariants:
  * - The promise never rejects; a failure of any kind is a returned result.
- * - Once the lease is lost, nothing more is written and no hook runs.
+ * - Once the lease is lost, nothing more is written and no hook runs. The
+ *   lease is read again before every live write of the handler to a code host;
+ *   an unreadable lease counts as lost for that write.
  * - A failure and the job that posts its notice are one store write. The
  *   failure hook runs only after the store confirmed that write, at most once.
  * - Retry budget is spent only after the lease-fenced write was applied.
@@ -146,11 +179,19 @@ type Settled =
  *   repository now runs it again and plans the thread from fresh facts.
  * - No state survives the call: everything the next job needs is in the store.
  */
-export function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
-  const { decisions } = deps;
-  return decisions === undefined
+export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
+  const { decisions, clock, onJobEnd } = deps;
+  const startedMs = clock.now().getTime();
+  const result = await (decisions === undefined
     ? runClaimed(deps, claimed)
-    : decisions.run(() => runClaimed(deps, claimed));
+    : decisions.run(() => runClaimed(deps, claimed)));
+  try {
+    const { kind } = claimed.job;
+    onJobEnd?.({ kind, result, durationMs: clock.now().getTime() - startedMs });
+  } catch (err) {
+    deps.log.event("job.end-hook.failed", { error: errorText(err) });
+  }
+  return result;
 }
 
 async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
@@ -228,6 +269,20 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     clock,
   };
 
+  /**
+   * Asked by the write guard before every write of the handler. A worker that
+   * stalled past `jobs.lease` has lost the job to another one, and must not
+   * send what it decided before.
+   */
+  const stillHeld = async (): Promise<void> => {
+    try {
+      await ctx.heartbeat();
+    } catch (error) {
+      if (error instanceof LeaseLostError) throw error;
+      throw new LeaseUnreadableError({ cause: error });
+    }
+  };
+
   log.event("job.start");
   let settled: Settled;
   const handler: Handler =
@@ -242,7 +297,7 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
   try {
     // First for every job, also one without a handler: its failure notice needs the lease bound.
     const early = deps.preflight === undefined ? null : await deps.preflight(claimed);
-    const split = splitOutcome(early ?? (await handler(ctx)));
+    const split = splitOutcome(early ?? (await withSendCheck(stillHeld, () => handler(ctx))));
     settled =
       split === null
         ? { returned: false, error: new Error("the handler returned no valid outcome") }
@@ -395,8 +450,29 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
   let notNowCount: number | undefined;
   let scope: RetryScope | null = null;
   let counter: RetryCounter | null = null;
-  const retryClass = classifyError(settled.error).retryClass;
+  let cause = settled.error;
+  // The handler gave up because this worker stops. That is nobody's fault, and `max_deferrals` bounds it.
+  const interrupted =
+    deps.shutdown?.aborted === true && classifyError(cause).retryClass === "fatal";
+  let lostLog: RetryScope | null = null;
+  if (interrupted && deps.shutdown?.reason instanceof LogLostError) {
+    // This one repeats by itself when a supervisor restarts the worker. What cannot be counted counts.
+    const stops = await logLostScope(job, deps.headReader);
+    let before = LOG_LOST_FREE;
+    try {
+      before = (await deps.retryBudget?.read(stops, "attempt")) ?? LOG_LOST_FREE;
+    } catch (err) {
+      log.event("job.retry-budget.error", { error: errorText(err) });
+    }
+    if (before < LOG_LOST_FREE) lostLog = stops;
+    else cause = new TransientError("interrupted again: its worker could not write its log");
+  }
+  const classified = classifyError(cause);
+  const { retryClass } = classified;
+  const untilReset = classified.retryClass === "paused" && classified.untilReset === true;
   if (retryClass === "transient") counter = "attempt";
+  // Waiting for a budget to open again is not counted, or a long one would use up the later waits.
+  else if (untilReset || isUncounted(classified, clock.now())) counter = null;
   else if (retryClass === "rate-limited" || retryClass === "paused") counter = "not-now";
   if (deps.retryBudget !== undefined && deps.headReader !== undefined && counter !== null) {
     scope = await resolveRetryScope(job, deps.headReader);
@@ -423,7 +499,7 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     }
   };
   let disposition: ErrorDisposition = decideAfterError(
-    settled.error,
+    cause,
     {
       attempt,
       agentStep: LONG_KINDS.has(job.kind),
@@ -433,17 +509,10 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     },
     policy,
   );
-  if (
-    deps.shutdown?.aborted === true &&
-    disposition.action === "fail" &&
-    disposition.outcome.reason === "handler-error"
-  ) {
-    disposition = {
-      action: "requeue",
-      availableAt: clock.now(),
-      reason: "worker-shutdown",
-      error: disposition.error,
-    };
+  if (interrupted && retryClass === "fatal") {
+    const error = errorText(cause);
+    disposition = { action: "requeue", availableAt: clock.now(), reason: "worker-shutdown", error };
+    [scope, counter] = [lostLog, "attempt"];
   }
 
   switch (disposition.action) {
@@ -529,10 +598,10 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     }
 
     case "requeue": {
-      const { availableAt, reason, error } = disposition;
-      const { written, ended } = await deferJob({ availableAt, reason }, settled.error);
-      // A shutdown re-queue is nobody's "not now": it spends nothing.
-      if (reason !== "worker-shutdown") await spend(written);
+      const { availableAt, reason, error, uncounted = false } = disposition;
+      const { written, ended } = await deferJob({ availableAt, reason, uncounted }, settled.error);
+      // After a shutdown nothing is spent, except the count of a lost log.
+      await spend(written);
       if (written !== "ok") return written;
       if (ended !== "requeued") return ended;
       log.event("job.requeued", {

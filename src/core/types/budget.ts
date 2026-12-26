@@ -61,6 +61,8 @@ export interface BudgetStatus {
   /** Settled spend plus outstanding reservations: accounting is conservative. */
   readonly used: number;
   readonly level: "ok" | "soft" | "exhausted";
+  /** `used` plus what the run asking for room is expected to add. */
+  readonly projected?: number;
   /** When the window rolls over, if it does. */
   readonly resetsAt: Date | null;
 }
@@ -75,7 +77,7 @@ export interface BudgetReservation {
   readonly expiresAt: Date;
 }
 
-/** Result of {@link BudgetLedger.reserve}. A refusal names the limit that would be exceeded. */
+/** Result of {@link BudgetLedger.reserve}. A refusal names the limit that would be exceeded, one already reached first. */
 export type BudgetReserveResult =
   | { readonly ok: true; readonly reservation: BudgetReservation }
   | { readonly ok: false; readonly status: BudgetStatus };

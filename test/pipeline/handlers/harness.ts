@@ -1,4 +1,5 @@
 import { DEFAULT_PERMISSION_MATRIX } from "../../../src/authz/matrix.js";
+import { MemoryShadowDecisions } from "../../fakes/memoryShadowDecisions.js";
 import { DEFAULT_COMMAND_RATE_LIMITS } from "../../../src/authz/rateLimit.js";
 import { NO_ROLE_SOURCES } from "../../../src/authz/roles.js";
 import { runJob } from "../../../src/core/jobRunner.js";
@@ -17,8 +18,10 @@ import type {
 } from "../../../src/pipeline/handlers/deps.js";
 import type { RepoSettings, StagePolicy } from "../../../src/pipeline/handlers/deps.js";
 import type { GateFactSources } from "../../../src/pipeline/handlers/gateFacts.js";
+import { unreadable } from "../../../src/pipeline/types.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
+import { activeStops } from "../../../src/pipeline/handlers/stops.js";
 import { MemoryAuditStore, MemoryCommandSpendStore } from "../../fakes/authzStores.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryCommandConsentStore } from "../../fakes/commandConsentStore.js";
@@ -32,6 +35,7 @@ import { MemoryJobStore } from "../../fakes/memoryJobStore.js";
 import { FakePermissionLookup } from "../../fakes/permissionLookup.js";
 import { createAgentFakes } from "./agentFakes.js";
 import type { AgentFakeOptions, AgentFakes } from "./agentFakes.js";
+import { assertTold } from "./told.js";
 
 /** The invented people of every handler test. Ids are what trust is decided on. */
 export const ALICE: Actor = { login: "alice", id: "u-alice" };
@@ -40,7 +44,10 @@ export const MONA: Actor = { login: "mona", id: "u-mona" };
 /** An outsider with no role. */
 /** Fact sources of a harness without a gate: whatever is asked cannot be read. */
 const UNREAD_FACTS: GateFactSources = {
-  checks: (pr) => Promise.resolve({ head: pr.headSha, verdict: "unreadable" }),
+  checks: (pr) => {
+    const hostRules = { state: "unread", cause: unreadable() } as const;
+    return Promise.resolve({ head: pr.headSha, verdict: "unreadable", hostRules });
+  },
   scans: (pr) => {
     const scan = { head: pr.headSha, outcome: "unreadable" } as const;
     return Promise.resolve({ secrets: scan, vulnerabilities: scan });
@@ -48,7 +55,9 @@ const UNREAD_FACTS: GateFactSources = {
   runScans: () => Promise.reject(new Error("nothing to scan with")),
   budget: () => Promise.resolve({ stopped: false, statuses: [] }),
   body: () => Promise.reject(new Error("no body source")),
+  baseBranches: () => [],
   trustedIds: () => [],
+  bots: () => ({ ids: [], logins: [] }),
   killSwitch: () => Promise.resolve(true),
 };
 
@@ -98,6 +107,7 @@ export interface Harness {
   readonly holds: MemoryHoldStore;
   readonly optIns: MemoryOptInStore;
   readonly limitGrants: MemoryLimitGrantStore;
+  readonly shadowDecisions: MemoryShadowDecisions;
   readonly audit: MemoryAuditStore;
   readonly commandConsent: MemoryCommandConsentStore;
   readonly permissions: FakePermissionLookup;
@@ -156,6 +166,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     holds: new MemoryHoldStore(now),
     optIns: new MemoryOptInStore(),
     limitGrants: new MemoryLimitGrantStore(),
+    shadowDecisions: new MemoryShadowDecisions(),
     audit: new MemoryAuditStore(now),
     commandConsent,
     permissions,
@@ -176,10 +187,13 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         edited: "ignore",
       },
       externalReviewerIds: [],
+      fixOnChangeRequest: false,
       rateLimits: DEFAULT_COMMAND_RATE_LIMITS,
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,
-      holdMarker: "bot:hold-merge",
+      holdMarkers: ["bot:hold-merge"],
+      holdEndsWithLine: true,
+      requestsFrom: "writers",
       markerNamespace: "hail",
       mentions: { people: [], teams: [] },
       ...options.settings,
@@ -204,11 +218,18 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       const { jobId } = await store.enqueue(job);
       const claimed = await store.claim({ workerId: "host-a:1:g1", includeKinds: [job.kind] });
       if (claimed?.job.id !== jobId) throw new Error("the harness could not claim the job");
+      const before = new Set((await store.list({ states: ["queued"] })).map(({ id }) => id));
       const registry = registerHandlers(harness.deps, options.factories);
       const result = await runJob({ store, registry, clock, log }, claimed);
       const stored = await store.get(jobId);
       if (stored === null) throw new Error("the job vanished from the store");
-      return { result, job: stored, queued: await store.list({ states: ["queued"] }) };
+      const queued = await store.list({ states: ["queued"] });
+      // An event goes to the router, which passes on the governor's verdict and builds no notice.
+      if (job.kind.startsWith("run.") && job.kind !== "run.notice") {
+        const added = queued.filter(({ id, kind }) => kind === "run.notice" && !before.has(id));
+        for (const { payload } of added) assertTold(payload);
+      }
+      return { result, job: stored, queued };
     },
     deps: {
       forges: {
@@ -238,6 +259,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       get limitGrants() {
         return harness.limitGrants;
       },
+      get shadowDecisions() {
+        return harness.shadowDecisions;
+      },
       get audit() {
         return harness.audit;
       },
@@ -248,10 +272,14 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         const policy = harness.settings?.consent ?? { mode: "label", label: "" };
         return createConsentReader({
           ...consentContext,
+          ...(harness.settings?.optInByRole === undefined
+            ? {}
+            : { optInByRole: harness.settings.optInByRole }),
           policy,
           getPr: (ref) => host.prs.get(ref),
           threadKeyOf: threadKey,
           commandStore: commandConsent,
+          stopsOf: (ref) => activeStops(harness, threadKey(ref)),
           ...(host.editHistory?.labelAppliedBy === undefined
             ? {}
             : {

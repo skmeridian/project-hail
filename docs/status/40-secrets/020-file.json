@@ -1,0 +1,13 @@
+{
+  "item": "`file`",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/secrets/providers/local.test.ts",
+    "test/secrets/node.test.ts",
+    "test/cli/compose/root.test.ts"
+  ],
+  "limits": "The file reader is tested against real temporary files.",
+  "covers": ["secrets:file.ts"]
+}
