@@ -1,6 +1,6 @@
 import type { HailConfig } from "../../config/types.js";
 import type { Queryable } from "../../core/db.js";
-import { repoIdOfLease } from "../../core/ownership.js";
+import { repoIdOfLease, repoOwnershipId } from "../../core/ownership.js";
 import { repoKeyIn } from "../../core/repoNames.js";
 import type { RepoRef } from "../../forge/types.js";
 import { claimKeyOf } from "./host.js";
@@ -25,6 +25,8 @@ export interface ForeignReposInput {
   readonly instanceId: string;
   /** The lease key of a repository this instance serves; null while its id is unknown. */
   readonly leaseKeyOf: (repo: RepoRef) => string | null;
+  /** The address of a code host, as lease keys start with it; null for one this instance does not know. */
+  readonly instanceOf: (forgeId: string) => string | null;
 }
 
 /**
@@ -36,21 +38,27 @@ export interface ForeignReposInput {
  * - One it does not list or has switched off, while another instance holds
  *   it. Without that its jobs are still claimed, and end as ignored, because
  *   nobody will ever do that work.
+ *
+ * Two code hosts can use the same id, so a name is compared with a lease by
+ * host and id. Only for a host this instance does not know the id alone decides.
  */
 export function foreignRepos(
   input: ForeignReposInput,
   leases: readonly LeaseInForce[],
   names: readonly KnownName[],
 ): string[] {
-  const { config, instanceId, leaseKeyOf } = input;
+  const { config, instanceId, leaseKeyOf, instanceOf } = input;
   const mine = new Set(
     leases.filter((lease) => lease.instanceId === instanceId).map((lease) => lease.repoId),
   );
-  const others = new Set(
-    leases
-      .filter((lease) => lease.instanceId !== instanceId)
-      .map((lease) => repoIdOfLease(lease.repoId)),
-  );
+  const others = leases.filter((lease) => lease.instanceId !== instanceId);
+  const heldElsewhere = ({ forge, repoId }: KnownName): boolean => {
+    const host = instanceOf(forge === "" ? config.default_forge : forge);
+    const lease = host === null ? null : repoOwnershipId(host, { id: repoId });
+    return others.some((other) =>
+      lease === null ? repoIdOfLease(other.repoId) === repoId : other.repoId === lease,
+    );
+  };
   const served = new Set(servedRepos(config));
   const foreign = new Set<string>();
   const held = new Set<string>();
@@ -64,10 +72,9 @@ export function foreignRepos(
       foreign.add(key);
     }
   }
-  for (const { forge, repoId, repo } of names) {
-    const key = repoKeyIn(forge, repo);
-    // An id is unique on one code host only, so it never overrules the lease of a served one.
-    if (others.has(repoId) && !held.has(key)) foreign.add(key);
+  for (const name of names) {
+    const key = repoKeyIn(name.forge, name.repo);
+    if (heldElsewhere(name) && !held.has(key)) foreign.add(key);
   }
   return [...foreign].sort();
 }

@@ -349,6 +349,12 @@ export interface RepoMeta {
    * be owned, and an instance that serves them refuses to start.
    */
   stableId?(repo: RepoRef): Promise<string>;
+  /**
+   * Whether anybody can read the repository, read now. False only when the
+   * forge says that it is not public. Absent on an adapter that cannot tell;
+   * a caller then takes the repository for public.
+   */
+  isPublic?(repo: RepoRef): Promise<boolean>;
   defaultBranch(repo: RepoRef): Promise<string>;
   /** Head commit of a branch, or null when the branch does not exist. */
   branchHead(repo: RepoRef, branch: string): Promise<Sha | null>;
@@ -360,8 +366,12 @@ export interface RepoMeta {
    * Absent on an adapter that cannot read one.
    */
   fileAt?(repo: RepoRef, path: string, commit: Sha, maxBytes: number): Promise<RepoFile | null>;
-  /** Deletes a branch. The caller has already checked that no open pull request targets it. */
-  deleteBranch(repo: RepoRef, branch: string): Promise<void>;
+  /**
+   * Deletes a branch that points at `expectedHead`; at any other commit it
+   * throws `head_moved` and the branch stays. A branch that is gone is done.
+   * The caller has already checked that no open pull request targets it.
+   */
+  deleteBranch(repo: RepoRef, branch: string, expectedHead: Sha): Promise<void>;
   /** HTTPS clone URL with no credentials in it. */
   cloneUrl(repo: RepoRef): string;
   /** The fetchable ref for a pull request head, or null when the branch itself must be fetched. */

@@ -56,6 +56,7 @@ import {
   stopWith,
   withoutConsent,
 } from "./shared.js";
+import { SHARED_BRANCH, sharedHead } from "./sharedHead.js";
 import { stepJob } from "./stages.js";
 import { runShadowFix } from "./shadowFix.js";
 import { endShadowRound, resumeShadowedFix } from "./shadowLoop.js";
@@ -81,7 +82,8 @@ const NO_WORK_EFFECT = "fix-no-work";
  * - A gate that keeps sending a head the fixer finds nothing at is stopped
  *   with one notice, never answered for ever.
  * - A person whose command finds nothing to fix gets one answer, per comment.
- * - Hail never pushes to a fork, and the round governor is asked before
+ * - Hail never pushes to a fork or to a branch others work from
+ *   (`sharedBranch`), and the round governor is asked before
  *   every round.
  * - A pull request on hold is not worked on: the holds are read before the
  *   round and again before the push.
@@ -330,6 +332,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
           "The head of this pull request is in a fork, and the host never pushes to a fork.",
         ),
         "the head lives in a fork; nothing was run",
+      );
+    }
+    const shared = await sharedHead(scope, pull);
+    if (shared !== null) {
+      skipped(SHARED_BRANCH);
+      return stopWith(
+        fixRejectedNotice(at, SHARED_BRANCH, shared),
+        "the head is a branch others work from; nothing was run",
       );
     }
 

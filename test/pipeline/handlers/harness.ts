@@ -197,6 +197,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       markerNamespace: "hail",
       mentions: { people: [], teams: [] },
       reconcile: { settleMs: 2 * 60_000, lookbackMs: 24 * 60 * 60_000 },
+      namedBranches: { baseBranches: [], protectedBranches: [] },
       ...options.settings,
     },
     threadKey,
@@ -290,6 +291,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         })(pr);
       },
       mayAct: () => Promise.resolve({ allowed: true, epoch: harness.epoch }),
+      modeHolds: () => Promise.resolve(true),
       settingsFor: () => harness.settings,
       stages: () => harness.stages,
       loopGovernor: (state) => Promise.resolve(harness.governor(state)),
