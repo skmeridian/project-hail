@@ -137,7 +137,9 @@ describe("what the code host says about a trial", () => {
     // One that only the configuration calls a bot, by its login.
     const { main } = minimal()["forges"] as { main: Raw };
     const foreign_bots = [{ id: "7007", login: "Alice" }];
-    const listed = await ask(goodHost(), { patch: { forges: { main: { ...main, foreign_bots } } } });
+    const listed = await ask(goodHost(), {
+      patch: { forges: { main: { ...main, foreign_bots } } },
+    });
     assert.match(texts(listed.problems), /names nobody who can opt/u);
   });
 
