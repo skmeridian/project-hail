@@ -411,7 +411,12 @@ export interface PushCredentials extends GitCredentials {
 
 /** Who the bot is on this forge, and credentials derived from that identity. */
 export interface Identity {
-  whoami(as?: ForgeIdentity): Promise<Actor>;
+  /**
+   * The account Hail works as. `repo` selects the credential, as everywhere:
+   * give it when one is at hand, because some credentials (a GitHub App's) are
+   * always for one repository and cannot answer without it.
+   */
+  whoami(as?: ForgeIdentity, repo?: RepoRef): Promise<Actor>;
   /**
    * The account with this stable id, or null when the forge shows none.
    * `repo` selects the credential. Optional: absent on an adapter that cannot

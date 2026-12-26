@@ -10,9 +10,9 @@ import type {
 } from "./types.js";
 
 /**
- * A second local agent acting as a reviewer. PLACEHOLDER: the shape is fixed
- * so chains can name such a reviewer, but nothing in Hail starts the agent
- * run or records its result yet.
+ * A second local agent acting as a reviewer. The host runs it and records its
+ * result (the `run.external-agent` handler in `src/pipeline/handlers`); this
+ * module only judges the record.
  */
 export interface AgentReviewerSpec {
   readonly kind: "agent";
@@ -47,9 +47,20 @@ export interface AgentReviewLauncher {
   launch(request: AgentReviewRequest): Promise<void>;
 }
 
+/** Why a request to a local agent gave no review, in the host's words. The only reasons that are passed on. */
+export const AGENT_REASONS = {
+  unusable: "the agent's run gave no usable review",
+  paused: "every agent for this review is at a usage limit or paused",
+  budget: "a budget would be exceeded, so the review was not run",
+  none: "no agent that may do this review is configured",
+  authorUnknown:
+    "it is not known who wrote this commit, and this reviewer must not be an agent that wrote it",
+} as const;
+
 const UNAVAILABLE = "the host could not run this review as configured";
-/** The stored reason can be the model's own words, and this one goes into notices. */
+/** Stands for any other stored reason: that can be the model's own words, and this one goes into notices. */
 const NO_RESULT = "the agent's review ended without a usable result";
+const isHosts = (reason: string): boolean => Object.values<string>(AGENT_REASONS).includes(reason);
 const SAME_RUNNER =
   "the review was run by the runner that wrote the change, and this reviewer requires a different one";
 const UNKNOWN_RUNNER = "the review does not say which runner performed it";
@@ -109,7 +120,8 @@ export function createAgentReviewer(
     if (newest === undefined) return { kind: "none" };
     const result = newest.result;
     if (result.kind === "declined") {
-      return { kind: "declined", reason: NO_RESULT, retryable: result.retryable };
+      const reason = isHosts(result.reason) ? result.reason : NO_RESULT;
+      return { kind: "declined", reason, retryable: result.retryable };
     }
     const record: IndependenceRecord = {
       policy: independence,
@@ -117,7 +129,11 @@ export function createAgentReviewer(
       author: newest.author,
     };
     if (result.kind === "unavailable") {
-      return { kind: "unavailable", reason: UNAVAILABLE, independence: record };
+      return {
+        kind: "unavailable",
+        reason: isHosts(result.reason) ? `${UNAVAILABLE}: ${result.reason}` : UNAVAILABLE,
+        independence: record,
+      };
     }
     const problem = independenceProblem(record);
     if (problem !== null) return { kind: "unavailable", reason: problem, independence: record };

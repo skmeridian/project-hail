@@ -119,6 +119,7 @@ export async function runShadowFix(
     };
     const turn: TurnInput = {
       ...fixTurn(scene, fix, spent, entry.consent.authorTrusted),
+      look: deps.readingLook(),
       ...waitNotices(deps.kit, ctx, scope, at),
     };
     const ticket = await openTicket(deps, turn);

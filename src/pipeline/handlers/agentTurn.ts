@@ -20,7 +20,7 @@ import type {
   RunResult,
   Runner,
 } from "../../runners/types.js";
-import type { AgentStepDeps, RoleSettings } from "./ports.js";
+import type { AgentStepDeps, ReadingLook, ReadingRefusal, RoleSettings } from "./ports.js";
 import type { RunWatch, Watched } from "./runWatch.js";
 
 /** What a turn runs with. Everything is decided by the host before the model is called. */
@@ -48,11 +48,20 @@ export interface TurnInput {
   readonly onHeld?: (held: readonly BreakerRecord[]) => Promise<void>;
   /** Called before the job goes back to waiting for the cleanup of `count` checkouts. */
   readonly onCheckoutsLeft?: (count: number) => Promise<void>;
+  /** The job's look at what its agents may read, shared by all its turns. Absent: a look of this ticket's own. */
+  readonly look?: ReadingLook;
   /** When the job was made: the longer it waits for a free account, the less often it looks. */
   readonly queuedAt?: Date;
   readonly now: Date;
   readonly log: Logger;
 }
+
+/**
+ * Every agent of the role is paused, at a limit or out of budget. The other
+ * pauses (a busy account, checkouts to clean up, a run that was stopped) say
+ * nothing about the agents and are not this error.
+ */
+export class NoAgentNowError extends RunnersPausedError {}
 
 /**
  * How many checkouts one pull request may leave on a machine. Each one is a
@@ -87,9 +96,10 @@ export interface Ticket {
   readonly effort?: string;
 }
 
-/** Why no run may start. Both are stops that need one notice. A budget whose policy pauses is not one. */
+/** Why no run may start. Each is a stop that needs one notice. A budget whose policy pauses is not one. */
 export type TicketRefusal =
   | { readonly kind: "halt"; readonly reason: string }
+  | { readonly kind: "reads-outside"; readonly refusal: ReadingRefusal }
   | { readonly kind: "budget"; readonly status: BudgetStatus };
 
 /** What one run is given beyond the ticket. */
@@ -115,6 +125,7 @@ type TurnDeps = Pick<
   | "runnerAuth"
   | "accountOf"
   | "leftCheckouts"
+  | "readingLook"
   | "runs"
   | "budget"
   | "agents"
@@ -138,6 +149,10 @@ type TurnDeps = Pick<
  * - While `MAX_LEFT_CHECKOUTS` checkouts of the pull request could not be
  *   removed from this machine, no run starts: `onCheckoutsLeft` is called and
  *   the job waits (`CheckoutsLeftError`, no attempt spent).
+ * - Whether an agent that may read outside its checkout may work here is asked
+ *   by every job, before anything is recorded, reserved or started: a private
+ *   repository can become public. When it may not, no other agent is tried
+ *   and the refusal is returned.
  * - The run's row is written before the reservation and before anything is
  *   started; a refused reservation ends the row again.
  * - Nothing is reserved when a budget would be exceeded. The exhaustion
@@ -149,7 +164,7 @@ export async function openTicket(
   deps: TurnDeps,
   input: TurnInput,
 ): Promise<Ticket | TicketRefusal> {
-  const { role, threadKey, repo } = input;
+  const { role, threadKey, repo, look = deps.readingLook() } = input;
   const left = await deps.leftCheckouts(threadKey);
   if (left >= MAX_LEFT_CHECKOUTS) {
     input.log.event("assignment.checkouts-left", { role, count: left });
@@ -171,6 +186,12 @@ export async function openTicket(
         kind: "halt",
         reason: `Runner ${decision.runnerId} is assigned but not configured.`,
       };
+    }
+    const { profile } = input;
+    const refusal = await look({ threadKey, role, profile, runner: runner.id });
+    if (refusal !== null) {
+      input.log.event("assignment.reads-outside", { role, runner: runner.id, refusal });
+      return { kind: "reads-outside", refusal };
     }
     const model = decision.model ?? runner.defaults.model;
     const transcriptPath = deps.transcriptFor({ threadKey, role });
@@ -201,7 +222,7 @@ export async function openTicket(
       }
       refusals += 1;
       if (refusals <= deps.runners.ids().length) continue;
-      throw new RunnersPausedError("no runner for the role has budget left");
+      throw new NoAgentNowError("no runner for the role has budget left");
     }
     return {
       runId: row.id,
@@ -262,7 +283,7 @@ async function decide(
     // A budget of the operator opens again by itself, however long that takes.
     const untilReset =
       ends && held?.some(({ reason, until }) => reason === BUDGET_PAUSE && until !== null) === true;
-    throw new RunnersPausedError(decision.reason, retryAt, { untilReset });
+    throw new NoAgentNowError(decision.reason, retryAt, { untilReset });
   }
   return decision;
 }
@@ -387,5 +408,5 @@ export async function runTurn(
     }
     return { kind: "ran", ticket, result, started };
   }
-  throw new RunnersPausedError("every runner for the role reported exhaustion");
+  throw new NoAgentNowError("every runner for the role reported exhaustion");
 }

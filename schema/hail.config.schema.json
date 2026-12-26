@@ -596,6 +596,7 @@
         "bot_login": { "$ref": "#/$defs/__schema2" },
         "bot_id": { "$ref": "#/$defs/__schema10" },
         "operator_token": { "$ref": "#/$defs/__schema1" },
+        "allow_ci_reruns": { "default": false, "type": "boolean" },
         "foreign_bots": {
           "default": [],
           "type": "array",
