@@ -3,6 +3,7 @@ import type { BodyRevision, PullRequest } from "../../forge/types.js";
 import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
 import type { StoredBodyState } from "../../pipeline/trust.js";
 import type { BodyTrust } from "../../pipeline/types.js";
+import { holdWords } from "../../util/holdTag.js";
 import { toTrustPolicy } from "./access.js";
 
 /**
@@ -35,7 +36,7 @@ export function trustOfBody(
     nobody ? { ...policy, trustedAuthors: [] } : policy,
     {
       ...DEFAULT_BODY_MARKERS,
-      hold: repo.commands.hold,
+      hold: holdWords(repo.commands.hold, repo.commands.default_hold_words),
       requireEvidence: repo.commands.require_evidence,
     },
   );

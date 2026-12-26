@@ -199,6 +199,10 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
     "Check that a worker is running: a command in a comment was not handled.",
     "Ask for a retry; Hail reads the comments again.",
   ],
+  "command-role-unread": [
+    "Look at the pull request's comments for `on` and `off`, and answer them with a newer command.",
+    "Check the code host's status and the bot's permissions, then ask for a retry.",
+  ],
   "mergeability-unknown": [
     "Open the pull request on the code host; viewing it or pushing an empty commit usually makes the host recompute.",
     "Hail continues by itself once the code host answers.",

@@ -16,7 +16,7 @@ import { readable, unreadable } from "../types.js";
 import type { Blocker, Notice, PrSnapshot, Readable } from "../types.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateFacts } from "./gateFacts.js";
-import { COMMENT_LOOK_MS, NEW_COMMENTS } from "./newComments.js";
+import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_LOOK_MS, ROLE_UNREAD } from "./newComments.js";
 import { DECLINE_SOURCE } from "./reviewAtHead.js";
 import { leftBehind, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
 import {
@@ -66,7 +66,7 @@ export const DECIDED_CONDITIONS: ReadonlySet<string> = new Set([
   ...["trusted-author", "consent", "open", "hold", "human-review", "review-policy"],
   ...["approval-at-head", "external-review", "threads-resolved", "pending-instruction"],
   ...["checks-green", "secrets-clean", "vulns-within-policy", "mergeable", "budget"],
-  "host-rules",
+  ...["host-rules", "base-branch"],
 ]);
 /** Verdicts that rest on the configuration or on the rules of the base branch, and so hold for every commit. */
 const CHECKS_BY_RULE: readonly string[] = [
@@ -94,13 +94,14 @@ interface UnpushedFacts {
  */
 function requireFacts({ snapshot, inputs }: GateFacts): void {
   const { pr, consent, bodyTrust, approval, mergeability, threads, budgets } = snapshot;
-  const { newComments, pendingInstruction } = inputs;
+  const { base, newComments, pendingInstruction } = inputs;
   const instruction = pendingInstruction.ok ? newComments : pendingInstruction;
   const { hostRules } = inputs.checks;
   const reads: Readonly<Record<string, Readable<unknown>>> = {
     ...{ pr, consent, hold: bodyTrust, "human-review": approval, mergeable: mergeability },
     ...{ "threads-resolved": threads, budget: budgets, "pending-instruction": instruction },
     "host-rules": hostRules.state === "unread" ? hostRules.cause : readable(null),
+    "base-branch": base,
   };
   const failed = Object.entries(reads).find(([, read]) => !read.ok);
   if (failed === undefined) return;
@@ -303,11 +304,15 @@ export async function decideUnpushed(
     const news = read.newComments;
     if (news?.waits === true && news.waitedMs < DEFAULT_WAIT_EXPIRY_MS) {
       const { dedupeKey, kind, payload } = ctx.job;
-      const availableAt = new Date(deps.clock.now().getTime() + COMMENT_LOOK_MS);
+      const availableAt = new Date(
+        deps.clock.now().getTime() + (news.unsure ? ROLE_LOOK_MS : COMMENT_LOOK_MS),
+      );
       const again = { ...{ dedupeKey, kind, payload, threadKey }, availableAt };
-      const summary = "Hail is reading new comments";
+      const [reason, summary] = news.unsure
+        ? [ROLE_UNREAD, "a role that decides about an off could not be read"]
+        : [NEW_COMMENTS, "Hail is reading new comments"];
       return {
-        ...{ kind: "done", reason: NEW_COMMENTS, summary },
+        ...{ kind: "done", reason, summary },
         followUps: [...news.jobs, again],
       };
     }

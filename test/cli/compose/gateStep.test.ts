@@ -165,10 +165,16 @@ describe("checksInputOf", () => {
 });
 
 describe("bodyTrustOf", () => {
-  const trust = (patch: Parameters<typeof pull>[0]) => {
-    const config = configured({ commands: { hold: "bot-hold" } });
+  const trust = (patch: Parameters<typeof pull>[0], commands: object = {}) => {
+    const config = configured({ commands: { hold: "bot-hold", ...commands } });
     return bodyTrustOf(config, repoOf(config), pull({ author: ALICE, ...patch }));
   };
+
+  it("counts the default hold word beside a renamed one, unless it is switched off", () => {
+    const body = "bot-hold ours\nbot:hold-merge theirs";
+    assert.deepEqual(trust({ body }).holds, ["ours", "theirs"]);
+    assert.deepEqual(trust({ body }, { default_hold_words: false }).holds, ["ours"]);
+  });
 
   it("trusts a body by the id of its last editor, and never without an edit history", () => {
     const body = "Spec: keep it small";
@@ -221,6 +227,12 @@ describe("composeGateStep", () => {
       logins: ["hail-bot", "helper"],
     });
     assert.deepEqual(facts.bots({ ...REPO, forgeId: "other" }), { ids: [], logins: [] });
+  });
+
+  it("tells the gate which branches the operator listed, and none unless configured", () => {
+    const listed = configured({ merge: { base_branches: ["release/1.x"] } });
+    assert.deepEqual(step(listed).facts.baseBranches(REPO), ["release/1.x"]);
+    assert.deepEqual(step(configured()).facts.baseBranches(REPO), []);
   });
 
   it("answers the configured external reviewers, and null when none is configured", () => {
