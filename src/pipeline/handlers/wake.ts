@@ -99,8 +99,8 @@ export const checksHandler: HandlerFactory = (deps) => {
  * - `planned` is what the comment job itself leaves. When that carries the
  *   thread, or anything else does, nothing is planned, so no step runs twice.
  * - A closed opt-in is a new one, whatever carries the thread, as in the router.
- * - Asks the code host only when there is something to start. The router plans
- *   it, and reads consent again before each change.
+ * - Asks the code host only when there is something to start, or while no head
+ *   is on record. The router plans the step, and reads consent before each change.
  */
 export async function startUncarried(
   deps: HandlerDeps,
