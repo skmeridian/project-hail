@@ -215,12 +215,12 @@ A `cli` agent must state `auth` explicitly, because it decides who is billed. A 
 
 Keys for `type: cli`:
 
-| Key          | Default | Meaning                                                                                         |
-| ------------ | ------- | ----------------------------------------------------------------------------------------------- |
-| `adapter`    | none    | Required. The id of an agent CLI adapter, or a path to one.                                     |
-| `command`    | adapter | The executable, when it is not the adapter's default.                                           |
-| `extra_args` | `[]`    | Extra arguments appended to the adapter's own.                                                  |
-| `account`    | none    | The entry of [`accounts`](#accounts) this agent's sign-in belongs to. Only with `subscription`. |
+| Key          | Default | Meaning                                                                                                            |
+| ------------ | ------- | ------------------------------------------------------------------------------------------------------------------ |
+| `adapter`    | none    | Required. The id of an agent CLI adapter, or a path to one.                                                        |
+| `command`    | adapter | The executable, when it is not the adapter's default. A name on `PATH` or a full path; a relative path is refused. |
+| `extra_args` | `[]`    | Extra arguments appended to the adapter's own.                                                                     |
+| `account`    | none    | The entry of [`accounts`](#accounts) this agent's sign-in belongs to. Only with `subscription`.                    |
 
 Keys for `type: direct`:
 
@@ -799,6 +799,17 @@ Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `
 - **No `commands`:** nothing runs before the push. `hail config check` and the start of a worker warn that fixes are pushed without any test. Set `fix.verify_checks` to `false` to accept this: the warnings end, and a note stays.
 - The commands run in a clean copy of the commit (files only, without a `.git` directory), from its top directory, with the environment allowlist of the agents and no credentials. A command that needs the git history cannot be used here. The code they run is the pull request's, with the account of the worker and without a sandbox.
 - A check that already failed before the fix fails here too, and the fixer is asked to repair it. Configure commands that pass on the base branch.
+
+**Which programs may come from the repository.** Hail starts some programs with a checkout as their working directory. Only the commands you configure to work on the repository may run its files:
+
+| Program                                                                       | How it is found                                                                                                                                      |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checks.setup`, `checks.commands` and the `run` of `checks.claim_tests`       | Meant to run code of the pull request. A relative path (`./gradlew`) is a file of the repository. They get no credential.                            |
+| The program of an agent (`agents.*.command`, or `command` in an adapter file) | A name on `PATH` or a full path. A relative path is refused, in `agents.*.command` when the file is loaded, in an adapter file when a worker starts. |
+| An audit command (`security.vulnerabilities.sources`)                         | The same, and nothing under the workspace directories is accepted. Refused when a worker starts.                                                     |
+| `git`                                                                         | On `PATH` only.                                                                                                                                      |
+
+A name is never looked for in the working directory, and an entry of `PATH` that is empty or relative is left out. An agent decides itself what it runs in a checkout; see [runners.md](runners.md) for how each one is held.
 
 **Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven`.
 

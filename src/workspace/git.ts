@@ -1,5 +1,6 @@
 import type { ClassifiedError, RetryClass } from "../core/types.js";
 import type { GitCredentials } from "../forge/types.js";
+import { absolutePathEntries } from "../util/programPath.js";
 import { redact } from "../util/redact.js";
 import type { Exec } from "./exec.js";
 import { assertTreeCall, withSubmodulesSettled } from "./treeCalls.js";
@@ -194,7 +195,12 @@ export function buildGitEnv(
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(hostEnv)) {
-    if (value !== undefined && INHERITED.has(name.toLowerCase())) env[name] = value;
+    const known = name.toLowerCase();
+    if (value === undefined || !INHERITED.has(known)) continue;
+    // Git looks for its helpers in these, and its working directory can be a checkout.
+    const isSearched = known === "path" || known === "git_exec_path";
+    const kept = isSearched ? absolutePathEntries(value, process.platform) : value;
+    if (kept !== "" || !isSearched) env[name] = kept;
   }
   Object.assign(env, options.env ?? {});
   if (options.gitDir !== undefined) env["GIT_DIR"] = options.gitDir;
