@@ -114,7 +114,7 @@ describe("the checks before a push", () => {
       if (files !== null) await commitFiles(root.git, checkout.cwd, files, "agent commit");
       await plant(checkout.cwd);
       const head = await checkout.head();
-      const run = await checkout.runChecks(head);
+      const run = await checkout.runChecks(head, new AbortController().signal);
       assert.equal(await checkout.head(), head);
       return run;
     } finally {

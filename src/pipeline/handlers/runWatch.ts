@@ -9,23 +9,29 @@ import { prOf } from "./common.js";
 import type { HandlerDeps, RepoSettings } from "./deps.js";
 import { ConsentWithdrawnError } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
-import { RunStoppedError } from "./runStopped.js";
 import { withoutConsent } from "./shared.js";
 
-/** How often a running step asks whether it may go on. */
+/** How often it is asked whether a run may go on. */
 export const RUN_LOOK_MS = 10_000;
 /** How often consent is read again while no event about it arrived: an event can get lost. */
 export const CONSENT_LOOK_MS = 5 * 60_000;
 /** How soon consent is read again after it could not be read. */
 export const CONSENT_RETRY_MS = 60_000;
 
-/**
- * Asks once whether the running step may go on: null when it may, else the
- * error the step ends with. The class of that error decides what becomes of
- * the job, as if the handler had thrown it: `RunnersPausedError` puts it back
- * without spending an attempt. {@link ConsentWithdrawnError} ends it quietly.
- */
-export type RunCheck = () => Promise<Error | null>;
+/** Why a run is ended, and what becomes of its job. */
+export interface RunStop {
+  /** A stable code for the log: why, such as `consent-withdrawn`. */
+  readonly reason: string;
+  /**
+   * What the step ends with, as if it had failed there. Its class decides about
+   * the job: `RunnersPausedError` puts it back without spending an attempt, a
+   * {@link ConsentWithdrawnError} ends it quietly.
+   */
+  readonly error: Error;
+}
+
+/** Asks once whether the run may go on: null when it may. */
+export type RunCheck = () => Promise<RunStop | null>;
 
 /** Builds the check for one job, so that it may remember what it saw during that job. */
 export type RunCheckFactory = (deps: HandlerDeps, ctx: HandlerContext) => RunCheck;
@@ -52,7 +58,7 @@ async function consentNow(
   if (policy.mode === "command") {
     const { comments } = deps.forges.get(pr.repo.forgeId);
     const listed = await comments.list({ kind: "pr", ...pr });
-    if (deriveCommandConsent(policy, threadKey, listed, consentContext)?.state !== "on") {
+    if (deriveCommandConsent(policy, threadKey, listed, consentContext).record?.state !== "on") {
       await refreshCommandConsent(
         {
           ...{ ...consentContext, policy, store: deps.commandConsent },
@@ -77,6 +83,9 @@ async function consentNow(
  * Invariants:
  * - Ends a run only on consent that was read and is gone. While it cannot be
  *   read the run goes on; every write of the step reads it again.
+ * - A signal that is absent has to be absent at two looks in a row: a label
+ *   that is taken off and put back at once ends nothing. An `off` is said on
+ *   purpose and counts at once.
  * - An event counts as looked at only once consent was read after it. A read
  *   that failed is repeated a minute later, or when the code host allows it.
  */
@@ -86,6 +95,8 @@ export const consentCheck: RunCheckFactory = (deps, ctx) => {
   const now = (): number => ctx.clock.now().getTime();
   let due = now() + CONSENT_LOOK_MS;
   let notBefore = 0;
+  /** Consent read as gone once. */
+  let doubt = false;
   return async () => {
     const pr = prOf(deps, ctx.job);
     const settings = pr === null ? null : deps.settingsFor(pr.repo);
@@ -107,7 +118,14 @@ export const consentCheck: RunCheckFactory = (deps, ctx) => {
       news.forEach((mark) => seen.add(mark));
       notBefore = 0;
       due = now() + CONSENT_LOOK_MS;
-      return consent.granted ? null : new ConsentWithdrawnError(consent);
+      const first = !doubt;
+      doubt = !consent.granted;
+      if (consent.granted) return null;
+      if (first && consent.reason !== "opted-out") {
+        due = 0;
+        return null;
+      }
+      return { reason: "consent-withdrawn", error: new ConsentWithdrawnError(consent) };
     } catch (error) {
       if (error instanceof RateLimited) notBefore = Math.max(notBefore, error.resetAt.getTime());
       throw error;
@@ -115,65 +133,88 @@ export const consentCheck: RunCheckFactory = (deps, ctx) => {
   };
 };
 
-/** What every step that runs an agent is asked while it runs. */
+/** What is asked while an agent or a check command of a fix runs. */
 export const RUN_CHECKS: readonly RunCheckFactory[] = [consentCheck];
 
+/** How a watched run ended: what it gave back, and the stop that ended it, if one did. */
+export interface Watched<T> {
+  readonly value: T;
+  readonly stopped: Error | null;
+}
+
+/** Runs one process under the watch. The signal is for that process and nothing else. */
+export type RunWatch = <T>(work: (signal: AbortSignal) => Promise<T>) => Promise<Watched<T>>;
+
 /**
- * Wraps the handler of a step that runs an agent, so that a stop reaches the
- * agent while it works and not only its result.
+ * Builds the watch of one job, so that a stop reaches a process while it works
+ * and not only its result.
  *
  * Invariants:
- * - The first check that says no ends the run through the job's own signal,
- *   which kills the whole process tree. What the run used is settled, and its
- *   result is thrown away (`runTicket`).
- * - A step that already has its outcome keeps it: every write of a step reads
- *   the facts again itself.
+ * - Only `work` gets the watched signal, and it is an agent or a check command.
+ *   Whatever pushes, posts or queues keeps the job's own signal: cut off in
+ *   the middle, nobody would know whether it happened. It reads consent itself.
+ * - The first check that says no ends the run, which kills the whole process
+ *   tree. When the run gives something back all the same, `stopped` says that
+ *   it must not count; a run that throws then ends with the stop's error.
+ * - A lost lease stays what it is: somebody else has the job.
  * - A check that fails ends nothing. It is asked again at the next look.
- * - Looks never overlap, and none begins after the step ended.
+ * - Looks never overlap, and none ends anything once the run is over.
  */
-export function watchedStep(
-  create: HandlerFactory,
+export function watchRuns(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
   checks: readonly RunCheckFactory[] = RUN_CHECKS,
-): HandlerFactory {
+): RunWatch {
+  const asked = checks.map((check) => check(deps, ctx));
+  return async (work) => {
+    const controller = new AbortController();
+    const run: { over: boolean; stopped: Error | null; timer?: TimerHandle } = {
+      over: false,
+      stopped: null,
+    };
+    const look = async (): Promise<void> => {
+      for (const check of asked) {
+        try {
+          const stop = await check();
+          if (run.over) return;
+          if (stop === null) continue;
+          run.stopped = stop.error;
+          ctx.log.event("run.stopped", { reason: stop.reason });
+          controller.abort(stop.error);
+          return;
+        } catch (error) {
+          const name = error instanceof Error ? error.name : "unknown";
+          ctx.log.event("run.look.warn", { error: name });
+        }
+      }
+      if (!run.over) arm();
+    };
+    const arm = (): void => {
+      run.timer = ctx.clock.setTimer(() => void look(), RUN_LOOK_MS);
+    };
+    arm();
+    try {
+      const value = await work(AbortSignal.any([ctx.signal, controller.signal]));
+      return { value, stopped: run.stopped };
+    } catch (error) {
+      throw run.stopped === null || isLeaseNotHeld(error) ? error : run.stopped;
+    } finally {
+      run.over = true;
+      run.timer?.cancel();
+    }
+  };
+}
+
+/** Wraps the handler of a step with a {@link watchRuns}: a run that lost its consent ends the job as `no-consent`. */
+export function stoppableStep(create: HandlerFactory): HandlerFactory {
   return (deps) => {
     const handler = create(deps);
     return async (ctx) => {
-      const asked = checks.map((check) => check(deps, ctx));
-      const controller = new AbortController();
-      let stop: RunStoppedError | undefined;
-      let timer: TimerHandle | undefined;
-      let over = false;
-      const look = async (): Promise<void> => {
-        for (const check of asked) {
-          try {
-            const reason = await check();
-            if (over || reason === null) continue;
-            stop = new RunStoppedError(reason);
-            ctx.log.event("run.stopped", { reason: reason.name });
-            controller.abort(stop);
-            return;
-          } catch (error) {
-            const name = error instanceof Error ? error.name : "unknown";
-            ctx.log.event("run.look.warn", { error: name });
-          }
-        }
-        if (!over) arm();
-      };
-      const arm = (): void => {
-        timer = ctx.clock.setTimer(() => void look(), RUN_LOOK_MS);
-      };
-      arm();
       try {
-        const signal = AbortSignal.any([ctx.signal, controller.signal]);
-        return await handler({ ...ctx, signal });
+        return await handler(ctx);
       } catch (error) {
-        // A lost lease ends the job whatever else was found: somebody else has it.
-        if (stop === undefined || isLeaseNotHeld(error)) throw error;
-        if (stop.why instanceof ConsentWithdrawnError) return withoutConsent(stop.why.consent);
-        throw stop.why;
-      } finally {
-        over = true;
-        timer?.cancel();
+        if (error instanceof ConsentWithdrawnError) return withoutConsent(error.consent);
+        throw error;
       }
     };
   };

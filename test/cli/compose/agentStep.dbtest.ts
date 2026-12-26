@@ -18,7 +18,7 @@ import { PgResourceStore } from "../../../src/core/resourcesPg.js";
 import type { AgentStepPorts } from "../../../src/pipeline/handlers/ports.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
-import { RUN_LOOK_MS, watchedStep } from "../../../src/pipeline/handlers/runWatch.js";
+import { RUN_LOOK_MS, stoppableStep } from "../../../src/pipeline/handlers/runWatch.js";
 import { createStateStores } from "../../../src/pipeline/stores/index.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
@@ -292,7 +292,7 @@ describe("composeAgentStep", () => {
 
   it("kills a running agent when the label is taken off, and keeps nothing of the run", async () => {
     const w = await realWorld();
-    const step = watchedStep(createReviewHandler)({
+    const step = stoppableStep(createReviewHandler)({
       ...w.deps,
       agentStep: await compose(w, ["hang"]),
     });
@@ -300,8 +300,12 @@ describe("composeAgentStep", () => {
     while ((await seen()).length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
     w.revokeConsent();
     await w.harness.store.enqueue(w.harness.jobFor("pr.unlabeled", w.pr));
-    w.clock.advance(RUN_LOOK_MS);
+    // Two looks: a label may be back at the second one.
+    const looks = setInterval(() => {
+      w.clock.advance(RUN_LOOK_MS);
+    }, 200);
     assert.equal((await ended).reason, "no-consent");
+    clearInterval(looks);
     const [agent] = await seen();
     assert.ok(agent !== undefined);
     assert.throws(() => process.kill(agent.pid, 0), /ESRCH/u);
