@@ -3,7 +3,7 @@ import { redact } from "../util/redact.js";
 import { etagCacheKey } from "./etagCache.js";
 import type { EtagCache } from "./etagCache.js";
 import { DEFAULT_BUCKET, headerRatePolicy } from "./rateBudget.js";
-import type { RateBudgetTracker, RatePolicy } from "./rateBudget.js";
+import type { RateBudgetTracker, RatePolicy, RequestEffect } from "./rateBudget.js";
 import { HostError, RateLimited } from "./types.js";
 import type { AccessToken, HostErrorKind, HttpRequest } from "./types.js";
 import type { HttpResponse, HttpTransport, TokenProvider } from "./types.js";
@@ -51,8 +51,18 @@ export interface FetchTransportOptions {
   readonly extraOrigins?: readonly string[];
   /** How the forge reports rate limits. Defaults to the `x-ratelimit-*` headers. */
   readonly ratePolicy?: RatePolicy;
-  /** When set, a request to an exhausted bucket is refused locally instead of sent. */
-  readonly budget?: RateBudgetTracker;
+  /**
+   * The budget a request draws from. When set, a request to an exhausted one
+   * is refused locally instead of sent. Transports that spend from the same
+   * account share the tracker.
+   */
+  readonly budgetFor?: (request: HttpRequest) => RateBudgetTracker;
+  /**
+   * What a request does. Defaults to its method: a `GET` reads and all else
+   * writes. A transport that carries only reads says so here, because a
+   * GraphQL query is a `POST`.
+   */
+  readonly effectOf?: (request: HttpRequest) => RequestEffect;
   /** Which bucket a request draws from, for the local refusal. Defaults to one shared bucket. */
   readonly bucketOf?: (request: HttpRequest) => string;
   /** When set, `GET`s without an explicit `etag` are made conditional transparently. */
@@ -142,11 +152,10 @@ function parseJson(text: string, contentType: string | undefined, status: number
   const declaredJson = contentType !== undefined && /[/+]json\b/iu.test(contentType);
   try {
     return JSON.parse(text) as unknown;
-  } catch (cause) {
+  } catch {
     if (!declaredJson) return undefined;
-    throw new HostError("transient", "the forge sent a JSON body that was cut off", status, {
-      cause,
-    });
+    // The parser's own error quotes the body, and an answer may hold a credential: it stops here.
+    throw new HostError("transient", "the forge sent a JSON body that was cut off", status);
   }
 }
 
@@ -262,9 +271,12 @@ export class FetchTransport implements HttpTransport {
   }
 
   private async once(request: HttpRequest, url: URL, token: AccessToken): Promise<HttpResponse> {
-    const { clock, budget, etagCache } = this.options;
+    const { clock, etagCache } = this.options;
+    const budget = this.options.budgetFor?.(request);
+    const effect =
+      this.options.effectOf?.(request) ?? (request.method === "GET" ? "read" : "write");
     const bucket = this.options.bucketOf?.(request) ?? DEFAULT_BUCKET;
-    const block = budget?.blocked(bucket, clock.now());
+    const block = budget?.blocked(bucket, clock.now(), effect);
     if (block !== undefined && block !== null) {
       throw new RateLimited(
         `not sending ${request.method} ${url.pathname}: the ${block.scope} rate limit is in force`,
@@ -324,7 +336,7 @@ export class FetchTransport implements HttpTransport {
     const limit = this.policy.limitOf(raw.status, raw.headers, raw.text, clock.now());
     const what = `${request.method} ${url.pathname} answered ${String(raw.status)}`;
     if (limit !== null) {
-      budget?.block(limit);
+      budget?.block(limit, effect);
       throw new RateLimited(`${what}: ${limit.scope} rate limit`, limit.scope, limit.resetAt);
     }
     const detail = describeBody(raw.text);
