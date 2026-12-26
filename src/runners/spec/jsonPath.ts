@@ -51,6 +51,19 @@ export function readPath(root: unknown, path: string): unknown {
 }
 
 /**
+ * Reads a path, or several separated by commas as one object: `item.server,
+ * item.tool` gives `{ server, tool }`, without those that are absent.
+ */
+export function readFields(root: unknown, paths: string): unknown {
+  const parts = paths.split(",").map((part) => part.trim());
+  if (parts.length === 1) return readPath(root, paths);
+  const found = parts
+    .map((part) => [part.slice(part.lastIndexOf(".") + 1), readPath(root, part)] as const)
+    .filter(([, value]) => value !== undefined);
+  return found.length === 0 ? undefined : Object.fromEntries(found);
+}
+
+/**
  * True when every condition holds: the field at each path equals the expected
  * scalar, or one of the expected scalars. An empty condition set matches.
  */

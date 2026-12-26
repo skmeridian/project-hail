@@ -109,6 +109,36 @@ export const codex: AdapterSpecInput = {
         emit: "tool-result",
         fields: { id: "item.id", ok: "item.status=completed" },
       },
+      {
+        when: { type: "item.started", "item.type": "mcp_tool_call" },
+        emit: "tool",
+        fields: {
+          id: "item.id",
+          name: "item.type",
+          input: "item.server, item.tool, item.arguments",
+        },
+      },
+      {
+        when: { type: "item.completed", "item.type": "mcp_tool_call" },
+        emit: "tool-result",
+        fields: {
+          id: "item.id",
+          ok: "item.status=completed",
+          output: "item.error.message|item.result.content",
+        },
+      },
+      // The query may not be known when a search starts. It is taken from the end, so that a few
+      // searches in a row, each with an empty query, are not mistaken for the same call.
+      {
+        when: { type: "item.started", "item.type": "web_search" },
+        emit: "tool",
+        fields: { id: "item.id", name: "item.type" },
+      },
+      {
+        when: { type: "item.completed", "item.type": "web_search" },
+        emit: "tool-result",
+        fields: { id: "item.id", name: "item.type", output: "item.query, item.action" },
+      },
       // A tool without an item type of its own. It has a name and nothing else. `exec` is reported
       // when it starts, before the commands it runs; most others only when they have ended.
       {

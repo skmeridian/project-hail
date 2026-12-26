@@ -326,6 +326,36 @@ describe("codex output", () => {
     ]);
   });
 
+  it("says what an MCP server was asked and how it ended, and what was searched for", () => {
+    const started = (item: object) => ({ type: "item.started", item });
+    const completed = (item: object) => ({ type: "item.completed", item });
+    const asked = { server: "widgets", tool: "find", arguments: { part: 7 } };
+    const call = { id: "item-5", type: "mcp_tool_call", ...asked, result: null, error: null };
+    const content = [{ type: "text", text: "found" }];
+    const search = { id: "item-6", type: "web_search", call_id: "search-1" };
+    const action = { type: "search", query: "widget" };
+    const run = replay(runner, [
+      started({ ...call, status: "in_progress" }),
+      { type: "item.updated", item: { ...call, progress: "half", status: "in_progress" } },
+      completed({ ...call, result: { content, structured_content: null }, status: "completed" }),
+      completed({ ...call, error: { message: "no answer" }, status: "failed" }),
+      started({ ...search, query: "", action: { type: "other" } }),
+      completed({ ...search, query: "widget", action }),
+    ]);
+    assert.deepEqual(run.events.slice(0, 5), [
+      { kind: "tool", id: "item-5", name: "mcp_tool_call", input: asked },
+      { kind: "tool-result", id: "item-5", ok: true, output: content },
+      { kind: "tool-result", id: "item-5", ok: false, output: "no answer" },
+      { kind: "tool", id: "item-6", name: "web_search" },
+      {
+        kind: "tool-result",
+        id: "item-6",
+        name: "web_search",
+        output: { query: "widget", action },
+      },
+    ]);
+  });
+
   it("reads a run with the items a live session adds", () => {
     const warning = { id: "item-8", type: "error", message: "Widget notice.", severity: "warning" };
     const call = { id: "item-9", type: "tool_call", tool: "exec" };
