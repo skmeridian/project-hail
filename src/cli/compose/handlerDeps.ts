@@ -16,6 +16,7 @@ import {
   toAuthzOptions,
   trustedPeople,
 } from "./access.js";
+import type { EndingRepos } from "./endingRepos.js";
 import { listedRepo } from "./forges.js";
 import { stricterMode } from "./jobModes.js";
 import type { JobModes } from "./jobModes.js";
@@ -53,6 +54,8 @@ export interface HandlerDepsInput {
   readonly configNow?: () => Promise<HailConfig>;
   /** The mode source the write guard of `forges` asks, when a mode can change while a job runs. */
   readonly modes?: Pick<JobModes, "outlived" | "isLast">;
+  /** Repositories given up before the start, of which only the merge-queue entries are still taken out. */
+  readonly ending?: Pick<EndingRepos, "settingsOf">;
   readonly ownership: Pick<RepoOwnershipStore, "owner">;
   /** Connects a repository's slug to its lease key. */
   readonly identities: Pick<RepoIdentities, "leaseKeyOf">;
@@ -71,14 +74,25 @@ export interface HandlerDepsInput {
 /** What the ownership decision needs. */
 export interface OwnershipInput extends Pick<
   HandlerDepsInput,
-  "config" | "configNow" | "ownership" | "identities" | "instanceId"
+  "config" | "configNow" | "ending" | "ownership" | "identities" | "instanceId"
 > {
   readonly forges: Pick<ForgeRegistry, "ids">;
 }
 
-/** {@link ownershipOf} by the configuration the process started with, whatever the file says now. */
-export function ownershipAtStart(input: OwnershipInput, repo: RepoRef): Promise<OwnershipDecision> {
+/**
+ * {@link ownershipOf} by the configuration the process started with, whatever
+ * the file says now. One that was given up before that needs only the lease.
+ */
+export async function ownershipAtStart(
+  input: OwnershipInput,
+  repo: RepoRef,
+): Promise<OwnershipDecision> {
   const { config, forges, ownership, identities, instanceId } = input;
+  if (input.ending?.settingsOf(repo) !== undefined && forges.ids().includes(repo.forgeId)) {
+    const key = identities.leaseKeyOf(repo);
+    const allowed = { mode: "shadow", owned: true } as const;
+    return mayActOn(key, await readOwnership(ownership, key), { instanceId, repo: allowed });
+  }
   return ownershipOf({ config, forges, ownership, identities, instanceId }, repo);
 }
 
@@ -168,7 +182,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     threadKeyFor(pr, forges.defaultForgeId);
 
   const settingsFor = (repo: RepoRef): RepoSettings | null => {
-    const settings = listedRepo(config, repo);
+    const settings = listedRepo(config, repo) ?? input.ending?.settingsOf(repo);
     const forge = config.forges[repo.forgeId];
     if (settings === undefined || forge === undefined) return null;
     const host = forges.get(repo.forgeId);

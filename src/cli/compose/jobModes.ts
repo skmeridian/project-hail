@@ -8,6 +8,8 @@ import { prRefFromThreadKey, repoKeyFor } from "../../forge/types.js";
 import type { WriteMode } from "../../forge/writeGuard.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import type { ConfigNow } from "./configNow.js";
+import { NONE_ENDING } from "./endingRepos.js";
+import type { EndingRepos } from "./endingRepos.js";
 import { listedRepo, writeModeFor } from "./forges.js";
 import type { LastLook } from "./lastLooks.js";
 
@@ -51,6 +53,9 @@ interface Job {
  *   ({@link lastLookOf}, ADR 0012): the look that takes Hail's entry out of
  *   the merge queue, in shadow mode, whose only write that is, and the notice
  *   that this failed, in the mode the process started with.
+ * - A repository that was given up before this process started (`ending`) is
+ *   off for every other job, whatever the file says later. Its notice is
+ *   posted: only an entry that Hail made in `live` is ever on record.
  */
 export class JobModes {
   private readonly job = new AsyncLocalStorage<Job>();
@@ -61,6 +66,7 @@ export class JobModes {
     /** The configuration as its file says now. */
     readonly current: ConfigNow,
     private readonly log: Logger,
+    private readonly ending: Pick<EndingRepos, "includes"> = NONE_ENDING,
   ) {
     this.started = writeModeFor(first);
   }
@@ -78,9 +84,11 @@ export class JobModes {
   /**
    * True when the file, as it was read last, switched off or no longer lists
    * a repository that this process started to serve. One that is routed to
-   * another instance is that instance's work, and so are its entries.
+   * another instance is that instance's work, and so are its entries. Also
+   * true for one that was given up before the start and is only being ended.
    */
   gaveUp(repo: RepoRef): boolean {
+    if (this.ending.includes(repo)) return true;
     if (this.started(repo) === "off") return false;
     const listed = listedRepo(this.current.known(), repo);
     return listed === undefined || (listed.owned && listed.mode === "off");
@@ -124,7 +132,8 @@ export class JobModes {
         const repo = prRefFromThreadKey(ctx.job.threadKey, this.first.default_forge)?.repo;
         if (repo !== undefined) {
           if (this.gaveUp(repo) && (await isLastLook(ctx.job))) {
-            const mode = ctx.job.kind === "run.notice" ? this.started(repo) : "shadow";
+            const live = this.ending.includes(repo) ? "live" : this.started(repo);
+            const mode = ctx.job.kind === "run.notice" ? live : "shadow";
             job.told.set(this.keyOf(repo), { repo, mode, last: true });
           }
           // Told now: when the file changes after this, the job is handed back and not just ended.
