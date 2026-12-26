@@ -8,7 +8,6 @@ import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { FailureVerdict } from "../../runners/types.js";
-import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
@@ -30,6 +29,7 @@ import type { ShownText } from "./threadVoices.js";
 import { judgeFixSize, markUnjudged } from "./fixSize.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
+import { PUSH_NOT_SENT, notePushOutcome, pushUnlessStopped } from "./pushLeave.js";
 import type { StoredFinding } from "./reviewPrompt.js";
 import {
   heldStop,
@@ -42,7 +42,7 @@ import {
 } from "./shared.js";
 import { SHARED_BRANCH, sharedHead } from "./sharedHead.js";
 import { leftBehind, stillUnpushed } from "./reviewSubject.js";
-import { watchRuns } from "./runWatch.js";
+import { endOnOff, watchRuns } from "./runWatch.js";
 import { unpushedFixJob } from "./shadowLoop.js";
 import { stepJob } from "./stages.js";
 import { noteLeftQueue } from "./leftQueue.js";
@@ -412,15 +412,37 @@ export async function finishInCheckout(
       await size?.record(null);
     }
   }
-  // The ownership is asked again inside the send, after the lease and right before the commits leave.
-  const push = await withFurtherSendCheck(stillOwned, () =>
-    checkout.push(live ? "send" : "dry-run", commit),
+  // The same reads as the last look before this push, plus an unhandled off: consent, then
+  // the off, then a hold. Whatever cannot be read throws, so nothing is sent.
+  const leavingLook = async (): Promise<OutcomeWithFollowUps | null> => {
+    const consent = await readConsentOrRetry(deps.kit, pr);
+    if (!consent.granted) return withoutConsent(consent);
+    await endOnOff(deps.kit, ctx, scope, threadKey);
+    const now = await host.prs.get(pr);
+    return heldStop(deps.kit, scope, at, ctx.log, "push", now);
+  };
+  // Ownership is asked again inside the send. Right before the commits leave, those reads
+  // run once more, and only while this push is live.
+  const ended = { threadKey, kind: FIX_PUSH_OUTCOME_EFFECT, key: commit, head: commit };
+  const settles = live && commit !== headSha;
+  const sent = await pushUnlessStopped(
+    stillOwned,
+    live,
+    () => leavingLook(),
+    () => checkout.push(live ? "send" : "dry-run", commit),
+    async () => {
+      if (!settles) return;
+      await notePushOutcome(deps.kit, scope, ended, PUSH_NOT_SENT);
+      // Left null, the round looks like one whose landing is not known.
+      await size?.record(false);
+    },
   );
+  if (!sent.sent) return sent.outcome;
+  const push = sent.value;
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
-  if (live && commit !== headSha && push.kind !== "unknown") {
+  if (settles && push.kind !== "unknown") {
     // Without this, a push that was refused looks like one nobody knows the end of (`headAuthors`).
-    const ended = { threadKey, kind: FIX_PUSH_OUTCOME_EFFECT, key: commit, head: commit };
-    await markDone(deps.kit, scope, ended, { outcome: push.kind });
+    await notePushOutcome(deps.kit, scope, ended, push.kind);
   }
   // An unknown outcome stays unknown: whoever adds up the rounds asks the code host.
   if (live && push.kind !== "unknown") await size?.record(push.kind === "pushed");

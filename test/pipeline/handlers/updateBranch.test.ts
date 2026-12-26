@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
+import { HostError } from "../../../src/forge/types.js";
 import type { JobKind } from "../../../src/core/types.js";
 import {
   authorsOf,
@@ -290,6 +291,82 @@ test("reads consent, ownership and the head again before the push", async (t) =>
     assert.equal(outcome.kind, "superseded");
     assert.deepEqual(outcome.followUps?.[0]?.payload, { headSha: "9".repeat(40) });
     assert.deepEqual(pushes(w), []);
+  });
+});
+
+/** The fields a stop is judged by: the same ones whether the last look was before the push or inside it. */
+const shape = (outcome: OutcomeWithFollowUps) => ({
+  kind: outcome.kind,
+  reason: outcome.reason,
+  summary: outcome.summary,
+  followUps: followUpKinds(outcome),
+});
+
+test("asks again inside the push, after the commits are inspected", async (t) => {
+  const like = async (before: (w: World) => void, during: (w: World) => void): Promise<void> => {
+    const early = behind();
+    early.sync.onMerged = () => before(early);
+    const late = behind();
+    late.sync.duringInspect = () => during(late);
+    const first = await run(early);
+    const second = await run(late);
+    assert.deepEqual(shape(second), shape(first));
+    assert.deepEqual(pushes(late), []);
+    assert.notEqual(late.head(), MERGED);
+  };
+  await t.test("consent withdrawn during the inspection", async () => {
+    const take = (w: World): void => w.revokeConsent();
+    await like(take, take);
+  });
+  await t.test("an off written during the inspection", async () => {
+    const say = (w: World): void => {
+      w.host.addComment({ kind: "pr", ...w.pr }, MONA, "bot:off");
+    };
+    await like(say, say);
+  });
+  await t.test("a hold placed during the inspection", async () => {
+    const hold = (w: World): void => {
+      w.host.editPr(w.pr, { body: "bot:hold-merge until Friday" });
+    };
+    await like(hold, hold);
+  });
+  await t.test("a read that fails during the inspection", async () => {
+    const fail = (w: World): void => w.host.fail("comments.list", "transient");
+    const early = behind();
+    early.sync.onMerged = () => fail(early);
+    const late = behind();
+    late.sync.duringInspect = () => fail(late);
+    const first = await run(early).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    const second = await run(late).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    assert.ok(first instanceof HostError);
+    assert.ok(second instanceof HostError);
+    assert.equal(second.kind, first.kind);
+    assert.equal(second.retryClass, "transient");
+    assert.deepEqual(pushes(late), []);
+  });
+  await t.test("nothing withdrawn during the inspection", async () => {
+    const w = behind();
+    let reads = 0;
+    w.sync.duringInspect = () => {
+      reads = -w.host.callsTo("prs.get").length;
+    };
+    w.sync.duringPush = () => {
+      reads += w.host.callsTo("prs.get").length;
+    };
+    const outcome = await run(w);
+    assert.equal(outcome.reason, "branch-updated");
+    assert.deepEqual(pushes(w), ["push:send"]);
+    assert.equal(
+      reads,
+      3,
+      "the leaving look reads the pull request once, not also on the earlier ask",
+    );
   });
 });
 

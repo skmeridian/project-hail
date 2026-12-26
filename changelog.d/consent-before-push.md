@@ -1,0 +1,1 @@
+Fixed: A push of a fix, a base merge, or a resolved conflict reads consent, an unhandled off, and holds again immediately before the commits leave, and sends nothing when any of those say no or cannot be read.
