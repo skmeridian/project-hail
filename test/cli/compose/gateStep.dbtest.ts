@@ -33,6 +33,7 @@ describe("the operator's stop, as the worker's merge step reads it", { skip }, (
       log: new MemoryLogger(),
       runtimeConfig: new PgRuntimeConfigStore(db),
       registry: { spans: () => [] },
+      effects: { get: unasked },
     }).facts;
 
   it("follows `hail kill-switch` at once, in both directions", async () => {

@@ -26,6 +26,7 @@ describe("what is in the way of a queued merge", () => {
   it("is a trusted request for changes too, when that starts the fixer", () => {
     const role = { unread: false, trusted: true, listed: true, writes: "yes" } as const;
     const request = { reviewId: "7", accountId: "42", submittedAt: "2026-01-01T12:00:00Z" };
+    const { secrets, vulnerabilities } = passingInputs();
     const facts = (startsFixer: boolean): GateFacts => ({
       snapshot: passingSnapshot({
         changeRequests: readable({
@@ -36,7 +37,7 @@ describe("what is in the way of a queued merge", () => {
       ...{
         inputs: passingInputs(),
         rules: RULES,
-        scans: { ask: null },
+        scans: { secrets, vulnerabilities, ask: null },
         newComments: null,
         off: false,
       },

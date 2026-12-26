@@ -38,7 +38,7 @@ import { createReviewReads, createReviewWrites } from "./reviews.js";
 import type { GitHubReviewReads, GitHubReviewWrites } from "./reviews.js";
 import { createReviewThreads } from "./threads.js";
 import { createGitHubWebhookSource } from "./webhook.js";
-import { createUnsignedCommits } from "./unsignedCommits.js";
+import { createPullCommits, createUnsignedCommits } from "./unsignedCommits.js";
 
 /** Configuration of one GitHub instance. */
 export interface GitHubCodeHostOptions {
@@ -110,7 +110,7 @@ export interface GitHubCodeHost extends CodeHost {
   readonly kind: "github";
   readonly prs: GitHubPullRequestReads &
     GitHubPullRequestWrites &
-    Required<Pick<PullRequests, "lastPusher" | "unsignedCommits">>;
+    Required<Pick<PullRequests, "commits" | "lastPusher" | "unsignedCommits">>;
   readonly comments: CommentReads & CommentWrites;
   readonly reviews: GitHubReviewReads &
     Partial<GitHubReviewWrites> &
@@ -197,6 +197,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       ...pullReads,
       lastPusher: createLastPusher(api),
       unsignedCommits: createUnsignedCommits(api),
+      commits: createPullCommits(api),
       ...createPullRequestWrites({ api, reads: pullReads, pacer, deleteBranch }),
     },
     comments: { ...createCommentReads(api), ...createCommentWrites(api, pacer) },
