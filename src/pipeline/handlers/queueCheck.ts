@@ -209,7 +209,8 @@ async function tellRefused(
  *
  * Asked for at every look of an entry that something stops, and not only when its own success
  * goes back: the job may have died in between, and an entry whose look was running then has no
- * planned look to wake and may have read the earlier success. The next look here finds it.
+ * planned look to wake and may have read the earlier success. The next look here finds it. Where none follows, as after an
+ * `off`, the next planned look of that entry does, because it reads this one's check.
  */
 async function wakeBehind({ deps, scope }: QueueLook, { behind }: QueueLine): Promise<NewJob[]> {
   const jobs: NewJob[] = [];
