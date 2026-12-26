@@ -14,8 +14,8 @@ import type { DiskSpace } from "../util/diskSpace.js";
 import { measureTree, readDiskSpace } from "../util/diskSpace.js";
 import { isInside, isInsideOrEqual, removeTree } from "../util/fsRemove.js";
 import { evaluateDisk, planJanitor } from "./janitor.js";
-import type { ManagedRoot } from "./janitorScan.js";
-import { assertUsableRoots, localPathLocators, measureResources, scanRoot } from "./janitorScan.js";
+import type { ManagedRoot, RootState } from "./janitorScan.js";
+import { assertUsableRoots, measureResources, rootState, scanRoot } from "./janitorScan.js";
 import type {
   DiskVerdict,
   JanitorAction,
@@ -24,10 +24,10 @@ import type {
   OwnerLiveness,
 } from "./janitorTypes.js";
 import type { CleanupLog, Removers } from "./resourceTracking.js";
-import { isRunningKind, mayWriteTo } from "./janitorPlanning.js";
+import { isRunningKind, mayWriteTo, pathLocators } from "./janitorPlanning.js";
 import { pathRemovers, releaseResource } from "./resourceTracking.js";
 import type { OwnerRef, ResourceRecord, ResourceStore } from "./resources.js";
-import { LEASED_OWNER_KINDS, PATH_KINDS, ownerKey } from "./resources.js";
+import { LEASED_OWNER_KINDS, PATH_KINDS, SHARED_STORE_KINDS, ownerKey } from "./resources.js";
 
 /**
  * Answers which leased owners (jobs, agent runs) are alive. The janitor asks
@@ -69,6 +69,8 @@ export interface JanitorDeps {
   readonly runs: LostRunMarker;
   /** This machine's identity in the ledger. */
   readonly host: string;
+  /** This installation's id, as the marker files name it. */
+  readonly installation: string;
   /** The directories the bot owns. They must not contain one another. */
   readonly roots: readonly ManagedRoot[];
   readonly policy: JanitorPolicy;
@@ -78,12 +80,30 @@ export interface JanitorDeps {
    * root-confined remover.
    */
   readonly removers?: Removers;
+  /**
+   * True when the worker that started the process of a row still runs. Such a
+   * worker ends the process itself, also after its claim ran out, so the
+   * process and the files without a live owner wait for a later run. Absent:
+   * no worker is looked for.
+   */
+  readonly starterLives?: (row: ResourceRecord) => Promise<boolean>;
+  /**
+   * Takes the lock under which a shared store (a `cache` row, or an entry of
+   * a `cache` or `deps` root) is used, by its path, without waiting. Null when
+   * somebody holds it: the store is then kept for a later run.
+   */
+  readonly lockStore: (target: string) => Promise<(() => Promise<void>) | null>;
   /** Run after the removals of a real (not dry) run. A failure is logged, not fatal. */
   readonly maintenance?: readonly MaintenanceTask[];
   readonly log?: CleanupLog;
   readonly now?: () => Date;
   /** Reads free space; injectable for tests. */
   readonly readDisk?: (target: string) => Promise<DiskSpace | null>;
+  /**
+   * Reads the free space that the verdict stored for this host is judged on,
+   * which must be what its workers read too. Absent: `readDisk`.
+   */
+  readonly readHostDisk?: () => Promise<DiskSpace | null>;
 }
 
 /** Options for one run. */
@@ -177,7 +197,8 @@ async function removeUntracked(
   action: Extract<JanitorAction, { type: "remove-path" }>,
   scannedMtimeMs: number | undefined,
 ): Promise<Outcome> {
-  const live = await deps.store.list({ host: deps.host });
+  // Every host's rows: another worker may use the same volume.
+  const live = await deps.store.list();
   const claimed = live.some(
     (row) =>
       PATH_KINDS.has(row.kind) &&
@@ -198,6 +219,35 @@ async function removeUntracked(
     bytes: result.bytes,
     detail: `${String(result.failureCount)} entries could not be removed (first: ${code})`,
   };
+}
+
+/** The path of a shared store an action removes; null for anything else. */
+function sharedStoreOf(action: JanitorAction): string | null {
+  if (action.type === "release") {
+    return SHARED_STORE_KINDS.has(action.kind) && action.locator !== "" ? action.locator : null;
+  }
+  if (action.type === "forget") return null;
+  return action.role === "cache" || action.role === "deps" ? action.path : null;
+}
+
+/** Carries out one action, holding the store's lock where it needs one. */
+async function performLocked(
+  deps: JanitorDeps,
+  removers: Removers,
+  action: JanitorAction,
+  scannedMtimeMs: number | undefined,
+): Promise<Outcome> {
+  const store = sharedStoreOf(action);
+  if (store === null) return perform(deps, removers, action, scannedMtimeMs);
+  const unlock = await deps.lockStore(store);
+  if (unlock === null) return { status: "skipped", bytes: 0, detail: "in use" };
+  try {
+    return await perform(deps, removers, action, scannedMtimeMs);
+  } finally {
+    await unlock().catch((error: unknown) => {
+      deps.log?.event("gc.lock.lost", { target: store, error: message(error) });
+    });
+  }
 }
 
 async function perform(
@@ -283,14 +333,14 @@ export async function runJanitor(
   const dryRun = options.dryRun === true;
   const readDisk = deps.readDisk ?? readDiskSpace;
   const diskPath = (deps.roots.find((root) => root.role === "work") ?? deps.roots[0])?.path;
+  const states = new Map<ManagedRoot, RootState>();
+  for (const root of deps.roots) states.set(root, await rootState(root.path, deps.installation));
+  // Nothing at all is deleted through a link or from another installation, not even what a row names.
+  const removable = [...states]
+    .filter(([, state]) => state === "ours" || state === "unmarked")
+    .map(([root]) => root.path);
   // Path kinds always use the confined remover; it cannot be overridden.
-  const removers = {
-    ...deps.removers,
-    ...pathRemovers(
-      deps.roots.map((root) => root.path),
-      deps.host,
-    ),
-  };
+  const removers = { ...deps.removers, ...pathRemovers(removable, deps.host) };
 
   if (!dryRun) {
     await deps.store.heartbeatHost(deps.host);
@@ -299,9 +349,9 @@ export async function runJanitor(
   const resources = await deps.store.list();
   const owners = await readLiveness(deps, resources);
   const hosts = await deps.store.listHosts();
-  const tracked = localPathLocators(resources, deps.host);
+  const tracked = pathLocators(resources);
   const listings = [];
-  for (const root of deps.roots) listings.push(await scanRoot(root, tracked));
+  for (const [root, state] of states) listings.push(await scanRoot(root, tracked, state));
   const measured = await measureResources(resources, deps.host, listings);
   const disk = diskPath === undefined ? null : await readDisk(diskPath);
 
@@ -326,6 +376,23 @@ export async function runJanitor(
     }
   }
 
+  let kept = false;
+  /**
+   * True for a process whose worker still runs, and from then on for every
+   * row without a live owner: a process belongs to a run and its checkout to
+   * a job, so which files it writes to is not told by the rows. Processes
+   * come first in a plan. In doubt a process stays: a list that cannot be
+   * read could not confirm its end either.
+   */
+  const inHand = async (row: ResourceRecord): Promise<boolean> => {
+    if (row.kind === "process") {
+      const lives = (await deps.starterLives?.(row).catch(() => true)) ?? false;
+      kept ||= lives;
+      return lives;
+    }
+    return kept;
+  };
+
   const items: JanitorItem[] = [];
   const byId = new Map(resources.map((row) => [row.id, row]));
   // Processes and containers this run tried to stop and could not confirm stopped.
@@ -343,16 +410,20 @@ export async function runJanitor(
     } else if (row !== undefined && unstopped.some((runner) => mayWriteTo(runner, row))) {
       // Never delete under a writer that may still be alive; retried next run.
       outcome = { status: "skipped", bytes: 0, detail: "its process could not be stopped" };
+    } else if (row !== undefined && action.reason === "owner-gone" && (await inHand(row))) {
+      outcome = { status: "skipped", bytes: 0, detail: "a worker that started a process runs" };
     } else {
       const mtime =
         action.type === "remove-path" ? scannedMtime.get(path.resolve(action.path)) : undefined;
       // One action failing (even a refusal to touch an unsafe path) must not
       // stop the rest of the cleanup.
-      outcome = await perform(deps, removers, action, mtime).catch((error: unknown): Outcome => ({
-        status: "failed",
-        bytes: 0,
-        detail: message(error),
-      }));
+      outcome = await performLocked(deps, removers, action, mtime).catch(
+        (error: unknown): Outcome => ({
+          status: "failed",
+          bytes: 0,
+          detail: message(error),
+        }),
+      );
     }
     if (row !== undefined && isRunningKind(row) && outcome.status !== "done") unstopped.push(row);
     items.push({ action, ...outcome });
@@ -374,7 +445,8 @@ export async function runJanitor(
       });
     }
     const used = plan.disk.usedBytes === null ? null : Math.max(plan.disk.usedBytes - bytes, 0);
-    const free = diskPath === undefined ? null : await readDisk(diskPath);
+    const readAfter = deps.readHostDisk ?? (() => readDisk(diskPath ?? ""));
+    const free = await readAfter();
     diskAfter = evaluateDisk(free, used, deps.policy.disk);
     await announceDisk(deps, diskAfter);
   }
@@ -415,15 +487,13 @@ export async function checkDiskForAgentJobs(
     readonly diskPath: string;
   },
 ): Promise<AgentDiskCheck> {
-  const disk = await (deps.readDisk ?? readDiskSpace)(deps.diskPath);
-  let verdict = evaluateDisk(disk, null, deps.policy.disk);
-  if (verdict.acceptAgentJobs) {
-    const known = (await deps.store.listHosts()).find((host) => host.host === deps.host);
-    // Only a janitor run can clear an over-budget verdict: it alone measures usage.
-    if (known?.diskBlocked === "max-disk") {
-      verdict = { ...verdict, acceptAgentJobs: false, reason: "max-disk" };
-    }
+  const known = (await deps.store.listHosts()).find((host) => host.host === deps.host);
+  // Only a janitor run can replace an over-budget verdict: it alone measures usage.
+  if (known?.diskBlocked === "max-disk") {
+    return { accept: false, reason: "max-disk", announce: false };
   }
+  const disk = await (deps.readDisk ?? readDiskSpace)(deps.diskPath);
+  const verdict = evaluateDisk(disk, null, deps.policy.disk);
   const announce = await announceDisk(deps, verdict);
   return { accept: verdict.acceptAgentJobs, reason: verdict.reason, announce };
 }

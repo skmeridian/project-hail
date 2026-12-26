@@ -5,7 +5,7 @@ import type { HailConfig } from "../../config/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import type { CheckRun } from "../../pipeline/handlers/fixPorts.js";
 import { parseDuration } from "../../util/duration.js";
-import { withCleanTree } from "../../workspace/cleanTree.js";
+import { LinkLeadsOutError, withCleanTree } from "../../workspace/cleanTree.js";
 import type { CleanTreeDeps } from "../../workspace/cleanTree.js";
 import type { Workspace } from "../../workspace/types.js";
 import { bytes } from "./host.js";
@@ -87,13 +87,15 @@ export interface FixCheckOptions extends HostCommandDeps, CleanTreeDeps {
  * - They get the agents' environment allowlist and no credential, a time
  *   limit each, and are gone with their directory before this resolves.
  * - `failed` is only a command that ran to its end and said so. One that did
- *   not start or was stopped, and a failed setup, are `unknown`.
+ *   not start or was stopped, a failed setup, and a commit with a link that
+ *   leads out of the copy, are `unknown`.
  */
 export function createFixChecks(options: FixCheckOptions): RunFixChecks {
   return async ({ workspace, commit, jobId, signal, onActivity }) => {
     const { setup, commands, maxOutputChars } = options.settingsFor(workspace.repo);
-    if (commands.length === 0) return { kind: "none" };
-    return withCleanTree(options, { workspace, commit, jobId, signal }, async (tree) => {
+    const [first] = [...setup, ...commands];
+    if (commands.length === 0 || first === undefined) return { kind: "none" };
+    return withCleanTree<CheckRun>(options, { workspace, commit, jobId, signal }, async (tree) => {
       const env = await commandEnv(options, tree);
       const steps = [
         ...setup.map((command) => ({ command, isSetup: true })),
@@ -119,6 +121,10 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
         return { kind: "unknown", name, why };
       }
       return { kind: "passed" };
+    }).catch((error: unknown): CheckRun => {
+      if (!(error instanceof LinkLeadsOutError)) throw error;
+      options.log.event("fix.check.refused", { reason: "link-leads-out", link: error.link });
+      return { kind: "unknown", name: first.name, why: "link-leads-out" };
     });
   };
 }

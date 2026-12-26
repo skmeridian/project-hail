@@ -2,7 +2,7 @@ import { commandAuthors } from "../forge/types.js";
 import type { Actor, Comment } from "../forge/types.js";
 import { holdMarks } from "../util/holdTag.js";
 import type { HoldMark } from "../util/holdTag.js";
-import { INSTRUCTION_PREFIX, mentionsTag, scanProse } from "../util/tags.js";
+import { INSTRUCTION_PREFIX, mentionsTag, scanProse, surelyBegins } from "../util/tags.js";
 
 import type { BodyTrust, IgnoredSpecLines } from "./types.js";
 
@@ -146,6 +146,7 @@ export interface BodyProvenance {
  */
 function instructionLines(text: string): string[] {
   return scanProse(text)
+    .filter(surelyBegins)
     .filter((line) => !line.inert)
     .map((line) => line.text);
 }
@@ -179,13 +180,18 @@ function clip(text: string): string {
  * mistyped must still count.
  */
 function markerValues(lines: readonly string[], tag: string): string[] {
-  const marker = new RegExp(`<!--[ \\t]*${escapeRegExp(tag)}(?:[ \\t]+(.*?))?[ \\t]*-->`, "gu");
+  const start = new RegExp(`<!--[ \\t]*${escapeRegExp(tag)}(?=[ \\t]|-->)`, "gu");
   const values: string[] = [];
   for (const line of lines) {
-    for (const match of line.matchAll(marker)) {
-      const rest = match[1] ?? "";
+    start.lastIndex = 0;
+    while (values.length < MAX_BODY_ITEMS && start.test(line)) {
+      const end = line.indexOf("-->", start.lastIndex);
+      // No marker after this one can have an end either.
+      if (end < 0) break;
+      const rest = line.slice(start.lastIndex, end);
       const quoted = /"([^"]*)"/u.exec(rest)?.[1];
-      if (values.length < MAX_BODY_ITEMS) values.push(clip(quoted ?? rest));
+      values.push(clip(quoted ?? rest));
+      start.lastIndex = end + "-->".length;
     }
   }
   return values;

@@ -101,6 +101,40 @@ describe("runJanitor: processes, branches and other non-path kinds", () => {
     await world.destroy();
   });
 
+  it("leaves a process whose worker still runs, and the files of ended jobs with it", async () => {
+    const world = await makeWorld(temp);
+    const ws = await world.workspace("ws", job("41"));
+    const owner: OwnerRef = { kind: "run", id: "run-1" };
+    await world.store.register({ kind: "process", locator: "4242", host: HOST, owner });
+    world.advance(HOUR);
+    const killed: string[] = [];
+    const pass = (starterLives: () => Promise<boolean>) =>
+      runJanitor(
+        world.deps({
+          starterLives,
+          removers: {
+            process: ({ locator }) => {
+              killed.push(locator);
+              return Promise.resolve({ removed: true });
+            },
+          },
+        }),
+      );
+
+    for (const lives of [() => Promise.resolve(true), () => Promise.reject(new Error("no list"))]) {
+      assert.deepEqual(outcome(await pass(lives)), [
+        "skipped owner-gone 4242",
+        "skipped owner-gone ws",
+      ]);
+    }
+    assert.deepEqual([killed, await exists(ws.locator)], [[], true]);
+
+    const last = await pass(() => Promise.resolve(false));
+    assert.deepEqual(outcome(last), ["done owner-gone 4242", "done owner-gone ws"]);
+    assert.deepEqual([killed, await exists(ws.locator)], [["4242"], false]);
+    await world.destroy();
+  });
+
   it("does not delete a path whose process could not be stopped, and does the rest", async () => {
     const world = await makeWorld(temp);
     const ws = await world.workspace("ws", job("41"));
@@ -207,6 +241,18 @@ describe("runJanitor: pruning, stores and the disk budget", () => {
     await world.destroy();
   });
 
+  it("removes the directory of a pull request some time after its last log", async () => {
+    const world = await makeWorld(temp);
+    const dir = path.join(world.transcripts, "pr-7");
+    await writeFile(path.join(dir, "run.log"), 300);
+    await age(path.join(dir, "run.log"), 20 * DAY);
+    assert.deepEqual(outcome(await runJanitor(world.deps())), ["done prune-age run.log"]);
+    world.advance(4 * DAY);
+    assert.deepEqual(outcome(await runJanitor(world.deps())), ["done prune-age pr-7"]);
+    assert.equal(await exists(dir), false);
+    await world.destroy();
+  });
+
   it("removes a finished transcript that escaped its size cap", async () => {
     const world = await makeWorld(temp);
     await writeFile(path.join(world.transcripts, "runaway.jsonl"), 5000);
@@ -249,6 +295,38 @@ describe("runJanitor: pruning, stores and the disk budget", () => {
     const afterwards = await runJanitor(world.deps());
     assert.deepEqual(outcome(afterwards), ["done store-idle widgets.git"]);
     assert.equal(await exists(mirror), false);
+    await world.destroy();
+  });
+
+  it("removes a shared store only under its lock, and keeps one that is in use", async () => {
+    const world = await makeWorld(temp);
+    const locator = path.join(world.cache, "m-widgets.git");
+    const row = await world.store.register({
+      kind: "cache",
+      locator,
+      host: HOST,
+      owner: { kind: "host", id: HOST },
+      expiresAt: new Date(Date.now() + MINUTE),
+    });
+    await writeFile(path.join(locator, "pack"), 100);
+    world.advance(HOUR);
+
+    const busy = await runJanitor(world.deps({ lockStore: () => Promise.resolve(null) }));
+    assert.deepEqual(outcome(busy), ["skipped expired m-widgets.git"]);
+    assert.equal(busy.items[0]?.detail, "in use");
+    assert.equal((await world.store.get(row.id))?.state, "active");
+
+    const order: string[] = [];
+    const lockStore = async (target: string) => {
+      order.push(`lock ${path.basename(target)} ${String(await exists(target))}`);
+      return async () => {
+        order.push(`unlock ${String(await exists(target))}`);
+      };
+    };
+    assert.deepEqual(outcome(await runJanitor(world.deps({ lockStore }))), [
+      "done expired m-widgets.git",
+    ]);
+    assert.deepEqual(order, ["lock m-widgets.git true", "unlock false"]);
     await world.destroy();
   });
 
@@ -328,10 +406,41 @@ describe("checkDiskForAgentJobs", () => {
     await world.destroy();
   });
 
-  it("does not block on a disk it cannot read", async () => {
+  it("keeps the over-budget verdict when the disk is also short of space or unreadable", async () => {
     const world = await makeWorld(temp);
-    const deps = { ...world.deps({ readDisk: () => Promise.resolve(null) }), diskPath: world.work };
+    await world.store.setDiskBlocked(HOST, "max-disk");
+    for (const disk of [null, { totalBytes: 100 * GB, freeBytes: 1 }]) {
+      const deps = {
+        ...world.deps({ readDisk: () => Promise.resolve(disk) }),
+        diskPath: world.work,
+      };
+      await checkDiskForAgentJobs(deps);
+    }
+    const [host] = await world.store.listHosts();
+    assert.equal(host?.diskBlocked, "max-disk");
+    await world.destroy();
+  });
+
+  it("refuses while the disk cannot be read, says so once, and does not flap with the janitor", async () => {
+    const world = await makeWorld(temp);
+    let disk: { totalBytes: number; freeBytes: number } | null = null;
+    const readHostDisk = () => Promise.resolve(disk);
+    const deps = { ...world.deps({ readHostDisk, readDisk: readHostDisk }), diskPath: world.work };
+    for (let n = 0; n < 3; n += 1) {
+      const { accept, reason } = await checkDiskForAgentJobs(deps);
+      assert.deepEqual([accept, reason], [false, "disk-unreadable"]);
+      // The janitor can read the disk it cleans; the host's verdict is still about both.
+      const readDisk = () => Promise.resolve({ totalBytes: 100 * GB, freeBytes: 50 * GB });
+      await runJanitor(world.deps({ readHostDisk, readDisk }));
+    }
+    const said = () => world.events.filter(({ name }) => name.startsWith("disk."));
+    assert.deepEqual(
+      said().map(({ name, fields }) => [name, fields["reason"]]),
+      [["disk.blocked", "disk-unreadable"]],
+    );
+    disk = { totalBytes: 100 * GB, freeBytes: 50 * GB };
     assert.equal((await checkDiskForAgentJobs(deps)).accept, true);
+    assert.equal(said().at(-1)?.name, "disk.recovered");
     await world.destroy();
   });
 });
