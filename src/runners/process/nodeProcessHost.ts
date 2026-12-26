@@ -100,7 +100,8 @@ const realClock: ProcessClock = {
   },
 };
 
-const realFs: CommandFs = {
+/** The file system of this machine, for {@link resolveCommand}. */
+export const nodeCommandFs: CommandFs = {
   isFile: (file) => {
     try {
       return statSync(file).isFile();
@@ -184,7 +185,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
   const platform = options.platform ?? process.platform;
   const clock = options.clock ?? realClock;
   const killer = options.killer ?? createTreeKiller({ platform });
-  const commandFs = options.commandFs ?? realFs;
+  const commandFs = options.commandFs ?? nodeCommandFs;
   const exitCloseGraceMs = options.exitCloseGraceMs ?? 5_000;
   const trackIntervalMs = options.trackIntervalMs ?? (platform === "win32" ? 30_000 : 10_000);
   // Null on Windows: there is no sweep by working directory there.

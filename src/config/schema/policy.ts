@@ -177,10 +177,13 @@ export const fix = z
  * `user:<id>` for a status an account posted. Always the stable id: anyone
  * can report a check under any name.
  */
+export const CHECK_SOURCE_ID =
+  /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u;
+
 const checkSource = z
   .string()
   .regex(
-    /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u,
+    CHECK_SOURCE_ID,
     "must be the stable id of the producer: app:<id>, app:<id>:workflow:<path> or user:<id>, never a name",
   );
 
