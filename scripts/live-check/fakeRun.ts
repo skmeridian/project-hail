@@ -59,6 +59,7 @@ export function fakeRun(): RunContext & { readonly fake: FakeCodeHost } {
     const view = await fake.prs.get(ref);
     if (view.state !== "open") return;
     await fake.prs.merge(ref, { method: "merge", expectedHead: view.headSha });
+    fake.setBranch(repo, view.baseBranch, pending.sha, [view.headSha]);
     fake.setQueueRemoval(ref, {
       at: "2020-01-01T00:00:00.000Z",
       reason: "merged",

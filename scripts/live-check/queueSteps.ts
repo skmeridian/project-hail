@@ -12,6 +12,7 @@ import { QUEUE_FILE, RULES_BRANCH, RULES_CHECK } from "./safety.js";
 import { NotTriedError, QUEUE_MERGE_LOOKS, TITLE, branchesOf, need, settle, yes } from "./steps.js";
 import type { RunContext, Step } from "./steps.js";
 
+const yesNo = (good: boolean): string => (good ? "yes" : "no");
 const branchOf = (run: string): string => branchesOf(`${run}/queue`).head;
 
 /** What a read says about the entry, once there is one or none as wanted. */
@@ -137,7 +138,13 @@ export const QUEUE_STEPS: readonly Step[] = [
   {
     ...{ op: "set-up", what: "the commit the queue built", expected: "ok" },
     run: async (context) => {
-      const sha = await queueCommitOf(context);
+      // GitHub builds it some time after the entry is made.
+      const sha = await settle(
+        context,
+        () => queueCommitOf(context),
+        (found) => found !== null,
+        QUEUE_MERGE_LOOKS,
+      );
       if (sha !== null) context.queueSha = sha;
       return yes(sha !== null, "one queue commit for this pull request");
     },
@@ -173,47 +180,31 @@ export const QUEUE_STEPS: readonly Step[] = [
     ...{ op: "set-up", what: "merged by the queue", expected: "ok" },
     run: async (context) => {
       const { pr } = need(context.queued);
+      // Without the check on the queue's commit nothing merges, so there is nothing to wait for.
+      const built = need(context.queueSha);
       const { host, repo } = context;
       const queue = need(host.mergeQueue);
+      const look = async () => ({
+        pull: await host.prs.get(pr),
+        entry: await queue.entry(pr),
+        tip: await host.repo.branchHead(repo, RULES_BRANCH),
+        removal: (await queue.lastRemoval?.(pr)) ?? null,
+      });
       const seen = await settle(
         context,
-        async () => ({
-          pull: await host.prs.get(pr),
-          entry: await queue.entry(pr),
-          tip: await host.repo.branchHead(repo, RULES_BRANCH),
-          removal: (await queue.lastRemoval?.(pr)) ?? null,
-        }),
-        (row) => row.pull.state === "merged" && row.entry === null,
+        look,
+        (row) => row.pull.state === "merged" && row.entry === null && row.tip === built,
         QUEUE_MERGE_LOOKS,
       );
-      const reason = seen.removal?.reason ?? "none";
-      context.notes.push(`The queue's last removal says: ${reason}`);
+      const named = yesNo(seen.pull.mergeCommit !== undefined);
+      context.notes.push(`The read of the merged pull request names its merge commit: ${named}`);
+      context.notes.push(`The queue's last removal says: ${seen.removal?.reason ?? "none"}`);
       return [
         yes(seen.pull.state === "merged", "merged"),
-        yes(
-          seen.pull.mergeCommit !== undefined && seen.tip === seen.pull.mergeCommit,
-          "on the rules branch",
-        ),
+        // The queue moves the branch to the very commit it built.
+        yes(seen.tip === built, "rules branch at the queue's commit"),
         yes(seen.entry === null, "out of the queue"),
         yes(seen.removal?.reason !== "manual", "not taken out by hand"),
-      ].join(", ");
-    },
-  },
-  {
-    ...{ op: "set-up", what: "what Hail reads about the merged pull request", expected: "ok" },
-    run: async (context) => {
-      const { pr } = need(context.queued);
-      const pull = await context.host.prs.get(pr);
-      const tip = await context.host.repo.branchHead(context.repo, RULES_BRANCH);
-      // The read has no field for who merged. The word is yes only if one appears.
-      const who = "mergedBy" in pull ? "yes" : "no";
-      return [
-        yes(pull.state === "merged", "state merged"),
-        yes(
-          pull.mergeCommit !== undefined && pull.mergeCommit === tip,
-          "merge commit is the rules branch",
-        ),
-        `who merged is in the read: ${who}`,
       ].join(", ");
     },
   },

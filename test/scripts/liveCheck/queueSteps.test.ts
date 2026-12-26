@@ -51,12 +51,12 @@ describe("live check: the steps on the merge queue", () => {
         "as expected: ok: one queue commit for this pull request",
         "as expected: ok: in the queue, not merged",
         "as expected: ok: passed for the queue's commit",
-        "as expected: ok: merged, on the rules branch, out of the queue, not taken out by hand",
-        "as expected: ok: state merged, merge commit is the rules branch, who merged is in the read: no",
+        "as expected: ok: merged, rules branch at the queue's commit, out of the queue, not taken out by hand",
       ],
     );
     assert.deepEqual(context.notes, [
       "Reason read for the removal: none",
+      "The read of the merged pull request names its merge commit: yes",
       "The queue's last removal says: merged",
     ]);
     assert.ok(context.queued);
@@ -149,6 +149,24 @@ describe("live check: the steps on the merge queue", () => {
     }
   });
 
+  it("waits for the commit the queue builds, which comes after the entry", async () => {
+    const context = { ...fakeRun(), git: HELD };
+    let looks = 0;
+    const bench: RunContext["bench"] = {
+      ...context.bench,
+      branches: async () => {
+        const listed = await context.bench.branches();
+        looks += 1;
+        return looks > 3
+          ? listed
+          : listed.filter(({ name }) => !name.startsWith("gh-readonly-queue/"));
+      },
+    };
+    const rows = await run({ ...context, bench });
+    assert.equal(looks, 4);
+    assert.deepEqual(new Set(rows.map(({ verdict }) => verdict)), new Set(["as expected"]));
+  });
+
   it("does not take two queue branches for the one commit", async () => {
     const context = { ...fakeRun(), git: HELD };
     const bench: RunContext["bench"] = {
@@ -182,7 +200,6 @@ describe("live check: the steps on the merge queue", () => {
       },
     };
     const answers = await runSteps(QUEUE_STEPS, running, () => checks >= 2);
-    assert.equal(answers.at(-2)?.result, "not tried");
     assert.equal(answers.at(-1)?.result, "not tried");
     assert.match(answers[10]?.after ?? "", /^passed for the queue's commit/u);
     assert.ok(running.queued);

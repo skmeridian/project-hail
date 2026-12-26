@@ -122,10 +122,11 @@ The cleanup runs at the end, also after a failure and after Ctrl-C. It takes the
 
 ## The passage through the queue
 
-After the earlier queue steps, a run that writes does this. None of it has been tried on the real GitHub.
+After the earlier queue steps, a run that writes does this. On 2026-12-26 it went through on the real GitHub, on a private repository made for that. The queue built its commit some seconds after the entry was made.
+
+The same runs showed that GitHub's answer about a merged pull request does not name the merge commit any more in the API version Hail asks for. Only the answer to a merge does. Hail decides nothing by it.
 
 1. It puts the pull request in the queue again and looks for exactly one branch `gh-readonly-queue/live-check-rules/pr-<number>-<commit>`. The tip of that branch is the commit the queue built. The pull request's own head is not that commit.
 2. It checks that the entry is in the queue and the pull request is not merged yet. That is the moment Hail relies on: the check is not reported before then.
 3. It reports `live-check` as passed for that commit alone, the same way the set-up reports a check.
-4. It waits up to three minutes for the merge. It then wants: merged, the merge commit is the new tip of `live-check-rules`, the entry is gone, and the queue's last removal does not say `manual`. The word that removal uses is printed as a note.
-5. It asks the same reads Hail uses: the state, whether the merge commit is the rules branch, and whether the read says who merged. The output is fixed words and yes or no. No account name, no id and no text from GitHub.
+4. It waits up to three minutes for the merge. It then wants: merged, `live-check-rules` is at the very commit the queue built, the entry is gone, and the queue's last removal does not say `manual`. Notes say which word the removal uses and whether the read of the merged pull request names its merge commit.
