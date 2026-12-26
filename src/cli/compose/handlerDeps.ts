@@ -1,4 +1,3 @@
-import { consentWords } from "../../config/consentWords.js";
 import type { HailConfig } from "../../config/types.js";
 import { mayActOn, readOwnership } from "../../core/ownership.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
@@ -159,7 +158,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         hold: settings.commands.default_hold_words
           ? DEFAULT_COMMAND_TAG_SET.hold
           : settings.commands.hold,
-        ...consentWords(settings.consent),
+        on: settings.consent.on,
+        off: settings.consent.off,
         review: settings.commands.review,
         fix: settings.commands.fix,
         retry: settings.commands.retry,
