@@ -15,6 +15,7 @@ import {
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
+import { askForApproval, onlyApprovalsMissing } from "./approvalNotice.js";
 import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome, stopJob } from "./common.js";
 import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
@@ -195,9 +196,10 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * - A quiet stop's expiry is measured from the first time it was seen at
  *   this head and is never extended; evaluated past it, the stop comes back
  *   as a refusal and posts one notice.
- * - The gate writes two things to the code host: an advisory rule's comment,
- *   once per (reason, head), and the comment about a request for changes that
- *   does not block, once per account (`tellUncounted`). Follow-ups are stored with the job's ending in
+ * - The gate writes three comments itself: an advisory rule's, once per
+ *   (reason, head); the one about a request for changes that does not block,
+ *   once per account (`tellUncounted`); and that only an approval is missing,
+ *   once per reason (`askForApproval`). Follow-ups are stored with the job's ending in
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
@@ -283,6 +285,7 @@ async function evaluate(
     // A blocker, not a wait that ends by itself: only a person helps here, and is told now.
     atLimit: ({ reason, detail }) =>
       limits.push({ predicate: "stop", reason, message: detail, stop: "refuse" }),
+    askForApproval: (missing) => askForApproval(deps, ctx, target, { threadKey, head }, missing),
     noticeStands: (reason) => {
       const key = noticeKey({ kind: "gate-blocked", reason, head });
       return isDone(deps, target, { threadKey, kind: NOTICE_EFFECT, key });
@@ -357,6 +360,8 @@ interface ActOn {
   notice(notice: Notice): Notice;
   /** Told when the loop waits for a person at one of its limits instead of taking the next step. */
   atLimit(limit: { readonly reason: string; readonly detail: string }): void;
+  /** Says once in the pull request that only these approvals are missing. */
+  askForApproval(missing: readonly Blocker[]): Promise<void>;
   /** Whether the gate's notice with this reason was posted for this head. */
   noticeStands(reason: string): Promise<boolean>;
   readonly threadKey: string;
@@ -465,7 +470,11 @@ async function act(
         const notice = on.notice(gateBlockedNotice(on, [blocker]));
         return done(`parked: ${blocker.reason}`, [...scan, stopJob(notice)]);
       }
-      if (decision.kind === "park") return done(`parked: ${blocker.reason}`, scan);
+      if (decision.kind === "park") {
+        const missing = onlyApprovalsMissing(decision.blockers, on.scans);
+        if (missing !== null) await on.askForApproval(missing);
+        return done(`parked: ${blocker.reason}`, scan);
+      }
       if (awaitsScan(blocker)) {
         // The scan wakes the gate. A key of its own keeps this look from holding that job back.
         const look = { ...gateJob, dedupeKey: `${gateJob.dedupeKey}${OVERDUE_LOOK}` };
