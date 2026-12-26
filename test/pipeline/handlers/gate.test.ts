@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Job, JobKind, NewJob } from "../../../src/core/types.js";
+import { TransientError } from "../../../src/core/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
@@ -471,17 +472,76 @@ describe("run.merge handler: the gate", () => {
     );
   });
 
-  it("refuse: the bot's thread reply counts only as a verified fix", async () => {
-    const s = scene();
-    const body = `Fixed in ${s.pr.headSha.slice(0, 10)}.\nTest: test/widget.test.ts`;
-    s.h.host.addThread(s.pr.ref, {
+  /** A pull request with a resolved thread that the bot answered with a fix in an earlier commit. */
+  const answered = (
+    over: { readonly commit?: string; readonly test?: number } = {},
+    reviewed = false,
+  ) => {
+    const s = scene(reviewed ? internalRequired : undefined);
+    const commit = "c".repeat(40);
+    const thread = s.h.host.addThread(s.pr.ref, {
       resolved: true,
-      replies: [{ author: BOT, body, published: true }],
+      replies: [
+        { author: BOT, body: `Fixed in ${commit}.\nTest: test/a.test.ts`, published: true },
+      ],
     });
-    const { queued } = await s.run();
-    assert.equal(notices(queued)[0]?.payload["reason"], "threads-unanswered");
-    s.h.world.verifiedFixes = [s.pr.headSha];
-    assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+    const record = (head: string, id = thread.id): Promise<unknown> =>
+      s.h.effects.record(s.key, "fix-verified", `${id}:${commit}`, {
+        ...{ commit, test: "test/a.test.ts", head, ...over },
+      });
+    const reason = async () => {
+      if (reviewed) {
+        await s.h.verdicts.record({
+          ...{ threadKey: s.key, headSha: s.pr.headSha, source: "internal" },
+          ...{ verdict: "pass", cycle: 1, detail: {} },
+        });
+      }
+      const { job, queued } = await s.run();
+      return notices(queued)[0]?.payload["reason"] ?? job.outcome?.reason;
+    };
+    return { s, commit, record, reason, checkouts: s.h.agent.checkouts };
+  };
+
+  it("refuse: the bot's thread reply counts only as a fix verified for that thread", async () => {
+    const plain = answered();
+    assert.equal(await plain.reason(), "threads-unanswered");
+
+    const other = answered();
+    await other.record(other.s.pr.headSha, "another-thread");
+    assert.equal(await other.reason(), "threads-unanswered");
+
+    const broken = answered({ test: 7 });
+    await broken.record(broken.s.pr.headSha);
+    assert.equal(await broken.reason(), "threads-unanswered", "a record nobody can read");
+
+    const good = answered();
+    await good.record(good.s.pr.headSha);
+    assert.equal(await good.reason(), "gate-pass");
+    assert.equal(good.checkouts.acquired.length, 0, "measured at this head, nothing to look up");
+  });
+
+  it("a verified fix holds at a later head only while that head is reviewed and contains the commit", async () => {
+    const kept = answered({}, true);
+    await kept.record("d".repeat(40));
+    kept.checkouts.history = [kept.commit];
+    assert.equal(await kept.reason(), "gate-pass");
+    assert.ok(kept.checkouts.acquired.every(({ headSha }) => headSha === kept.s.pr.headSha));
+    assert.equal(kept.checkouts.released, kept.checkouts.acquired.length);
+
+    const unreviewed = answered();
+    await unreviewed.record("d".repeat(40));
+    unreviewed.checkouts.history = [unreviewed.commit];
+    assert.equal(await unreviewed.reason(), "threads-unanswered", "a later commit may undo it");
+    assert.equal(unreviewed.checkouts.acquired.length, 0, "so there is nothing to look up");
+
+    const gone = answered({}, true);
+    await gone.record("d".repeat(40));
+    assert.equal(await gone.reason(), "threads-unanswered");
+
+    const blind = answered({}, true);
+    await blind.record("d".repeat(40));
+    blind.checkouts.failWith = new Error("no workspace on this worker");
+    assert.equal(await blind.reason(), "threads-unanswered", "not looked up is not verified");
   });
 
   it("refuse: the bot's decline counts only by Hail's record, whatever the reply says now", async () => {
@@ -502,13 +562,10 @@ describe("run.merge handler: the gate", () => {
     assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
   });
 
-  it("retry: a fix record that cannot be read is read again, never taken for unverified", async () => {
-    const s = scene();
-    s.h.stage.facts.fixVerified = () => Promise.reject(new Error("store down"));
-    s.h.host.addThread(s.pr.ref, {
-      resolved: true,
-      replies: [{ author: BOT, body: `Fixed in ${s.pr.headSha}. Test: widgets`, published: true }],
-    });
+  it("retry: a fix record that cannot be read now is read again, never taken for unverified", async () => {
+    const { s, record, checkouts } = answered({}, true);
+    await record("d".repeat(40));
+    checkouts.failWith = new TransientError("the code host is busy");
     const { job, queued } = await s.run();
     assert.equal(job.state, "queued", "the job itself is retried");
     assert.deepEqual(notices(queued), []);
@@ -681,7 +738,7 @@ describe("run.merge handler: the gate", () => {
     s.h.composeRules = (facts) => {
       const built = toRulePredicates(rules, {
         ...facts,
-        bots: { ids: [], logins: [BOT.login] },
+        bots: { ids: [BOT.id ?? ""], logins: [BOT.login] },
       } as RuleFacts);
       const invariantIds = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
       return {

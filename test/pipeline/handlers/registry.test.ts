@@ -125,7 +125,8 @@ describe("effect and scope helpers", () => {
     const pr = harness.addOptedInPr();
     const host = harness.deps.forges.get(pr.ref.repo.forgeId);
     const threadKey = harness.threadKey(pr.ref);
-    const scope = { host, repo: pr.ref.repo, pr: pr.ref, epoch: 1, roles: new Map() };
+    const known = { permissions: undefined, roles: new Map() };
+    const scope = { host, repo: pr.ref.repo, pr: pr.ref, epoch: 1, ...known };
     const settings = harness.settings;
     assert.ok(settings);
     const post = (key = "k1") =>
