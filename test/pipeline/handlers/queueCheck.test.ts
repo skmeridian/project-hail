@@ -9,6 +9,7 @@ import { QUEUE_POLL_MS, RECHECK_MS, followQueue } from "../../../src/pipeline/ha
 import { COMMENT_LOOK_MS } from "../../../src/pipeline/handlers/newComments.js";
 import { REVIEW_CHECK_EFFECT } from "../../../src/pipeline/handlers/reviewCheck.js";
 import { answerStops } from "../../../src/pipeline/handlers/stops.js";
+import { NO_HOST_RULES } from "../../../src/pipeline/gate/index.js";
 import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import { BOB } from "./harness.js";
 import type { RunReport } from "./harness.js";
@@ -893,7 +894,7 @@ describe("Hail's own check on the commit of a merge queue", () => {
     assert.doesNotMatch(summary, /operator/u);
   });
 
-  it("goes back for a stranger's open thread, for which Hail's own entry stays in the queue", async () => {
+  it("goes back for a stranger's open thread where the rules of the code host cannot be read", async () => {
     const s = await succeeded("hail");
     s.h.host.addThread(s.pr.ref, { author: { login: "zoe", id: "u-zoe" } });
     const report = await s.look();
@@ -901,6 +902,20 @@ describe("Hail's own check on the commit of a merge queue", () => {
     assert.equal(notices(report).length, 1);
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
     assert.deepEqual(s.h.host.callsTo("mergeQueue.dequeue"), []);
+  });
+
+  it("stands for a stranger's open thread that the gate passes over, whoever queued it", async () => {
+    for (const by of ["bob", "hail"] as const) {
+      const s = await succeeded(by);
+      s.h.world.hostRules = NO_HOST_RULES;
+      s.h.host.addThread(s.pr.ref, { author: { login: "zoe", id: "u-zoe", isBot: false } });
+      assert.deepEqual(notices(await s.look()), []);
+      assert.deepEqual(s.atQueue(), ["success@built"]);
+      // The same thread counts as soon as the code host asks for resolved conversations.
+      s.h.world.hostRules = { ...NO_HOST_RULES, conversations: true };
+      await s.look();
+      assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+    }
   });
 
   it("needs no change for a thread of a person, which takes Hail's own entry out", async () => {

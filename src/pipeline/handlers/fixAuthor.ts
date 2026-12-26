@@ -13,6 +13,8 @@ export const FIX_AUTHOR_EFFECT = "fix-author";
 /**
  * How the push of a recorded commit ended, keyed by that commit: `{ outcome }`.
  * Absent when the outcome is not known (the push said so, or the job died).
+ * `not-sent` means a check refused the push and nothing left; a later known
+ * outcome replaces it.
  */
 export const FIX_PUSH_OUTCOME_EFFECT = "fix-push-outcome";
 

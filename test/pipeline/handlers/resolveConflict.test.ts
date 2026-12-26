@@ -14,6 +14,7 @@ import {
 } from "../../../src/pipeline/handlers/fixAuthor.js";
 import type { CheckRun, FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
 import { headAuthors } from "../../../src/pipeline/handlers/headAuthors.js";
+import { PUSH_NOT_SENT } from "../../../src/pipeline/handlers/pushLeave.js";
 import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import {
   createResolveConflictHandler,
@@ -26,7 +27,7 @@ import type {
   ResolvePorts,
 } from "../../../src/pipeline/handlers/syncPorts.js";
 import { CLEAN_UPDATE_STEP } from "../../../src/pipeline/limits/roundSteps.js";
-import { answer, fails } from "./agentFakes.js";
+import { answer, checkedSend, fails } from "./agentFakes.js";
 import type { ScriptedStep } from "./agentFakes.js";
 import { followUpKinds, notices, THREAD, world } from "./support.js";
 import type { World, WorldOptions } from "./support.js";
@@ -97,9 +98,11 @@ class FakeResolve implements ResolvePorts {
         sync.calls.push(`runChecks:${commit}`);
         return Promise.resolve(typeof this.checks === "function" ? this.checks() : this.checks);
       },
-      push: (mode: "send" | "dry-run"): Promise<FixPushOutcome> => {
+      push: async (mode: "send" | "dry-run"): Promise<FixPushOutcome> => {
         if (made === null) return inner.push(mode);
+        await checkedSend(mode, () => sync.duringInspect());
         sync.calls.push(`push:${mode}`);
+        await sync.duringPush();
         if (this.pushOutcome !== null) return Promise.resolve(this.pushOutcome);
         const pushed = { head: made, files: 1 };
         if (mode === "dry-run") return Promise.resolve({ kind: "would-push", ...pushed });
@@ -484,6 +487,30 @@ test("the resolver is an author beside the fixer, and unknown only while its pus
       assert.deepEqual([...wrote.runners].sort(), [...runners].sort());
     });
   }
+});
+
+test("consent withdrawn during the inspection sends nothing, and the authors are not unknown", async () => {
+  const { w, run, pushes } = conflicting();
+  await w.harness.threads.ensure(THREAD, w.pr.repo.slug, w.pr.number);
+  await w.effects.confirm(THREAD, FIX_AUTHOR_EFFECT, w.head(), {
+    runners: ["beta"],
+    startHead: "c".repeat(40),
+  });
+  w.agents.script(settled);
+  w.sync.duringInspect = () => w.revokeConsent();
+  const outcome = await run();
+  assert.equal(outcome.reason, "no-consent");
+  assert.deepEqual(pushes(), []);
+  assert.equal(w.head(), w.pull().headSha);
+  const wrote = await headAuthors(
+    agentStepDeps(w.deps),
+    { host: w.host, repo: w.pr.repo },
+    THREAD,
+    w.pull(),
+  );
+  assert.notEqual(wrote.kind, "unknown");
+  const row = w.effects.all().find((one) => one.kind === "fix-push-outcome");
+  assert.equal(row?.detail?.["outcome"], PUSH_NOT_SENT);
 });
 
 test("consent withdrawn while the agent ran stops the push", async () => {
