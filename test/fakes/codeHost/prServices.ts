@@ -1,7 +1,7 @@
 import { HostError } from "../../../src/forge/types.js";
 import type { ApprovalRecord, ApprovalSummary, BranchSync } from "../../../src/forge/types.js";
 import type { MergeQueue, PrRef, PullRequest, PullRequests } from "../../../src/forge/types.js";
-import type { ReviewThreads, Reviews, Sha } from "../../../src/forge/types.js";
+import type { ReviewThread, ReviewThreads, Reviews, Sha } from "../../../src/forge/types.js";
 import { copy, newPrRecord, settled } from "./world.js";
 import type { PrRecord, World } from "./world.js";
 
@@ -290,7 +290,10 @@ export function fakeReviewThreads(world: World): ReviewThreads {
         ...thread,
         replies: [
           ...thread.replies,
-          { author: world.config.bot, body, published: true, edited: false },
+          {
+            ...{ id: world.nextId("reply"), createdAt: world.now(), author: world.config.bot },
+            ...{ body, published: true, edited: false },
+          },
         ],
       };
       return Promise.resolve();
@@ -303,7 +306,15 @@ export function fakeReviewThreads(world: World): ReviewThreads {
       world.enter("threads.setResolved", ref, threadId, resolved);
       const { record, index } = find(ref, threadId);
       const thread = record.threads[index];
-      if (thread !== undefined) record.threads[index] = { ...thread, resolved };
+      if (thread !== undefined) {
+        const next: { -readonly [K in keyof ReviewThread]: ReviewThread[K] } = {
+          ...thread,
+          resolved,
+        };
+        if (resolved) next.resolvedBy = world.config.bot;
+        else delete next.resolvedBy;
+        record.threads[index] = next;
+      }
       return Promise.resolve();
     },
   });

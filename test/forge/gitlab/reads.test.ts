@@ -196,7 +196,11 @@ describe("gitlab comments and threads", () => {
       }),
       note(4, { type: "DiffNote", resolvable: true, resolved: false, body: "fixed" }),
     ]),
-    discussion("d4", [note(5, { type: "DiscussionNote", resolvable: true, resolved: true })]),
+    discussion("d4", [
+      note(5, {
+        ...{ type: "DiscussionNote", resolvable: true, resolved: true, resolved_by: user("carol") },
+      }),
+    ]),
     discussion("d5", [
       note(6, { resolvable: true, resolved: true }),
       note(7, { resolvable: true, resolved: false }),
@@ -260,6 +264,7 @@ describe("gitlab comments and threads", () => {
         ["d5", false],
       ],
     );
+    assert.deepEqual(threads[1]?.resolvedBy, { login: "carol", id: "13" });
     assert.deepEqual(threads[0], {
       id: "d3",
       resolved: false,
@@ -271,7 +276,10 @@ describe("gitlab comments and threads", () => {
       edited: false,
       reviewCommit: SHA_A,
       replies: [
-        { author: { login: "bob", id: "12" }, body: "fixed", published: true, edited: false },
+        {
+          ...{ id: "4", createdAt: "2026-01-02T00:00:00.000Z" },
+          ...{ author: { login: "bob", id: "12" }, body: "fixed", published: true, edited: false },
+        },
       ],
     });
     assert.deepEqual([threads[1]?.path, threads[1]?.line], [null, null]);

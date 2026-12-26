@@ -229,6 +229,13 @@ export function wasEdited(text: {
   return text.updatedAt !== text.createdAt;
 }
 
+/** The account that all of `actors` are, told by its id where it has one; null when they differ or one has no name. */
+export function sameActor(actors: readonly (Actor | null)[]): Actor | null {
+  const [first = null] = actors;
+  const key = (actor: Actor | null): string | undefined => actor?.id ?? actor?.login;
+  return actors.every((actor) => actor !== null && key(actor) === key(first)) ? first : null;
+}
+
 /** A conversation comment. `body` is untrusted. */
 export interface Comment {
   readonly id: string;
@@ -302,9 +309,13 @@ export interface Review {
 
 /** One reply in a review thread. `published: false` means only its author can see it. */
 export interface ThreadReply extends EditState {
+  /** Tells this reply from every other one on the pull request. Absent only when the forge gave none. */
+  readonly id?: string;
   readonly author: Actor | null;
   readonly body: string;
   readonly published: boolean;
+  /** Undefined when the forge gave no time. */
+  readonly createdAt?: IsoTime;
 }
 
 /**
@@ -315,6 +326,11 @@ export interface ThreadReply extends EditState {
 export interface ReviewThread extends EditState {
   readonly id: string;
   readonly resolved: boolean;
+  /**
+   * Who resolved it last. Null when the forge names nobody (an app, a deleted
+   * account). Undefined on an unresolved thread, and where the forge never says.
+   */
+  readonly resolvedBy?: Actor | null;
   /** The anchored code has since changed. Undefined: the forge does not report it. */
   readonly outdated?: boolean;
   readonly path: string | null;

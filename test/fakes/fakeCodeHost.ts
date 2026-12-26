@@ -287,7 +287,10 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(seed.author ?? "bob"),
       body: seed.body ?? "Please rename this.",
       createdAt: seed.createdAt ?? this.world.now(),
-      replies: (seed.replies ?? []).map((reply) => ({ edited: false, ...reply })),
+      replies: (seed.replies ?? []).map((reply) => ({
+        ...{ id: this.world.nextId("reply"), edited: false },
+        ...reply,
+      })),
       edited: seed.edited ?? false,
       ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
       ...(seed.minimized === undefined ? {} : { minimized: seed.minimized }),

@@ -278,6 +278,8 @@ export interface WireReviewComment {
   readonly createdAt: string | null;
   readonly updatedAt: string | null;
   readonly resolved: boolean;
+  /** Who resolved the conversation, or null while it is open. */
+  readonly resolver: Actor | null;
 }
 
 /** Maps the documented `PullReviewComment` object. `resolver` is set exactly when the conversation is resolved. */
@@ -287,6 +289,7 @@ export function toReviewComment(value: unknown): WireReviewComment {
   const position = optInt(wire, "position");
   const original = optInt(wire, "original_position");
   const reviewId = optInt(wire, "pull_request_review_id");
+  const resolver = optActor(wire, "resolver");
   return {
     id: int(wire, "id", what),
     reviewId: reviewId === undefined ? undefined : String(reviewId),
@@ -296,6 +299,7 @@ export function toReviewComment(value: unknown): WireReviewComment {
     body: text(wire, "body"),
     createdAt: optStr(wire, "created_at") ?? null,
     updatedAt: optStr(wire, "updated_at") ?? null,
-    resolved: optActor(wire, "resolver") !== null,
+    resolved: resolver !== null,
+    resolver,
   };
 }
