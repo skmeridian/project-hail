@@ -24,6 +24,8 @@ import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
 import { describeHolds, holdsInForce } from "./holds.js";
+import { readNewComments } from "./newComments.js";
+import type { NewComments } from "./newComments.js";
 import { readScans } from "./scan.js";
 import type { ScanFacts, ScanReading } from "./scan.js";
 import { headSince } from "./stageKit.js";
@@ -116,8 +118,6 @@ export interface GateFactSources {
    * is retried. Absent: none is verified, so no "Fixed in" reply counts.
    */
   fixVerified?(scope: Scope, threadKey: string, sha: string): Promise<boolean>;
-  /** True when a trusted instruction is newer than the review. Queued fix work is checked by the handler. */
-  pendingInstruction?(threadKey: string, head: string): Promise<boolean>;
   /** The commits of the pull request at its head, for the optional rules. Absent: unreadable. */
   ruleCommits?(pr: PullRequest): Promise<readonly unknown[]>;
   /** The rule waivers in force for the thread at `head`. Absent: unreadable, so nothing counts as waived. */
@@ -233,6 +233,8 @@ export interface GateFacts {
   readonly rules: GateRuleFacts;
   /** What is behind `inputs.secrets` and `inputs.vulnerabilities`, and the scan to ask for. */
   readonly scans: ScanFacts;
+  /** What is behind `inputs.newComments`, with the jobs to queue. Null when it was not read. */
+  readonly newComments: NewComments | null;
 }
 
 /**
@@ -303,12 +305,12 @@ export async function readGateFacts(
         secrets: scans.secrets,
         vulnerabilities: scans.vulnerabilities,
         budget: budgetInput,
-        pendingInstruction: none,
+        ...{ pendingInstruction: none, newComments: none },
         waitingSince: null,
         replyAuthors,
       },
       rules: { head: "", files: none, commits: none, waivers: none },
-      scans,
+      ...{ scans, newComments: null },
     };
   }
 
@@ -380,16 +382,21 @@ export async function readGateFacts(
     decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
   const scans = kept?.scans ?? (await readStored());
 
-  const [checksInput, pendingInstruction, verifiedFixes] = await Promise.all([
+  const [checksInput, news, pendingInstruction, verifiedFixes] = await Promise.all([
     deps.facts.checks(pull, checks),
+    // Without consent nothing is merged, and no command waits to be heard.
+    attempt(async () =>
+      decision.granted
+        ? readNewComments(deps, scope, threadKey, head, await listed)
+        : Promise.resolve(null),
+    ),
     attempt(async () => {
       const fixing = await deps.jobs.list({
         threadKey,
         states: ["queued", "claimed"],
         kinds: ["run.fixer"],
       });
-      if (fixing.length > 0) return true;
-      return (await deps.facts.pendingInstruction?.(threadKey, head)) ?? false;
+      return fixing.length > 0;
     }),
     readVerifiedFixes(deps, scope, threadKey, threads, botId),
   ]);
@@ -419,11 +426,13 @@ export async function readGateFacts(
       vulnerabilities: scans.vulnerabilities,
       budget: budgetInput,
       pendingInstruction,
+      newComments: news.ok ? readable(news.value?.waits === true) : news,
       waitingSince: null,
       replyAuthors: { ...replyAuthors, ...(verifiedFixes === undefined ? {} : { verifiedFixes }) },
       headSince: since,
     },
     rules,
     scans,
+    newComments: news.ok ? news.value : null,
   };
 }

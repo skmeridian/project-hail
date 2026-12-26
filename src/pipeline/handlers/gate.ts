@@ -13,6 +13,7 @@ import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
+import { COMMENT_LOOK_MS, NEW_COMMENTS, commentWaitKey } from "./newComments.js";
 import { recordFailedScan } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
@@ -117,7 +118,9 @@ async function waitSince(
 ): Promise<Date> {
   const key = lacksScan(blocker)
     ? scanWaitKey(threadKey, head)
-    : { threadKey, kind: GATE_WAIT_EFFECT, key: `${head}:${blocker.reason}`, head };
+    : blocker.reason === NEW_COMMENTS
+      ? commentWaitKey(threadKey, head)
+      : { threadKey, kind: GATE_WAIT_EFFECT, key: `${head}:${blocker.reason}`, head };
   const stored = async (): Promise<Date | null> => {
     const since = (await standingRow(deps, target, key))?.detail?.["since"];
     const ms = typeof since === "string" ? Date.parse(since) : Number.NaN;
@@ -264,6 +267,7 @@ async function evaluate(
   });
   // A pass that goes on is recorded by the merge, which decides the rest.
   const goesOn = (outcome.followUps ?? []).length > 0 && said === null;
+  const lost = decision.kind === "skip" ? [] : (facts.newComments?.jobs ?? []);
   if (decision.kind === "merge" && goesOn) return outcome;
   if (decision.kind === "refuse") {
     // Told or told already: the row names the notice a live run stands on.
@@ -283,7 +287,10 @@ async function evaluate(
   } else {
     await recordDecision({ ...at, head }, judged);
   }
-  return outcome;
+  if (lost.length === 0) return outcome;
+  // Their events are late or lost, so nobody else would handle these comments.
+  ctx.log.event("gate.comments-found", { head, comments: lost.length });
+  return { ...outcome, followUps: [...(outcome.followUps ?? []), ...lost] };
 }
 
 /**
@@ -448,7 +455,8 @@ async function act(
         return done(`waiting: ${blocker.reason}`, [...scan, overdue]);
       }
       const now = deps.clock.now().getTime();
-      const again = new Date(Math.min(now + WAIT_RETRY_MS, blocker.expiresAt.getTime()));
+      const soon = blocker.reason === NEW_COMMENTS ? COMMENT_LOOK_MS : WAIT_RETRY_MS;
+      const again = new Date(Math.min(now + soon, blocker.expiresAt.getTime()));
       return done(`waiting: ${blocker.reason}`, [...scan, { ...gateJob, availableAt: again }]);
     }
     case "route": {

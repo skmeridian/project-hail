@@ -152,6 +152,8 @@ describe("universalGate", () => {
       { pendingInstruction: readable(true) },
       "route:run.fixer:instruction-pending",
     ],
+    ["a comment nobody handled yet", {}, { newComments: readable(true) }, "wait:new-comments"],
+    ["unreadable new comments", {}, { newComments: unreadable() }, "wait:unreadable"],
     [
       "an unreadable pending-instruction read",
       {},

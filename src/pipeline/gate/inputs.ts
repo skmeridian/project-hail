@@ -103,11 +103,16 @@ export interface GateInputs {
   readonly vulnerabilities: ScanInput;
   readonly budget: BudgetInput;
   /**
-   * True when a trusted instruction (a command, a new `Spec:` line) is newer
-   * than the review verdict, or fix work is still queued for this thread.
+   * True when a trusted instruction is newer than the review verdict: fix
+   * work is still queued for this thread.
    * Merging then would skip work a human asked for.
    */
   readonly pendingInstruction: Readable<boolean>;
+  /**
+   * True while a comment, or an event about the pull request, that nobody
+   * handled yet could change the decision. Merging then would overtake it.
+   */
+  readonly newComments: Readable<boolean>;
   /**
    * The wait already on record for this thread and head, from the wait
    * store: which blocker reason it is waiting on and since when. Null or
