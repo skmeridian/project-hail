@@ -81,7 +81,7 @@ function setup(repos: RepoRef[] = [widgets], options?: PollOptions) {
   const deps: PollDeps = {
     ...base,
     defaultForgeId: DEFAULT_FORGE,
-    optIns: { get: () => Promise.resolve({ at: at(0), stated: true }) },
+    optIns: { get: () => Promise.resolve({ at: at(0), stated: true, since: at(0) }) },
     ...(options ? { options } : {}),
   };
   const abort = new AbortController();
@@ -165,7 +165,7 @@ describe("polling tick task", () => {
     const { source, jobs, clock, deps } = setup([widgets], { maxActivityReads: 1 });
     const optedIn = {
       get: (key: string) =>
-        Promise.resolve(key.endsWith("#7") ? { at: at(0), stated: true } : null),
+        Promise.resolve(key.endsWith("#7") ? { at: at(0), stated: true, since: at(0) } : null),
     };
     const tick = () => pollRepo({ ...deps, optIns: optedIn }, widgets, clock.now());
     source.prs.set(widgets.slug, [pull(7), pull(8)]);

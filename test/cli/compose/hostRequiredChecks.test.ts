@@ -77,6 +77,7 @@ function gate(
     log,
     scans: { scans: unasked, runScans: unasked },
     registry: { spans: () => [] },
+    effects: { get: unasked },
     runtimeConfig: { get: unasked },
   });
   const read = (...runs: CheckRun[]): Promise<ChecksInput> =>

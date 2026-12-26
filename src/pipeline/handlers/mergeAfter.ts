@@ -37,11 +37,12 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
   const read = () => attempt(() => host.prs.get(scope.pr));
   const first = await read();
   const branch = first.ok ? first.value.headBranch : null;
-  const use = first.ok ? await attempt(() => readBranchUse(host, first.value)) : first;
   const still = branch !== null && (await unmoved(run, branch));
   const { granted } = await readConsentOrRetry(deps, scope.pr);
-  // The last read: that the pull request IS merged. A record of a merge is no proof of one.
+  // Next to last: that the pull request IS merged. A record of a merge is no proof of one.
   const now = await read();
+  // Last: that nothing else uses the branch. Another pull request can be pointed at it at any time.
+  const use = now.ok ? await attempt(() => readBranchUse(host, now.value)) : now;
   const facts = now.ok ? readable(prFacts(now.value)) : now;
   const decided = decideBranchDeletion(facts, head, use, setup.merge);
   const same = still && now.ok && now.value.headBranch === branch;
@@ -69,7 +70,7 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
  *   ledger's word for it is not enough.
  * - A branch that another open pull request merges into or comes from is
  *   never deleted, nor the default branch, and "could not find out" counts
- *   as used; all of it is read here, after the merge.
+ *   as used; all of it is read after the merge, right before the deletion.
  * - Only a branch that still points at the merged head is deleted, so a
  *   commit pushed after the merge is not lost.
  * - Consent is read again before the deletion.

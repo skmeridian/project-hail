@@ -367,7 +367,7 @@ export async function finishInCheckout(
     await leaveMergeQueue(deps, scene);
     // Nothing committed: the head is still somebody else's.
     if (commit !== headSha) {
-      await recordAuthors(deps, scope, threadKey, commit, authors);
+      await recordAuthors(deps, scope, threadKey, commit, authors, headSha);
       const { unanswered } = dispositionCoverage(answerable(scene), result);
       const { internalIds, threadIds, shown } = scene;
       const kept = { result, internalIds, threadIds, shown, unanswered };
@@ -397,7 +397,7 @@ export async function finishInCheckout(
       const kept = await checkout.keepCommit();
       ctx.log.event("fix.shadow-commit", { outcome: kept, head: push.head });
       // The reviewer of this commit is chosen as after a push, so its authors are known too.
-      await recordAuthors(deps, scope, threadKey, push.head, authors);
+      await recordAuthors(deps, scope, threadKey, push.head, authors, headSha);
       await size?.record(true);
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
