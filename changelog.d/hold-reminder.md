@@ -1,0 +1,1 @@
+Added: One reminder of a forgotten hold: when a hold by comment (`bot:hold`) still stands on an open, opted-in pull request after three days, Hail says so once and names the word that lifts it. `notices.stop_reminder` sets the time, `0` turns it off. The hold itself does not change.
