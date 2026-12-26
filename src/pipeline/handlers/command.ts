@@ -35,7 +35,7 @@ import {
 import type { Scope } from "./common.js";
 import { countsForHead, liftHolds, refuse } from "./commandAct.js";
 import type { Act } from "./commandAct.js";
-import { headBefore, writtenAt } from "./commandTime.js";
+import { headBefore, liftedAlready, writtenAt } from "./commandTime.js";
 import { asksToHold } from "./holds.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
@@ -233,6 +233,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       return tryAgain({ ...a, sawHead: true });
     }
     case "hold":
+      // An `unhold` that was written later and handled first has lifted it.
+      if (await liftedAlready(deps, threadKey, comment)) return [];
       await deps.holds.place(
         threadKey,
         `comment:${comment.id}`,

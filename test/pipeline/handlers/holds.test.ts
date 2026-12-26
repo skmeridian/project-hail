@@ -147,6 +147,82 @@ describe("a hold in a comment that no job has handled", () => {
     assert.deepEqual(await s.ids(), []);
   });
 
+  /** Mona's hold and unhold, `apart` ms from each other; Hail is told of the hold only by `later`. */
+  async function lost(first: "bot:hold" | "bot:unhold", apart: number) {
+    const s = setup();
+    const { comments } = s.h.deps.forges.get(s.ref.repo.forgeId);
+    const list = comments.list.bind(comments);
+    const write = (text: string): Comment => s.h.host.addComment(s.target, MONA, text);
+    s.h.clock.advance(60_000);
+    const one = write(first);
+    s.h.clock.advance(apart);
+    const two = write(first === "bot:hold" ? "bot:unhold" : "bot:hold");
+    const [hold, unhold] = first === "bot:hold" ? [one, two] : [two, one];
+    Object.assign(comments, {
+      list: async (of: typeof s.target) => (await list(of)).filter(({ id }) => id !== hold.id),
+    });
+    await s.handle(unhold);
+    Object.assign(comments, { list });
+    return { ...s, hold };
+  }
+
+  for (const [name, first, apart, stands] of [
+    ["is over when a later `unhold` ran before Hail knew of it", "bot:hold", 1_000, false],
+    ["holds when it is newer than the `unhold`", "bot:unhold", 1_000, true],
+    ["holds when both are from the same second", "bot:hold", 0, true],
+  ] as const) {
+    it(name, async () => {
+      const looked = await lost(first, apart);
+      const expected = stands ? [`comment:${looked.hold.id}`] : [];
+      assert.deepEqual(await looked.ids(), expected, "found by a look");
+      const told = await lost(first, apart);
+      await told.handle(told.hold);
+      const active = await told.h.holds.active(told.h.threadKey(told.ref));
+      assert.deepEqual(
+        active.map(({ id }) => id),
+        stands ? [`comment:${told.hold.id}`] : [],
+        "handled late",
+      );
+    });
+  }
+
+  it("holds when its text was changed after the `unhold`", async () => {
+    const s = setup();
+    const old = s.comment(MONA, "Nice.");
+    await s.handle(s.comment(MONA, "bot:unhold"));
+    s.h.clock.advance(60_000);
+    s.h.host.editComment(s.target, old.id, { body: "bot:hold" });
+    assert.deepEqual(await s.ids(), [`comment:${old.id}`]);
+  });
+
+  it("is not lifted by an `unhold` that was refused", async () => {
+    const s = setup();
+    const hold = s.comment(MONA, "bot:hold");
+    await s.handle(s.comment(EVE, "bot:unhold"));
+    assert.deepEqual(await s.ids(), [`comment:${hold.id}`]);
+  });
+
+  for (const edited of ["ignore", "trusted-editor"] as const) {
+    it(`counts whoever edited it, by its event as by a look (edited: ${edited})`, async () => {
+      const { settings } = createHarness();
+      assert.ok(settings);
+      for (const byEvent of [true, false]) {
+        const s = setup({ settings: { authz: { ...settings.authz, edited } } });
+        const holds = [EVE, BOT, MONA].map((editor) => {
+          const { id } = s.comment(MONA, "Nice.");
+          return s.h.host.editComment(s.target, id, { body: "bot:hold", editor });
+        });
+        for (const comment of byEvent ? holds : []) await s.handle(comment);
+        if (!byEvent) await s.look();
+        const active = await s.h.holds.active(s.h.threadKey(s.ref));
+        assert.deepEqual(
+          active.map(({ id }) => id),
+          holds.map(({ id }) => `comment:${id}`),
+        );
+      }
+    });
+  }
+
   it("counts while its author's role cannot be read, and the text says so", async () => {
     const s = setup(ROLE_FROM_HOST);
     const { id } = s.comment(EVE, "bot:hold");
