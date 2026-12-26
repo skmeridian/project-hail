@@ -236,6 +236,8 @@ export interface FailingCheck {
   readonly url?: string;
   /** `CheckRun.pipelineId`: names the run whose log is read. Absent: the log is not available. */
   readonly pipelineId?: string;
+  /** `CheckRun.annotationsId`: names the remarks of the check. */
+  readonly annotationsId?: string;
 }
 
 /** How the log of a failing check may be handed to the fixer. */
