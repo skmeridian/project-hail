@@ -163,7 +163,8 @@ async function unhandledHolds(
     const authorFacts =
       roles.get(author.id) ??
       (await readRoleFacts(deps.permissions(repo.forgeId), sources, { actor: author, repo }));
-    roles.set(author.id, authorFacts);
+    // Accounts that the code host gives no id are not one account.
+    if (author.id !== "") roles.set(author.id, authorFacts);
     const decision = authorizeCommand({
       action: "hold",
       tag: settings.tags.hold,
