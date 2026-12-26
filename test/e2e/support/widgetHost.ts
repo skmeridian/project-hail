@@ -23,6 +23,9 @@ export class WidgetHost implements FakeGitHubWorld {
   /** What an external reviewer that answers with a check reported at every commit; null: nothing yet. */
   secondOpinion: "success" | "failure" | null = null;
 
+  /** Whether the pull request was closed without a merge. */
+  closed = false;
+
   private constructor(origin: Origin, base: string) {
     this.gitDir = origin.url;
     this.base = base;
@@ -67,6 +70,7 @@ export class WidgetHost implements FakeGitHubWorld {
       base: { ref: "main", sha: this.base, repo },
       ...{ changed_files: files.length, additions: sum("additions"), deletions: sum("deletions") },
       merge_commit_sha: null,
+      ...(this.closed ? { state: "closed", closed_at: "2026-01-02T01:00:00Z" } : {}),
     });
   }
 

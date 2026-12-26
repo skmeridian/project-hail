@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { holdWords } from "../../../src/util/holdTag.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World } from "./support.js";
@@ -131,18 +132,19 @@ test("a hold marker in the description holds the fixer too", async (t) => {
   });
 });
 
-test("the plain configured tag in the description holds the fixer, and its line is named", async () => {
-  for (const [tag, line] of [
-    ["bot:hold-merge", "bot:hold-merge"],
-    ["loop:wait", "- Loop:Wait"],
+test("the configured word and the default one in the description hold the fixer, and the line is named", async () => {
+  for (const [tag, line, named] of [
+    ["bot:hold-merge", "bot:hold-merge", "`bot:hold-merge`"],
+    ["loop:wait", "- Loop:Wait", "`loop:wait` or `bot:hold-merge`"],
+    ["loop:wait", "bot:hold-merge", "`loop:wait` or `bot:hold-merge`"],
   ] as const) {
     const w = await ready();
     const { settings } = w.harness;
     assert.ok(settings !== null);
-    w.harness.settings = { ...settings, holdMarker: tag };
+    w.harness.settings = { ...settings, holdMarkers: holdWords(tag, true) };
     w.host.editPr(w.pr, { body: `Adds a widget.\r\n\r\n${line}\r\n` });
     const outcome = await run(w);
     assert.equal(w.agents.calls.length, 0);
-    assert.match(JSON.stringify(notices(outcome)[0]), new RegExp(`\`${tag}\` on line 3`, "u"));
+    assert.match(JSON.stringify(notices(outcome)[0]), new RegExp(`with ${named} on line 3`, "u"));
   }
 });

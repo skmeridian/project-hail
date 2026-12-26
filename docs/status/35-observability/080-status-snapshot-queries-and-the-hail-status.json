@@ -1,12 +1,14 @@
 {
   "item": "Status snapshot queries and the `hail status` report text",
   "level": "integration",
-  "wired": "no",
+  "wired": "yes",
   "date": "2026-12-24",
   "evidence": [
     "test/observability/snapshot.test.ts",
     "test/observability/snapshot.dbtest.ts",
-    "src/observability/README.md"
+    "src/observability/README.md",
+    "test/cli/serveMetrics.dbtest.ts",
+    "test/cli/tick.dbtest.ts"
   ],
   "limits": "The Postgres test runs every query against the migrated schema; the aggregation details run against temporary tables. There is no `hail status` command.",
   "covers": [

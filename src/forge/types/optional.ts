@@ -4,6 +4,7 @@ import type {
   ChangedFile,
   CheckConclusion,
   CheckStatus,
+  IsoTime,
   PrRef,
   PullRequest,
   RepoRef,
@@ -134,6 +135,8 @@ export interface BodyRevision {
   readonly body: string;
   /** Null: an account that is gone, hidden or without an id. */
   readonly editor: Actor | null;
+  /** When the edit was made. Absent: not known. */
+  readonly editedAt?: IsoTime;
 }
 
 /** Who wrote the body of a pull request. */

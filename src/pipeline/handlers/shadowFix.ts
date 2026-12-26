@@ -130,9 +130,10 @@ export async function runShadowFix(
       Promise.resolve(opened),
     );
     if (!("newHead" in ended)) return ended;
-    const { newHead, result, judged, unanswered, mode } = ended;
+    const { newHead, result, judged, unanswered, mode, unstable } = ended;
     const summary = [newHead, result.summary, judged, unanswered, settings] as const;
-    await keepFixSummary(deps, scene, commit, renderFixSummary(...summary, mode !== "answered"));
+    const text = renderFixSummary(...summary, mode !== "answered", unstable);
+    await keepFixSummary(deps, scene, commit, text);
     if (ended.mode === "answered") {
       const settled = ended.judged.filter((claim) => claim.judgement === "accepted");
       const open = blockingIds.filter((id) => !settled.some((claim) => claim.finding === id));
