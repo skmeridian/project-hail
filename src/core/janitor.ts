@@ -80,6 +80,9 @@ function selectByLeaseAndExpiry(plan: Planning): void {
       if (plan.now - row.updatedAt.getTime() >= wait) plan.selected.set(row.id, "retry-release");
       continue;
     }
+    // A log is kept after its run on purpose, above all when the worker died: only its own limits
+    // (`pruneFiles`) end it.
+    if (row.kind === "transcript") continue;
     const expired = row.expiresAt.getTime() <= plan.now;
     if (plan.inUse(row)) {
       if (expired) {
@@ -99,13 +102,9 @@ function selectByLeaseAndExpiry(plan: Planning): void {
 }
 
 function forgetGoneHosts(plan: Planning): void {
-  const lastSeen = new Map(plan.input.hosts.map((host) => [host.host, host.lastSeenAt.getTime()]));
   for (const row of plan.remote) {
     if (plan.inUse(row)) continue;
-    // A host that never ran a janitor is judged by its row's last sign of life.
-    const sign =
-      lastSeen.get(row.host) ?? Math.max(row.updatedAt.getTime(), row.lastUsedAt.getTime());
-    if (plan.now - sign >= plan.input.policy.hostGoneAfterMs) plan.forgotten.add(row.id);
+    if (plan.silentForMs(row) >= plan.input.policy.hostGoneAfterMs) plan.forgotten.add(row.id);
   }
 }
 

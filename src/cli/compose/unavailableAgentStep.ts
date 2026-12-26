@@ -35,13 +35,15 @@ export function unavailableAgentStep(
     breakers: { listOpen: refuse("breakers"), open: refuse("breakers"), close: refuse("breakers") },
     runners: { get: () => undefined, ids: () => [] },
     runnerAuth: refuseNow("runner credentials"),
+    accountOf: refuseNow("accounts"),
     onExhaustion: refuse("exhaustion"),
-    runs: { start: refuse("runs"), finish: refuse("runs") },
+    runs: { start: refuse("runs"), startWithin: refuse("runs"), finish: refuse("runs") },
     agents: { run: refuse("agents") },
     checkouts: { acquire: refuse("checkouts") },
     unpushedCheckouts: { acquire: refuse("checkouts"), acquireFix: refuse("checkouts") },
     fixCheckouts: { acquire: refuse("checkouts") },
     hostName,
+    transcriptFor: refuseNow("agent run logs"),
     newNonce: refuseNow("nonce"),
   };
 }

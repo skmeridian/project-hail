@@ -54,6 +54,7 @@ const UNREAD_FACTS: GateFactSources = {
   budget: () => Promise.resolve({ stopped: false, statuses: [] }),
   body: () => Promise.reject(new Error("no body source")),
   trustedIds: () => [],
+  bots: () => ({ ids: [], logins: [] }),
   killSwitch: () => Promise.resolve(true),
 };
 

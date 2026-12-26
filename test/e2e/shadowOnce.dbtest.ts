@@ -164,6 +164,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       const handle = createWebhookHandler({
+        serves: () => true,
         sourceFor: (forgeId) =>
           worker.forges.ids().includes(forgeId) ? worker.forges.get(forgeId).webhooks : undefined,
         store: worker.jobs,

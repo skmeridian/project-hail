@@ -42,7 +42,7 @@ A forge permission or a membership that cannot be read grants nothing. Reading t
 
 ### Bots
 
-An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other.
+An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other. A listed bot is no person even when it works from an ordinary user's account that is also listed as a maintainer: it opts nothing in, its approval counts for nothing, and its reply answers no review thread.
 
 ## What each role may do
 
@@ -66,6 +66,24 @@ An account the forge marks as a bot, app or service account never holds a role, 
 By default only maintainers opt in and command. A pull request author without a role can do nothing except be reviewed, and only after a maintainer opted the pull request in.
 
 An override that names an unknown action or role, sets a minimum of `none`, or lowers a guarded action is a configuration error, and Hail refuses to start with it.
+
+### Whose approval counts
+
+On a public repository anybody can approve a pull request, a second account of its author included. So an approving review on the code host meets a rule that asks for a human approval only when all of these hold:
+
+- The account may `approve-merge`, by the table above. Hail reads its role by account id, from the same sources as for a command.
+- It is not the author, not a bot and not Hail itself.
+- The review is for exactly the current commit.
+
+This is one check for `human-approvals`, `dependency-added-needs-approval` and risky changes that need an approval. Roles are read once per account and job, and only when something configured can ask for an approval and somebody approved the current commit. The merge is a job of its own, so it reads them again.
+
+A role that cannot be read is never an approval. If it would decide, the gate says that it could not read it, waits and looks again; when the wait reaches its limit, it stops with one notice.
+
+**Not used by `hail worker` yet.** It does not evaluate these rules. While one of them is `required`, or a setting asks for an approval, it blocks every merge with a notice that names the setting.
+
+A person's request for changes is judged apart from this and needs no role.
+
+An [external reviewer](reviewers.md) is different: there the operator lists the accounts by id, at least one, and only their reviews count. Hail does not ask for their role, so list only people whose approval should count.
 
 ## When a comment counts as a command
 

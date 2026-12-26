@@ -1,4 +1,4 @@
-import type { Actor, RulesLeftToHost, UnreadRules } from "../../forge/types.js";
+import type { Actor, BotAccounts, RulesLeftToHost, UnreadRules } from "../../forge/types.js";
 import type { Readable, Unread } from "../types.js";
 
 /**
@@ -86,6 +86,8 @@ export interface ScanInput {
   readonly outcome: "clean" | "blocked" | "unreadable" | "not-scanned" | "pending";
   /** A scan ran and did not complete: `pending`, it is tried again; `unreadable`, it was given up. */
   readonly tried?: boolean;
+  /** `blocked`: file, line and rule of each finding, as lines for the notice. Written by the host, never a value. */
+  readonly found?: readonly string[];
 }
 
 /** The budget module's decision for this thread. */
@@ -130,6 +132,8 @@ export interface GateInputs {
     readonly verifiedFixes?: readonly string[];
     /** Every account id that is Hail itself; its approvals never count. Absent: `botId` alone. */
     readonly selfIds?: readonly string[];
+    /** Hail and every other listed bot; none of them is a person whose approval counts. Absent: `selfIds` alone. */
+    readonly bots?: BotAccounts;
   };
   /**
    * When the current head was first seen. A park waits for an event about

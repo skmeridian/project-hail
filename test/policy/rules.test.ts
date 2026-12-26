@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { readable, unreadable } from "../../src/pipeline/types.js";
-import type { Notice } from "../../src/pipeline/types.js";
+import type { Notice, PrSnapshot } from "../../src/pipeline/types.js";
 import {
   POLICY_ERROR_REASON,
   applyNoticeTemplates,
@@ -13,7 +13,9 @@ import {
   skipDecision,
 } from "../../src/policy/index.js";
 import type { PolicyDefinition } from "../../src/policy/index.js";
-import { HEAD, approvalBy, files, firstBlocker, loaded, snapshot } from "./fixtures.js";
+import { HEAD, approvalBy, files, firstBlocker, loaded, rolesOf, snapshot } from "./fixtures.js";
+
+const NO_BOTS = { ids: [], logins: [] };
 
 const s = snapshot();
 const boom = (): never => {
@@ -155,9 +157,13 @@ describe("riskyChangePredicate", () => {
     requires: "human-approval",
     assumed: false,
   } as const;
-  const gate = [riskyChangePredicate([hit], ["hail-bot[bot]"])];
+  const gate = [riskyChangePredicate([hit], { ids: [], logins: ["hail-bot[bot]"] })];
+  const everybody = rolesOf(["bob", "alice", "carol", "Hail-Bot[bot]"]);
   const withApprovers = (...approvers: ReturnType<typeof approvalBy>[]) =>
-    snapshot({ approval: readable({ state: "approved", approvers }) });
+    snapshot({
+      approval: readable({ state: "approved", approvers }),
+      approverRoles: readable(everybody),
+    });
 
   it("passes only for a human approval of the current head", () => {
     assert.equal(firstBlocker(gate, withApprovers(approvalBy("bob", HEAD))), null);
@@ -167,15 +173,38 @@ describe("riskyChangePredicate", () => {
     assert.equal(firstBlocker(gate, withApprovers(approvalBy("bob"))), blocked);
     assert.equal(firstBlocker(gate, withApprovers(approvalBy("carol", HEAD, true))), blocked);
     assert.equal(firstBlocker(gate, withApprovers(approvalBy("Hail-Bot[bot]", HEAD))), blocked);
+    assert.equal(firstBlocker(gate, withApprovers(approvalBy("alice", HEAD))), blocked, "author");
     assert.equal(
       firstBlocker(gate, snapshot({ approval: unreadable() })),
       "risky-change-approved:unreadable",
     );
   });
 
+  it("counts nobody who may not approve a merge, and waits for a role that was not read", () => {
+    const by = (approverRoles: PrSnapshot["approverRoles"]) =>
+      riskyChangePredicate([hit], NO_BOTS).check(
+        {
+          ...withApprovers(approvalBy("bob", HEAD)),
+          approverRoles,
+        },
+        undefined,
+      );
+    const reasonOf = (answer: ReturnType<typeof by>) =>
+      answer === "pass" ? answer : [answer.reason, answer.stop];
+    assert.deepEqual(reasonOf(by(readable(rolesOf(["bob"], "no")))), [
+      "risky-change-unapproved",
+      "refuse",
+    ]);
+    for (const roles of [rolesOf(["bob"], "unread"), []]) {
+      const answer = by(readable(roles));
+      assert.deepEqual(reasonOf(answer), ["risky-change-approver-unread", "wait"]);
+      assert.ok(answer !== "pass" && /Could not read the role/u.test(answer.message));
+    }
+  });
+
   it("passes when nothing requires an approval, and is re-checked at merge", () => {
     const finding = { ...hit, requires: "finding" } as const;
-    assert.equal(firstBlocker([riskyChangePredicate([finding], [])], s), null);
+    assert.equal(firstBlocker([riskyChangePredicate([finding], NO_BOTS)], s), null);
     assert.equal(gate[0]?.recheckAtMerge, true);
   });
 });

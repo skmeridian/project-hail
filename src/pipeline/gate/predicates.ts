@@ -1,4 +1,5 @@
 import type { JobKind } from "../../core/types.js";
+import { isListedBot } from "../../forge/types.js";
 import type { ReviewThread } from "../../forge/types.js";
 import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
@@ -333,12 +334,14 @@ export const threadsResolved: Predicate = {
   inputs: ["threads"],
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
-    const { botId, trustedIds, verifiedFixes } = context.inputs.replyAuthors;
+    const { botId, trustedIds, bots, verifiedFixes } = context.inputs.replyAuthors;
     const known = (id: string | undefined): id is string => id !== undefined && id !== "";
     const answers = (reply: (typeof threads)[number]["replies"][number]): boolean => {
       const id = reply.author?.id;
       if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
-      if (trustedIds.includes(id)) return true;
+      const listedBot =
+        bots !== undefined && reply.author !== null && isListedBot(reply.author, bots);
+      if (trustedIds.includes(id) && !listedBot) return true;
       return id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], reply.published);
     };
     const open = threads.filter((thread) => !thread.resolved);
@@ -478,7 +481,14 @@ export const checksGreen: Predicate = {
         if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
           return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
         }
-        return block(id, "checks-missing", "A required check has not reported.", "park");
+        return block(
+          id,
+          "checks-missing",
+          checks.reason === "no-checks-configured"
+            ? "No check is required, here or on the code host, so nothing shows that this commit was tested. Name one in checks.required, or set checks.allow_no_checks."
+            : "A required check has not reported.",
+          "park",
+        );
       case "red":
         return context.config.fixOnRedChecks
           ? route(id, "checks-red", "A required check failed.", "run.fixer")
@@ -559,9 +569,13 @@ function scanPredicate(
           "wait",
         );
       }
-      return scan.outcome === "clean" || scan.outcome === "not-scanned"
-        ? "pass"
-        : block(id, blockedReason, blockedMessage, "refuse");
+      if (scan.outcome === "clean" || scan.outcome === "not-scanned") return "pass";
+      const found = scan.found ?? [];
+      const message =
+        found.length === 0
+          ? blockedMessage
+          : [`The ${name} stops this pull request:`, ...found].join("\n");
+      return block(id, blockedReason, message, "refuse");
     },
     onUnreadable: "wait",
     onFail: "refuse",
