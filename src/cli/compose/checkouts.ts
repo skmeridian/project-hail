@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { ArtifactStore } from "../../core/artifacts.js";
-import { MAX_SHADOW_BUNDLE_BYTES } from "../../core/shadowCommits.js";
+import { MAX_SHADOW_BUNDLE_BYTES, MAX_SHADOW_PATCH_BYTES } from "../../core/shadowCommits.js";
 import type { ShadowCommitStore } from "../../core/shadowCommits.js";
 import type { Clock, Logger, ResourceTracker } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
@@ -21,6 +21,7 @@ import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { captureWork } from "../../workspace/capture.js";
 import { bundleCommit, BundleDamagedError, unbundleCommit } from "../../workspace/commitBundle.js";
+import { commitChange } from "../../workspace/commitChange.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
@@ -255,7 +256,13 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         const limits = { maxBytes: MAX_SHADOW_BUNDLE_BYTES, signal };
         const bundled = await bundleCommit(git, workspace, commit, limits);
         if (bundled === "too-large") return bundled;
-        await options.shadowCommits.save(request.threadKey, bundled, clock.now());
+        const change = await commitChange(
+          git,
+          workspace,
+          { from: remoteSha, to: accepted },
+          { maxBytes: MAX_SHADOW_PATCH_BYTES, signal },
+        );
+        await options.shadowCommits.save(request.threadKey, bundled, change, clock.now());
         return "kept";
       },
       preserve: (reason) =>
