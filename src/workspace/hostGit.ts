@@ -24,6 +24,7 @@ import {
 import type { MergedPair } from "./conflict.js";
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
+import { readRemoteBranch, remoteBranchArgs } from "./defaultBranch.js";
 import { pathMatcher } from "./glob.js";
 import { readHistory } from "./history.js";
 import { readPushFacts } from "./inspect.js";
@@ -726,7 +727,7 @@ export class GitHost implements HostGit {
       readonly signal?: AbortSignal;
     },
   ): Promise<PushFacts | PushOutcome> {
-    const { git, log, pushPolicy } = this.options;
+    const { git, pushPolicy } = this.options;
     const local = at(workspace, request.signal);
     const { host, expected } = request;
     const { repo } = workspace;
@@ -735,13 +736,7 @@ export class GitHost implements HostGit {
     assertPlainRemote(request.remoteUrl, repo.slug);
     assertFullSha(expected, "the expected remote head");
     if (request.mergedBase !== undefined) assertFullSha(request.mergedBase, "the merged base");
-    const refuse = (violations: PushViolation[]): PushOutcome => {
-      log.event("workspace.push.refused", {
-        thread: workspace.threadKey,
-        rules: [...new Set(violations.map((violation) => violation.rule))],
-      });
-      return { kind: "refused", violations };
-    };
+    const refuse = (violations: PushViolation[]) => this.refusePush(workspace, violations);
     // Before any git call: a host git directory that changed is not used at all.
     if ((await sealGitDir(workspace.gitDir)) !== workspace.gitDirSeal) {
       return refuse([
@@ -834,6 +829,14 @@ export class GitHost implements HostGit {
     return facts;
   }
 
+  private refusePush(workspace: Workspace, violations: PushViolation[]): PushOutcome {
+    this.options.log.event("workspace.push.refused", {
+      thread: workspace.threadKey,
+      rules: [...new Set(violations.map((violation) => violation.rule))],
+    });
+    return { kind: "refused", violations };
+  }
+
   async push(workspace: Workspace, request: PushRequest): Promise<PushOutcome> {
     const { git, log } = this.options;
     const local = at(workspace, request.signal);
@@ -852,9 +855,15 @@ export class GitHost implements HostGit {
     // In shadow the remote is not contacted at all: the credential is a stand-in.
     if (writeModeOf(host, repo) === "live") {
       assertPushCredential(request.auth, repo);
-      // Check, then act: the remote must still be where the run believes it is.
-      const before = await this.remoteHead(workspace, request.auth, request.signal);
-      if (before !== expected) return { kind: "head-moved", remoteHead: before };
+      // Check, then act: the branch must not be the default one by now, and
+      // the remote must still be where the run believes it is.
+      const listed = await git.run(remoteBranchArgs(request.auth.url, workspace.branch), {
+        ...local,
+        ...{ auth: request.auth, transfer: true },
+      });
+      const before = readRemoteBranch(splitOutput(listed.stdout, "line"), workspace.branch);
+      if (before.refusal !== null) return this.refusePush(workspace, [before.refusal]);
+      if (before.head !== expected) return { kind: "head-moved", remoteHead: before.head };
     }
     const target = `refs/heads/${workspace.branch}`;
     try {
