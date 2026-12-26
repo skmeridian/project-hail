@@ -65,6 +65,17 @@ describe("what the code host says about a trial", () => {
     assert.deepEqual([warnings, notes], [[], []]);
   });
 
+  it("blames no setting when the code host does not answer", async () => {
+    for (const kind of ["transient", "rate_limited"] as const) {
+      const host = goodHost();
+      host.fail("repo.defaultBranch", new HostError(kind, "text of the host"));
+      const { problems } = await ask(host);
+      assert.equal(problems.length, 1, kind);
+      assert.match(texts(problems), /did not answer .*Try again later/u);
+      assert.doesNotMatch(texts(problems), /Check the name|text of the host/u);
+    }
+  });
+
   it("says when git cannot read it, and that the credential was withheld", async () => {
     const { problems } = await ask(goodHost(), { probe: () => Promise.resolve("refused") });
     assert.equal(problems.length, 1);
@@ -202,7 +213,7 @@ describe("hail config check --online", () => {
     minimal({
       secrets: { bot: "env:HAIL_BOT_CREDENTIAL" },
       routing: { instance_id: "trial" },
-      workspace: { root: "/w", host_root: "/h", accept_detection_only: true },
+      workspace: { root: "/no-such-w", host_root: "/no-such-h", accept_detection_only: true },
       repos: { [SLUG]: { mode: "shadow", fix: { enabled: false } } },
       forges: {
         main: {
@@ -252,6 +263,14 @@ describe("hail config check --online", () => {
     const result = await check(["--online"], env, routes);
     assert.equal(result.code, EXIT_FAILURE);
     assert.match(result.out, /Hail could not work like this\nproblems \(1\):\n.*no label "bot"/u);
+  });
+
+  it("looks at this machine with --here, without the network", async () => {
+    const result = await check(["--here"], {});
+    assert.equal(result.code, EXIT_FAILURE);
+    assert.match(result.out, /looked at this machine: Hail could not work like this/u);
+    assert.match(result.out, /workspace\.root: the directory does not exist/u);
+    assert.deepEqual([result.seen, result.cloned], [[], []]);
   });
 
   it("uses no network and no secret without the flag, and says how one is missing with it", async () => {

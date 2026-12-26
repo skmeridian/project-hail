@@ -176,6 +176,8 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "job-failed": "undecided",
   "wait-expired": "would-not-merge",
   ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
+  // The step stays queued and starts by itself, so nothing was decided or stopped.
+  "step-waiting": null,
   // The pull request waits and goes on by itself.
   "runner-paused": null,
 };

@@ -138,6 +138,24 @@ describe("checksInputOf", () => {
     assert.equal(failed.verdict, "unreadable");
   });
 
+  it("names who reported a check that is bound to nobody, at this head only", () => {
+    const named = { checks: { required: ["build", "deploy"] } };
+    const runs = [
+      run({ sourceId: "user:77" }),
+      run({ sourceId: "app:4242" }),
+      run({ sourceId: "app:4242", conclusion: "failure" }),
+      run({ sourceId: "app:9", headSha: "b".repeat(40) }),
+      { name: "build", status: "completed", conclusion: "success", headSha: HEAD } as const,
+    ];
+    const read = verdict(named, { ok: true, value: runs });
+    assert.deepEqual([read.verdict, read.reason], ["missing", "required-unbound"]);
+    assert.deepEqual(read.unbound, [
+      { name: "build", reportedBy: ["app:4242", "user:77"] },
+      { name: "deploy", reportedBy: [] },
+    ]);
+    assert.equal(verdict(bound, { ok: true, value: runs }).unbound, undefined);
+  });
+
   it("adds a check the forge says its branch protection requires", () => {
     const red = run({ name: "audit", conclusion: "failure", required: true });
     assert.equal(verdict(bound, { ok: true, value: [run(), red] }).verdict, "red");
