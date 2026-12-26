@@ -31,6 +31,7 @@ import { world } from "../../pipeline/handlers/support.js";
 import type { World } from "../../pipeline/handlers/support.js";
 import type { Origin, TempRoot } from "../../workspace/support/harness.js";
 import { makeOrigin, makeTempRoot, systemClock } from "../../workspace/support/harness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const AGENT = fileURLToPath(new URL("./fixtures/fakeAgent.mjs", import.meta.url));
 const KIND = "run.internal-review";
@@ -397,7 +398,11 @@ describe("composeAgentStep", () => {
     };
     await ports.verdicts.record({
       ...{ threadKey: "octo-org/widgets#7", headSha: w.head(), source: "internal" },
-      ...{ verdict: "changes", cycle: 1, detail: verdictDetail("A problem.", [finding], false) },
+      ...{
+        verdict: "changes",
+        cycle: 1,
+        detail: { ...verdictDetail("A problem.", [finding], false), ...ON_MAIN },
+      },
     });
     return createFixHandler({ ...w.deps, agentStep: ports })(w.context("run.fixer"));
   };
