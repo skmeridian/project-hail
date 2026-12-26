@@ -73,6 +73,8 @@ export const DECIDED_CONDITIONS: ReadonlySet<string> = new Set([
 const CHECKS_BY_RULE: readonly string[] = [
   ...["no-checks-allowed", "no-checks-configured", "required-unbound"],
   ...["required-unread", "required-workflow", "unknown-rule"],
+  // Hail pushes no change to a workflow file, so its commit would run the same version.
+  "checks-other-workflow",
 ];
 
 /** What the gate is asked about a commit of shadow mode. */
