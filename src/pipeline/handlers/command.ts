@@ -45,7 +45,7 @@ import { askedFor } from "./fixAnswer.js";
 import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "./gate.js";
 import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "./scan.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
-import { endByOff, noteOptedIn } from "./offCommand.js";
+import { endByOff, noteOptedIn, resumeOff, saidIn } from "./offCommand.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { COMMENT_WAIT_EFFECT } from "./newComments.js";
 import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
@@ -438,11 +438,18 @@ async function runComment(
     }
   }
   const comment = await host.comments.get(scope.repo, commentId, target);
-  if (comment === null)
-    return ignore(ctx, "command.ignored", "comment-gone", "the comment is gone");
+  if (comment === null) {
+    // An `off` that is on record is ended and answered all the same.
+    const ended = await resumeOff({ deps, ctx, scope, threadKey }, commentId, withdrawn);
+    return ended ?? ignore(ctx, "command.ignored", "comment-gone", "the comment is gone");
+  }
   // People write the tag of the description in a comment too. Both hold, in every form.
   const stopped = await stopToLift(deps, scope, threadKey, comment);
   const named = commandsIn(comment.body, settings, stopped);
+  if (!named.includes("off")) {
+    const ended = await resumeOff({ deps, ctx, scope, threadKey }, commentId, withdrawn);
+    left.jobs.push(...(ended?.followUps ?? []));
+  }
   // Whatever else it is, the comment may be the answer that an external reviewer was asked for.
   const look = async (outcome: Outcome): Promise<OutcomeWithFollowUps> => ({
     ...outcome,
@@ -464,7 +471,7 @@ async function runComment(
 
   // Before the record of the comment: one that ran already may have been edited into `off`.
   if (named.includes("off")) {
-    const ended = await endByOff({ deps, ctx, scope, threadKey, comment }, withdrawn);
+    const ended = await endByOff({ deps, ctx, scope, threadKey, off: saidIn(comment) }, withdrawn);
     if (ended !== null) {
       left.consented = null;
       return ended;
