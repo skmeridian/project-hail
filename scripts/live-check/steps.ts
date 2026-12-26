@@ -1,0 +1,249 @@
+/**
+ * What the live check tries, one step for each kind of write. Every step
+ * runs on the real code host and on the fake the tests use, through the same
+ * write guard, and says in fixed words what a read showed afterwards.
+ */
+import type { CodeHost, PrRef, RepoRef, Sha } from "../../src/forge/types.js";
+import type { ServiceKey, WriteMethod } from "../../src/forge/writeOps.js";
+import { OWN_PREFIX, OWN_TITLE } from "./safety.js";
+
+/** The name of a write of the code host contract, such as `prs.merge`. */
+export type WriteOp = { [S in ServiceKey]: `${S}.${WriteMethod<S>}` }[ServiceKey];
+
+/**
+ * What a step needs that the adapter has no call for. These calls prepare;
+ * nothing is concluded from them.
+ */
+export interface Bench {
+  /** Makes a branch with one commit of its own, on `from` or on the default branch. */
+  makeBranch(name: string, from: Sha | null): Promise<Sha>;
+  /** Opens a review thread on the pull request's change. */
+  openThread(pr: PrRef, head: Sha): Promise<void>;
+}
+
+/** One run on one code host. Steps leave here what later steps need. */
+export interface RunContext {
+  readonly host: CodeHost;
+  readonly bench: Bench;
+  readonly repo: RepoRef;
+  /** The account id Hail writes as, read from the code host. */
+  readonly selfId: string;
+  /** Names the run; part of every branch and label it makes. */
+  readonly run: string;
+  baseSha?: Sha;
+  headSha?: Sha;
+  pr?: PrRef;
+  threadId?: string;
+}
+
+/** One thing that is tried. */
+export interface Step {
+  /** The write it tries, or `set-up`. */
+  readonly op: WriteOp | "set-up";
+  readonly what: string;
+  /** How it should end: `ok`, or the kind of error that refuses it. */
+  readonly expected: string;
+  /** Tries it and says what a read showed afterwards: fixed words only, never text from the code host. */
+  run(context: RunContext): Promise<string>;
+}
+
+/** Thrown by a step that cannot be tried because an earlier one did not work. */
+export class NotTriedError extends Error {}
+
+function need<T>(value: T | undefined | null): T {
+  if (value === undefined || value === null) throw new NotTriedError("an earlier step is missing");
+  return value;
+}
+
+/** The branch names of a run. */
+export const branchesOf = (run: string) => ({
+  base: `${OWN_PREFIX}${run}/base`,
+  head: `${OWN_PREFIX}${run}/head`,
+});
+/** The label of a run. */
+export const labelOf = (run: string): string => `${OWN_PREFIX}${run}`;
+
+// Everything a run writes may be public: fixed, neutral and invented.
+const TITLE = `${OWN_TITLE} an invented change`;
+const NEW_TITLE = `${OWN_TITLE} an invented change, with a new title`;
+const NEW_BODY = "A second text.\n\nIt replaces the first one.";
+const COMMENT = "An invented comment of the live check.";
+const REPLY = "An invented answer of the live check.";
+
+const yes = (holds: boolean, words: string): string => (holds ? words : `NOT ${words}`);
+
+/** The thread the run opened, as it is now. */
+async function thread({ host, pr, threadId }: RunContext) {
+  const threads = await host.threads.list(need(pr));
+  return need(threads.find(({ id }) => threadId === undefined || id === threadId));
+}
+
+const draftStep = (draft: boolean): Step => ({
+  op: "prs.setDraft",
+  what: draft ? "make it a draft again" : "mark it ready",
+  expected: "ok",
+  run: async ({ host, pr }) => {
+    await host.prs.setDraft(need(pr), draft);
+    return (await host.prs.get(need(pr))).draft ? "a draft" : "no draft";
+  },
+});
+
+const resolveStep = (resolved: boolean): Step => ({
+  op: "threads.setResolved",
+  what: resolved ? "resolve the thread" : "open the thread again",
+  expected: "ok",
+  run: async (context) => {
+    await context.host.threads.setResolved?.(need(context.pr), need(context.threadId), resolved);
+    return (await thread(context)).resolved ? "resolved" : "unresolved";
+  },
+});
+
+const labelStep = (method: "add" | "remove", what: string): Step => ({
+  op: `labels.${method}`,
+  what,
+  expected: "ok",
+  run: async ({ host, pr, run }) => {
+    const target = { kind: "pr" as const, ...need(pr) };
+    const labels = need(host.labels);
+    await labels[method](target, [labelOf(run)]);
+    const times = (await labels.list(target)).filter((label) => label === labelOf(run)).length;
+    return `on it ${String(times)} time(s)`;
+  },
+});
+
+const ensureStep = (what: string): Step => ({
+  op: "labels.ensure",
+  what,
+  expected: "ok",
+  run: async ({ host, repo, run }) => {
+    const labels = need(host.labels);
+    const label = { name: labelOf(run), color: "#ededed", description: "Made by the live check" };
+    const answer = await labels.ensure(repo, label);
+    return `${answer}, ${yes((await labels.find(repo, label.name)) === label.name, "found")}`;
+  },
+});
+
+const approveStep = (
+  what: string,
+  expected: string,
+  commit: (context: RunContext) => Sha | undefined,
+): Step => ({
+  ...{ op: "reviews.approve", what, expected },
+  run: async (context) => {
+    const expectedHead = need(commit(context));
+    await context.host.reviews.approve(need(context.pr), COMMENT, { expectedHead });
+    return "approved";
+  },
+});
+
+/** The steps, in order. */
+export const STEPS: readonly Step[] = [
+  {
+    op: "set-up",
+    what: "two branches",
+    expected: "ok",
+    run: async (context) => {
+      const { base, head } = branchesOf(context.run);
+      context.baseSha = await context.bench.makeBranch(base, null);
+      context.headSha = await context.bench.makeBranch(head, context.baseSha);
+      const seen = await context.host.repo.branchHead(context.repo, head);
+      return yes(seen === context.headSha, "found at the new commit");
+    },
+  },
+  {
+    op: "prs.create",
+    what: "open a draft pull request",
+    expected: "ok",
+    run: async (context) => {
+      const { host, repo, run, selfId } = context;
+      const input = { title: TITLE, body: "A first text.", ...branchesOf(run), draft: true };
+      context.pr = (await host.prs.create(repo, input)).ref;
+      const pr = await host.prs.get(context.pr);
+      return [
+        pr.draft ? "a draft" : "no draft",
+        yes(pr.headSha === context.headSha, "at the head"),
+        yes(pr.author.id === selfId, "by Hail's account"),
+      ].join(", ");
+    },
+  },
+  draftStep(false),
+  draftStep(true),
+  {
+    op: "prs.update",
+    what: "change its title and text",
+    expected: "ok",
+    run: async ({ host, pr }) => {
+      await host.prs.update(need(pr), { title: NEW_TITLE, body: NEW_BODY });
+      const now = await host.prs.get(need(pr));
+      return `${yes(now.title === NEW_TITLE, "title as sent")}, ${yes(now.body === NEW_BODY, "text as sent")}`;
+    },
+  },
+  {
+    op: "comments.post",
+    what: "post a comment",
+    expected: "ok",
+    run: async ({ host, pr, selfId }) => {
+      const target = { kind: "pr" as const, ...need(pr) };
+      const { id } = await host.comments.post(target, COMMENT);
+      const listed = (await host.comments.list(target)).filter((comment) => comment.id === id);
+      const read = await host.comments.get(target.repo, id, target);
+      return [
+        `listed ${String(listed.length)} time(s)`,
+        yes(read?.body === COMMENT, "text as sent"),
+        yes(read?.author.id === selfId, "by Hail's account"),
+      ].join(", ");
+    },
+  },
+  ensureStep("make a label"),
+  ensureStep("make the same label again"),
+  labelStep("add", "put the label on"),
+  labelStep("add", "put it on again"),
+  labelStep("remove", "take the label off"),
+  labelStep("remove", "take it off again"),
+  {
+    op: "set-up",
+    what: "a review thread",
+    expected: "ok",
+    run: async (context) => {
+      await context.bench.openThread(need(context.pr), need(context.headSha));
+      const opened = await thread(context);
+      context.threadId = opened.id;
+      return opened.resolved ? "resolved" : "unresolved";
+    },
+  },
+  {
+    op: "threads.reply",
+    what: "answer in the thread",
+    expected: "ok",
+    run: async (context) => {
+      await context.host.threads.reply(need(context.pr), need(context.threadId), REPLY);
+      const { replies } = await thread(context);
+      const last = replies.at(-1);
+      return [
+        `${String(replies.length)} answer(s)`,
+        yes(last?.body === REPLY, "text as sent"),
+        yes(last?.published === true, "visible to others"),
+      ].join(", ");
+    },
+  },
+  resolveStep(true),
+  resolveStep(false),
+  approveStep("approve a commit that is not the head", "head_moved", ({ baseSha }) => baseSha),
+  approveStep("approve its own pull request", "validation", ({ headSha }) => headSha),
+];
+
+const LATER = "no step for it yet";
+const NO_ISSUES = "the GitHub adapter has no issues";
+/** The writes no step tries, each with the reason. A test holds this list and {@link STEPS} to the contract. */
+export const NOT_TRIED: Readonly<Partial<Record<WriteOp, string>>> = {
+  "prs.merge": LATER,
+  "repo.deleteBranch": LATER,
+  "identity.pushCredentials": LATER,
+  "branchSync.updateFromBase": LATER,
+  "mergeQueue.enqueue": LATER,
+  "mergeQueue.dequeue": LATER,
+  "reviews.requestReview": "an App cannot be asked for a review; only a user account can",
+  "ciReruns.rerun": "needs Actions: write, which the App of this check does not get",
+  "issues.create": NO_ISSUES,
+  "issues.update": NO_ISSUES,
+};
