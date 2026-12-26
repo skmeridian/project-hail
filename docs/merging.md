@@ -221,7 +221,7 @@ Keeping a branch never blocks the merge.
 Whether a head that is behind its base must be updated is one decision (`decideBaseDrift`), asked by the gate's `mergeable` predicate:
 
 - If being up to date is not required (`merge.sync.require_up_to_date` is off and the strategy is not `fast-forward`), drift is ignored. Conflicts are checked first, by the same predicate.
-- If it is required, `merge.sync.policy` decides: `merge-base` routes to a branch update, `require-human` and `never` ask a person.
+- If it is required, `merge.sync.policy` decides: `merge-base` routes to a branch update (no step does that yet, so it ends in a notice), `require-human` and `never` ask a person.
 - "Could not find out" is never read as "up to date": it is a wait with an expiry, and a refusal with a notice after it.
 
 Two rules keep this safe:

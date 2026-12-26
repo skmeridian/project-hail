@@ -1,0 +1,1 @@
+Fixed: the documentation said that Hail updates a branch that is behind its base (`sync.policy: merge-base`). No step does that yet. `hail config check` now also warns when `sync.max_attempts` or `sync.lockfiles` is set, because nothing acts on them.
