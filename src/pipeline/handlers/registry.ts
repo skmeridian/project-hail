@@ -13,11 +13,12 @@ import { announceWarnings } from "./limitWarning.js";
 import { mergeHandler } from "./merge.js";
 import { noticeHandler } from "./notice.js";
 import { reconcileHandler } from "./reconcile.js";
+import { createResolveConflictHandler } from "./resolveConflict.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
 import { stoppableStep } from "./runWatch.js";
 import { scanHandler } from "./scanStep.js";
-import { createConflictHandler, createUpdateBranchHandler } from "./updateBranch.js";
+import { createUpdateBranchHandler } from "./updateBranch.js";
 import { checksHandler } from "./wake.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
@@ -80,7 +81,9 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
     const stage = gateDepsOf(deps);
     return gateHandler(stage, mergeHandler(stage));
   },
-  "run.resolve-conflict": stoppableStep(createConflictHandler),
+  "run.resolve-conflict": stoppableStep((deps) =>
+    createResolveConflictHandler(deps, deps.agentStep.conflicts),
+  ),
   "run.update-branch": stoppableStep(createUpdateBranchHandler),
   "reconcile.repo": reconcileHandler,
 

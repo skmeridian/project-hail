@@ -17,6 +17,7 @@ import type { WriteFence } from "../../../src/core/ownershipFence.js";
 import { PgResourceStore } from "../../../src/core/resourcesPg.js";
 import type { AgentStepPorts } from "../../../src/pipeline/handlers/ports.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { createResolveConflictHandler } from "../../../src/pipeline/handlers/resolveConflict.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { RUN_LOOK_MS, stoppableStep } from "../../../src/pipeline/handlers/runWatch.js";
 import { createStateStores } from "../../../src/pipeline/stores/index.js";
@@ -36,7 +37,8 @@ import { ON_MAIN } from "../../fakes/reviewedBase.js";
 const AGENT = fileURLToPath(new URL("./fixtures/fakeAgent.mjs", import.meta.url));
 const KIND = "run.internal-review";
 const PLANTED = "planted-value-nobody-may-see";
-const TABLES = "agent_run, breaker, resource, step_budget, shadow_commit, usage_ledger, verdict";
+const TABLES =
+  "agent_run, breaker, conflict_try, resource, step_budget, shadow_commit, usage_ledger, verdict";
 
 /** Runs one named test with Node's own runner. */
 const CLAIM_TEST = {
@@ -554,6 +556,39 @@ describe("composeAgentStep", () => {
     await compose(w, ["review"], { reads: "yes", mode: "shadow" });
   });
 
+  it("settles a real conflict with an agent, checks the merge, and pushes nothing in shadow mode", async () => {
+    const w = await realWorld();
+    const { headBranch } = w.pull();
+    const file = "src/gadget.ts";
+    const head = await origin.commit(headBranch, { [file]: "const ours = 1;\n" }, "our gadget");
+    w.host.pushHead(w.pr, head);
+    await origin.commit("main", { [file]: "const theirs = 1;\n" }, "their gadget");
+    w.host.setMergeability(w.pr, { conflicts: "conflicting", behindBase: true });
+    w.governor.next = { action: "continue", conflictTry: { ordinal: 1, extension: null } };
+    w.harness.mode = "shadow";
+    /** Passes only on a merge that has both sides and no marker. */
+    const code = `const t = require("fs").readFileSync("${file}", "utf8"); process.exit(/ours/.test(t) && /theirs/.test(t) && !/<<</.test(t) ? 0 : 1)`;
+    const checks = { commands: [{ name: "both", run: [process.execPath, "-e", code] }] };
+    const ports = await compose(w, ["settle"], { fix: true, mode: "shadow", checks });
+
+    const handler = createResolveConflictHandler({ ...w.deps, agentStep: ports }, ports.conflicts);
+    const outcome = await handler(w.context("run.resolve-conflict"));
+
+    assert.equal(outcome.reason, "update-shadowed", JSON.stringify(outcome));
+    assert.deepEqual(
+      (await seen()).map(({ mode }) => mode),
+      ["settle"],
+      "without a `resolve` role the agent of `fix` settles it",
+    );
+    assert.equal((await rows("SELECT role FROM agent_run"))[0]?.["role"], "resolve");
+    assert.equal((await rows("SELECT thread_key FROM conflict_try")).length, 1);
+    const ran = w.log.events.find(({ name }) => name === "resolve.checks");
+    assert.equal(ran?.fields["outcome"], "passed");
+    assert.equal(await remoteHead(w), head, "the remote branch did not move");
+    assert.equal(w.host.callsTo("identity.pushCredentials").length, 0);
+    await assertNothingLeft();
+  });
+
   it("refuses the fix role and branch updates for a repository that is not in shadow mode", async () => {
     const w = await realWorld();
     const live = await compose(w, ["review"], { fix: true });
@@ -569,6 +604,7 @@ describe("composeAgentStep", () => {
     };
     await assert.rejects(live.fixCheckouts.acquire(request), /not in shadow mode/u);
     await assert.rejects(live.sync.acquire(request), /not in shadow mode/u);
+    await assert.rejects(live.conflicts.acquire(request), /not in shadow mode/u);
     const none = await compose(w, ["review"]);
     assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
     assert.equal(none.fixUnsupported(w.pr.repo), false, "its findings go to a person, as before");

@@ -8,12 +8,12 @@ import type { StepHandler } from "./ports.js";
 import { endOnOff } from "./runWatch.js";
 import { governRound } from "./shared.js";
 import { consentStop, openStage } from "./stageKit.js";
+import { stepJob } from "./stages.js";
 import {
   alreadyShadowed,
   barred,
   headChanged,
   idle,
-  onHold,
   pushMerge,
   stop,
   UPDATE_SKIPPED_EVENT,
@@ -48,23 +48,13 @@ export async function enter(
   return { update, settings };
 }
 
-/** The one notice of a conflict, whichever step met it. */
-function conflicted(update: Update): OutcomeWithFollowUps {
-  return stop(
-    update,
-    "update-conflict",
-    "The base branch and this branch changed the same places, and this version of Hail settles no conflict by itself.",
-    ["Merge the base branch into this branch, settle the conflict and push."],
-  );
-}
-
 /**
  * Builds the handler for `run.update-branch`: the host merges the base branch
  * into the pull request's branch and pushes the merge commit.
  *
  * Invariants (each has a test):
- * - No model is called. A merge that conflicts pushes nothing and ends in one
- *   notice.
+ * - No model is called. A merge that conflicts pushes nothing and goes to
+ *   `run.resolve-conflict`, which settles it or ends it in one notice.
  * - The branch is updated only when the code host says now that it lacks
  *   commits of its base and the sync policy asks for an up-to-date branch.
  *   Everything else goes back to the gate, after a delay and only a bounded
@@ -127,7 +117,10 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
       if (merged.kind === "up-to-date") return await idle(update, settings, "contains-base");
       if (merged.kind === "conflict") {
         ctx.log.event("update.conflict", { head: headSha, base: merged.baseSha });
-        return conflicted(update);
+        return {
+          ...{ kind: "done", reason: "conflict", summary: "the merge conflicts" },
+          followUps: [stepJob("run.resolve-conflict", threadKey, headSha)],
+        };
       }
       const { baseSha } = merged;
       const question = { threadKey, headSha, step: "update", baseSha, conflict: false } as const;
@@ -137,22 +130,5 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
     } finally {
       await checkout.release();
     }
-  };
-}
-
-/**
- * Builds the handler for `run.resolve-conflict` until a conflict can be
- * settled: one notice per commit tells a person, the same one an update ends
- * in. When the code host shows no conflict any more, the gate looks again.
- */
-export function createConflictHandler(kit: HandlerDeps): StepHandler {
-  return async (ctx) => {
-    const entered = await enter(kit, ctx);
-    if (!("update" in entered)) return entered;
-    const { update, settings } = entered;
-    const { host, pr, pull } = update.target;
-    const { conflicts } = await host.prs.mergeability(pr);
-    if (conflicts !== "conflicting") return idle(update, settings, "no-conflict");
-    return (await onHold(update, pull)) ?? conflicted(update);
   };
 }

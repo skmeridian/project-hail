@@ -124,7 +124,7 @@ Most conflicts come from a few shared files: lockfiles, shared configuration fil
 - **Bring in the base branch before a review, not after it.** Otherwise the review is spent on a commit that is about to change.
 - **Let one person or one agent plan the split.** Several planners at once hand out the same work twice.
 
-`sync.resolve_conflicts` is meant to let an agent resolve a real conflict; it has no effect yet. Once it is built, treat it as a safety net: each one costs a run and a new review. When the same file keeps conflicting, `limits.update.max_attempts_per_file` stops the loop and says so; merge the pull requests that share the file one after the other.
+`sync.resolve_conflicts` lets an agent settle a real conflict. Treat it as a safety net: each one costs a run and a new review. When the same file keeps conflicting, `limits.update.max_attempts_per_file` stops the loop and says so; merge the pull requests that share the file one after the other.
 
 **Use a merge queue in a busy repository** (**your side**; turn it on at the code host, then set `merge.mode: queue`). It tests a pull request together with what will merge before it, so nobody has to update every branch after every merge. Leave `sync.require_up_to_date` off with a queue, or you do that work twice. See [merging.md](merging.md).
 

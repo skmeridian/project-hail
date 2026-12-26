@@ -102,7 +102,7 @@ From the second conflict in the same file on, the normal status text of the pull
 
 When both limits are reached, one `extend` command allows the one attempt.
 
-> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. `hail worker` runs updates in shadow mode only: nothing is pushed there, so nothing is counted either. No handler resolves conflicts yet; the one that will must name the conflicting files when it asks, record the attempt before the model starts and confirm it after the push (`ConflictTries`).
+> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. `hail worker` runs updates in shadow mode only: nothing is pushed there, so nothing is counted either. The handler of `run.resolve-conflict` runs an agent in shadow mode too, so its attempts are counted, and none is cleared there, because nothing arrives at the code host. The status text does not name a repeated conflict yet; only the notice of an attempt that failed does.
 
 ## Room for a fix
 
