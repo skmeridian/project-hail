@@ -1,0 +1,1 @@
+Fixed: the fixer does not start on a pull request whose own branch is the default branch, is listed in `merge.base_branches` or matches `merge.protected_branches`, for example `main` into `release`. One notice says why. Before, only forks were left out, so a fix could have been meant for such a branch.

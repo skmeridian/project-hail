@@ -13,6 +13,7 @@ import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
+import { sharedHead } from "../../../src/pipeline/handlers/sharedHead.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { BOT, MONA } from "./harness.js";
 import {
@@ -535,6 +536,33 @@ test("rules decide before the model is called", async (t) => {
     assert.equal(w.agents.calls.length, 0);
     assert.equal(notices(outcome)[0]?.["reason"], "fork-head");
     assert.equal(notices(outcome).length, 1);
+  });
+  await t.test("a branch others work from is never pushed to: one notice, no run", async () => {
+    const list = { baseBranches: ["develop"], protectedBranches: ["release/*"] };
+    for (const branch of ["main", "develop", "release/2.0"]) {
+      const w = await ready({
+        head: { branch, sha: "c".repeat(40), cloneUrl: "https://git.example.test/w.git" },
+      });
+      const { settings } = w.harness;
+      assert.ok(settings !== null);
+      w.harness.settings = { ...settings, namedBranches: list };
+      const outcome = await run(w);
+      assert.equal(w.agents.calls.length, 0, branch);
+      assert.deepEqual(
+        notices(outcome).map((notice) => notice["reason"]),
+        ["shared-branch"],
+        branch,
+      );
+    }
+    const { host, pr, harness } = await ready();
+    assert.ok(harness.settings !== null);
+    const scope = { host, repo: pr.repo, settings: harness.settings };
+    const release = { headBranch: "main", baseBranch: "production" };
+    assert.match((await sharedHead(scope, release)) ?? "", /the default branch of the repository/u);
+    const unknown = await ready();
+    unknown.host.fail("repo.defaultBranch", "transient");
+    await assert.rejects(run(unknown));
+    assert.equal(unknown.agents.calls.length, 0);
   });
   await t.test("size findings are not fixable: no run, no second notice", async () => {
     const w = await ready({
@@ -1450,6 +1478,19 @@ test("a repository where the fixer may not run yet stops with one notice of its 
   assert.deepEqual(w.host.writes(), [], "no write");
   w.host.editPr(w.pr, { state: "closed" });
   assert.deepEqual(notices(await run(w)), [], "a closed pull request is told nothing");
+});
+
+test("an agent that may read outside its checkout is not started, and the pull request is told once", async () => {
+  const w = await ready();
+  w.agent.readingRefusal = "public";
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "agent-reads-outside");
+  assert.deepEqual(
+    notices(outcome).map((payload) => [payload["notice"], payload["reason"]]),
+    [["config-invalid", "agent-reads-outside"]],
+  );
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(w.agents.calls.length, 0, "no agent");
 });
 
 for (const advice of ["Set the example setting.", undefined]) {
