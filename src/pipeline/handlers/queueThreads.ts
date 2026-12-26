@@ -1,26 +1,31 @@
 /** Whether a review thread holds a pull request that is already in the merge queue. */
 import { idListed } from "../../authz/roles.js";
-import type { Comment, PullRequest } from "../../forge/types.js";
+import type { Comment, PullRequest, ReviewThread } from "../../forge/types.js";
 import type { SettledReplyInput, VerifiedFixInput } from "../gate/inputs.js";
 import { blockingThreads, namedFix } from "../gate/threadAnswers.js";
 import { readable } from "../types.js";
 import type { KeptRoles } from "./accountRole.js";
 import { readActivity } from "./externalChain.js";
 import type { MergeJob } from "./mergeRun.js";
+import { mayPassThreads, strangersThreads } from "./threadAccess.js";
 import { isSettledReply, openRemarksOf } from "./threadRecord.js";
 import { readObjections, takesPart } from "./threadVoices.js";
 import { isFixRecorded } from "./verifiedFix.js";
 
 /**
- * Whether any review thread takes the entry out now: one the gate would not
+ * `held` when any review thread takes the entry out now: one the gate would not
  * pass (`blockingThreads`), because it is open, has an objection after Hail's
- * answer, or had its answer ended by a reviewer's remark.
+ * answer, or had its answer ended by a reviewer's remark. Otherwise the open
+ * threads of strangers, which people are told about.
  *
  * Invariants:
  * - Not a thread in which only known strangers and Hail take part
  *   (`takesPart`). Otherwise any stranger could take a pull request out of the
- *   queue. A thread left out for that reason is logged. The gate still blocks
- *   on it, so the entry was made before it was opened.
+ *   queue. A thread left out for that reason is logged. When the
+ *   gate does not pass over it, the entry was made before it was opened.
+ * - A thread the gate itself passes over (`strangersThreads`) never takes the
+ *   entry out, or the gate would queue the pull request again at once. Such a
+ *   thread can have a bot's reply. The rules of the code host are read only then.
  * - Every read that fails throws, so the caller reads again and never takes
  *   the threads for settled.
  * - An answer of Hail's counts here by its record alone. The gate passed this
@@ -32,7 +37,7 @@ export async function threadsHoldNow(
   pull: PullRequest,
   comments: Comment[],
   kept: KeptRoles,
-): Promise<boolean> {
+): Promise<"held" | readonly ReviewThread[]> {
   const { host, repo } = scope;
   const threads = await host.threads.list(scope.pr);
   const talked = threads.filter(({ replies }) => replies.length > 0);
@@ -68,11 +73,18 @@ export async function threadsHoldNow(
         );
   const by = { botId, trustedIds, bots: deps.facts.bots(repo), settledReplies, verifiedFixes };
   const { open, silent } = blockingThreads(threads, { ...by, objections, openRemarks }, true);
+  const blocking = [...open, ...silent];
+  const strangers = await strangersThreads(deps, scope, blocking, kept);
+  let gatePasses: boolean | undefined;
   let passed = 0;
-  for (const thread of [...open, ...silent]) {
-    if (await takesPart(deps, scope, threadKey, thread, kept)) return true;
+  for (const thread of blocking) {
+    if (await takesPart(deps, scope, threadKey, thread, kept)) {
+      if (!strangers.includes(thread)) return "held";
+      gatePasses ??= mayPassThreads(scope, (await deps.facts.checks(pull, readable([]))).hostRules);
+      if (!gatePasses) return "held";
+    }
     passed += 1;
   }
   if (passed > 0) ctx.log.event("merge.queue.threads-passed-over", { head, threads: passed });
-  return false;
+  return strangers.filter(({ resolved }) => !resolved);
 }
