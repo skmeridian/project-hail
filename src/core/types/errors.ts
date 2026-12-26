@@ -35,6 +35,12 @@ export interface ClassifiedError {
    * time, so it uses up nothing that bounds other waiting.
    */
   readonly untilReset?: boolean;
+  /**
+   * For `paused`: until then waiting costs the job nothing, neither its age nor
+   * the number of its re-queues. For a wait that says nothing about the job.
+   * After that the usual bounds hold again.
+   */
+  readonly uncountedUntil?: Date;
 }
 
 /**
@@ -49,6 +55,7 @@ export type Classification =
       readonly retryAt?: Date;
       readonly waitReason?: string;
       readonly untilReset?: true;
+      readonly uncountedUntil?: Date;
     };
 
 /** A failure that is expected to pass on its own: network trouble, a 5xx, a busy database. */
@@ -130,6 +137,25 @@ export class CheckoutsLeftError extends RunnersPausedError {
   }
 }
 
+/** The `wait_reason` of a job whose repository the configuration file dropped while the worker runs. */
+export const REPOSITORY_NOT_LISTED = "repository-not-listed";
+
+/**
+ * The configuration file no longer lets this worker serve the job's
+ * repository. That says nothing about the job, and the repository may come
+ * back, so waiting costs the job nothing until `uncountedUntil`.
+ */
+export class RepositoryNotListedError extends RunnersPausedError {
+  readonly waitReason = REPOSITORY_NOT_LISTED;
+  constructor(
+    retryAt: Date,
+    readonly uncountedUntil: Date,
+  ) {
+    super("the configuration file no longer lists the repository", retryAt);
+    this.name = "RepositoryNotListedError";
+  }
+}
+
 /** Newer work replaced this job while it ran. Not a failure; posts no notice. */
 export class SupersededError extends Error implements ClassifiedError {
   readonly retryClass = "superseded" as const;
@@ -205,7 +231,7 @@ export function classifyError(err: unknown): Classification {
   if (known === "rate-limited") {
     return retryAt instanceof Date ? { retryClass: known, retryAt } : { retryClass: "transient" };
   }
-  const { waitReason } = candidate;
+  const { waitReason, uncountedUntil } = candidate;
   return {
     retryClass: known,
     ...(retryAt instanceof Date ? { retryAt } : {}),
@@ -213,5 +239,6 @@ export function classifyError(err: unknown): Classification {
       ? { untilReset: true }
       : {}),
     ...(typeof waitReason === "string" && /^[a-z][a-z-]*$/u.test(waitReason) ? { waitReason } : {}),
+    ...(known === "paused" && uncountedUntil instanceof Date ? { uncountedUntil } : {}),
   };
 }

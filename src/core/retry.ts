@@ -1,6 +1,6 @@
 import { redact } from "../util/redact.js";
 import { classifyError, TransientError } from "./types.js";
-import type { Outcome } from "./types.js";
+import type { Classification, Outcome } from "./types.js";
 
 /**
  * Numbers that bound retries. Every value has a default in
@@ -114,6 +114,8 @@ export type ErrorDisposition =
       readonly availableAt: Date;
       readonly reason: string;
       readonly error: string;
+      /** The wait counts against no bound; see `ClassifiedError.uncountedUntil`. */
+      readonly uncounted?: true;
     }
   | { readonly action: "fail"; readonly outcome: Outcome; readonly error: string }
   | { readonly action: "superseded"; readonly outcome: Outcome }
@@ -173,6 +175,15 @@ function spendAttempt(
   };
 }
 
+/** Whether a job that ended with this error waits without being counted (`ClassifiedError.uncountedUntil`). */
+export function isUncounted(classified: Classification, now: Date): boolean {
+  return (
+    classified.retryClass === "paused" &&
+    classified.uncountedUntil !== undefined &&
+    now.getTime() < classified.uncountedUntil.getTime()
+  );
+}
+
 /**
  * Decides, from the error's declared class alone, what happens to a job whose
  * handler threw. Pure: no clock, no store, no message matching.
@@ -183,11 +194,12 @@ function spendAttempt(
  * - Every path is bounded: transient failures by `maxAttempts` (an agent
  *   step by `maxAgentAttempts`: one automatic retry per head), refunded
  *   re-queues by the job's age (`notNowBudgetSeconds`) and, when counted, by
- *   their number (`maxNotNowRequeues`). The one exception is a budget that
- *   opens again at a stated time (`untilReset`): the operator set it, it may
- *   last a month, and giving up on every job that waits for it would turn one
- *   pause into a failure for each pull request. It is looked at again every
- *   `maxNotNowDelaySeconds` at the latest, so it cannot spin.
+ *   their number (`maxNotNowRequeues`). A wait that names `uncountedUntil` is
+ *   bounded by that time first, and by these after it. The one exception is a
+ *   budget that opens again at a stated time (`untilReset`): the operator set
+ *   it, it may last a month, and giving up on every job that waits for it would
+ *   turn one pause into a failure for each pull request. It is looked at again
+ *   every `maxNotNowDelaySeconds` at the latest, so it cannot spin.
  * - A stale plan (`replan`) is never a failure and never a notice. It cannot
  *   spin by itself: each one needs the head to have moved again.
  * - A refunded re-queue is clamped to `[min, max]` delay, so neither a reset
@@ -246,6 +258,10 @@ export function decideAfterError(
         Math.max(wantedSeconds, policy.minNotNowDelaySeconds),
         policy.maxNotNowDelaySeconds,
       );
+      const availableAt = new Date(nowMs + delaySeconds * 1000);
+      if (isUncounted(classified, input.now)) {
+        return { action: "requeue", availableAt, reason, error, uncounted: true };
+      }
       const ageSeconds = (nowMs - input.createdAt.getTime()) / 1000;
       const overCount =
         input.notNowCount !== undefined && input.notNowCount > policy.maxNotNowRequeues;
@@ -256,7 +272,7 @@ export function decideAfterError(
       }
       return {
         action: "requeue",
-        availableAt: new Date(nowMs + delaySeconds * 1000),
+        availableAt,
         reason,
         error,
       };

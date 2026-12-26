@@ -1,4 +1,4 @@
-import { unreadableRefusals } from "../../config/checks/noEffect.js";
+import { UNREAD_RULES, unreadableRefusals } from "../../config/checks/noEffect.js";
 import { configFor } from "../../config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
@@ -6,13 +6,16 @@ import { killSwitchOn } from "../../core/killSwitch.js";
 import type { Clock, Logger, RuntimeConfigStore } from "../../core/types.js";
 import { createUsageLedger } from "../../core/usageStore.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import type {
+  BotAccounts,
   CheckRun,
   ForgeRegistry,
   PullRequest,
   RepoRef,
   RequiredChecks,
 } from "../../forge/types.js";
+import type { ChecksVerdict } from "../../pipeline/checks/index.js";
 import { createBudgetPolicy, NO_ESTIMATE } from "../../pipeline/budget.js";
 import type { AnyPredicate } from "../../pipeline/gate/evaluate.js";
 import { signaturesAsked } from "../../pipeline/gate/hostRules.js";
@@ -24,11 +27,11 @@ import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/ga
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
 import { listedBots, trustedPeopleIds } from "./access.js";
-import { RULES } from "../../policy/rules/index.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
 import { toCheckLogSettings } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
+import { gateRules, rulesRead } from "./gateRules.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
 import {
   failingQueueChecks,
@@ -68,12 +71,12 @@ export interface GateStepInput {
  */
 export function uncomposedConditions(config: HailConfig, repo: RepoConfig): string[] {
   const required = Object.entries(repo.rules)
+    .filter(([id]) => UNREAD_RULES.includes(id))
     .filter(([, rule]) => (typeof rule === "string" ? rule : rule?.mode) === "required")
     .map(([id]) => `rules.${id}`);
   return [
     ...(config.policy.plugins.length > 0 ? ["policy.plugins"] : []),
     ...required.sort(),
-    ...(repo.approval.human_approvals > 0 ? ["approval.human_approvals"] : []),
     ...(unreadableRefusals(repo.gate.on_unreadable).length > 0 ? ["gate.on_unreadable"] : []),
     ...(repo.security.risky_changes.some((rule) => rule.action === "require-approval")
       ? ["security.risky_changes"]
@@ -87,15 +90,9 @@ export function uncomposedConditions(config: HailConfig, repo: RepoConfig): stri
  * reads approvals, the approval count, or a risky change. Pure.
  */
 export function asksForApproval(config: HailConfig, repo: RepoConfig): boolean {
-  const byRule = RULES.some(({ id, needs }) => {
-    const rule = repo.rules[id];
-    const mode = typeof rule === "string" ? rule : rule?.mode;
-    return needs.includes("approval") && mode !== undefined && mode !== "off";
-  });
   return (
-    byRule ||
+    rulesRead(repo, "approval") ||
     config.policy.plugins.length > 0 ||
-    repo.approval.human_approvals > 0 ||
     repo.security.risky_changes.some((rule) => rule.action === "require-approval")
   );
 }
@@ -117,6 +114,32 @@ function allConditionsComposed(missing: readonly string[]): AnyPredicate {
     onUnreadable: "refuse",
     onFail: "refuse",
     recheckAtMerge: true,
+  };
+}
+
+/**
+ * The workflow files behind the results that do not count, and what is true of
+ * all of them. Pure.
+ *
+ * That only the default branch moved on is said just for a pull request into
+ * that branch: for any other one it helps nobody to bring in the base.
+ */
+function otherWorkflowOf(
+  absent: ChecksVerdict["absent"],
+  baseBranch: string,
+): NonNullable<ChecksInput["otherWorkflow"]> {
+  const found = absent.flatMap(({ otherWorkflow }) => otherWorkflow ?? []);
+  const paths = [...new Set(found.map(({ path }) => path))].sort();
+  const branch = found[0]?.branch;
+  const behind = branch === baseBranch && found.every(({ changedBy }) => changedBy === "branch");
+  return {
+    paths,
+    ...(branch === undefined ? {} : { branch }),
+    why: found.some(({ changedBy }) => changedBy === "head")
+      ? "changed"
+      : behind
+        ? "outdated"
+        : "differs",
   };
 }
 
@@ -142,6 +165,9 @@ export function checksInputOf(
     ...(unbound === null ? {} : { unbound }),
     ...(transient === true ? { transient } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
+    ...(reason === "checks-other-workflow"
+      ? { otherWorkflow: otherWorkflowOf(absent, pull.baseBranch) }
+      : {}),
     ...(unevaluated ? { unevaluated: stated?.unevaluated ?? [] } : {}),
   };
 }
@@ -195,8 +221,10 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  *
  * Invariants:
  * - A fact is read now or reported as unreadable. A configured condition
- *   that is not composed (a policy plugin, a required rule, a risky-change
- *   approval) blocks with a notice that names the setting.
+ *   that is not composed (a policy plugin, a rule about commits, a
+ *   risky-change approval) blocks with a notice that names the setting.
+ * - The optional rules judge the facts read for this one decision, after
+ *   every condition that is always on.
  * - The external reviewers are built here, so a definition that cannot work
  *   stops the start ({@link composeExternalReviewers}).
  * - A budget stops a merge only when it is exhausted and its policy ends in
@@ -234,7 +262,18 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     const unsigned =
       signaturesAsked(sources) && list !== undefined ? await attempt(() => list(pull)) : null;
     const hidden = hiddenRules(host.value);
-    return { state: "read", sources, hidden, lastPusher, unsigned };
+    const { repo } = pull.ref;
+    // Nothing is merged in shadow mode, so there it stays an open condition of the decision.
+    const shadow = writeModeOf(forges.get(repo.forgeId), repo) === "shadow";
+    return {
+      ...{ state: "read", sources, hidden, lastPusher, unsigned },
+      ...(host.value.pushUnknown === true ? { pushUnknown: shadow ? "leave-open" : "refuse" } : {}),
+    };
+  };
+
+  const bots = (repo: RepoRef): BotAccounts => {
+    const forge = config.forges[repo.forgeId];
+    return forge === undefined ? { ids: [], logins: [] } : listedBots(forge);
   };
 
   const facts: GateFactSources = {
@@ -257,12 +296,10 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     asksForApproval: (repo) => asksForApproval(config, listed(repo)),
+    rulesReadFiles: (repo) => rulesRead(listed(repo), "files"),
     baseBranches: (repo) => listed(repo).merge.base_branches,
     trustedIds: (repo) => trustedPeopleIds(config, listed(repo)),
-    bots: (repo) => {
-      const forge = config.forges[repo.forgeId];
-      return forge === undefined ? { ids: [], logins: [] } : listedBots(forge);
-    },
+    bots,
     queueChecks: (repo, commit, baseBranch) =>
       failingQueueChecks(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
     checkLog: (repo) => toCheckLogSettings(listed(repo), input.registry),
@@ -272,13 +309,14 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
   return {
     facts,
     externalReview: (ref) => externalReviewOf(listed(ref)),
-    gateFor: (ref) => {
+    gateFor: (ref, ruleFacts) => {
       const repo = listed(ref);
+      const { required, advisories, notice } = gateRules(repo, ruleFacts, bots(ref));
       const merge = toMergeConfig(config, repo, clock.now());
       const { capabilities } = forges.get(ref.forgeId);
       const base = { ...DEFAULT_GATE_CONFIG, ...toGateReviewConfig(config, repo.slug) };
       return {
-        merge,
+        ...{ merge, advisories, notice },
         // The strategy is the configured one; the forge refuses it at the merge if it does not accept it.
         capabilities: {
           strategies: [merge.strategy],
@@ -289,6 +327,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
         gate: gateForMerge(merge, { ...base, fixOnRedChecks: repo.fix.enabled }, [
           ...UNIVERSAL_PREDICATES,
           allConditionsComposed(uncomposedConditions(config, repo)),
+          ...required,
         ]),
       };
     },

@@ -81,6 +81,7 @@ What was left out is reported beside the counted figures.
 Every run of an agent counts, whatever caused it and whatever became of its answer:
 
 - A review or a fix counts as one round as soon as the agent has given a final answer. An answer that cannot be used, a fix that is refused and a fix that pushes nothing count too, because their tokens are spent. The one repair question about a malformed answer belongs to the same round.
+- A fix whose commit the host could not check counts for the pull request and for the budget, but not at its commit: a command of `checks.commands` that could not start or ran out of time says nothing about the fix. So a repaired host does not need an `extend`. At most two rounds at one commit are left out like this, whatever happens to the host.
 - A run without a final answer (a crash, a timeout, a run stopped because it was idle) is not a round. It is tried again automatically once per commit and step; after that the loop stops with one notice. A malformed answer uses this retry as well.
 - An external review counts when it ends in a verdict. A request that ends without one uses `external.max_unanswered_per_head` and `external.max_unanswered_per_pr` instead, so asking again and again ends too.
 - A conflict resolution that calls a model counts under `update` right before the model starts, once for the pull request and once for every file that conflicts. An update from the base branch that the host makes by itself, with no conflict and no model call, costs nothing and is not counted, unless the commit it makes is then reviewed: such an update counts once towards `update.max_rounds_per_pr`. A busy base branch alone therefore uses nothing up, and two loops end that spend no fix round: the base branch moves, the pull request is updated and reviewed again, and the base branch has moved once more; and two pull requests that conflict with each other again after every merge.
@@ -147,6 +148,8 @@ Nothing else counts: not the time in the queue, behind a limit on parallel jobs 
 ## The wait for approvals
 
 When the code host's rules ask for approvals that the current commit does not have, the gate waits **14 days** (`approvals-missing`, counted from when it first missed them at that commit). The value is fixed; there is no setting for it. An approval, a new commit or a command wakes the gate earlier. See [the rules of the code host](merging.md#the-rules-of-the-code-host).
+
+The rules [`human-approvals` and `dependency-added-needs-approval`](rules.md#notes-on-single-rules) wait equally long, each from when it was first missed at that commit.
 
 ## When the size is measured
 

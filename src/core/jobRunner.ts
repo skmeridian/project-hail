@@ -1,7 +1,7 @@
 import type { DecisionFence } from "./decisionFence.js";
 import { splitOutcome } from "./followUps.js";
 import { OwnershipLostError } from "./ownershipFence.js";
-import { DEFAULT_RETRY_POLICY, decideAfterError, errorText } from "./retry.js";
+import { DEFAULT_RETRY_POLICY, decideAfterError, errorText, isUncounted } from "./retry.js";
 import type { ErrorDisposition, RetryPolicy } from "./retry.js";
 import { resolveRetryScope } from "./retryBudget.js";
 import type { HeadReader, RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
@@ -417,9 +417,8 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
   const untilReset = classified.retryClass === "paused" && classified.untilReset === true;
   if (retryClass === "transient") counter = "attempt";
   // Waiting for a budget to open again is not counted, or a long one would use up the later waits.
-  else if (!untilReset && (retryClass === "rate-limited" || retryClass === "paused")) {
-    counter = "not-now";
-  }
+  else if (untilReset || isUncounted(classified, clock.now())) counter = null;
+  else if (retryClass === "rate-limited" || retryClass === "paused") counter = "not-now";
   if (deps.retryBudget !== undefined && deps.headReader !== undefined && counter !== null) {
     scope = await resolveRetryScope(job, deps.headReader);
     if (scope !== null) {
@@ -551,8 +550,8 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     }
 
     case "requeue": {
-      const { availableAt, reason, error } = disposition;
-      const { written, ended } = await deferJob({ availableAt, reason }, settled.error);
+      const { availableAt, reason, error, uncounted = false } = disposition;
+      const { written, ended } = await deferJob({ availableAt, reason, uncounted }, settled.error);
       // A shutdown re-queue is nobody's "not now": it spends nothing.
       if (reason !== "worker-shutdown") await spend(written);
       if (written !== "ok") return written;

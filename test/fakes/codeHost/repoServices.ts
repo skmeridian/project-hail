@@ -149,6 +149,15 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
         world.enter("repo.branchHead", repo, branch);
         return Promise.resolve(world.repo(repo).branches.get(branch) ?? null);
       },
+      fileAt: (repo, path, commit, maxBytes) => {
+        world.enter("repo.fileAt", repo, path, commit);
+        const text = world.repo(repo).files.get(`${commit}:${path}`);
+        if (text === undefined) return Promise.resolve(null);
+        const bytes = Buffer.byteLength(text);
+        return Promise.resolve(
+          bytes > maxBytes ? { kind: "too-large", bytes } : { kind: "text", text, bytes },
+        );
+      },
       deleteBranch: (repo, branch) => {
         world.enter("repo.deleteBranch", repo, branch);
         if (!world.repo(repo).branches.delete(branch)) {

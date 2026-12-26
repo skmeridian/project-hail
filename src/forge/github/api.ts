@@ -62,12 +62,21 @@ export interface RestCall {
   readonly signal?: AbortSignal;
   /** Keep only the end of the body. See `HttpRequest.tailBytes`. */
   readonly tailBytes?: number;
+  /** See {@link CallContext.asWriter}. */
+  readonly asWriter?: boolean;
 }
 
 /** Who a GraphQL call runs as and for which repository. */
 export interface CallContext {
   readonly repo?: RepoRef;
   readonly identity?: ForgeIdentity;
+  /** See `HttpRequest.pastWritePause`. */
+  readonly pastWritePause?: true;
+  /**
+   * Reads with the credential that writes, not with the one for reading. Only
+   * for a question about that credential itself.
+   */
+  readonly asWriter?: boolean;
 }
 
 /** A GraphQL connection page as the adapter always requests it. */
@@ -133,6 +142,11 @@ export class GitHubApi {
     this.now = options.now ?? (() => new Date());
   }
 
+  /** Whether reads travel with another credential than writes. */
+  get readsApart(): boolean {
+    return this.readTransport !== this.transport;
+  }
+
   private headers(accept: string | undefined): Record<string, string> {
     return { accept: accept ?? JSON_ACCEPT, "x-github-api-version": this.apiVersion };
   }
@@ -146,7 +160,8 @@ export class GitHubApi {
   }
 
   private send(call: RestCall, url: string): Promise<HttpResponse> {
-    const transport = call.method === "GET" ? this.readTransport : this.transport;
+    const reads = call.method === "GET" && call.asWriter !== true;
+    const transport = reads ? this.readTransport : this.transport;
     return transport.request({
       method: call.method,
       url,
@@ -224,7 +239,8 @@ export class GitHubApi {
     context: CallContext = {},
   ): Promise<JsonRecord> {
     // A query reads; only a mutation needs a credential that can write.
-    const transport = /^\s*query\b/u.test(query) ? this.readTransport : this.transport;
+    const reads = /^\s*query\b/u.test(query) && context.asWriter !== true;
+    const transport = reads ? this.readTransport : this.transport;
     const response = await transport.request({
       method: "POST",
       url: this.graphqlUrl,
@@ -232,6 +248,7 @@ export class GitHubApi {
       body: { query, variables },
       ...(context.repo === undefined ? {} : { repo: context.repo }),
       ...(context.identity === undefined ? {} : { identity: context.identity }),
+      ...(context.pastWritePause === undefined ? {} : { pastWritePause: true }),
     });
     const body = response.json;
     if (!isRecord(body)) throw new HostError("transient", "GitHub answered GraphQL without JSON");

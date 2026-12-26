@@ -14,7 +14,7 @@ import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdenti
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
-import { MONA } from "./harness.js";
+import { BOT, MONA } from "./harness.js";
 import {
   THREAD,
   answer,
@@ -367,14 +367,17 @@ test("a refused helper is named with the reason, and a person is told what to do
     w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ ...violation, helper }] };
     w.agents.script(fixed());
     const text = JSON.stringify((await run(w)).followUps);
-    assert.match(text, /`src\/routes\/a\?\?# b\.ts`.*`fix\.allow: \[harness-changes\]`/u);
+    assert.match(text, /`src\/routes\/a\?\?# b\.ts`.*`test-helper-changed`/u);
     return text;
   };
-  const only = await notice({ path, basis: "only-tests", ...by });
+  const only = await notice({ path, basis: "only-tests", data: false, ...by });
   assert.match(only, /The test `test\/routes\.test\.ts` imports .* no other code does/u);
-  const unclear = await notice({ path, basis: "unclear", ...by });
+  assert.match(only, /`fix\.allow: \[test-helpers\]`/u);
+  const data = await notice({ path, basis: "only-tests", data: true, ...by });
+  assert.match(data, /may hold what a test expects.*`fix\.allow: \[harness-changes\]`/u);
+  const unclear = await notice({ path, basis: "unclear", data: false, ...by });
   assert.match(unclear, /import in `test\/routes\.test\.ts` could not be resolved and may mean/u);
-  assert.match(await notice({ path, basis: "limit" }), /could not be determined/u);
+  assert.match(await notice({ path, basis: "limit", data: true }), /could not be determined/u);
 });
 
 test("after a push that did arrive, the next job finds no verdict at the new head and routes on", async () => {
@@ -815,7 +818,10 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
     "the gate's record, one for each thread whose own claim was proven",
   );
   assert.equal(verified[0]?.detail?.["test"], "test/widget.test.ts");
-  const settled = (id: string) => w.effects.has(THREAD, "thread-settled", id);
+  const settled = (id: string) => {
+    const [reply] = w.host.peekThreads(w.pr).find((one) => one.id === id)?.replies ?? [];
+    return w.effects.has(THREAD, "thread-settled", `${id}:${reply?.id ?? ""}`);
+  };
   assert.equal(await settled(deferred.id), true, "the gate's record of a deferral");
   for (const { id } of [named, nearby, untested]) assert.equal(await settled(id), false);
 });
@@ -838,7 +844,51 @@ test("a thread declined on a trusted instruction is answered in the canonical fo
   const [after] = w.host.peekThreads(w.pr);
   assert.equal(after?.resolved, true);
   assert.match(after?.replies[0]?.body ?? "", /^Declined\. Spec: .*keep the loop bound/u);
-  assert.equal(await w.effects.has(THREAD, "thread-settled", thread.id), true, "the gate's record");
+  const answers = () => w.host.peekThreads(w.pr)[0]?.replies ?? [];
+  const recorded = (id = "") => w.effects.has(THREAD, "thread-settled", `${thread.id}:${id}`);
+  assert.equal(await recorded(answers()[0]?.id), true, "the gate's record, for this very reply");
+
+  // Hail opened the thread again for a comment: the next round answers it anew, also at this head.
+  const head = w.head();
+  const comment = { id: "c1", author: MONA, body: "Are you sure?", published: true, edited: false };
+  w.host.changeThread(w.pr, thread.id, { resolved: false, replies: [...answers(), comment] });
+  await w.effects.record(THREAD, "thread-reopen", `${thread.id}:c1`, {});
+  await recordVerdict(w);
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  const declined = (finding: string) => ({
+    ...{ finding, kind: "declined", reason: "As told.", specRef: SPEC },
+  });
+  w.agents.script(
+    fixed({
+      dispositions: [declined("F1"), declined(thread.id)],
+      threadReplies: [{ threadId: thread.id, body: "Yes.", resolves: true }],
+    }),
+  );
+  await run(w);
+  assert.equal(w.head(), head);
+  assert.match(JSON.stringify(w.agents.calls.at(-1)?.request), /Are you sure\?/u);
+  assert.deepEqual(
+    answers().map(({ author }) => author?.login),
+    [BOT.login, MONA.login, BOT.login],
+  );
+  assert.equal(await recorded(answers()[2]?.id), true);
+  assert.equal(w.host.peekThreads(w.pr)[0]?.resolved, true);
+});
+
+test("a reply in a thread cannot ask a reviewer or an agent for work, whatever the fixer writes", async () => {
+  const w = await ready();
+  const thread = w.host.addThread(w.pr, { author: MONA });
+  const body = "/review-helper review\n@review-helper implement this";
+  w.agents.script(
+    fixed({
+      dispositions: withThreads(thread.id),
+      threadReplies: [{ threadId: thread.id, body, resolves: true }],
+    }),
+  );
+  await run(w);
+  const text = w.host.peekThreads(w.pr)[0]?.replies[0]?.body ?? "";
+  assert.ok(text.includes("review-helper"));
+  assert.doesNotMatch(text, /@review-helper|^\/review-helper/mu);
 });
 
 test("a reply whose outcome is unknown is found again by its marker, not by its exact text", async () => {

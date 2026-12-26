@@ -32,6 +32,17 @@ export type MergeGatePolicy = Pick<
 const APPROVALS_WAIT_MS = 14 * 24 * 60 * 60_000;
 
 /**
+ * The reasons of a stop that waits for people to approve the current head:
+ * the code host's rules, and the optional rules that only an approval meets.
+ * An approval wakes the gate, and they all wait equally long.
+ */
+export const APPROVAL_WAITS: readonly string[] = [
+  "approvals-missing",
+  "rule-human-approvals",
+  "rule-dependency-added-needs-approval",
+];
+
+/**
  * The gate settings a repository's merge policy implies.
  *
  * Invariant: it only tightens `base`. Being up to date is required when the
@@ -61,7 +72,7 @@ export function gateConfigForMerge(
     plannedMerge: { mode: config.mode, strategy: config.strategy },
     mergeWrites: config.mode !== "manual" && config.mode !== "dry-run",
     expiryMs: {
-      "approvals-missing": APPROVALS_WAIT_MS,
+      ...Object.fromEntries(APPROVAL_WAITS.map((reason) => [reason, APPROVALS_WAIT_MS])),
       ...base.expiryMs,
       "checks-pending": config.checksWaitMs,
       "checks-missing": config.checksWaitMs,
@@ -181,6 +192,15 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
   "checks-missing": [
     "Check that the required checks are triggered for this branch, or correct the list of required checks.",
     "Hail continues by itself when the checks report.",
+  ],
+  "checks-workflow-outdated": [
+    "Merge the base branch into this branch (do not rebase), then push. The checks run again with the current workflow file.",
+  ],
+  "checks-workflow-changed": [
+    "Look at the change to the workflow file, then merge this pull request by hand.",
+  ],
+  "checks-workflow-differs": [
+    "Bring the default branch's version of the workflow file into this branch, or merge by hand.",
   ],
   "external-pending": [
     "Ask the external reviewer again, or check that it is installed and running.",
