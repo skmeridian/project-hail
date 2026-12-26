@@ -46,7 +46,10 @@ function scene() {
     assert.ok(settings !== null);
     const grant = await h.deps.mayAct(pr.ref.repo);
     assert.ok(grant.allowed);
-    return { host: h.host, repo: pr.ref.repo, pr: pr.ref, settings, epoch: grant.epoch };
+    return {
+      ...{ host: h.host, repo: pr.ref.repo, pr: pr.ref, settings, epoch: grant.epoch },
+      ...{ permissions: undefined, roles: new Map() },
+    };
   };
   return {
     h,
