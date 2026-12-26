@@ -29,6 +29,10 @@ const DECLINED = "the reviewer answered that it did not review";
  *   an account is a bot, so its kind is left open and not compared.
  */
 export function toReviewerSpec(id: string, reviewer: ReviewerConfig): ReviewerSpec {
+  if (reviewer.type === "agent") {
+    // `workerStartProblems` names the setting before anything is built.
+    throw new ReviewerSpecError(id, "is an agent, which this build cannot run as a reviewer yet");
+  }
   const policy: ReviewerPolicy = {
     maxSummonsPerHead: reviewer.max_summons_per_head,
     silenceMinutes:
@@ -96,6 +100,7 @@ const UNSEEN_BY_POLLING: Readonly<Record<ReviewerConfig["type"], boolean>> = {
   "comment-pattern": false,
   "native-review": false,
   "status-check": true,
+  agent: false,
 };
 
 /** The chain of a repository, with every reviewer it names. */
@@ -120,8 +125,11 @@ function setupOf(config: HailConfig, repo: RepoConfig): ExternalReviewSetup {
     (id) => UNSEEN_BY_POLLING[config.reviewers[id]?.type ?? "status-check"],
   );
   const unreported = webhooks ? [] : unseen;
-  const baseBranches = repo.merge.base_branches;
-  return { chain, reviewers, waitMs: externalWaitMs(config, repo), unreported, baseBranches };
+  return {
+    ...{ chain, reviewers, waitMs: externalWaitMs(config, repo), unreported },
+    rotateEveryRounds: repo.external_review.rotate_every_rounds,
+    baseBranches: repo.merge.base_branches,
+  };
 }
 
 /**

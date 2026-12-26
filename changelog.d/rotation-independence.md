@@ -1,0 +1,3 @@
+Added: `fix.distinct_from_reviewer` (`require`, `prefer` or `off`, default `prefer`): the fixer is another agent than the one whose findings it answers. It works like `review.distinct_from_fixer`, on failover too. **Behaviour change:** with the default, a repository that lists a second agent for `roles.fix`, also under `failover`, uses it for findings the first one raised.
+
+Changed: Rotation and independence work together. An agent that may not take a round keeps its turn and takes the next round it is allowed in, so with three agents in both roles nobody is left out. Before, roles that rotate at the same pace could keep one agent out for good.
