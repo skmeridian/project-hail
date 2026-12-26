@@ -202,23 +202,24 @@ export interface CommandRefreshDeps extends ConsentContext {
  * `on`, but it may have been the right to say `off`: then this throws and
  * consent stays closed. A failure that can pass throws for both.
  */
-async function withCommanders(
-  deps: CommandRefreshDeps,
+export async function withCommanders(
+  context: ConsentContext,
+  optInByRole: OptInByRole | undefined,
   policy: CommandPolicy,
   pr: PrRef,
   comments: readonly Comment[],
   before: CommandConsentRecord | null,
 ): Promise<ConsentContext> {
-  let ctx: ConsentContext = deps;
+  let ctx = context;
   const refused = new Set<string>();
   const ask: OptInByRole = async (repo, actor) => {
-    if (refused.has(actor.id) || !(await deps.optInByRole?.(repo, actor))) {
+    if (refused.has(actor.id) || !(await optInByRole?.(repo, actor))) {
       refused.add(actor.id);
       return false;
     }
     return true;
   };
-  for (const { id, author, body } of deps.optInByRole === undefined ? [] : comments) {
+  for (const { id, author, body } of optInByRole === undefined ? [] : comments) {
     const says = commandIn(policy, body);
     if (says === null && id !== before?.commentId) continue;
     try {
@@ -271,7 +272,8 @@ export async function refreshCommandConsent(
   const generation = await deps.store.markStale(threadKey);
   const comments = await deps.listComments({ kind: "pr", ...pr });
   const before = (await deps.store.get(threadKey)).record;
-  const ctx = await withCommanders(deps, deps.policy, pr, comments, before);
+  const { policy, optInByRole } = deps;
+  const ctx = await withCommanders(deps, optInByRole, policy, pr, comments, before);
   const { record: found, refused } = deriveCommandConsent(deps.policy, threadKey, comments, ctx);
   for (const { commentId, reason } of refused) {
     deps.log?.event("consent.on-refused", { comment: commentId, reason });
