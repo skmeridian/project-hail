@@ -165,6 +165,11 @@ describe("universalGate", () => {
       "route:run.fixer:instruction-pending",
     ],
     ["a comment nobody handled yet", {}, { newComments: readable(true) }, "wait:new-comments"],
+    [
+      "an off whose author's role cannot be read",
+      ...([{}, { newComments: readable("role-unread" as const) }] as const),
+      "wait:command-role-unread",
+    ],
     ["unreadable new comments", {}, { newComments: unreadable() }, "wait:unreadable"],
     [
       "an unreadable pending-instruction read",
