@@ -344,6 +344,8 @@ describe("run.merge handler: the merge executor", () => {
   for (const [what, arrange] of Object.entries(kept)) {
     it(`merges and keeps a branch ${what}`, async () => {
       const s = scene();
+      // Named, so that the gate does not ask for the default branch: only the deletion does.
+      s.h.world.baseBranches = [s.pr.baseBranch];
       arrange(s);
       assert.equal((await s.merge()).job.outcome?.reason, "merged");
       assert.equal(s.sent("repo.deleteBranch"), 0);
