@@ -83,6 +83,20 @@ describe("node process host", () => {
     assert.equal(out.stdin, "line one\nline two");
   });
 
+  it("starts a program by its name from PATH, never one of the working directory", async () => {
+    const cwd = path.join(work.dir, "checkout");
+    mkdirSync(cwd);
+    const planted = path.join(cwd, path.basename(process.execPath));
+    writeFileSync(planted, windows ? "not a program" : "#!/bin/sh\nexit 77\n", { mode: 0o755 });
+    const PATH = ["", ".", path.dirname(process.execPath)].join(path.delimiter);
+    const child = host.spawn({
+      ...{ command: path.basename(process.execPath, ".exe"), args: ["-p", "1"], cwd },
+      env: { ...minimalEnv(), PATH },
+    });
+    note(child.pid);
+    assert.equal((await child.exited).exitCode, 0);
+  });
+
   it("gives the child exactly the environment in the spec", async () => {
     process.env["HAIL_TEST_HOST_ONLY"] = "must-not-leak";
     try {
@@ -157,6 +171,44 @@ describe("node process host", () => {
     const chattyExit = await chatty.exited;
     assert.equal(chattyExit.idleKilled, false);
     assert.equal(chattyExit.timedOut, true);
+  });
+
+  it("lets a silent child go on while a process under it works, and ends it afterwards", async () => {
+    const startedAt = Date.now();
+    let root = 0;
+    let looks = 0;
+    // The table is invented: under the real child, a process that works during ten looks.
+    const list: TreeKiller["list"] = () => {
+      looks += 1;
+      const own = { pid: root, ppid: 1, startedAtMs: startedAt };
+      const cpuMs = Math.min(looks, 10) * 5_000;
+      return Promise.resolve([
+        own,
+        { pid: 999_999_999, ppid: root, startedAtMs: startedAt, cpuMs },
+      ]);
+    };
+    const invented = { ...killer, list, killPids: () => Promise.resolve() };
+    const working = createNodeProcessHost({ killer: invented, trackIntervalMs: 100 });
+    let signs = 0;
+    const spec = { ...childSpec("sleep", { limits: { idleMs: 500 } }), onWork: () => (signs += 1) };
+    const child = working.spawn(spec);
+    root = note(child.pid);
+    const exit = await child.exited;
+    assert.equal(exit.idleKilled, true);
+    assert.equal(signs, 10);
+    assert.ok(exit.durationMs >= 1_400, `ended after ${String(exit.durationMs)} ms`);
+  });
+
+  it("goes by the open tool call where the process table cannot be read", async () => {
+    const blind = { ...killer, list: () => Promise.resolve(null) };
+    const host = createNodeProcessHost({ killer: blind, trackIntervalMs: 50 });
+    const limits = { idleMs: 300, wallClockMs: 1_500 };
+    const child = host.spawn({
+      ...childSpec("sleep", { limits }),
+      openCallSince: () => Date.now(),
+    });
+    note(child.pid);
+    assert.equal((await child.exited).killReason, "timeout");
   });
 
   it("lets a run that keeps printing go on past 30 minutes, and ends it at the wall clock", async () => {

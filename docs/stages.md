@@ -48,7 +48,7 @@ The two scan lines say what the [security gate](security-gate.md) asks of a merg
 
 ## Examples
 
-Each file is complete and passes `hail config check --strict`.
+Each file is complete, except for one choice that `hail config check` asks you to make: `workspace.accept_detection_only`, explained in the file.
 
 | File                                                                           | Stages                                                          |
 | ------------------------------------------------------------------------------ | --------------------------------------------------------------- |
@@ -90,7 +90,7 @@ Then only your checks and the person who merges look at the work. Hail holds on 
 
 - **A person merges,** unless you set `merge.allow_unreviewed: true`. With it, Hail merges on checks alone, and `hail config check` warns, so `--strict` fails. When a person merges, it is a note instead.
 - **Everything that is not a review stays.** The opt-in, holds, required checks, the [security gate](security-gate.md), [budgets](budgets.md), [limits](limits.md) and shadow mode do not depend on the reviews.
-- **A person's review still counts.** A person who requests changes blocks the merge in every combination.
+- **A person's review still counts.** A person who requests changes blocks the merge in every combination. See [merging.md](merging.md#when-a-person-requests-changes).
 
 Name your required checks (`checks.required`), because nothing else catches a mistake before the person does.
 

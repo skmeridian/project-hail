@@ -21,7 +21,11 @@ import type { TestDb } from "../core/support/testDb.js";
 import { age, exists, linkDir, useTempRoot, writeFile } from "../util/fsRemove.support.js";
 import { testContext } from "./support.js";
 
-const MINIMAL = readFileSync(new URL("../../examples/minimal.yaml", import.meta.url), "utf8");
+/** The example without its directories: each test gives its own, or none. */
+const MINIMAL = readFileSync(
+  new URL("../../examples/minimal.yaml", import.meta.url),
+  "utf8",
+).replace(/^workspace:\r?\n(?: .*\r?\n)+/mu, "");
 const HOUR = 3_600_000;
 const HOST = "host-a";
 
@@ -180,7 +184,10 @@ describe("hail gc against Postgres and real directories", () => {
     await withRoots(async () => {
       const missing = await gc({ root: work, host_root: path.join(base, "missing") }, []);
       assert.equal(missing.code, EXIT_FAILURE);
-      assert.match(missing.err, /gc cannot start: workspace\.root and workspace\.host_root must/u);
+      assert.match(
+        missing.err,
+        /gc cannot start: workspace\.host_root: the directory does not exist/u,
+      );
     });
   });
 
@@ -318,6 +325,95 @@ describe("hail gc against Postgres and real directories", () => {
       assert.deepEqual([await exists(kept), await exists(busy)], [false, true]);
       const verdict = await scratch.db.query("SELECT disk_blocked FROM resource_host");
       assert.deepEqual(verdict.rows, [{ disk_blocked: "max-disk" }]);
+    });
+  });
+
+  describe("a container that comes back under another name on the same volume", () => {
+    /** `host-b` was the container before; this one is `host-a`. Its clock is two hours ahead. */
+    const left = async (jobState = "done"): Promise<string> => {
+      const id = await readInstallationId(scratch.db);
+      for (const dir of ["jobs", "threads", "deps"]) {
+        await ensureManagedRoot({ role: "work", path: path.join(work, dir) }, id);
+      }
+      const locator = await checkout("before", jobState, "host-b");
+      await writeFile(path.join(locator, "big"), 9000);
+      await scratch.db.query(
+        "INSERT INTO resource_host (host, last_seen_at) VALUES ('host-b', now())",
+      );
+      return locator;
+    };
+    const full = () => roots({ max_disk: "8KB" });
+    const live = async (): Promise<number> =>
+      (await scratch.db.query("SELECT 1 FROM resource WHERE state <> 'released'")).rowCount;
+
+    it("holds back agent jobs until an operator gives the old name up", async () => {
+      await withRoots(async () => {
+        const locator = await left();
+        const stuck = await gc(full(), []);
+        assert.match(stuck.out, /disk after: REFUSING agent jobs \(max-disk\)/u);
+        assert.match(stuck.out, /warning \(silent-host\).*hail gc --host-gone host-b\n/u);
+        assert.equal(await exists(locator), true);
+
+        const dry = await gc(full(), ["--host-gone", "host-b", "--dry-run"]);
+        assert.equal(dry.code, EXIT_OK, dry.err);
+        assert.ok(dry.out.includes(`  would forget: workspace ${locator}\n`), dry.out);
+        assert.equal(await live(), 1);
+
+        const given = await gc(full(), ["--host-gone", "host-b"]);
+        assert.equal(given.code, EXIT_OK, given.err);
+        assert.ok(given.out.includes(`  forgot: workspace ${locator}\n`), given.out);
+        assert.match(given.err, /"event":"gc\.host-forgotten".*"host":"host-b"/u);
+        assert.match(given.err, /"rows":1/u);
+        assert.equal(await live(), 0);
+        assert.equal(await exists(locator), true, "the command itself removes no file");
+
+        const { out } = await gc(full(), []);
+        assert.match(out, /removed: untracked work entry \S*before \(orphan/u);
+        assert.match(out, /disk after: accepting agent jobs/u);
+        assert.equal(await exists(locator), false);
+      });
+    });
+
+    const alive: Readonly<Record<string, readonly [string, RegExp]>> = {
+      "a job it still holds, however silent": [
+        `INSERT INTO job (kind, dedupe_key, thread_key, state, claimed_by, claimed_at, heartbeat_at)
+         VALUES ('route', 'held', 'held', 'claimed', 'host-b:1:g', now() - interval '9 days', now() - interval '9 days')`,
+        /still holds 1 claimed jobs/u,
+      ],
+      "an agent run that has not ended": [
+        `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, host, state, heartbeat_at)
+         VALUES ('run', '0', 't', false, 'fixer', 'alpha', 'host-b', 'running', now() - interval '9 days')`,
+        /1 agent runs that have not ended/u,
+      ],
+      "a cleaning pass a quarter of an hour ago": [
+        "UPDATE resource_host SET last_seen_at = now() + interval '105 minutes'",
+        /gave a sign of life at/u,
+      ],
+    };
+    for (const [what, [sql, why]] of Object.entries(alive)) {
+      it(`does not give up a host with ${what}`, async () => {
+        await withRoots(async () => {
+          await left();
+          await scratch.db.query(sql);
+          const { code, err } = await gc(full(), ["--host-gone", "host-b"]);
+          assert.equal(code, EXIT_FAILURE);
+          assert.match(err, why);
+          assert.equal(await live(), 1);
+        });
+      });
+    }
+
+    it("does not give up this host, and keeps what a job elsewhere uses", async () => {
+      await withRoots(async () => {
+        await left("claimed"); // claimed by nobody named: another worker has the job now
+        const own = await gc(full(), ["--host-gone", HOST]);
+        assert.equal(own.code, EXIT_FAILURE);
+        assert.match(own.err, /host-a is this host/u);
+        const { code, out } = await gc(full(), ["--host-gone", "host-b"]);
+        assert.equal(code, EXIT_OK);
+        assert.match(out, /kept: workspace .*a live job or run uses it/u);
+        assert.equal(await live(), 1);
+      });
     });
   });
 });

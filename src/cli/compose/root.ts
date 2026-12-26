@@ -1,5 +1,6 @@
 import { PgAuditStore, PgCommandSpendStore } from "../../authz/pgStores.js";
-import { routeRepo } from "../../config/resolve.js";
+import { workerStartProblems } from "../../config/checks/workerStart.js";
+import { issueLines } from "../../config/errors.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
 import { PgEffectLedger } from "../../core/effects.js";
@@ -15,11 +16,13 @@ import { holdOwnership, repoIdOfLease } from "../../core/ownership.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
 import { createRepoOwnershipStore } from "../../core/ownershipPg.js";
 import { PgJobStore } from "../../core/queue.js";
+import { agreeToRepoId } from "../../core/repoAgreements.js";
 import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
 import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
+import { PgWorkerPresenceStore } from "../../core/workerPresence.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue.js";
@@ -38,10 +41,12 @@ import { workerDueWork } from "./dueWork.js";
 import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
 import { expiredWaitsSweep } from "./expiredWaits.js";
+import { unstartedStepsSweep } from "./unstartedSteps.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
-import { repoIdentities } from "./repoIdentity.js";
+import { checkReadTokens } from "./readTokens.js";
+import { doubtingFence, repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeScans } from "./scans.js";
@@ -59,6 +64,8 @@ export interface ComposeWorkerOptions {
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
   /** The directory of the configuration file, which relative adapter files resolve against. Default: the working directory. */
   readonly configDir?: string;
+  /** The version of this build, as this process states it to the others. Default: `unknown`. */
+  readonly version?: string;
   /** Postgres schema. Omitted: the role's default. */
   readonly schema?: string;
   /** Receives the loud, human-readable warnings (standard error). */
@@ -149,25 +156,16 @@ export async function composeWorker(
   const { clock } = runtime;
   const now = (): Date => clock.now();
   const instanceId = config.routing.instance_id;
-  if (instanceId === undefined) {
-    throw new ComposeError(
-      "routing.instance_id is required to run a worker: a name that stays the same across " +
-        "restarts and differs from every other instance sharing the database",
-    );
+  const problems = workerStartProblems(config, options.capabilities.has("agent"));
+  if (problems.length > 0 || instanceId === undefined) {
+    throw new ComposeError(`the configuration does not allow it\n${issueLines(problems)}`);
   }
   const served = requireServed(config);
-  const live = served.filter((slug) => routeRepo(config, slug) === "live");
-  if (live.length > 0) {
-    throw new ComposeError(
-      `this build runs shadow mode only, and ${String(live.length)} served repositories are ` +
-        "live: the worker does not yet compose everything a live run needs (see " +
-        "docs/deployment.md). Set mode: shadow on every served repository",
-    );
-  }
-  await assertRootIsolation(config, options);
   warnUncheckedFixes(config, options);
+  await assertRootIsolation(config, options);
 
-  const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
+  const base = await composeBase(config, runtime, options);
+  const { log, forges, db, protect, secrets } = base;
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -185,7 +183,7 @@ export async function composeWorker(
 
   const lostNotices = watchLostNotices({ log, metrics });
   const decisions = new DecisionFence();
-  const fence = decisions.check;
+  const fence = doubtingFence(decisions.check, () => identities, forges.defaultForgeId);
   const jobs = new PgJobStore(db, {
     fence,
     onExhausted: lostNotices.onExhausted(exhaustedNotice),
@@ -196,7 +194,12 @@ export async function composeWorker(
     forgeId: config.repos[slug]?.forge ?? config.default_forge,
     slug,
   }));
-  const identities = repoIdentities(forges, repos, log);
+  const identities = repoIdentities(forges, repos, log, now, (name, key) =>
+    agreeToRepoId(db, name, key, `worker:${instanceId}`),
+  );
+  const noteHeld = (): void => {
+    metrics.set("hail_repositories_held", identities.held());
+  };
   const decide = (repo: RepoRef): Promise<OwnershipDecision> =>
     ownershipOf({ config, forges, ownership, identities, instanceId }, repo);
   const state = createStateStores(db, forges, fence);
@@ -215,7 +218,8 @@ export async function composeWorker(
   const { root: workRoot, host_root: hostRoot } = config.workspace;
   const scans = await composeScans({
     ...{ config, db, fence, forges, clock, log },
-    ...{ hostname: runtime.hostname, env: runtime.env, identity: commitIdentity(config) },
+    ...{ hostname: runtime.hostname, env: runtime.env, platform: runtime.platform },
+    identity: commitIdentity(config),
     tracker: new PgResourceStore({
       query: (text, values) => db.query(text, values as readonly SqlParam[]),
     }),
@@ -270,6 +274,20 @@ export async function composeWorker(
   const retryAfterMs = Math.max(1000, Math.floor(ttlMs / 3));
   const threads = deps.threads;
   let failed = 0;
+  const held = {
+    ...{ decisions, repos, instanceId, decide, now },
+    defaultForgeId: forges.defaultForgeId,
+    leaseKeyOf: (repo: RepoRef) => identities.leaseKeyOf(repo),
+  };
+  const takeExpired = expiredWaitsSweep({ ...held, waits });
+  const presence = new PgWorkerPresenceStore(db);
+  const announceUnstarted = unstartedStepsSweep({
+    ...{ ...held, db, jobs, presence, log },
+    within: {
+      noWorkerMs: parseDuration(config.jobs.notify_no_worker_after),
+      busyMs: parseDuration(config.jobs.notify_busy_after),
+    },
+  });
 
   return {
     deps,
@@ -284,8 +302,10 @@ export async function composeWorker(
       let released = false;
       let renewing: Promise<unknown> = Promise.resolve();
       try {
+        await checkReadTokens(config, base.forgeDeps, options);
         // An unreadable lease is not "nothing to do": the worker does not start, and says why.
         await identities.start();
+        noteHeld();
         const first = await holdOwnership(ownership, identities.leaseKeys(), lease, log);
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
@@ -298,6 +318,7 @@ export async function composeWorker(
             if (released) return;
             renewing = identities
               .resolve()
+              .then(noteHeld)
               .then(() => holdOwnership(ownership, identities.leaseKeys(), lease, log))
               .catch((error: unknown) => {
                 log.event("ownership.renew-failed", {
@@ -311,6 +332,11 @@ export async function composeWorker(
         const excludeKinds = options.capabilities.has("workspace")
           ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
           : undefined;
+        const workerId = makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36));
+        const self = {
+          ...{ workerId, instanceId, host: runtime.hostname, mode: options.mode },
+          ...{ capabilities: options.capabilities, version: options.version ?? "unknown" },
+        };
         const worker = await startWorker(
           {
             store: jobs,
@@ -339,18 +365,19 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
-            takeExpiredWaits: expiredWaitsSweep({
-              ...{ decisions, waits, repos, instanceId, decide, now },
-              defaultForgeId: forges.defaultForgeId,
-              leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
-            }),
+            takeExpiredWaits: async () =>
+              (await takeExpired()) + (await announceUnstarted(workerId)),
+            presence: {
+              announce: () => presence.announce(self),
+              leave: () => presence.leave(self),
+            },
             onJobError: (...failure) => {
               failed += 1;
               return lostNotices.onJobError(...failure);
             },
           },
           {
-            workerId: makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36)),
+            workerId,
             mode: options.mode,
             capabilities: options.capabilities,
             retryPolicy: toRetryPolicy(config),

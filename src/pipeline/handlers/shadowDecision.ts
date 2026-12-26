@@ -44,8 +44,9 @@ export class UndecidedError extends TransientError {
     message: string,
     /** The condition whose fact is missing. */
     readonly missing: ShadowReason,
+    options: ConstructorParameters<typeof TransientError>[1] = {},
   ) {
-    super(message);
+    super(message, options);
     this.name = "UndecidedError";
   }
 }
@@ -171,6 +172,8 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "job-failed": "undecided",
   "wait-expired": "would-not-merge",
   ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
+  // The step stays queued and starts by itself, so nothing was decided or stopped.
+  "step-waiting": null,
   // The pull request waits and goes on by itself.
   "runner-paused": null,
 };
@@ -187,7 +190,7 @@ function kept(notice: Notice, commandTags: readonly string[]): Notice {
     notice.kind === "job-failed"
       ? `The job ${notice.step ?? "of a step"} failed: ${notice.reason}.`
       : guard(notice.why);
-  return { ...notice, why, actions: notice.actions.map(guard) };
+  return { ...notice, what: guard(notice.what), why, actions: notice.actions.map(guard) };
 }
 
 /**

@@ -35,13 +35,14 @@ The steps, in order:
 4. Find the source: `404` for an unknown forge id.
 5. `verify` over the raw bytes: `401` when it returns false. A `verify` that throws is treated as false.
 6. `parse`: `400` when it throws, `200` (`ignored`) when it returns null.
-7. `store.ingest(deliveryOf(event), [jobOf(event)])`: `202` when recorded, `200` (`duplicate`) when the delivery id was already recorded or when the comment or review version the event reports was already taken in (by an earlier delivery or by polling; `ingestOnce` in `src/core/processedEvents.ts` over `deps.processedEvents`), `503` with `retry-after` when the store fails.
+7. `serves(event.repo)`: `200` (`ignored`) and no row when it returns false. `hail serve` answers true for a configured repository and for one whose immutable id has a thread already (it was renamed; the worker decides). Only the GitHub adapter puts the id into an event so far.
+8. `store.ingest(deliveryOf(event), [jobOf(event)])`: `202` when recorded, `200` (`duplicate`) when the delivery id was already recorded or when the comment or review version the event reports was already taken in (by an earlier delivery or by polling; `ingestOnce` in `src/core/processedEvents.ts` over `deps.processedEvents`), `503` with `retry-after` when the store fails.
 
 A `503` is safe to send again (GitHub does so only when somebody asks it to): ingest is idempotent on the delivery id, so a write whose outcome is unknown is settled by the retry, not guessed.
 
 The handler also answers `GET /health` with a plain `200`, so a serverless host can route a liveness check to the same function. It has no database state to report there.
 
-Log events: `webhook.received`, then exactly one of `webhook.accepted`, `webhook.duplicate`, `webhook.ignored`, `webhook.rejected` (with `status` and `reason`) or `webhook.store_unavailable`.
+Log events: `webhook.received`, then exactly one of `webhook.accepted`, `webhook.duplicate`, `webhook.ignored`, `repo.unconfigured.warn` (the repository is not served), `webhook.rejected` (with `status` and `reason`) or `webhook.store_unavailable`.
 
 ## The HTTP server
 

@@ -126,6 +126,11 @@ describe("router", () => {
     assert.ok(grant?.actor.id !== undefined);
     await harness.run(harness.jobFor("pr.labeled", pr.ref));
     assert.equal(harness.optIns.openedBy.get(threadKey), grant.actor.id);
+    const said = harness.log.events.filter(({ name }) => name === "consent.opted-in");
+    assert.deepEqual(
+      said.map(({ fields }) => fields["by"]),
+      [grant.actor.id],
+    );
     assert.equal((await harness.optIns.get(threadKey))?.at, grant.at);
 
     const byBranch = createHarness({ settings: { consent: { mode: "branch", pattern: "*" } } });

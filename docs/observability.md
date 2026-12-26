@@ -31,7 +31,7 @@ Hail logs structured events, one JSON object per line, to standard output. Stand
 - `level` is `info`, `warn` or `error` and is derived from the last segment of the event name, so it cannot disagree with it.
 - Every value is redacted before any sink sees it. Secret-shaped text is replaced by `[REDACTED:<kind>]`, and a string stored under a field whose name says it holds a credential (`token`, `password`, `authorization`, `api_key` and similar) is replaced whatever it looks like.
 
-**A repository that sends events but is not in the configuration** is never acted on, and never silent: each event is logged as `repo.unconfigured.warn` with `forge` and `repo`, and counted in `hail_unconfigured_repo_events_total`. Alert on that counter: it means a missing or misspelt entry under `repos`, or a webhook set for more repositories than intended.
+**A repository that sends events but is not in the configuration** is never acted on, and never silent: each event is logged once as `repo.unconfigured.warn` with `forge` and `repo`. `hail serve` first looks the repository up in the configuration file as it is now (`config.reread` says that the list changed, `config.reread-failed.warn` that the file cannot be used, and then the answer is 503). A repository that is not there either is answered with 200, and nothing is stored; it takes the event in only when the code host's id of the repository is known from before, as after a rename, and leaves the decision to the worker. An event that the worker drops is also counted in `hail_unconfigured_repo_events_total`; `hail serve` counts nothing, so alert on the log event. It means a missing or misspelt entry under `repos`, or a webhook set for more repositories than intended.
 
 **A notice that could not be posted** gets no notice of its own, so the pull request stopped and says nothing. It is logged as `notice.failed` with `thread_key`, `job_id`, `reason` (why the notice job failed), `notice` and `stopped_because` (what it would have said), and counted in `hail_notices_failed_total`. Alert on that counter, and tell the people on that pull request yourself.
 
@@ -66,6 +66,7 @@ All metrics start with `hail_`. Counters end in `_total`. Durations are in secon
 | `hail_budget_utilisation_ratio`       | gauge     | `scope`, `unit`                        | Highest spend divided by limit among the budgets of a scope kind and unit (1 means exhausted).                                                             |
 | `hail_budget_exhaustions_total`       | counter   | `scope`, `action`                      | Budget or provider exhaustion events, by scope kind and the action taken.                                                                                  |
 | `hail_breakers_open`                  | gauge     | `scope`, `reason`                      | Open breakers pausing agent work, by scope kind and reason. Read from the database.                                                                        |
+| `hail_repositories_held`              | gauge     | none                                   | Served names that now belong to another repository and wait for `hail repo confirm`.                                                                       |
 | `hail_gate_blocks_total`              | counter   | `reason`                               | Merge gate evaluations that blocked, by the first blocking reason.                                                                                         |
 | `hail_merges_total`                   | counter   | `mode`, `result`                       | Merge attempts, by merge mode and result.                                                                                                                  |
 | `hail_merge_queue_not_left_total`     | counter   | `reason`                               | Looks at which Hail's entry was still in the merge queue although it must leave, by reason. Growing means a pull request may merge after a stop or a hold. |
@@ -186,6 +187,51 @@ Tracing is optional and off by default. When it is on, each job is one trace: th
 - Finished spans of sampled traces are buffered and posted to `/v1/traces` as OTLP JSON on flush. A span with a parent follows the parent's sampling decision.
 - Span attributes and error messages pass through the same sanitiser as log fields.
 - `tracestate` is not propagated, and there is no ratio sampler yet: new traces are either all recorded or none.
+
+## The log of an agent run
+
+A worker writes a log for every agent run, line by line while the agent works. Read it to see whether a run is hung or busy, and why it ended.
+
+```console
+$ hail runs
+3f2a9c1e  octo-org/widgets#12  fix     alpha  2031-03-04 09:10 UTC  running Bash for 8 min; no sign for 8 min, is ended after 20 min
+b81d04f7  octo-org/widgets#9   review  beta   2031-03-04 08:55 UTC  ended after 6 min: exited
+$ hail log 12 --follow
+```
+
+`hail runs [<pr>]` lists the runs that are still going first, then the latest, on every host: it reads the database only. Two times tell hung from busy:
+
+- **"running `Bash` for 8 min"**: the agent waits for a tool. A long test or install looks like this, and most agents print nothing meanwhile. `hail log` shows the command. A tool Hail does not know is called `other` here; the log has its name.
+- **"no sign for 9 min"** without a tool: the agent itself is silent. That is the suspicious one.
+
+`hail log <run or pull request> [--follow]` prints the last lines of the log (`--lines`), on the host that ran the agent; on another host it says where the log is. Control characters are shown as `?`, so nothing an agent printed can steer your terminal.
+
+The path is in the database (`agent_run.transcript_path`):
+
+`<workspace.host_root>/transcripts/<pull request>/<start time>-<role>-<id>.log`
+
+**What it holds.** Every line starts with the time.
+
+| Line                  | Meaning                                                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `# hail transcript`   | The run, pull request, runner, role, model, effort, head commit, workspace and a hash of the prompt. Never the prompt itself                                             |
+| `say`, `think`        | What the agent said, shortened                                                                                                                                           |
+| `tool`, `tool-result` | A tool call when it starts, and when it ends with how long it took. The output is shortened                                                                              |
+| `usage`               | Tokens, as the agent reports them                                                                                                                                        |
+| `stdout`, `stderr`    | Output Hail does not understand                                                                                                                                          |
+| `answer`              | The final answer                                                                                                                                                         |
+| `still-open`          | The tool call the agent was still waiting for when the run ended                                                                                                         |
+| `# end`               | How the run ended: `ended=` with `exited`, `time-limit`, `silent`, `silent-after-answer`, `loop`, `stopped` or `not-started`, the exit code, the duration and the tokens |
+
+A log without an `# end` line belongs to a run that is still going, or whose worker was killed. What was written until then stays.
+
+**It can hold content of the repository**: files the agent read, commands, findings. Secrets are redacted before a line is written, but redaction knows shapes and registered values, not every secret. Treat the directory like the source code itself.
+
+**Who can read it.** The files are created with access for the operating-system account of the worker only (on Windows the permissions of the directory apply), outside every directory an agent is given. An agent that runs without a sandbox under the same account can reach them; see [threat-model.md](threat-model.md). Nothing of a log is ever posted to the pull request.
+
+**How long it stays.** Three days, and all logs together at most 1 GB, oldest first: [`cleanup.transcripts`](configuration.md#cleanup). The log of a run that is still going is never removed. On each worker, the newest log of a pull request stays as long as the pull request is open, however old it is, but not beyond the total size, and not longer than the run is on record ([`retention.agent_runs`](configuration.md), 30 days). A log lives on the disk of the worker that ran the agent: when a container's disk goes, its logs go too.
+
+A log that cannot be written never stops a run. The worker then logs `agent.transcript-failed` once. The lines are lost; when writing works again, for example after a full disk, the log goes on and says how many are missing.
 
 ## Dashboards, alerts and other backends
 
