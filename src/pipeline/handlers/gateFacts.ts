@@ -24,6 +24,7 @@ import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import { readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
+import { afterMove, baseMove } from "./baseMoved.js";
 import { baseChange } from "./baseSeen.js";
 import { requestsThatStart } from "./requestStart.js";
 import { reviewAtHead } from "./reviewAtHead.js";
@@ -433,6 +434,7 @@ export async function readGateFacts(
 
   const asked = deps.facts.asksForApproval?.(repo) ?? true;
   const roles = asked ? await approverRoles(deps, scope, pull, approval) : ROLES_NOT_ASKED;
+  const approvals = afterMove(approval, await baseMove(deps, threadKey, pull));
 
   const wired = async <T>(read: (() => Promise<T>) | undefined): Promise<Readable<T>> =>
     read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
@@ -503,7 +505,7 @@ export async function readGateFacts(
       labels: readable(pull.labels),
       consent,
       bodyTrust,
-      approval,
+      ...approvals,
       changeRequests,
       approverRoles: roles,
       mergeability,
