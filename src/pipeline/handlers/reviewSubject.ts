@@ -148,7 +148,7 @@ export async function openSubject(
     };
   }
   if (typeof commit === "object") return commit;
-  const known = newestUnpushedAt(history, commit);
+  const known = newestUnpushedAt(history, commit, pull.baseBranch);
   if (known !== null && !(await isAnswered(deps.kit, scope, threadKey, known))) {
     return afterShadowReview(scene, pull, known);
   }

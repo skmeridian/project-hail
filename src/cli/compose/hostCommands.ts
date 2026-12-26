@@ -81,6 +81,8 @@ export function runHostCommand(
     onLeft(this: void): void;
     /** Called for every line of output, which shows that the command is alive. */
     onLine?(line: string): void;
+    /** Called with the exit code of a command that ran to its end. */
+    onExit?(code: number | null): void;
   },
 ): Promise<CommandEnd> {
   const [file, ...args] = command.run;
@@ -118,6 +120,7 @@ export function runHostCommand(
       });
       if (exit.launchError !== undefined) return "not-started";
       if (!finished) return "stopped";
+      at.onExit?.(exit.exitCode);
       return exit.exitCode === 0 ? "passed" : "failed";
     },
   );

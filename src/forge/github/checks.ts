@@ -1,10 +1,16 @@
 import { HostError, isHostError } from "../types.js";
-import type { Checks, PrRef, RepoRef, Sha } from "../types.js";
+import type { CheckAnnotation, Checks, PrRef, RepoRef, Sha } from "../types.js";
 import { isFullCommitId } from "../../util/commitId.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, optInt, optSha, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
-import { ACTOR_FIELDS, mapCheckRun, mapCommitStatus, mapRollupContext } from "./map.js";
+import {
+  ACTOR_FIELDS,
+  mapAnnotation,
+  mapCheckRun,
+  mapCommitStatus,
+  mapRollupContext,
+} from "./map.js";
 import type { WorkflowOrigin } from "./map.js";
 import { pullNode, pullVariables } from "./pulls.js";
 import { createRequiredChecks } from "./requiredChecks.js";
@@ -14,7 +20,7 @@ import type { GitHubCheckRun } from "./types.js";
 const WHAT = "GitHub response";
 
 /** The check read operations. */
-export interface GitHubChecks extends Required<Pick<Checks, "requiredFor">> {
+export interface GitHubChecks extends Required<Pick<Checks, "requiredFor" | "annotations">> {
   /**
    * The checks at a commit. `baseSha` is the commit a workflow file is
    * compared with (a pull request's base); without it the default branch's
@@ -274,6 +280,19 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
 
   return {
     requiredFor: createRequiredChecks(api, mayWriteContents),
+
+    async annotations(repo, id, signal): Promise<CheckAnnotation[]> {
+      if (!/^\d+$/u.test(id)) throw new HostError("validation", "not a check run id");
+      const page = await api.json({
+        method: "GET",
+        path: `${repoPath(repo)}/check-runs/${id}/annotations`,
+        repo,
+        query: { per_page: "100" },
+        ...(signal === undefined ? {} : { signal }),
+      });
+      if (!Array.isArray(page)) throw new HostError("transient", "GitHub listed no annotations");
+      return page.map(mapAnnotation);
+    },
 
     async atCommit(
       repo: RepoRef,

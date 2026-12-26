@@ -31,6 +31,7 @@ import { world } from "../../pipeline/handlers/support.js";
 import type { World } from "../../pipeline/handlers/support.js";
 import type { Origin, TempRoot } from "../../workspace/support/harness.js";
 import { makeOrigin, makeTempRoot, systemClock } from "../../workspace/support/harness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const AGENT = fileURLToPath(new URL("./fixtures/fakeAgent.mjs", import.meta.url));
 const KIND = "run.internal-review";
@@ -97,6 +98,9 @@ describe("composeAgentStep", () => {
     options: {
       readonly fence?: WriteFence;
       readonly budget?: number;
+      /** The `budgets.limits` section, instead of `budget`. */
+      readonly limits?: readonly Record<string, unknown>[];
+      readonly log?: MemoryLogger;
       readonly timeout?: string;
       readonly fix?: boolean;
       readonly mode?: "live" | "shadow";
@@ -147,9 +151,10 @@ describe("composeAgentStep", () => {
       },
       budgets: {
         limits:
-          options.budget === undefined
+          options.limits ??
+          (options.budget === undefined
             ? []
-            : [{ scope: "thread", window: "per_pr", unit: "tokens", limit: options.budget }],
+            : [{ scope: "thread", window: "per_pr", unit: "tokens", limit: options.budget }]),
       },
     });
     const { forges } = w.deps;
@@ -164,7 +169,8 @@ describe("composeAgentStep", () => {
         query: (text, values) => db.query(text, values as readonly SqlParam[]),
       }),
       clock: systemClock,
-      log: new MemoryLogger(),
+      log: options.log ?? new MemoryLogger(),
+      metrics: { inc: () => undefined },
       hostname: "host-a",
       platform: process.platform,
       env: {
@@ -184,7 +190,8 @@ describe("composeAgentStep", () => {
   const realWorld = async (): Promise<World> => {
     const branch = `topic-${String((branchNo += 1))}`;
     await origin.branch(branch, "main");
-    const head = await origin.commit(branch, { "src/widget.ts": "const widget = 1;\n" }, "work");
+    // Named after the branch: equal commits of the same second would have the same id, and one review.
+    const head = await origin.commit(branch, { "src/widget.ts": "const widget = 1;\n" }, branch);
     return world({ head: { branch, sha: head, cloneUrl: origin.url } });
   };
   const review = (w: World, ports: AgentStepPorts) =>
@@ -350,6 +357,37 @@ describe("composeAgentStep", () => {
     assert.deepEqual(await rows("SELECT run_id FROM usage_ledger"), []);
   });
 
+  it("pauses everything once when the global budget is used up, and goes on after the reset", async () => {
+    const limits = [{ scope: "global", window: "per_day", unit: "agent_runs", limit: 1 }];
+    const log = new MemoryLogger();
+    const w = await realWorld();
+    const ports = await compose(w, ["review"], { limits, log });
+    assert.equal((await review(w, ports)).reason, "review-changes");
+
+    const others = [await realWorld(), await realWorld(), await realWorld()];
+    const waits = await Promise.allSettled(others.map((other) => review(other, ports)));
+    for (const wait of waits) {
+      assert.ok(wait.status === "rejected" && wait.reason instanceof RunnersPausedError);
+      assert.equal(wait.reason.untilReset, true);
+      assert.ok(wait.reason.retryAt !== undefined && wait.reason.retryAt > new Date());
+    }
+    assert.ok(others.every((other) => other.posted().length === 0));
+    assert.equal((await seen()).length, 1, "no other agent was started");
+    const open = await rows(
+      "SELECT scope, scope_id, reason, until IS NOT NULL AS ends FROM breaker",
+    );
+    assert.deepEqual(open, [{ scope: "global", scope_id: "", reason: "budget", ends: true }]);
+    assert.equal(log.events.filter(({ name }) => name === "breaker.opened").length, 1);
+
+    // The next day: yesterday's spend and the pause are behind, also for the handler's own clock.
+    await testDb.db.query("UPDATE breaker SET opened_at = '2025-01-01', until = '2025-01-02'");
+    await testDb.db.query("TRUNCATE usage_ledger, verdict");
+    const [next] = others;
+    assert.ok(next);
+    assert.equal((await review(next, ports)).reason, "review-changes");
+    await assertNothingLeft();
+  });
+
   /** Runs the fixer on a head with one finding against it, in shadow mode. */
   const fix = async (w: World, mode: string, checks: Record<string, unknown> = {}) => {
     w.harness.mode = "shadow";
@@ -360,7 +398,11 @@ describe("composeAgentStep", () => {
     };
     await ports.verdicts.record({
       ...{ threadKey: "octo-org/widgets#7", headSha: w.head(), source: "internal" },
-      ...{ verdict: "changes", cycle: 1, detail: verdictDetail("A problem.", [finding], false) },
+      ...{
+        verdict: "changes",
+        cycle: 1,
+        detail: { ...verdictDetail("A problem.", [finding], false), ...ON_MAIN },
+      },
     });
     return createFixHandler({ ...w.deps, agentStep: ports })(w.context("run.fixer"));
   };

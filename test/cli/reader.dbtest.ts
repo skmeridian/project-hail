@@ -148,9 +148,14 @@ describe("the reader account", () => {
       cursor,
     );
     await run(
-      `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, host, state, transcript_path)
-       VALUES ($2, '1', $1, false, $2, $2, $2, 'running', $2)`,
+      `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, host, state, transcript_path, tool, tool_since, ended)
+       VALUES ($2, '1', $1, false, $2, $2, $2, 'running', $2, $2, now(), $2)`,
       ...[KEY, HIDDEN],
+    );
+    await run(
+      `INSERT INTO worker_presence (worker_id, instance_id, host, mode, capabilities, version)
+       VALUES ($1, $1, $1, 'loop', ARRAY['agent', $1], $1)`,
+      HIDDEN,
     );
     await run(
       `INSERT INTO limit_grant (thread_key, shadow, comment_id, head, granted_by_id, granted_by_login, granted_at, write_id)
@@ -241,6 +246,13 @@ describe("the reader account", () => {
       `INSERT INTO poll_cursor (repo_key, cursor, revision) VALUES ('octo-org/gadgets', $1::jsonb, 1)`,
       JSON.stringify({ prs: { 13: { state: word }, [word]: { state: "open" } } }),
     );
+    await run(
+      `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, host, state, tool, tool_since)
+       VALUES ('w', '2', $1, false, $2, $2, $2, 'running', $2, now()), ('b', '2', $1, false, $2, $2, $2, 'running', 'Bash', now())`,
+      ...[key, word],
+    );
+    const { rows: tools } = await reader.query("SELECT tool FROM agent_run WHERE job_id = '2'");
+    assert.deepEqual(tools.map(({ tool }) => tool).sort(), ["Bash", "other"]);
     for (const view of await names(views, "VIEW")) {
       const text = JSON.stringify((await reader.query(`SELECT * FROM ${view}`)).rows);
       assert.ok(!text.includes(word), `${view}: ${text}`);
