@@ -16,7 +16,7 @@ import { QUEUE_POLL_MS, ended, followQueue, replan, storeMergeState, tell } from
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { readConsentOrRetry } from "./post.js";
 import { UNREADABLE_CLOCK, clockOf, isGone, readOwner, stopClock } from "./queueEntry.js";
-import { evictionText, readEviction } from "./queueEviction.js";
+import { followEviction } from "./queueRerun.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Effect kind of the head branch's deletion after a merge: key = the merged head. */
@@ -34,20 +34,23 @@ async function unmoved(run: MergeRun, branch: string): Promise<boolean> {
 async function deleteHeadBranch(run: MergeRun): Promise<void> {
   const { deps, ctx, scope, setup, threadKey, head } = run;
   const { host, repo } = scope;
-  const read = () => attempt(() => host.prs.get(scope.pr));
-  const first = await read();
-  const branch = first.ok ? first.value.headBranch : null;
-  const still = branch !== null && (await unmoved(run, branch));
   const { granted } = await readConsentOrRetry(deps, scope.pr);
-  // Next to last: that the pull request IS merged. A record of a merge is no proof of one.
-  const now = await read();
-  // Last: that nothing else uses the branch. Another pull request can be pointed at it at any time.
-  const use = now.ok ? await attempt(() => readBranchUse(host, now.value)) : now;
-  const facts = now.ok ? readable(prFacts(now.value)) : now;
-  const decided = decideBranchDeletion(facts, head, use, setup.merge);
-  const same = still && now.ok && now.value.headBranch === branch;
-  const remove = decided.delete && same && granted;
-  const kept = !decided.delete ? decided.reason : same ? "no-consent" : "branch-moved";
+  // That the pull request IS merged. A record of a merge is no proof of one.
+  const now = await attempt(() => host.prs.get(scope.pr));
+  if (!now.ok) {
+    ctx.log.event("merge.branch", { head, delete: false, reason: "pull-request-unreadable" });
+    return;
+  }
+  const branch = now.value.headBranch;
+  // Last, because the code host deletes whatever is there: that nobody pushed to the branch, and
+  // that nothing else uses it. Both can change at any time.
+  const [still, use] = await Promise.all([
+    unmoved(run, branch),
+    attempt(() => readBranchUse(host, now.value)),
+  ]);
+  const decided = decideBranchDeletion(readable(prFacts(now.value)), head, use, setup.merge);
+  const remove = decided.delete && still && granted;
+  const kept = !decided.delete ? decided.reason : still ? "no-consent" : "branch-moved";
   ctx.log.event("merge.branch", { head, delete: remove, reason: remove ? "safe" : kept });
   if (!remove) return;
   await effect(
@@ -272,17 +275,13 @@ export async function trackQueue(
       ]);
     case "evicted": {
       const { reason } = step.failure;
-      // Read before anything is recorded: a job that ends here is run again and still tells it.
-      const why =
-        reason === "queue-evicted"
-          ? evictionText(await readEviction(run, enqueuedAt))
-          : "The merge queue rejected the pull request.";
+      if (reason === "queue-evicted") return followEviction(run, enqueuedAt, null);
       await deps.effects.reserve(threadKey, QUEUE_FAILURE_EFFECT, head, head);
       await deps.effects.confirm(threadKey, QUEUE_FAILURE_EFFECT, head, { reason });
       if (step.dequeue) await dequeue();
       await storeMergeState(run, "queue", "evicted");
       return ended(reason, "the merge queue rejected the pull request", [
-        tell(run, reason, why, [
+        tell(run, reason, "The merge queue rejected the pull request.", [
           "Fix what the queue rejected and push a new commit, or merge by hand.",
           `Comment \`${scope.settings.tags.retry}\` to queue this commit once more.`,
         ]),

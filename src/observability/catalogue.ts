@@ -68,6 +68,13 @@ export const METRIC_CATALOGUE = [
     labels: ["reason"],
   },
   {
+    name: "hail_pull_requests_off_for_long",
+    type: "gauge",
+    unit: "count",
+    help: "Open pull requests that a person switched off with a comment longer ago than notices.stop_reminder. Read from the database.",
+    labels: [],
+  },
+  {
     name: "hail_webhook_deliveries_total",
     type: "counter",
     unit: "count",

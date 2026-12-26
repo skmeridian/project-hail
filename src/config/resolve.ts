@@ -91,29 +91,41 @@ export function resolveConfig(
     }
     if (forgeId === null) continue;
     const mode = entry.mode ?? (entry.enabled ? "live" : "off");
-    const authz = resolveAuthz(settings);
     repos[slug] = {
-      ...settings,
+      ...viewOf(settings, mode, owned === undefined || owned.includes(slug.toLowerCase())),
       slug,
       forge: forgeId,
-      enabled: mode !== "off",
-      mode,
-      owned: owned === undefined || owned.includes(slug.toLowerCase()),
-      trust: {
-        maintainers: authz.roles.maintainer.users,
-        command_authors:
-          settings.trust.command_authors === undefined
-            ? authz.roles.maintainer.users
-            : uniqueAccounts(settings.trust.command_authors),
-        body_trust: settings.trust.body_trust,
-      },
-      authz,
     };
   }
 
   if (!issues.empty || defaultForge === null) return { issues };
   const installation = omit(parsed, ["defaults", "repos", "default_forge"]);
-  return { config: deepFreeze({ ...installation, default_forge: defaultForge, repos }) };
+  const unlisted = viewOf(parsed.defaults, "off", true);
+  return { config: deepFreeze({ ...installation, default_forge: defaultForge, repos, unlisted }) };
+}
+
+/** A repository's settings with everything that is derived from them. */
+function viewOf(
+  settings: z.output<typeof repoSettings>,
+  mode: RepoConfig["mode"],
+  owned: boolean,
+): HailConfig["unlisted"] {
+  const authz = resolveAuthz(settings);
+  return {
+    ...settings,
+    enabled: mode !== "off",
+    mode,
+    owned,
+    trust: {
+      maintainers: authz.roles.maintainer.users,
+      command_authors:
+        settings.trust.command_authors === undefined
+          ? authz.roles.maintainer.users
+          : uniqueAccounts(settings.trust.command_authors),
+      body_trust: settings.trust.body_trust,
+    },
+    authz,
+  };
 }
 
 /**

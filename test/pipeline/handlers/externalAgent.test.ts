@@ -397,7 +397,8 @@ describe("run.external-agent handler", () => {
     // The thread starts over there, and the reviewer is asked once more.
     assert.equal((await s.external()).job.outcome?.reason, "base-changed");
     const again = s.only(await s.external(), "run.external-agent");
-    assert.equal((await s.h.run(again)).job.outcome?.reason, "external-agent-approved");
+    const ranAgain = await s.agentRun(Number(again.payload["attempt"]));
+    assert.equal(ranAgain.job.outcome?.reason, "external-agent-approved");
   });
 
   it("notices by the diff that the base went to another branch and back during the run", async () => {
