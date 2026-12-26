@@ -7,7 +7,7 @@ It is not part of `hail`, not run in CI, and not in the package or the image. Th
 ## What it refuses
 
 - The repository is named twice, as the argument and in an environment variable, and its name ends in `-testbed`.
-- The repository holds a file `.hail-testbed` with the text the tool shows, which names the repository and its id.
+- The repository holds a file `.hail-testbed` with a fixed text, which names the repository and its id.
 - It holds nothing the tool did not make: no other file on the default branch, no other branch, tag, release, issue or pull request, closed ones included. A fork, an archived and a renamed repository are refused too.
 - Without `--write` it only reads. `--write` and `--clean` also need a variable.
 - Every request passes a gate that knows this one repository and a closed list of writes. Every git process passes a second one. What a gate refused is listed at the end, and the run then counts as failed.
@@ -16,7 +16,16 @@ It is not part of `hail`, not run in CI, and not in the package or the image. Th
 
 A person does this once.
 
-1. Make a repository whose name ends in `-testbed`, with one empty commit or a commit that adds only `.hail-testbed`. For the merge queue it must be a public repository of an organisation, or one of an organisation on GitHub Enterprise Cloud. Elsewhere the queue steps are "not tried".
+1. Make a repository whose name ends in `-testbed`, **without a README, a licence or a `.gitignore`**: the tool refuses a repository that holds them. Its first commit adds one file, `.hail-testbed`, with this text and your own values. The id is what `gh api repos/octo-org/widgets-testbed --jq .id` prints.
+
+   ```text
+   Hail live check: this repository was made for tests and holds nothing else.
+   repository: octo-org/widgets-testbed
+   id: 5001
+   ```
+
+   For the merge queue it must be a public repository of an organisation, or one of an organisation on GitHub Enterprise Cloud. Elsewhere the queue steps are "not tried".
+
 2. Make a GitHub App for this alone and install it on this repository alone, with exactly these repository permissions:
 
    | Permission      | Access         |
@@ -32,8 +41,8 @@ A person does this once.
    **No Workflows and no Administration.** One step expects GitHub to refuse a workflow file because the first is missing.
 
 3. Store the App's private key in a file that belongs to you alone (mode 600). The tool refuses it otherwise. On Windows it cannot check this and says so: look at the file's permissions yourself.
-4. Run the tool once. It shows the text for `.hail-testbed`; commit it to the default branch.
-5. For the merge queue, make the branch `live-check-rules` from the default branch, and a ruleset for it that requires a pull request, the check `live-check` from any source, and a merge queue. The tool reports the check for its own pull request only, so the entry waits in the queue until the tool takes it out.
+4. Run `pnpm install` in your clone of Hail, then the tool once, as shown [below](#run). It only reads. If it refuses the repository, it says why.
+5. For the merge queue, make the branch `live-check-rules` from the default branch, and a ruleset that targets **only this branch**. It requires a pull request with **0 required approvals**, the check `live-check` from any source, and a merge queue. With a required approval the App's own pull request could not enter the queue. The tool reports the check for its own pull request only, so the entry waits in the queue until the tool takes it out.
 
 ## Run
 
