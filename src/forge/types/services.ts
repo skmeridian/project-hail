@@ -49,6 +49,10 @@ export interface MergeOptions {
   readonly method: MergeMethod;
   /** Mandatory. The merge happens only if the head is still this commit. */
   readonly expectedHead: Sha;
+  /**
+   * Asks the forge to delete the head branch with the merge, where its merge
+   * call can do that. GitHub's cannot; see {@link RepoMeta.deleteBranch}.
+   */
   readonly deleteBranch?: boolean;
   /**
    * Title and body of the commit a squash or merge writes, built by the host

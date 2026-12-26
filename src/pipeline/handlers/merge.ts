@@ -453,7 +453,7 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
   }
   // A definite answer, or a read that proves it: nothing was merged for this head.
   await release();
-  if (call.kind === "rate-limited" && call.retryAt !== undefined) {
+  if (outcome.reason === "rate-limited" && call.kind === "rate-limited" && call.retryAt) {
     throw new RateLimitedError("merge: rate limited", call.retryAt);
   }
   if (outcome.stop === "retry") throw new TransientError(`merge: ${outcome.reason}`);

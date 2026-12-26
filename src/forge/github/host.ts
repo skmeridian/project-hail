@@ -188,7 +188,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       lastPusher: createLastPusher(api),
       unsignedCommits: createUnsignedCommits(api),
       commits: createPullCommits(api),
-      ...createPullRequestWrites({ api, reads: pullReads, pacer, deleteBranch }),
+      ...createPullRequestWrites({ api, reads: pullReads, pacer }),
     },
     comments: { ...createCommentReads(api), ...createCommentWrites(api, pacer) },
     reviews: {
