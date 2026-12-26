@@ -54,10 +54,24 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **`hail worker` does not start with it**: settings that load and that a worker refuses, all at once: no `routing.instance_id`, no `workspace.root` or `workspace.host_root`, agents that write without a sandbox while `workspace.accept_detection_only` is `false`, a repository that is live while this build runs shadow mode only, or no repository to serve. The worker asks the same function (`src/config/checks/workerStart.ts`), so the two cannot disagree. A worker without `--capabilities agent` needs no directories. What depends on the machine (whether a directory, a variable or a program exists) is not looked at; the worker says that when it starts.
-- **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
+- **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, a listed repository that `routing.owned_repos` leaves out, or an account with a role that is also in `foreign_bots`.
 - **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
 - **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
+
+With `--online` it then asks the code host of every served repository whether Hail could work there. It uses the configured credentials and sends reads only; whether a credential can write is never tried. Without the flag no secret is resolved and nothing is sent. It needs no database.
+
+| Question                                                                                                           | When the answer is no                                                                     |
+| ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| Does the code host show the repository to Hail?                                                                    | problem                                                                                   |
+| Can `git` read it with what a worker would use? (`git ls-remote`, run on this machine)                             | problem                                                                                   |
+| Is `auth.read_token` read-only? Asked as a worker does at its start; see [github.md](forges/github.md)             | problem, or a warning when it is not proven and `accept_unproven_read_token` accepts that |
+| Can the rules of the default branch be read, and do they let Hail merge at all?                                    | warning with the reason of the merge gate, which refuses every merge into that branch     |
+| Does the opt-in label exist, in the letter case of the configuration?                                              | problem                                                                                   |
+| Is every id of a maintainer, contributor, operator, external reviewer and `bot_id` an account?                     | problem; a login beside the id that is another one now is a warning                       |
+| Can any maintainer opt a pull request in? (not a bot, not in `authz.blocked`; teams and forge roles are not asked) | problem                                                                                   |
+
+A problem exits 1. What could not be asked, for example because the code host did not answer, is a warning. It does not look at directories, the database or the agent programs, and it cannot see which App permissions for writing are missing.
 
 The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
 
@@ -563,9 +577,10 @@ bot:hold-merge waiting for the release
 - Case does not matter, nor do spaces, list markers, task boxes, headings, emphasis and backticks before the tag. The hidden form may stand anywhere on a line.
 - **A sentence that begins with the tag holds,** even if it only explains the tag. Hail reads a hold generously, because one it missed would let the pull request merge.
 - **Not a hold:** the tag in a fenced code block or a `>` quote, in the middle of a sentence, or as the beginning of a longer word (`bot:hold-merge-later`). An indented line does count, because it may be a nested list item.
-- In the description a hold counts whoever wrote it, because it only stops. Remove the line to lift it.
-- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it.
-- The notice says on which line of the description, or in which comment, the hold stands.
+- In the description a hold counts whoever wrote it, because it only stops. Hail records it at the first sight. **Removing the line lifts it only when a person who may `unhold` made the last change** to the description, by account id. Otherwise the hold stays, and `bot:unhold` lifts it: everybody who can edit the description could remove the line, its untrusted author included. That is always so where the code host does not say who edited the description: Bitbucket, GitLab, Gitea, Forgejo and Azure DevOps.
+- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it. A changed or hidden comment holds too, and so does one from before the opt-in.
+- **A hold in a comment counts from the moment Hail reads the comment.** Hail reads all comments again right before it starts or pushes a fix, merges, or puts a pull request into the merge queue. If it cannot read them, it does nothing. A comment that somebody deletes, or whose tag somebody edits out, before that is lost. When it must be certain, take the opt-in label off, or stop all merging with [`hail kill-switch on`](merging.md).
+- The notice says on which line of the description, or in which comment, the hold stands, and how to lift it.
 
 ### `markers`
 
@@ -798,7 +813,7 @@ Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `
 - **A command that cannot start or runs into its `timeout`, or a failed `setup` command,** says nothing about the fix. Hail does not push, keeps the work and posts one notice.
 - In shadow mode the same checks run on a fix that is stored in place of a push. One that fails is corrected in the same way and is not stored.
 - **No `commands`:** nothing runs before the push. `hail config check` and the start of a worker warn that fixes are pushed without any test. Set `fix.verify_checks` to `false` to accept this: the warnings end, and a note stays.
-- The commands run in a clean copy of the commit (files only, without a `.git` directory), from its top directory. A commit with a symbolic link that leads out of the repository is refused: nothing runs, and the notice says so. They run with the environment allowlist of the agents and no credentials. A command that needs the git history cannot be used here. The code they run is the pull request's, with the account of the worker and without a sandbox.
+- The commands run in a clean copy of the commit (files only, without a `.git` directory), from its top directory. A commit with a symbolic link that leads out of the repository is refused: nothing runs, and the notice says so. They run with the environment allowlist of the agents and no credentials. A command that needs the git history cannot be used here. The copy is removed afterwards; when a command could not be ended, it counts as one that ran into its `timeout`, and `hail gc` removes the copy once the process is gone. The code they run is the pull request's, with the account of the worker and without a sandbox.
 - A check that already failed before the fix fails here too, and the fixer is asked to repair it. Configure commands that pass on the base branch.
 
 **Which programs may come from the repository.** Hail starts some programs with a checkout as their working directory. Only the commands you configure to work on the repository may run its files:
