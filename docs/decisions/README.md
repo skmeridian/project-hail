@@ -35,6 +35,7 @@ Write an ADR when a choice is expensive to reverse, constrains many later choice
 | [0013](0013-off-by-comment-is-a-full-stop.md) | An `off` by comment stops a pull request in every kind of consent | Accepted |
 | [0014](0014-a-review-binds-to-its-base-branch.md) | A review binds to its base branch as well | Accepted |
 | [0015](0015-a-repository-another-worker-still-serves.md) | A repository that another worker still serves | Accepted |
+| [0016](0016-pull-requests-by-a-listed-bot.md) | Pull requests by a listed bot | Accepted, for shadow mode |
 
 ## Template
 
