@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 
 import { LinkLeadsOutError, withCleanTree } from "./cleanTree.js";
@@ -11,7 +12,7 @@ import type { Workspace } from "./types.js";
 
 /** Why there is no rebuilt lockfile. Never holds a path or output: both are untrusted. */
 export type NotRebuilt =
-  "tool-settings-changed" | "link-leads-out" | "command-failed" | "no-lockfile";
+  "tool-settings-changed" | "link-leads-out" | "command-failed" | "no-lockfile" | "too-large";
 
 /** What a rebuild made: the blob in the host's git directory, and how many other files it had touched. */
 export type RebuildOutcome =
@@ -24,8 +25,8 @@ interface TreeEntry {
   readonly size: number;
 }
 
-/** Larger settings files are not compared; a person is asked. */
-const MAX_SETTINGS_BYTES = 20 * 1024 * 1024;
+/** Larger settings files are not compared, and a larger lockfile is not taken: a person is asked. */
+const MAX_BYTES = 20 * 1024 * 1024;
 
 /** The files of a tree, submodules aside. */
 async function entriesOf(
@@ -66,7 +67,7 @@ async function otherToolSettings(
   const changed = new Set(await differing(git, at, `${base}^{tree}`, merged));
   const wanted = settingsToRead([...new Set([...before.keys(), ...now.keys()])], changed);
   const sizes = wanted.flatMap((file) => [before.get(file)?.size ?? 0, now.get(file)?.size ?? 0]);
-  if (sizes.some((size) => size > MAX_SETTINGS_BYTES)) return true;
+  if (sizes.some((size) => size > MAX_BYTES)) return true;
   const textOf = async (entry: TreeEntry | undefined): Promise<string | null> =>
     entry === undefined ? null : (await git.run(["cat-file", "blob", entry.blob], at)).stdout;
   const texts: SettingsText[] = [];
@@ -128,6 +129,12 @@ export async function rebuildLockfile(
     return await withCleanTree(deps, { ...request, commit: tree }, async (copy) => {
       const cwd = path.join(copy.repoDir, ...lockfile.split("/").slice(0, -1));
       if (!(await run(copy, cwd))) return none("command-failed");
+      // Asked before git reads what the command wrote.
+      const written = await lstat(path.join(copy.repoDir, ...lockfile.split("/"))).catch(
+        () => null,
+      );
+      if (written?.isFile() !== true) return none("no-lockfile");
+      if (written.size > MAX_BYTES) return none("too-large");
       const { after } = await stageTree(git, {
         ...{ cwd: copy.hostDir, gitDir: workspace.gitDir, workTree: copy.repoDir, signal },
         // The index the copy was written from.
