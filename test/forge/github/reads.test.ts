@@ -422,6 +422,78 @@ describe("GitHub repository facts", () => {
     await assert.rejects(meta.branchHead(repo, "broken"), (err) => isHostError(err, "transient"));
   });
 
+  describe("a file at a commit", () => {
+    // The commit is a part of the scripted path: a read at anything else is refused by the stub.
+    const FILE = `${R}/contents/docs/agent%20rules.md?ref=${HEAD}`;
+    const read = (json: unknown, max = 100) => {
+      const { transport, api } = setup();
+      transport.on("GET", FILE, { json });
+      return createRepoReads(api).fileAt(repo, "docs/agent rules.md", HEAD, max);
+    };
+    const file = (raw: Uint8Array, over: object = {}) => ({
+      ...{ type: "file", encoding: "base64", size: raw.length, ...over },
+      content: Buffer.from(raw)
+        .toString("base64")
+        .replace(/(.{8})/gu, "$1\n"),
+    });
+
+    it("reads it at exactly that commit", async () => {
+      const { transport, api } = setup();
+      const text = "Use the metric system.\r\nGrüße\n";
+      const raw = Buffer.from(text);
+      transport.on("GET", FILE, { json: file(raw) });
+      const found = await createRepoReads(api).fileAt(repo, "docs/agent rules.md", HEAD, 100);
+      assert.deepEqual(found, { kind: "text", text, bytes: raw.length });
+    });
+
+    it("does not cut a file above the limit, and gives no text of what is not text", async () => {
+      const raw = Buffer.from("0123456789");
+      assert.deepEqual(await read(file(raw), 9), { kind: "too-large", bytes: 10 });
+      assert.equal((await read(file(raw), 10))?.kind, "text");
+      // From one megabyte on GitHub sends the size and no content.
+      const huge = { type: "file", encoding: "none", size: 2_000_000, content: "" };
+      assert.deepEqual(await read(huge), { kind: "too-large", bytes: 2_000_000 });
+      for (const other of [
+        [{ type: "file", path: "docs/agent rules.md/a" }],
+        { type: "submodule", size: 0 },
+        file(Uint8Array.of(0xff, 0xfe, 0x41)),
+        file(Buffer.from("a\0b")),
+      ]) {
+        assert.deepEqual(await read(other), { kind: "not-text" });
+      }
+      await assert.rejects(read(file(raw, { size: 11 })), (err) => isHostError(err, "transient"));
+    });
+
+    it("answers null only when the commit is there and the file is not", async () => {
+      const gone = new HostError("not_found", "Not Found", 404);
+      const ask = (commit: HostError | null, first = gone) => {
+        const { transport, api } = setup();
+        transport
+          .on("GET", FILE, first)
+          .on("GET", `${R}/git/commits/${HEAD}`, commit ?? { json: { sha: HEAD } });
+        return createRepoReads(api).fileAt(repo, "docs/agent rules.md", HEAD, 100);
+      };
+      assert.equal(await ask(null), null);
+      await assert.rejects(ask(gone), (err) => isHostError(err, "transient"));
+      const refused = new HostError("forbidden", "no", 403);
+      await assert.rejects(ask(null, refused), (err) => isHostError(err, "forbidden"));
+    });
+
+    it("asks for nothing outside the repository, and at no branch", async () => {
+      const { transport, api } = setup();
+      for (const [path, commit] of [
+        ["../../user", HEAD],
+        ["AGENTS.md", "main"],
+        ["AGENTS.md", HEAD.slice(0, 12)],
+      ] as const) {
+        await assert.rejects(createRepoReads(api).fileAt(repo, path, commit, 100), (err) =>
+          isHostError(err, "validation"),
+        );
+      }
+      assert.equal(transport.requests.length, 0);
+    });
+  });
+
   it("builds URLs without credentials", () => {
     const meta = createRepoReads(
       new GitHubApi({ transport: new StubTransport() }),
