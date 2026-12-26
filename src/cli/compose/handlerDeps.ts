@@ -17,6 +17,8 @@ import {
   trustedPeople,
 } from "./access.js";
 import { listedRepo } from "./forges.js";
+import { stricterMode } from "./jobModes.js";
+import type { JobModes } from "./jobModes.js";
 import { toConsentPolicy } from "./loop.js";
 import type { RepoIdentities } from "./repoIdentity.js";
 import { toReviewStages } from "./review.js";
@@ -44,11 +46,13 @@ export interface HandlerDepsInput {
   readonly forges: ForgeRegistry;
   readonly stores: HandlerStores;
   /**
-   * The configuration as its file says now ({@link followRemovals}). It can
-   * only stop work on a repository; every setting comes from `config`.
-   * Absent: a repository is served as `config` says until the process ends.
+   * The configuration as its file says now ({@link followStops}). It can
+   * only stop work on a repository or its writes; every setting comes from
+   * `config`. Absent: a repository is served as `config` says until the process ends.
    */
   readonly configNow?: () => Promise<HailConfig>;
+  /** The mode source the write guard of `forges` asks, when a mode can change while a job runs. */
+  readonly modes?: Pick<JobModes, "outlived">;
   readonly ownership: Pick<RepoOwnershipStore, "owner">;
   /** Connects a repository's slug to its lease key. */
   readonly identities: Pick<RepoIdentities, "leaseKeyOf">;
@@ -87,19 +91,20 @@ export async function ownershipOf(
   if (settings === undefined || !input.forges.ids().includes(repo.forgeId)) {
     return { allowed: false, reason: "not-listed" };
   }
-  let { owned } = settings;
-  if (input.configNow !== undefined && owned && settings.mode !== "off") {
+  let { mode, owned } = settings;
+  if (input.configNow !== undefined && owned && mode !== "off") {
     const now = listedRepo(await input.configNow(), repo);
     // Routed to another instance is not dropped: the work is that instance's.
     if (now === undefined || (now.owned && now.mode === "off")) {
       return { allowed: false, reason: "dropped" };
     }
+    mode = stricterMode(mode, now.mode);
     ({ owned } = now);
   }
   const key = input.identities.leaseKeyOf(repo);
   return mayActOn(key, await readOwnership(input.ownership, key), {
     instanceId: input.instanceId,
-    repo: { mode: settings.mode, owned },
+    repo: { mode, owned },
   });
 }
 
@@ -199,7 +204,11 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     },
     mayAct: async (repo) => {
       const decision = await ownershipOf(input, repo);
-      if (decision.allowed) return { allowed: true, epoch: decision.epoch };
+      if (decision.allowed) {
+        // A job that was told `live` must not go on in shadow mode: it starts over there.
+        if (input.modes?.outlived(repo) === true) return { allowed: false, notNow: true };
+        return { allowed: true, epoch: decision.epoch };
+      }
       // The same line as the worker's preflight draws: nobody here will ever do work that is not listed or off.
       return { allowed: false, notNow: !["not-listed", "off"].includes(decision.reason) };
     },

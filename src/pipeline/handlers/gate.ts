@@ -4,6 +4,7 @@ import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
 import { awaitsScan, BASE_STACKED, lacksScan, unfinishedScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
+import { APPROVAL_WAITS } from "../merge/eligibility.js";
 import {
   buildNotice,
   gateBlockedNotice,
@@ -14,13 +15,14 @@ import {
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
+import { askForApproval, onlyApprovalsMissing } from "./approvalNotice.js";
 import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome, stopJob } from "./common.js";
 import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
 import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_UNREAD, commentWaitKey } from "./newComments.js";
-import { recordFailedScan } from "./scan.js";
+import { recordFailedScan, SCANS } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
 import {
@@ -100,13 +102,14 @@ function triggersFor(reason: string): WaitTrigger[] {
   const always: WaitTrigger[] = ["command", "push"];
   if (reason.startsWith("checks-")) return [...always, "checks"];
   if (reason.startsWith("external-")) return [...always, "review", "comment", "checks"];
-  if (reason.startsWith("approvals-")) return [...always, "review"];
+  if (reason.startsWith("approvals-") || APPROVAL_WAITS.includes(reason))
+    return [...always, "review"];
   // A changed base arrives as a change of the pull request itself.
   if (reason === "draft" || reason === BASE_STACKED) return [...always, "label", "manual"];
   return [...always, "base-moved", "timer"];
 }
 
-/** The clock of the wait for both security scans of `head`. */
+/** The clock of the wait for the security scans of `head`. */
 const scanWaitKey = (threadKey: string, head: string) => ({
   ...{ threadKey, kind: SCAN_WAIT_EFFECT, key: head, head },
 });
@@ -119,8 +122,8 @@ const scanWaitKey = (threadKey: string, head: string) => ({
  * wait's expiry out. The record is bound to the head, so a trusted retry
  * (`clearHead`) starts the wait afresh and a new head has its own. A wait
  * seen in shadow mode is flagged and does not count once live. The wait for
- * the security scans has one clock per head for both of them, whatever
- * happens to the base branch meanwhile: only results for both end it
+ * the security scans has one clock per head for all of them, whatever
+ * happens to the base branch meanwhile: only results for all end it
  * ({@link endScanWait}).
  */
 async function waitSince(
@@ -148,7 +151,7 @@ async function waitSince(
 }
 
 /**
- * Ends the wait for the scans when both have a result or need none. A result
+ * Ends the wait for the scans when all have a result or need none. A result
  * that grows too old later is then waited for anew, and not told as overdue
  * at once.
  */
@@ -160,8 +163,7 @@ async function endScanWait(
   scans: ScanFacts,
 ): Promise<void> {
   const settled = ["clean", "blocked", "not-scanned"];
-  const both = [scans.secrets.outcome, scans.vulnerabilities.outcome];
-  if (!both.every((outcome) => settled.includes(outcome))) return;
+  if (!SCANS.every((scan) => settled.includes(scans[scan]?.outcome ?? "not-scanned"))) return;
   if ((await standingRow(deps, target, scanWaitKey(threadKey, head))) === null) return;
   await deps.effects.clearHead(threadKey, SCAN_WAIT_EFFECT, head);
 }
@@ -194,10 +196,11 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * - A quiet stop's expiry is measured from the first time it was seen at
  *   this head and is never extended; evaluated past it, the stop comes back
  *   as a refusal and posts one notice.
- * - The gate writes three things to the code host: an advisory rule's comment,
- *   once per (reason, head), the comment about a request for changes that does
- *   not block, once per account (`tellUncounted`), and a thread opened again
- *   (`reopenThreads`). Follow-ups are stored with the job's ending in
+ * - The gate writes four things to the code host: an advisory rule's comment,
+ *   once per (reason, head); the comment about a request for changes that does
+ *   not block, once per account (`tellUncounted`); a thread opened again
+ *   (`reopenThreads`); and that only an approval is missing, once per reason
+ *   (`askForApproval`). Follow-ups are stored with the job's ending in
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
@@ -259,8 +262,9 @@ async function evaluate(
   }
   // The record of what the decision rests on: a scan that is off reads "not-scanned", never "clean".
   // One event per scan: a field named after secrets would be redacted.
-  for (const scan of ["secrets", "vulnerabilities"] as const) {
-    ctx.log.event("gate.scan", { head, scan, outcome: facts.inputs[scan].outcome });
+  for (const scan of SCANS) {
+    const outcome = facts.scans[scan]?.outcome;
+    if (outcome !== undefined) ctx.log.event("gate.scan", { head, scan, outcome });
   }
   if (decision.kind !== "skip") {
     if (facts.snapshot.changeRequests.ok) {
@@ -289,6 +293,7 @@ async function evaluate(
     // A blocker, not a wait that ends by itself: only a person helps here, and is told now.
     atLimit: ({ reason, detail }) =>
       limits.push({ predicate: "stop", reason, message: detail, stop: "refuse" }),
+    askForApproval: (missing) => askForApproval(deps, ctx, target, { threadKey, head }, missing),
     noticeStands: (reason) => {
       const key = noticeKey({ kind: "gate-blocked", reason, head });
       return isDone(deps, target, { threadKey, kind: NOTICE_EFFECT, key });
@@ -363,6 +368,8 @@ interface ActOn {
   notice(notice: Notice): Notice;
   /** Told when the loop waits for a person at one of its limits instead of taking the next step. */
   atLimit(limit: { readonly reason: string; readonly detail: string }): void;
+  /** Says once in the pull request that only these approvals are missing. */
+  askForApproval(missing: readonly Blocker[]): Promise<void>;
   /** Whether the gate's notice with this reason was posted for this head. */
   noticeStands(reason: string): Promise<boolean>;
   readonly threadKey: string;
@@ -471,7 +478,11 @@ async function act(
         const notice = on.notice(gateBlockedNotice(on, [blocker]));
         return done(`parked: ${blocker.reason}`, [...scan, stopJob(notice)]);
       }
-      if (decision.kind === "park") return done(`parked: ${blocker.reason}`, scan);
+      if (decision.kind === "park") {
+        const missing = onlyApprovalsMissing(decision.blockers, on.scans);
+        if (missing !== null) await on.askForApproval(missing);
+        return done(`parked: ${blocker.reason}`, scan);
+      }
       if (awaitsScan(blocker)) {
         // The scan wakes the gate. A key of its own keeps this look from holding that job back.
         const look = { ...gateJob, dedupeKey: `${gateJob.dedupeKey}${OVERDUE_LOOK}` };

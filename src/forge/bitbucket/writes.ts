@@ -1,6 +1,7 @@
 import { HostError, isHostError } from "../types.js";
 import type { Comment, Comments, ForgeIdentity, Identity, PrRef, PullRequest } from "../types.js";
 import type { PullRequests, RepoMeta, RepoRef, ReviewThreads, Reviews, Sha } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import type { BitbucketClient } from "./client.js";
 import { commitId, encodeBranch, numericId, prPath, repoPath } from "./config.js";
 import { prOf } from "./discussion.js";
@@ -265,7 +266,7 @@ export async function publishStatus(
   status: BitbucketStatus,
 ): Promise<void> {
   const full = commitId(sha);
-  if (full.length !== 40 || status.key === "" || !/^https:\/\//u.test(status.url)) {
+  if (!isFullCommitId(full) || status.key === "" || !/^https:\/\//u.test(status.url)) {
     throw new HostError("validation", "bitbucket: a status needs a full commit, a key and a URL");
   }
   await client.send({

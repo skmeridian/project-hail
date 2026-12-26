@@ -1,4 +1,5 @@
 import { HostError } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 
 /**
  * Narrowing helpers for JSON that arrived from outside the process (a webhook
@@ -88,11 +89,6 @@ export function reqRecord(value: unknown, path: string, what: string): JsonRecor
   return isRecord(found) ? found : fail(what, path, "an object");
 }
 
-const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
-
-/** Whether a text is a full commit id, as opposed to an abbreviation or the name of a branch. */
-export const isFullSha = (text: string): boolean => SHA_RE.test(text);
-
 /**
  * The commit id at `path`, lower-cased. Only a full SHA-1 or SHA-256 hex id is
  * accepted: commit ids become parts of dedupe keys and expected-head guards,
@@ -100,7 +96,7 @@ export const isFullSha = (text: string): boolean => SHA_RE.test(text);
  */
 export function reqSha(value: unknown, path: string, what: string): string {
   const found = reqString(value, path, what).toLowerCase();
-  return SHA_RE.test(found) ? found : fail(what, path, "a full commit id");
+  return isFullCommitId(found) ? found : fail(what, path, "a full commit id");
 }
 
 /** The commit id at `path`, or `undefined` when absent or null. */

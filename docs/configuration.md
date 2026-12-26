@@ -701,6 +701,11 @@ Any combination is allowed. The gate decides which verdicts it needs from these 
 | `skip_paths`            | `[]`                                          | When every changed file matches one of these globs, no model is called and the review passes by rule. **No effect yet.**                                                                                                                |
 | `distinct_from_fixer`   | `require`                                     | Whether an agent may review a change it worked on, when Hail's fixer pushed it: `require` (never), `prefer` (only when no other agent can run now) or `off`. See the note below. The older `true` and `false` mean `require` and `off`. |
 | `max_diff_size`         | `256KB`                                       | The most diff handed to the reviewer. Beyond it, the prompt says what was cut.                                                                                                                                                          |
+| `base_changes`          | see text                                      | What the reviewer is given when the base branch changed files of the pull request meanwhile: `enabled` (`true`), `max_files` (`20`) and `max_lines` (`200`).                                                                            |
+
+**Is the change still needed?** While a pull request waits, its base branch can solve the same problem in another way. The diff under review does not show that. So before each review Hail compares both sides with the commit where they parted, with git and without a model. When the base changed none of the pull request's files, the prompt stays as it is. When it did, the reviewer also gets the base's diffs of those files and is asked whether the change is still needed. The review comment says that this was asked. `max_files` and `max_lines` bound the material: the files and hunks in which the base worked nearest to the pull request's own changes come first, and the prompt says which files are shown in part or only named. When the two branches have no commit in common, nobody can tell what the base changed since: the question is not asked, and the review comment says so. The question is asked once for each state of the base's files, not in every round. With the defaults the extra text and the question came to about 3,300 tokens in the median and 6,600 at most, estimated on 60 changes to this repository taken as ten commits behind. `enabled: false` switches the question off.
+
+When the reviewer says that the base already does it, the finding has the category `superseded`. It is always a blocking one, and it goes to a person: no fixer starts at that commit, whatever else the review found, and one notice says what to do. Hail never closes the pull request. Close it yourself when it is no longer needed. When it is, merge the base branch into it: the new commit is reviewed against the base as it is now. An `advisory` review posts the finding and holds nothing up. A base that moves after the review does not start another one.
 
 **One agent for both roles.** With `distinct_from_fixer: require` and a single agent, the first review after a fix stops with one notice, because nobody else may review it. Add a second agent to `roles.review` (`agents` or `failover`), or set `prefer` to accept a review by the change's own author when there is no other. `hail config check` warns about such a configuration. A head that a person pushed excludes nobody. When a fix changed hands during the run, every agent that worked on it is excluded. When the other agents are only paused, `require` waits for them; `prefer` does not, and logs `assignment.same-agent`.
 
@@ -725,7 +730,7 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 **How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.
 
 - A new test in an existing file is recognised in JavaScript and TypeScript, when it is a whole `it`, `test` or `describe` call outside every existing test. Anything else, such as an import, a hook, a mock or a line inside a test, counts as a change to the existing tests. In other languages any change to an existing test file does.
-- With `harness_paths` set, a file that a test script in `package.json` names is guarded as well (`harness-changed`), and so is an existing file that looks like a helper of the tests (`test-helper-changed`): a test imports it and no other code does. All JavaScript and TypeScript tests of the start commit count, not only the changed ones. Relative paths, `baseUrl` and `paths` of `tsconfig.json`, the usual `@/`, packages of the repository and the entry points in `package.json` are resolved. A mention of the file in a text or a comment is no import.
+- With `harness_paths` set, a file that a test script in `package.json` names is guarded as well (`harness-changed`), and so is an existing file that looks like a helper of the tests (`test-helper-changed`): a test imports it and no other code does. All JavaScript and TypeScript tests of the start commit count, not only the changed ones. Relative paths, `baseUrl` and `paths` of `tsconfig.json`, the usual `@/`, packages of the repository and the entry points in `package.json` are resolved. A mention of the file in a text or a comment is no import. An index file that only tests import does not count as other code, nor does what lies behind it; the entry of a package marked `private` counts only when code uses the package.
 - An import that cannot be resolved, or whose path is computed, is ignored unless a changed file may be its target; then a person decides, and the notice names both. The same goes for a repository with more than 20,000 files or 64 MB of code to read, or with a file that is nested too deeply to be read, or when reading takes longer than 20 seconds: "could not be determined".
 - A file that only the tests named after it import is their subject and no helper: `route.test.ts` beside `route.ts` or in a `__tests__` folder beside it, or `test/a/b.test.ts` for `src/a/b.ts`. For names that many folders have, such as `index`, `route` or `page`, the folder must match too. The test must exist at the start commit. As soon as another test imports the file, it is a shared helper, also when it has a test of its own, and a person decides. A file that exports only data is never cleared this way. An entry point that no code names and no test is named after goes to a person.
 - **File-based routing** is the usual reason to set `allow: [test-helpers]`. No code imports a route file, so a fix to one that another test than its own imports looks like a changed helper. The setting lifts that rule alone: workflows, test configuration and test scripts stay guarded, and so does everything that may hold what a test expects: data files, snapshots, fixtures, and modules that export only data or of which that cannot be told. What you lose: a fixer could change a real helper outside `test_paths`, such as a fake server, so that a test passes.
@@ -776,11 +781,11 @@ In every mode, a reviewer that asks for changes on the current commit blocks app
 
 ### `approval`
 
-| Key                   | Default   | Meaning                                                                                                                                                                                                               |
-| --------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `human_approvals`     | `0`       | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
-| `change_requests`     | `writers` | Whose "Request changes" review [blocks the merge](merging.md#whose-request-blocks): `writers` (write access on the code host, or a role in Hail) or `everyone`.                                                       |
-| `carry_on_base_merge` | `true`    | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                            |
+| Key                   | Default   | Meaning                                                                                                                                                                                                                                                                                                                                    |
+| --------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `human_approvals`     | `0`       | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). The same as the rule [`human-approvals`](rules.md) in mode `required` with this count. When nothing else is missing, Hail says so once in the pull request. It waits for up to 14 days, then stops with one notice. |
+| `change_requests`     | `writers` | Whose "Request changes" review [blocks the merge](merging.md#whose-request-blocks): `writers` (write access on the code host, or a role in Hail) or `everyone`.                                                                                                                                                                            |
+| `carry_on_base_merge` | `true`    | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                                                                                                                                                 |
 
 ### `gate`
 
@@ -798,7 +803,7 @@ The optional rules of the repository: host-computed conditions that need no mode
 
 Each key is a rule id. Its value is a mode (`off`, `advisory` or `required`) or a mapping with `mode` and the rule's parameters. An unknown rule id or parameter stops loading.
 
-`hail worker` does not check these rules yet. While one is `required` it refuses every merge, and an `advisory` one reports nothing. `hail config check` warns about both.
+`hail worker` checks all of them except `commit-signoff`: while that one is `required` it refuses every merge, and as `advisory` it reports nothing. `hail config check` warns about both.
 
 | Key                               | Parameters                         |
 | --------------------------------- | ---------------------------------- |
@@ -840,11 +845,12 @@ rules:
 | `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state. **No effect yet.**                                                                                                            |
 | `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                                                       |
 | `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                                                      |
-| `recheck_timeout`       | `30m`         | The most time for finding out whether a failed command is the fix's fault: running it again, and running it without the fix.                                                   |
+| `recheck_timeout`       | `30m`         | The most time for running a failed command again, and once more the same for running it without the fix. Each includes `setup`.                                                |
+| `known_failures`        | `push`        | What becomes of a fix when only tests fail that fail without it too: `push` it, or `wait` for a person. Needs a `report`; see below.                                           |
 
 A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the stable id of the account or app that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>` on GitHub (see [forges/github.md](forges/github.md)). Anything able to post a status can use any name, so a requirement written as a name alone is never satisfied, and the merge stops with a notice that asks you to bind it. The same holds when the `source` is a name and not an id. `hail config check` warns about both.
 
-Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`).
+Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`). An entry of `commands` can have a `report` too: `junit` or `jest-json`, the format of the report of its tests. Then `run` holds `{report}`, and Hail puts the path of a new file there.
 
 **Checking a fix before the push.** With `fix.verify_checks` on, Hail runs `setup` and then `commands`, in order, on the commit it is about to push. The first one that fails is looked at more closely, because a test can fail for reasons that are not the fix's:
 
@@ -854,13 +860,66 @@ Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `
 What Hail does then:
 
 - **It passes without the fix:** the fix broke it, and nothing is pushed. The fixer gets the command's name and the end of its output (at most `failure_log_limit`) and corrects its commits. That is one more fix round, so the limits of the fix loop decide how often it happens (`limits.fix.max_rounds_per_head`, by default 2 rounds at one commit, so one correction). At the limit Hail stops with one notice.
-- **It fails without the fix too:** Hail does not push, keeps the work and posts one notice. The fixer is not asked to repair it. Hail sees only that the command failed, not which test, so an old failure could hide a new one. Configure commands that pass on the base branch.
-- **The comparison gave no answer,** because a command could not run, an earlier command failed in the second run although it had passed in the first, or `recheck_timeout` was over: the same, and the notice names the command that kept Hail from finding out.
+- **It fails without the fix too, and the command has no `report`:** Hail does not push, keeps the work and posts one notice. The fixer is not asked to repair it. Hail sees only that the command failed, not which test, so an old failure could hide a new one. Give the command a `report`, or configure commands that pass on the base branch.
+- **It fails without the fix too, and the command has a `report`:** Hail compares the tests, as described below.
+- **The comparison gave no answer,** because a command could not run, an earlier command failed in the second run although it had passed in the first, or `recheck_timeout` was over: nothing is pushed, the work is kept, there is one notice, and the notice names the command that kept Hail from finding out.
 - **A command that cannot start or runs into its `timeout`, or a failed `setup` command,** says nothing about the fix. Hail does not push, keeps the work and posts one notice.
-- One failed command can take about three times as long as a plain run. `recheck_timeout` limits the added part, and it counts in `limits.max_elapsed` like everything a job does.
+- One failed command can take about three times as long as a plain run. Set `recheck_timeout` to more than `setup` and all `commands` take together. The time counts in `limits.max_elapsed` like everything a job does. That limit is looked at before each round, so a round that has begun still ends its checks.
 - In shadow mode the same checks run on a fix that is stored in place of a push. One that fails is corrected in the same way and is not stored.
 - **No `commands`:** nothing runs before the push. `hail config check` and the start of a worker warn that fixes are pushed without any test. Set `fix.verify_checks` to `false` to accept this: the warnings end, and a note stays.
 - The commands run in a clean copy of the commit (files only, without a `.git` directory), from its top directory. A commit with a symbolic link that leads out of the repository is refused: nothing runs, and the notice says so. They run with the environment allowlist of the agents and no credentials. A command that needs the git history cannot be used here. The copy is removed afterwards; when a command could not be ended, it counts as one that ran into its `timeout`, and `hail gc` removes the copy once the process is gone. The code they run is the pull request's, with the account of the worker and without a sandbox.
+
+**Comparing test by test.** One test that is broken on the base branch would stop every fix, because its command always fails. With a `report` Hail tells the tests apart, by file and name:
+
+A runner that writes JUnit, here the one of Node.js:
+
+```yaml
+checks:
+  setup:
+    - { name: install, run: [npm, ci] }
+  commands:
+    - name: unit
+      run:
+        - node
+        - --test
+        # What the fixer reads when a test fails.
+        - --test-reporter=spec
+        - --test-reporter-destination=stdout
+        # What Hail compares.
+        - --test-reporter=junit
+        - --test-reporter-destination={report}
+      report: junit
+```
+
+A runner that writes the Jest format:
+
+```yaml
+checks:
+  setup:
+    - { name: install, run: [npm, ci] }
+  commands:
+    - name: unit
+      # --bail=0: also when the configuration of Jest says something else.
+      run: [npx, jest, --bail=0, --json, "--outputFile={report}"]
+      report: jest-json
+```
+
+**The command has to run all its tests and must not stop at the first failure** (`--bail`, `-x`, `--fail-fast`). Hail cannot see a test that never ran on either side, so a new failure behind the first one would go unnoticed until the checks on the code host.
+
+Let the command print its failures as well: the fixer gets the output and not the report.
+
+- **A test fails with the fix and not without it:** the fix's fault, however many old failures there are. The fixer gets the output, and its brief names the tests that are not its own. The same holds when the report names no test at all with the fix and some without it.
+- **Every test that fails also fails without the fix:** Hail runs the commands that are left and then pushes. For that, the test of every finding the fixer calls fixed has to be in a report, and to have passed. Hail looks for the file by its path from the top of the repository. Where the report gives only a part of the path or only a class, the name has to belong to exactly one test in all reports. The summary of the fix names the old failures. With `known_failures: wait` Hail stops here with one notice and keeps the work.
+- **In doubt Hail does not push.** It stops with one notice and keeps the work when:
+  - a report is missing, cannot be read or names no failed test;
+  - something failed that is no test: an error of a whole suite or file, or an exit code that is not the same with and without the fix;
+  - several tests in one place share a name and ended differently;
+  - a test that passes without the fix did not run with it;
+  - the command failed twice, through other tests each time.
+- **A coverage limit belongs in a command of its own.** When a test fails already, the limit gives the same exit code and stands in no report, so nobody can see it. The same holds for every other check that is no test. Vitest says nothing in its JSON about a hook that fails inside a `describe`, so such an error stays unseen beside a test that fails already.
+- The merge gate is as strict as before: a required check that is red on the code host still blocks the merge.
+- It is one file for each command, at most 16 MiB. A tool that writes a directory of reports cannot be used here, nor can a runner that starts once per package and writes the same file each time; configure one command per package.
+- The report is written by code of the pull request. Hail reads it as data: it follows no link, loads nothing the file names, and passes the names of tests through the same filters as other untrusted text. What it says is evidence and no proof, like the exit code.
 
 **Which programs may come from the repository.** Hail starts some programs with a checkout as their working directory. Only the commands you configure to work on the repository may run its files:
 
@@ -1022,7 +1081,7 @@ repos:
 
 **Why it is needed.** Hail does not let an agent program load such a file from the checkout by itself where the program can be told so, because the pull request may have changed it.
 
-**What the rules can do.** They guide how an agent judges and writes code. The prompt quotes them and says that they change no verdict rule, limit or permission. Nothing that Hail decides by itself reads them: consent, blocking severities, paths, budgets and the merge gate come from this configuration only. An agent can still be misled by a bad text, so whoever can merge into the branch that is read has some influence on what an agent finds. Protect the file as you protect your code.
+**What the rules can do.** They guide how an agent judges and writes code. Rules in the same file about the way of working (tags, comments, when to push, releases, other bots) are not for these agents: the prompt says to neither follow them nor report a finding about them. The prompt quotes them and says that they change no verdict rule, limit or permission. Nothing that Hail decides by itself reads them: consent, blocking severities, paths, budgets and the merge gate come from this configuration only. An agent can still be misled by a bad text, so whoever can merge into the branch that is read has some influence on what an agent finds. Protect the file as you protect your code.
 
 **Symbolic links.** The code host may follow a symbolic link inside the repository and return the text of its target. That is still text of the maintainers, because Hail reads it from a branch it merges into or from the default branch.
 

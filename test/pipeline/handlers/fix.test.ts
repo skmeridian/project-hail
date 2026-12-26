@@ -26,6 +26,7 @@ import {
   world,
 } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const KIND = "run.fixer";
 const COMMIT = "c".repeat(40);
@@ -93,7 +94,10 @@ function recordVerdict(
     source: "internal",
     verdict,
     cycle: 1,
-    detail: verdictDetail("Problems found.", verdict === "changes" ? findings : [], false),
+    detail: {
+      ...verdictDetail("Problems found.", verdict === "changes" ? findings : [], false),
+      ...ON_MAIN,
+    },
   });
 }
 
@@ -371,7 +375,7 @@ test("a refused helper is named with the reason, and a person is told what to do
     return text;
   };
   const only = await notice({ path, basis: "only-tests", data: false, ...by });
-  assert.match(only, /The test `test\/routes\.test\.ts` imports .* no other code does/u);
+  assert.match(only, /`test\/routes\.test\.ts` imports .* no product code uses it/u);
   assert.match(only, /`fix\.allow: \[test-helpers\]`/u);
   const data = await notice({ path, basis: "only-tests", data: true, ...by });
   assert.match(data, /may hold what a test expects.*`fix\.allow: \[harness-changes\]`/u);
@@ -1073,7 +1077,7 @@ test("a pass from accepted declines keeps the base branch of the review it stand
   const w = await answering(decline(SPEC));
   const [review] = w.verdicts.rows;
   assert.ok(review !== undefined);
-  const base = { branch: "main", tip: "a".repeat(40) };
+  const base = { branch: "main", diff: "d".repeat(64), tip: "a".repeat(40) };
   await w.verdicts.record({ ...review, detail: { ...review.detail, base } });
   assert.equal((await run(w)).reason, "fix-answered");
   const pass = (await w.verdicts.atHead(THREAD, w.head())).find((row) => row.source === "decline");
@@ -1447,3 +1451,24 @@ test("a repository where the fixer may not run yet stops with one notice of its 
   w.host.editPr(w.pr, { state: "closed" });
   assert.deepEqual(notices(await run(w)), [], "a closed pull request is told nothing");
 });
+
+for (const advice of ["Set the example setting.", undefined]) {
+  const shown = advice === undefined ? "nothing the tool printed" : "the adapter's own sentence";
+  test(`a run that failed is told with ${shown}`, async () => {
+    const w = await ready();
+    const failure = {
+      class: "failed",
+      detail: "printed by the tool",
+      ...(advice && { advice }),
+    } as const;
+    const failed: ScriptedStep = () => ({ ok: false, failure, finalMessage: "" });
+    w.agents.script(failed, failed);
+    assert.equal((await run(w)).reason, "fix-unusable-retry");
+    const [notice, ...more] = notices(await run(w));
+    assert.equal(notice?.["notice"], "fix-failed");
+    assert.equal(more.length, 0);
+    const text = JSON.stringify(notice);
+    assert.equal(text.includes("Set the example setting."), advice !== undefined);
+    assert.ok(!text.includes("printed by the tool"));
+  });
+}

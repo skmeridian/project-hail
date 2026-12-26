@@ -44,9 +44,10 @@ export function toLoopVerdict(
     };
   }
   const reason = decision.notice.reason;
-  const { what, why, actions } = decision.notice;
+  const { what, why, actions, atCeiling } = decision.notice;
   const detail = [what, why, ...actions].join(" ");
-  if (decision.kind === "stop") return { action: "stop", reason, detail };
+  const said = { reason, detail, ...(atCeiling === true ? { atCeiling } : {}) };
+  if (decision.kind === "stop") return { action: "stop", ...said };
   const until = new Date(now.getTime() + clampToBound("park_timeout", parkTimeoutMs));
-  return { action: "park", reason, detail, until };
+  return { action: "park", ...said, until };
 }

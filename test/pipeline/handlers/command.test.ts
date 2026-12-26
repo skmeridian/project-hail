@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { TransientError } from "../../../src/core/types.js";
 import type { JobKind } from "../../../src/core/types.js";
 import type { Actor, Comment, PullRequest } from "../../../src/forge/types.js";
 import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
@@ -633,6 +634,40 @@ describe("command handler", () => {
       assert.ok(kinds(report).includes("run.internal-review"));
     });
 
+    for (const command of ["bot:retry", "bot:hold", "bot:on"]) {
+      it(`starts the loop again when the off is edited into ${command} and an old stop notice stands`, async () => {
+        const s = await opted();
+        const off = s.say("bot:off");
+        await s.handle(off);
+        const head = s.pr.headSha;
+        s.harness.effects.seed(s.key, TERMINAL_NOTICE_EFFECT, head, "confirmed", head);
+        assert.ok(kinds(await s.edit(off, command)).includes("run.internal-review"));
+        assert.notEqual(await s.harness.optIns.get(s.key), null, "it is on record as opted in");
+      });
+    }
+
+    it("starts the loop again when the edited command only runs at the second try", async () => {
+      const s = await opted();
+      const off = s.say("bot:off");
+      await s.handle(off);
+      const head = s.pr.headSha;
+      s.harness.effects.seed(s.key, TERMINAL_NOTICE_EFFECT, head, "confirmed", head);
+      const { audit } = s.harness;
+      const append = (): Promise<never> => Promise.reject(new TransientError("invented failure"));
+      Object.assign(s.harness, { audit: { append } });
+      s.harness.clock.advance(60_000);
+      s.harness.host.editComment({ kind: "pr", ...s.pr.ref }, off.id, {
+        body: "bot:hold",
+        editor: MONA,
+      });
+      const job = s.harness.jobFor("comment", s.pr.ref, { commentId: off.id }, off.id);
+      const first = await s.harness.run(job);
+      Object.assign(s.harness, { audit });
+      assert.equal(first.job.state, "queued", "it is tried again");
+      s.harness.clock.advance(10 * 60_000);
+      assert.ok(kinds(await s.harness.run(job)).includes("run.internal-review"));
+    });
+
     it("plans nothing beside a step, a wait or the notice of a stop, and reads nothing more", async () => {
       const s = await opted();
       const { harness, key } = s;
@@ -649,9 +684,7 @@ describe("command handler", () => {
       };
       await harness.store.supersedeQueued(key, "test");
       await harness.store.enqueue(harness.jobFor("run.fixer", s.pr.ref, { headSha: head }));
-      assert.equal((await harness.threads.get(key))?.headSha ?? null, null);
-      await plansNothing("a queued step at a head that nobody recorded yet");
-      await harness.threads.setHead(key, head, null);
+      assert.equal((await harness.threads.get(key))?.headSha, head, "bot:on recorded it");
       await quiet("a queued step");
       assert.deepEqual(await s.steps(), ["run.fixer"]);
       await harness.store.supersedeQueued(key, "test");

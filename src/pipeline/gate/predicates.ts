@@ -9,7 +9,7 @@ import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
 import { block, cleanName, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
-import { standOf } from "./threadAnswers.js";
+import { blockingThreads } from "./threadAnswers.js";
 
 export type { Predicate } from "./predicateKit.js";
 
@@ -326,11 +326,8 @@ export const threadsResolved: Predicate = {
     // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
     const { internalReview: internal, externalReview: external } = context.config;
     const reviewed = internal === "required" || external === "required";
-    const stands = new Map(
-      threads.map((thread) => [thread, standOf(thread, context.inputs.replyAuthors, reviewed)]),
-    );
-    const objected = threads.filter((thread) => stands.get(thread) === "objected");
-    const open = threads.filter((thread) => !thread.resolved || objected.includes(thread));
+    const by = context.inputs.replyAuthors;
+    const { open, objected, silent } = blockingThreads(threads, by, reviewed);
     if (open.length > 0) {
       const how =
         "Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.";
@@ -346,15 +343,12 @@ export const threadsResolved: Predicate = {
         "refuse",
       );
     }
-    const silent = threads.filter(
-      (thread) => thread.outdated !== true && stands.get(thread) !== "answered",
-    ).length;
-    return silent === 0
+    return silent.length === 0
       ? "pass"
       : block(
           "threads-resolved",
           "threads-unanswered",
-          `${String(silent)} review thread(s) were resolved without a published answer that stands: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account that is not hidden and that nobody else changed. Hail's answer no longer stands when the external reviewer comments after it and gives no passing verdict on this commit. A reply by a trusted person in the thread settles it.`,
+          `${String(silent.length)} review thread(s) were resolved without a published answer that stands: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account that is not hidden and that nobody else changed. Hail's answer no longer stands when the external reviewer comments after it and gives no passing verdict on this commit. A reply by a trusted person in the thread settles it.`,
           "refuse",
         );
   },

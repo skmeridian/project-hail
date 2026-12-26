@@ -4,7 +4,12 @@
  * head back and forth between them for ever.
  */
 import type { VerdictLog, VerdictRecord } from "../../core/types.js";
+import type { PullRequest } from "../../forge/types.js";
 import { SHADOW_EFFECT_FLAG } from "../../forge/writeGuard.js";
+
+import type { Scope } from "./common.js";
+import { countsOnBase, presentBase } from "./reviewedBase.js";
+import type { PresentBase } from "./reviewedBase.js";
 
 /** The verdict source name of the internal reviewer in the verdict log. */
 export const INTERNAL_SOURCE = "internal";
@@ -31,7 +36,8 @@ export const OWN_SOURCES: readonly string[] = [INTERNAL_SOURCE, DECLINE_SOURCE, 
  * The newest record at `head` that is an internal review or a pass from
  * accepted declines, or null. Pure.
  *
- * Invariants: a record of another head or another source never counts; a
+ * Invariants: a record of another head, another base (`countsOnBase`) or
+ * another source never counts; a
  * later internal verdict outranks an earlier decline pass; and a decline pass
  * recorded in shadow mode (`detail.shadow`) counts only while `shadow` is
  * true, because its replies were never posted.
@@ -40,6 +46,7 @@ export function newestReviewAt(
   records: readonly VerdictRecord[],
   head: string,
   shadow: boolean,
+  present: PresentBase,
 ): VerdictRecord | null {
   let newest: VerdictRecord | null = null;
   for (const record of records) {
@@ -47,6 +54,7 @@ export function newestReviewAt(
     if (record.source !== INTERNAL_SOURCE && record.source !== DECLINE_SOURCE) continue;
     const held = record.source === DECLINE_SOURCE && record.detail[SHADOW_EFFECT_FLAG] === true;
     if (held && !shadow) continue;
+    if (!countsOnBase(record, present)) continue;
     // Records without a position (`seq`) are taken in the order given.
     if (newest === null || (record.seq ?? Infinity) >= (newest.seq ?? 0)) newest = record;
   }
@@ -54,15 +62,21 @@ export function newestReviewAt(
 }
 
 /**
- * {@link newestReviewAt} over the stored verdicts of a head. `shadow` is
- * whether the repository is in shadow mode now. A failed read propagates: it
- * is never "no review".
+ * {@link newestReviewAt} over the stored verdicts, for the pull request as it
+ * was just read. `shadow` is whether the repository is in shadow mode now. A
+ * failed read propagates: it is never "no review".
+ *
+ * Invariant: the whole history is read, not the newest row of each source. A
+ * review on another base may be the newest row and must not hide one that
+ * counts.
  */
 export async function reviewAtHead(
-  verdicts: Pick<VerdictLog, "atHead">,
+  verdicts: Pick<VerdictLog, "history">,
+  scope: Pick<Scope, "host" | "pr">,
+  pull: Pick<PullRequest, "baseBranch" | "headSha">,
   threadKey: string,
-  head: string,
   shadow: boolean,
 ): Promise<VerdictRecord | null> {
-  return newestReviewAt(await verdicts.atHead(threadKey, head), head, shadow);
+  const records = await verdicts.history(threadKey);
+  return newestReviewAt(records, pull.headSha, shadow, await presentBase(scope, pull, records));
 }

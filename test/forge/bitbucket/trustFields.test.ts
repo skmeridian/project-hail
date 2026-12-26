@@ -88,6 +88,7 @@ describe("bitbucket trust fields: checks", () => {
   it("states the commit the status links to, and nothing when it links to none", () => {
     assert.equal(statusCommitOf(status("build", hrefOf(HEAD.toUpperCase()))), HEAD);
     assert.equal(statusCommitOf(status("build", `${hrefOf(HEAD)}?x=1`)), HEAD);
+    assert.equal(statusCommitOf(status("build", hrefOf("ab".repeat(32)))), "ab".repeat(32));
     assert.equal(statusCommitOf(status("build", null)), undefined);
     assert.equal(statusCommitOf(status("build", hrefOf(HEAD_SHORT))), undefined);
     assert.equal(statusCommitOf(status("build", `${hrefOf(HEAD)}/statuses`)), undefined);

@@ -5,6 +5,7 @@ import type { JsonObject } from "../../../src/core/types.js";
 import type { Actor, EditState } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import { BOB, MONA } from "./harness.js";
 import { THREAD, answer, listReviewer, world } from "./support.js";
 import type { World } from "./support.js";
@@ -21,7 +22,7 @@ async function reviewed(w: World, ...ids: string[]): Promise<void> {
   const verdict = ids.length === 0 ? ("pass" as const) : ("changes" as const);
   await w.verdicts.record({
     ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict, cycle: 0 },
-    detail: verdictDetail("Reviewed.", found, false),
+    detail: { ...verdictDetail("Reviewed.", found, false), ...ON_MAIN },
   });
 }
 

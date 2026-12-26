@@ -40,7 +40,7 @@ import {
   stillRequested,
 } from "./requestStart.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
-import { baseDetailOf } from "./reviewedBase.js";
+import { baseDetailOf, presentBase } from "./reviewedBase.js";
 import type { Scene } from "./reviewPost.js";
 import { unpushedCommitOf } from "./reviewSubject.js";
 import {
@@ -170,7 +170,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       specLines: async () => (await deps.instructionsFor(pull)).specLines,
     });
     const history = await deps.verdicts.history(threadKey);
-    const recorded = internalAt(history, headSha).at(-1);
+    const present = await presentBase(scope, pull, history);
+    const recorded = internalAt(history, headSha, present).at(-1);
     if (recorded === undefined && settings.stages.internal !== "off") {
       // Nothing was found at this head yet: the thread goes to its first enabled stage.
       skipped("no-verdict-at-head");
@@ -201,7 +202,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const trust = fixTrust(kit, scope);
     const work = await readFixWork({
       trust,
-      ...{ scope, pull, history, shadow },
+      ...{ scope, pull, history, shadow, present },
       stages: settings.stages,
       fixSeverities: settings.fixSeverities,
       answeredBefore: await answeredAt(deps, scope, threadKey, headSha),
@@ -265,7 +266,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       );
       return stopWith(notice, "a declined check still fails; nothing was run");
     }
-    const newest = newestReviewAt(history, headSha, shadow);
+    const newest = newestReviewAt(history, headSha, shadow, present);
     if (findings.length === 0) {
       const answered = settings.stages.internal !== "off" && newest?.source === DECLINE_SOURCE;
       // Without a fixer the checks were not read, so this is not "nothing is open".
@@ -431,7 +432,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!("newHead" in ended)) return ended;
 
     // The round ended. What follows is outward text: consent is read once more.
-    const { newHead, result, judged, mode, unanswered, unstable } = ended;
+    const { newHead, result, judged, mode, unanswered, checks } = ended;
     await recordRequestsAnswered(kit, scope, threadKey, requested, judged);
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
@@ -450,7 +451,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     await postFixSummary(
       deps,
       audience,
-      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed, unstable),
+      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed, checks),
       pushed,
     );
     const tally = `${String(resolvedThreads)} thread(s) resolved`;
