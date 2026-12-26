@@ -1,7 +1,11 @@
 /** Runs the steps on a code host and lays the answers of two of them side by side. */
 import { isHostError } from "../../src/forge/types.js";
-import { NOT_TRIED, NotTriedError } from "./steps.js";
+import { MERGE_STEPS } from "./mergeSteps.js";
+import { FIRST_STEPS, NOT_TRIED, NotTriedError } from "./steps.js";
 import type { RunContext, Step } from "./steps.js";
+
+/** All steps, in order. */
+export const STEPS: readonly Step[] = [...FIRST_STEPS, ...MERGE_STEPS];
 
 /** How one step ended. */
 export interface Answer {

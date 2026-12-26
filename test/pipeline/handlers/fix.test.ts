@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
 import { isDone, markDone } from "../../../src/pipeline/handlers/effect.js";
-import { HostError } from "../../../src/forge/types.js";
+import { HostError, isHostError } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { claimOfThread, renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { JudgedClaim } from "../../../src/pipeline/handlers/fixAfter.js";
@@ -373,6 +373,25 @@ test("a fix that touches the tests that judge it hands the findings to a person"
   assert.match(await notice("harness-changed"), /harness-changed.*yours to settle/u);
   assert.match(await notice("test-expectation-changed"), /yours to settle/u);
   assert.doesNotMatch(await notice("protected-path"), /yours to settle/u);
+});
+
+test("a change of the base branch that was not found is named in the notice, a few files at most", async () => {
+  const notice = async (paths: readonly (string | undefined)[]): Promise<string> => {
+    const w = await ready();
+    const rule = { rule: "base-change-lost", action: "needs-human" } as const;
+    const violations = paths.map((path) =>
+      path === undefined ? rule : { ...rule, basePath: path },
+    );
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations };
+    w.agents.script(fixed());
+    return JSON.stringify((await run(w)).followUps);
+  };
+  assert.match(
+    await notice(["src/a.ts", "src/b`c.ts"]),
+    /could not find these changes of the base branch in the new commit: `src\/a\.ts`, `src\/b\?c\.ts`\./u,
+  );
+  assert.match(await notice(["1", "2", "3", "4", "5", "6", "7"]), /`5` and 2 more\./u);
+  assert.match(await notice([undefined]), /could not check whether the new commit holds/u);
 });
 
 type Helper = NonNullable<
@@ -968,6 +987,29 @@ test("a reply whose outcome is unknown is found again by its marker, not by its 
   assert.equal(after?.resolved, true, "and it counts as published");
 });
 
+test("a reply whose outcome is unknown is not repeated while the threads cannot be read", async () => {
+  const w = await ready();
+  const newHead = "1".repeat(40);
+  const thread = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
+  const marker = formatMarker("hail", "fix-reply", { head: newHead, thread: thread.id });
+  await w.host.threads.reply(w.pr, thread.id, `Renamed.\n\n${marker}`);
+  w.effects.seed(THREAD, "thread-reply", `${newHead}:${thread.id}`, "attempted", newHead);
+  // The read right after the look into the ledger is the one that settles it.
+  const reserve = w.effects.reserve.bind(w.effects);
+  w.effects.reserve = (...args) => {
+    if (args[1] === "thread-reply") w.host.fail("threads.list", "transient", { times: 1 });
+    return reserve(...args);
+  };
+  w.agents.script(
+    fixed({
+      dispositions: withThreads(thread.id),
+      threadReplies: [{ threadId: thread.id, body: "Renamed.", resolves: true }],
+    }),
+  );
+  await assert.rejects(run(w), (error) => isHostError(error, "transient"));
+  assert.equal(w.host.peekThreads(w.pr)[0]?.replies.length, 1);
+});
+
 test("a reply names its head: in a hidden marker, and in a line where the forge keeps no markers", () => {
   const judged: JudgedClaim = {
     finding: "thread-1",
@@ -1011,6 +1053,8 @@ test("without markers, an earlier round's reply is not taken for this round's", 
       threadReplies: [{ ...reply, resolves: true }],
     }),
   );
+  await assert.rejects(run(w), { name: "PostUnsettledError" });
+  w.clock.advance(30_000);
   await run(w);
   assert.equal(w.host.peekThreads(w.pr)[0]?.replies.length, 2, "this round's reply was missing");
 });

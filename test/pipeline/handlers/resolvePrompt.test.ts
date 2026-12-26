@@ -41,7 +41,7 @@ test("names, both sides and git's words are data, and the run's values are the h
     ...{ headSha: HEAD, baseSha: BASE, nonce: "n1-0123456789abcdef" },
     conflict: {
       files: [{ path: "src/PATH-MARK.ts", text: conflict("OURS-MARK", "THEIRS-MARK").join("\n") }],
-      lockfiles: ["deps.lock"],
+      lockfiles: ["LOCK-MARK.lock"],
       account: ["CONFLICT (modify/delete): GIT-MARK"],
     },
     instructions: { specLines: [] },
@@ -49,7 +49,7 @@ test("names, both sides and git's words are data, and the run's values are the h
   });
   const data = rendered.text.indexOf("## Data");
   const run = rendered.text.indexOf("## Run");
-  for (const mark of ["TITLE", "BRANCH", "PATH", "OURS", "THEIRS", "GIT"]) {
+  for (const mark of ["TITLE", "BRANCH", "PATH", "OURS", "THEIRS", "GIT", "LOCK"]) {
     const at = rendered.text.indexOf(`${mark}-MARK`);
     assert.ok(at > data && at < run, mark);
   }

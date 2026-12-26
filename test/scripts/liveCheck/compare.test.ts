@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { compare, formatTable, runSteps } from "../../../scripts/live-check/compare.js";
+import { STEPS, compare, formatTable, runSteps } from "../../../scripts/live-check/compare.js";
 import type { Answer } from "../../../scripts/live-check/compare.js";
 import { fakeRun } from "../../../scripts/live-check/fakeRun.js";
-import { NOT_TRIED, STEPS } from "../../../scripts/live-check/steps.js";
+import { NOT_TRIED } from "../../../scripts/live-check/steps.js";
 import type { Step } from "../../../scripts/live-check/steps.js";
 import { HostError } from "../../../src/forge/types.js";
 import { FORGE_METHOD_ACCESS } from "../../../src/forge/writeOps.js";
@@ -21,14 +21,15 @@ describe("live check: the steps", () => {
     assert.deepEqual([...tried, ...Object.keys(NOT_TRIED)].sort(), [...writes].sort());
   });
 
-  it("end on the fake as expected, but for the one difference that is known", async () => {
+  it("end on the fake as expected, but for the two differences that are known", async () => {
     const context = fakeRun();
     const answers = await runSteps(STEPS, context);
     const other = STEPS.flatMap(({ what, expected }, index) =>
       answers[index]?.result === expected ? [] : [`${what}: ${answers[index]?.result ?? "-"}`],
     );
-    // The fake lets an account approve its own pull request.
-    assert.deepEqual(other, ["approve its own pull request: ok"]);
+    // The fake lets an account approve its own pull request, and does not take
+    // a branch that is already gone for a deleted one, as the contract says.
+    assert.deepEqual(other, ["approve its own pull request: ok", "delete it again: not_found"]);
     assert.ok(!answers.some(({ after }) => after.includes("NOT ")), JSON.stringify(answers));
     const called = new Set(context.fake.writes().map(({ op }) => op));
     for (const { op } of STEPS) assert.ok(op === "set-up" || called.has(op), op);

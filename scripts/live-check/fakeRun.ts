@@ -12,15 +12,23 @@ export function fakeRun(): RunContext & { readonly fake: FakeCodeHost } {
   const fake = new FakeCodeHost({ botId: SELF_ID });
   const repo = fake.addRepo("octo-org/widgets-testbed");
   let commits = 0;
+  // Commit ids of its own, which the fake never gives out.
+  const nextCommit = (): string => `ff${String((commits += 1)).padStart(38, "0")}`;
   return {
     ...{ fake, repo, selfId: SELF_ID, run: "fake" },
+    pause: () => Promise.resolve(),
     host: guardWrites(fake, () => "live", { log: SILENT }),
     bench: {
       makeBranch: (name, from) => {
-        // Commit ids of its own, which the fake never gives out.
-        const sha = `ff${String((commits += 1)).padStart(38, "0")}`;
+        const sha = nextCommit();
         fake.setBranch(repo, name, sha, from === null ? [] : [from]);
         return Promise.resolve(sha);
+      },
+      addCommit: async (name) => {
+        const sha = nextCommit();
+        const tip = await fake.repo.branchHead(repo, name);
+        fake.setBranch(repo, name, sha, tip === null ? [] : [tip]);
+        return sha;
       },
       openThread: (pr) => {
         fake.addThread(pr);

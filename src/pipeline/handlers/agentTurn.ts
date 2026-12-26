@@ -16,6 +16,7 @@ import { BUDGET_PAUSE } from "../exhaustion.js";
 import { enforcementTable, trustedRepoConfigTable } from "../../runners/registry.js";
 import type {
   AssignmentDecision,
+  Bar,
   CapabilityProfile,
   RunResult,
   Runner,
@@ -32,18 +33,16 @@ export interface TurnInput {
   readonly role: string;
   readonly profile: CapabilityProfile;
   readonly settings: RoleSettings;
-  /** The thread's round, for runner rotation. */
-  readonly round: number;
+  /** Whose turns the role's earlier rounds used, oldest first, for rotation. See `turns.ts`. */
+  readonly turns: readonly string[];
   /**
    * True only when the pull request is not from a fork and its author is on
    * the allowlist. Anything else keeps runners that read configuration from
    * the checkout away from it.
    */
   readonly repoConfigTrusted: boolean;
-  /** Runners that may not take the turn, failover included: those that wrote the change under review. */
-  readonly exclude?: readonly string[];
-  /** When no other runner can run now, one of `exclude` takes the turn after all. */
-  readonly excludeIsPreference?: boolean;
+  /** Runners kept from the turn for independence, failover and repair turns included. See `barsFor`. */
+  readonly bars: readonly Bar[];
   /** Called before the job goes back to waiting for a pause only a person can end. */
   readonly onHeld?: (held: readonly BreakerRecord[]) => Promise<void>;
   /** Called before the job goes back to waiting for the cleanup of `count` checkouts. */
@@ -92,13 +91,15 @@ export interface Ticket {
   readonly transcriptPath: string;
   readonly reservationId: string;
   readonly runner: Runner;
+  /** Whose turn in the rotation the run uses. */
+  readonly turnOf: string;
   readonly model?: string;
   readonly effort?: string;
 }
 
 /** Why no run may start. Each is a stop that needs one notice. A budget whose policy pauses is not one. */
 export type TicketRefusal =
-  | { readonly kind: "halt"; readonly reason: string }
+  | { readonly kind: "halt"; readonly reason: string; readonly barred?: true }
   | { readonly kind: "reads-outside"; readonly refusal: ReadingRefusal }
   | { readonly kind: "budget"; readonly status: BudgetStatus };
 
@@ -234,6 +235,7 @@ export async function openTicket(
       transcriptPath,
       reservationId: reserved.reservation.id,
       runner,
+      turnOf: decision.turnOf,
       ...(model === undefined ? {} : { model }),
       ...(decision.effort === undefined ? {} : { effort: decision.effort }),
     };
@@ -253,10 +255,11 @@ async function decide(
   input: TurnInput,
   busy: readonly string[],
 ): Promise<Exclude<AssignmentDecision, { kind: "paused" }>> {
-  const { role, threadKey, repo, exclude = [] } = input;
-  const candidates = {
+  const { role, threadKey, repo } = input;
+  const decision = await assignFromStore(deps.breakers, { threadKey, repo }, input.now, {
     assignment: input.settings.assignment,
-    round: input.round,
+    turns: input.turns,
+    bars: input.bars,
     enforcement: enforcementTable(deps.runners, input.profile),
     requiresTrustedRepoConfig: trustedRepoConfigTable(
       deps.runners,
@@ -264,19 +267,12 @@ async function decide(
     ),
     repoConfigTrusted: input.repoConfigTrusted,
     busy,
-  };
-  const subject = { threadKey, repo };
-  let decision = await assignFromStore(deps.breakers, subject, input.now, {
-    ...candidates,
-    exclude,
   });
-  // The place of a busy agent becomes free by itself, so an excluded agent does not stand in for it.
+  // The place of a busy agent becomes free by itself, so an agent that is kept away does not stand in for it.
   if (decision.kind !== "run" && busy.length > 0) throw accountBusy(input, busy);
-  if (decision.kind !== "run" && exclude.length > 0 && input.excludeIsPreference === true) {
-    decision = await assignFromStore(deps.breakers, subject, input.now, candidates);
-    if (decision.kind === "run") {
-      input.log.event("assignment.same-agent", { role, runner: decision.runnerId });
-    }
+  if (decision.kind === "run" && decision.waived !== undefined) {
+    const { runnerId: runner, waived: setting } = decision;
+    input.log.event("assignment.same-agent", { role, runner, setting });
   }
   const logged = assignmentLogEvent(role, decision);
   if (logged !== null) input.log.event(logged.event, logged.fields);

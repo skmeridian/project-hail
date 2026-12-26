@@ -187,7 +187,7 @@ describe("runner contracts", () => {
         failover: ["example-local"],
         minEnforcement: "tool-policy",
       },
-      round: 3,
+      turns: ["example-cli", "example-cli"],
       breakers: [
         {
           scope: "runner",
@@ -202,7 +202,12 @@ describe("runner contracts", () => {
       enforcement: { "example-cli": "tool-policy", "example-local": "sandboxed" },
     };
     const decisions: AssignmentDecision[] = [
-      { kind: "run", runnerId: "example-local", failoverFrom: "example-cli" },
+      {
+        kind: "run",
+        runnerId: "example-local",
+        turnOf: "example-cli",
+        failoverFrom: "example-cli",
+      },
       { kind: "paused", reason: "all-runners-paused" },
       { kind: "halt", reason: "no runner satisfies tool-policy" },
     ];

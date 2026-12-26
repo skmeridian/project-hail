@@ -62,6 +62,7 @@ import {
 } from "./shared.js";
 import { SHARED_BRANCH, sharedHead } from "./sharedHead.js";
 import { stepJob } from "./stages.js";
+import { reviewersAt } from "./turns.js";
 import { runShadowFix } from "./shadowFix.js";
 import { endShadowRound, resumeShadowedFix } from "./shadowLoop.js";
 
@@ -79,6 +80,9 @@ const NO_WORK_EFFECT = "fix-no-work";
  *   head, from the internal review and the external reviewers
  *   (`readFixWork`). None, or only size findings: no model call. A size
  *   finding is never handed to the fixer.
+ * - With `distinctFromReviewer: require`, no agent answers findings it raised,
+ *   on failover and repair turns included; with `prefer` it does so only when
+ *   no other agent can run now.
  * - A failing required check is work too, when no review finding is open. Its
  *   log is redacted and quoted as data; without a log the prompt says so.
  * - Without a fixer, open blocking findings end in one notice to a person;
@@ -423,7 +427,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       await leaveMergeQueue(deps, { ctx, scope, threadKey, pull });
     }
     const turn: TurnInput = {
-      ...fixTurn(scoped, fix, fixRuns, consent.authorTrusted),
+      ...(await fixTurn(deps, scoped, fix, fixRuns, consent.authorTrusted, () =>
+        reviewersAt(history, headSha),
+      )),
       look: deps.readingLook(),
       ...waitNotices(kit, ctx, scope, at),
     };

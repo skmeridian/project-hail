@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { TransientError } from "../../../src/core/types.js";
 import type { Job } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
-import { rerunText } from "../../../src/pipeline/handlers/queueRerun.js";
+import { QUEUE_RERUN_EFFECT, rerunText } from "../../../src/pipeline/handlers/queueRerun.js";
 import { MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -121,6 +122,23 @@ describe("an eviction whose checks failed outside the code", () => {
     assert.equal(enqueued.length, 1, "never put back by itself");
   });
 
+  it("does not start a run again that ended before its outcome was on record", async () => {
+    const s = await dropped();
+    const { h, pr } = s;
+    // The request arrives and the run ends, but the worker dies before the record.
+    const confirm = h.effects.confirm.bind(h.effects);
+    h.effects.confirm = async (...args) => {
+      if (args[1] !== QUEUE_RERUN_EFFECT) return confirm(...args);
+      h.effects.confirm = confirm;
+      h.host.addAttempt(pr.ref.repo, "77");
+      throw new TransientError("the database is away");
+    };
+    await s.look();
+    assert.equal(s.sent(), 1);
+    await s.look();
+    assert.equal(s.sent(), 1);
+  });
+
   it("takes a failure that the check attaches to a file for one of the code", async () => {
     const s = await dropped();
     const failed = [{ name: "unit", pipelineId: "77", annotationsId: "5" }];
@@ -156,6 +174,9 @@ describe("an eviction whose checks failed outside the code", () => {
     s.h.host.fail("ciReruns.rerun", "transient", { times: 1 });
     await s.look();
     assert.equal(s.sent(), 1);
+    // One read that does not show it may be behind.
+    assert.deepEqual([(await s.look()).notices, s.sent()], [[], 1]);
+    s.h.clock.advance(MINUTE);
     assert.deepEqual((await s.look()).notices, []);
     assert.equal(s.sent(), 2);
   });

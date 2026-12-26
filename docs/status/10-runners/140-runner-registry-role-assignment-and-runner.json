@@ -6,6 +6,7 @@
   "evidence": [
     "test/runners/adapters/registry.test.ts",
     "test/runners/assignment/assignment.test.ts",
+    "test/pipeline/handlers/rotation.test.ts",
     "test/runners/assignment/breakers.test.ts",
     "test/cli/compose/agentStep.test.ts",
     "test/cli/compose/accounts.test.ts",
