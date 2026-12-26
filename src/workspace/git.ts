@@ -66,8 +66,11 @@ export interface GitResult {
 /**
  * A failed `git` invocation. The message names the subcommand only, never
  * the arguments (they can hold untrusted branch names) and never the
- * environment. `stderr` is redacted. Transfer failures and timeouts are
- * transient; anything else is fatal, so a logic error cannot retry forever.
+ * environment, except a refused redirect: that one says the repository
+ * address has changed and names `http.followRedirects`, and it keeps neither
+ * address. `stderr` is redacted. Transfer failures and timeouts are
+ * transient; anything else, including a refused redirect, is fatal, so a
+ * logic error cannot retry forever.
  */
 export class GitError extends Error implements ClassifiedError {
   readonly retryClass: RetryClass;
@@ -85,10 +88,13 @@ export class GitError extends Error implements ClassifiedError {
       readonly timedOut: boolean;
       readonly transient: boolean;
       readonly tooLong?: boolean;
+      /** Fixed words only, added after the usual message. No address and no argument. */
+      readonly note?: string;
     },
   ) {
     const how = detail.timedOut ? "timed out" : `exited with ${String(detail.exitCode)}`;
-    super(`git ${subcommand} ${how}`);
+    const usual = `git ${subcommand} ${how}`;
+    super(detail.note === undefined ? usual : `${usual}: ${detail.note}`);
     this.name = "GitError";
     this.subcommand = subcommand;
     this.exitCode = detail.exitCode;
@@ -189,6 +195,14 @@ const HARDENING: readonly string[] = [
   "http.sslVerify=true",
   "-c",
   `core.attributesFile=${NO_FILE}`,
+  // A redirect is another repository than the one the rules and the consent
+  // name. `-c` is command-line configuration. This module also sets
+  // `GIT_CONFIG_COUNT`, which git treats as command line too, and only for an
+  // HTTP authentication header, after any `env` the caller passed. Git applies
+  // those entries first and each `-c` after them, and the last value wins, so
+  // this one wins over that variable and over every configuration file.
+  "-c",
+  "http.followRedirects=false",
 ];
 
 /**
@@ -271,6 +285,25 @@ function filesProtocol(auth: GitAuth | undefined): readonly string[] {
   return ["-c", `protocol.file.allow=${remote ? "never" : "user"}`];
 }
 
+/**
+ * Git's own text for a redirect it was told not to follow. The codes are the
+ * ones that send a client to another address. 304 is not one of them.
+ */
+const REFUSED_REDIRECT =
+  /(?:The requested URL returned error: |HTTP )(300|301|302|303|307|308)\b|unable to update url base from redirection/u;
+
+/**
+ * A refused redirect, as fixed words. Null when `stderr` is some other
+ * failure. The new address is untrusted, so none of it is kept.
+ */
+function redirectFailure(
+  stderr: string,
+): { readonly stderr: string; readonly note: string } | null {
+  if (!REFUSED_REDIRECT.test(stderr)) return null;
+  const note = "the address of the repository has changed; look at http.followRedirects";
+  return { stderr: note, note };
+}
+
 /** Removes the given secrets, and anything secret-shaped, from diagnostic text. */
 function scrub(text: string, secrets: readonly string[]): string {
   let cleaned = text;
@@ -331,14 +364,21 @@ export class GitRunner {
     const stderr = scrub(result.launchError ?? result.stderr.toString("utf8"), secrets);
     const accepted = options.okExitCodes ?? [0];
     if (result.exitCode === null || !accepted.includes(result.exitCode)) {
+      // A timeout is retried; a process that exited because of a redirect is not.
+      const refused =
+        result.launchError === undefined && !result.timedOut ? redirectFailure(stderr) : null;
       throw new GitError(subcommand, {
         exitCode: result.exitCode,
-        stderr,
+        stderr: refused?.stderr ?? stderr,
         timedOut: result.timedOut,
         tooLong: result.truncated,
         // A missing executable or an output overrun will not pass on its own.
         transient:
-          result.launchError === undefined && !result.truncated && (transfer || result.timedOut),
+          refused === null &&
+          result.launchError === undefined &&
+          !result.truncated &&
+          (transfer || result.timedOut),
+        ...(refused === null ? {} : { note: refused.note }),
       });
     }
     return {

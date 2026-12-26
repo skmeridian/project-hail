@@ -97,6 +97,7 @@ describe("GitRunner", () => {
       ],
       ...["fetch.recurseSubmodules=false", "push.recurseSubmodules=no"],
       "protocol.file.allow=never",
+      "http.followRedirects=false",
     ]) {
       assert.ok(remote.has(setting), setting);
     }
@@ -150,6 +151,42 @@ describe("GitRunner", () => {
         return true;
       },
     );
+  });
+
+  it("treats a refused redirect as fatal and keeps neither address", async () => {
+    const next = "http://127.0.0.1/new.git/info/refs?service=git-upload-pack";
+    const exec = new ScriptedExec({
+      exitCode: 128,
+      stderr: Buffer.from(
+        `error: RPC failed; HTTP 301 curl 22 The requested URL returned error: 301\nredirect: ${next}\n`,
+      ),
+    });
+    const git = new GitRunner({ exec, hostEnv: {} });
+    await assert.rejects(
+      git.run(["fetch", "origin"], { cwd: ".", transfer: true }),
+      (error: unknown) => {
+        assert.ok(error instanceof GitError);
+        assert.equal(error.retryClass, "fatal");
+        assert.match(error.message, /address of the repository has changed/u);
+        assert.match(error.message, /http\.followRedirects/u);
+        assert.equal(error.message.includes(next), false);
+        assert.equal(error.message.includes("new.git"), false);
+        assert.equal(error.stderr.includes(next), false);
+        assert.equal(error.stderr.includes("new.git"), false);
+        return true;
+      },
+    );
+    const missing = new GitRunner({
+      exec: new ScriptedExec({
+        exitCode: 128,
+        stderr: Buffer.from("The requested URL returned error: 404\n"),
+      }),
+      hostEnv: {},
+    });
+    await assert.rejects(missing.run(["fetch", "origin"], { cwd: ".", transfer: true }), {
+      message: "git fetch exited with 128",
+      retryClass: "transient",
+    });
   });
 
   it("classifies a local failure as fatal and a timeout as transient", async () => {
