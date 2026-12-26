@@ -11,7 +11,7 @@ import { pullNode, pullVariables } from "./pulls.js";
 
 const WHAT = "GitHub response";
 
-const COMMENT = `${EDITED_TEXT} createdAt state url
+const COMMENT = `id ${EDITED_TEXT} createdAt state url
   pullRequestReview { fullDatabaseId databaseId commit { oid } }`;
 
 const LIST_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -20,7 +20,7 @@ const LIST_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after
       reviewThreads(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          id isResolved isOutdated path line originalLine
+          id isResolved resolvedBy { login databaseId } isOutdated path line originalLine
           comments(first: 100) { pageInfo { hasNextPage endCursor } nodes { ${COMMENT} } }
         }
       }
@@ -68,9 +68,12 @@ function published(comment: unknown): boolean {
 export function mapThread(node: unknown, comments: readonly unknown[]): ReviewThread {
   const [first, ...rest] = comments;
   const review = at(first, "pullRequestReview");
+  const resolved = reqBool(node, "isResolved", WHAT);
   return withoutUndefined<ReviewThread>({
     id: reqString(node, "id", WHAT),
-    resolved: reqBool(node, "isResolved", WHAT),
+    resolved,
+    // GitHub types it as a user, so an App that resolved a thread may be missing here.
+    resolvedBy: resolved ? graphqlActor(at(node, "resolvedBy")) : undefined,
     outdated: reqBool(node, "isOutdated", WHAT),
     path: optString(node, "path", WHAT) ?? null,
     // `line` is null once the anchored code changed; the original line still locates the remark.
@@ -82,12 +85,16 @@ export function mapThread(node: unknown, comments: readonly unknown[]): ReviewTh
     reviewId: reviewIdOf(review),
     reviewCommit: optSha(review, "commit.oid", WHAT),
     url: optString(first, "url", WHAT),
-    replies: rest.map((reply): ThreadReply => ({
-      author: graphqlActor(at(reply, "author")),
-      body: reqString(reply, "body", WHAT),
-      published: published(reply),
-      ...editState(reply),
-    })),
+    replies: rest.map((reply) =>
+      withoutUndefined<ThreadReply>({
+        id: optString(reply, "id", WHAT),
+        author: graphqlActor(at(reply, "author")),
+        body: reqString(reply, "body", WHAT),
+        published: published(reply),
+        createdAt: optString(reply, "createdAt", WHAT),
+        ...editState(reply),
+      }),
+    ),
   });
 }
 

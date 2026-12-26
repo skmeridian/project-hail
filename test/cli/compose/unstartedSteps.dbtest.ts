@@ -65,6 +65,7 @@ function looks(
   log = new MemoryLogger(),
   now = () => new Date(),
   self = "short",
+  listed = () => true,
 ): () => Promise<number> {
   const decisions = new DecisionFence();
   const sweep = unstartedStepsSweep({
@@ -72,6 +73,7 @@ function looks(
     ...{ within: WITHIN, presence: new PgWorkerPresenceStore(scratch.db), defaultForgeId: "main" },
     jobs: new PgJobStore(scratch.db, { fence: decisions.check, onExhausted: () => [] }),
     decide: async (repo) => {
+      if (!listed()) return { allowed: false, reason: "not-listed" };
       const held = await createRepoOwnershipStore(scratch.db).owner(leaseKeyOf(repo));
       return held?.instanceId === "instance-a"
         ? { allowed: true, mode: "live", epoch: held.epoch }
@@ -173,6 +175,26 @@ it("says after two hours that a step waits for its agent's sign-in, though worke
   assert.equal(await look(), 0);
 });
 
+it("says nothing more, also not in the log, once the repository is taken out of the file", async () => {
+  await queue("run.internal-review");
+  await queue("run.fixer", "octo-org/widgets#8");
+  await age(9);
+  const log = new MemoryLogger();
+  let listed = true;
+  const sweep = looks(log, undefined, undefined, () => listed);
+  assert.equal(await sweep(), 2);
+  assert.equal(log.events.length, 1);
+  await queue("run.measure", "octo-org/widgets#9");
+  await age(9);
+  listed = false;
+  // A new process says at once what it has to say, so its silence is not the spacing.
+  const fresh = new MemoryLogger();
+  assert.equal(await looks(fresh, undefined, undefined, () => listed)(), 0);
+  assert.equal(await sweep(), 0);
+  assert.deepEqual([log.events.length, fresh.events.length], [1, 0]);
+  assert.equal((await notices()).length, 2);
+});
+
 it("leaves alone a step behind another one of its own pull request", async () => {
   await queue("run.fixer");
   await store().claim({ workerId: "w", includeKinds: ["run.fixer"] });
@@ -200,4 +222,24 @@ it("repeats itself in the log only, less and less often, for as long as it lasts
   assert.equal(first.fields["workers"], "missing");
   assert.equal(first.fields["count"], 1);
   assert.equal((await notices()).length, 1);
+});
+
+it("announces a step again when its notice failed for good, three times in all", async () => {
+  await queue("run.internal-review");
+  await age(1);
+  const failed = (hours: number) =>
+    scratch.db.query(
+      `UPDATE job SET state = 'failed', finished_at = now() - $1 * interval '1 hour'
+       WHERE kind = 'run.notice'`,
+      [hours],
+    );
+  for (const time of [1, 2, 3]) {
+    assert.equal(await look(), 1, `announcement ${String(time)}`);
+    assert.equal(await look(), 0, "one is queued");
+    await failed(5);
+    assert.equal(await look(), 0, "not at once");
+    await failed(7);
+  }
+  assert.equal(await look(), 0, "never a stream of messages");
+  assert.equal((await notices()).length, 3);
 });

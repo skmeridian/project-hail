@@ -146,8 +146,10 @@ export interface GateInputs {
   /**
    * True while a comment, or an event about the pull request, that nobody
    * handled yet could change the decision. Merging then would overtake it.
+   * `role-unread` when only an `off` is left of which nobody can tell whether
+   * it counts, because a role could not be read.
    */
-  readonly newComments: Readable<boolean>;
+  readonly newComments: Readable<boolean | "role-unread">;
   /**
    * The wait already on record for this thread and head, from the wait
    * store: which blocker reason it is waiting on and since when. Null or

@@ -1,4 +1,4 @@
-import { HostError, wasEdited } from "../types.js";
+import { HostError, sameActor, wasEdited } from "../types.js";
 import type { Actor, ChangedFile, CheckRun, Comment, EditState, Mergeability } from "../types.js";
 import type { PrState, PullRequest, RepoRef, ReviewThread, ThreadReply } from "../types.js";
 import { asObject, int, list, optBool, optInt, optObject, optStr, str } from "./wire.js";
@@ -203,17 +203,23 @@ export function threadsOfDiscussions(discussions: readonly unknown[]): ReviewThr
     const first = notes[0];
     if (first === undefined || optBool(first, "resolvable") !== true) continue;
     const resolvable = notes.filter((note) => optBool(note, "resolvable") === true);
+    const resolved = resolvable.every((note) => optBool(note, "resolved") === true);
     const position = optObject(first, "position");
     const reviewCommit = position === undefined ? undefined : optStr(position, "head_sha");
     const replies: ThreadReply[] = notes.slice(1).map((note) => ({
+      id: String(int(note, "id", "note")),
       author: actorOrNull(note["author"]),
       body: str(note, "body", "note"),
       published: true,
+      createdAt: str(note, "created_at", "note"),
       ...editState(note),
     }));
     threads.push({
       id: str(discussion, "id", "discussion"),
-      resolved: resolvable.every((note) => optBool(note, "resolved") === true),
+      resolved,
+      ...(resolved
+        ? { resolvedBy: sameActor(resolvable.map((note) => actorOrNull(note["resolved_by"]))) }
+        : {}),
       path:
         position === undefined
           ? null
