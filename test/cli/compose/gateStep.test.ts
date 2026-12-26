@@ -247,6 +247,15 @@ describe("composeGateStep", () => {
     ]);
   });
 
+  it("takes no turn shorter than a minute, and says how to switch the order off", () => {
+    const waits = (conflict_wait: string) => () => configured({ queue: { conflict_wait } });
+    for (const short of ["1ms", "59s", "59999ms"]) {
+      assert.throws(waits(short), /conflict_wait.*at least 1m.*conflict_order: off/su, short);
+    }
+    assert.throws(waits("0s"), /conflict_wait/u);
+    for (const enough of ["60s", "1m"]) assert.doesNotThrow(waits(enough));
+  });
+
   it("puts the optional rules and the required approvals in the gate, after what is always on", () => {
     const { gateFor, facts } = step(
       configured({ rules: { "linked-issue": "required" }, approval: { human_approvals: 1 } }),
