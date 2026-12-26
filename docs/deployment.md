@@ -158,18 +158,18 @@ How long a platform lets a process run is in its own documentation, and it chang
 
 What Hail counts for one job, as if every command ran into its own `timeout`:
 
-| Job    | Time                                                                                                                                                                      |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Review | Two runs of the slowest agent of the `review` role: the review, and one to repair an unreadable answer                                                                    |
-| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` and `checks.commands`, and one claimed test with the fix and without it                                   |
-| Scan   | Every audit command twice: at the head and at the commit the branch started from                                                                                          |
-| All    | 15 minutes on top for the checkout, measuring, posting and cleaning up. A job without a workspace counts as one minute. The start of the worker counts as one more minute |
+| Job    | Time                                                                                                                                                                                                                                                |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Review | Two runs of the slowest agent of the `review` role: the review, and one to repair an unreadable answer                                                                                                                                              |
+| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` and `checks.commands`, twice `checks.recheck_timeout` when there are commands (a failed one runs again, and then without the fix), and one claimed test with the fix and without it |
+| Scan   | Every audit command twice: at the head and at the commit the branch started from                                                                                                                                                                    |
+| All    | 15 minutes on top for the checkout, measuring, posting and cleaning up. A job without a workspace counts as one minute. The start of the worker counts as one more minute                                                                           |
 
 With the default `agents.*.timeout` of 2 hours a review needs 4 hours and 16 minutes. Lower the timeout if your agents are faster.
 
 A fix job may go through more than one round: when `checks.commands` fail on the fixer's commits, it corrects them. The table counts one round. Before each correction the worker looks at the time again. If another round does not fit, it keeps the work, puts the job back (`fix.correction-put-off` in the log) and claims no more fix jobs. The next worker starts a new round from the pull request's head, without the output of the failed check. The rounds that ran stay counted, so `limits.fix` holds across workers. Give the worker time for two or three rounds if your checks often fail.
 
-A job can still take longer: when a second agent takes over because the first one's allowance ran out, or when many claimed tests run into their time-out. If the host then ends the process, nothing is lost. The job's lease runs out and another worker takes the job.
+A job can still take longer: when a second agent takes over because the first one's allowance ran out, when more than one command fails in the same round, or when many claimed tests run into their time-out. If the host then ends the process, what the agent did in that job is lost, and its tokens are spent. The job's lease runs out and another worker starts it again. Such a claim counts: after three of them for one step at one commit, the next one ends the job with one notice (`claims-abandoned`).
 
 Two notes on the agent worker:
 
