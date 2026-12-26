@@ -267,8 +267,9 @@ export const statusCommand: Command = {
           ...{ schema: 1, readAt, total, shown: shown.length },
           access: reader === undefined ? "full" : "read-only",
           ...(threadKey === null
-            ? { counts: Object.fromEntries(list.counts), worker: workerOf(list) }
+            ? { counts: Object.fromEntries(list.counts) }
             : { asked: threadKey, found: shown.length > 0 }),
+          worker: workerOf(list),
           pullRequests: shown.map(jsonOf),
         };
         context.stdout(`${safeJson(answer)}\n`);
