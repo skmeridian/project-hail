@@ -79,7 +79,7 @@ export const commands = z
     hold: tag.default(DEFAULT_HOLD_WORD),
     /** Lifts a hold that a comment placed. Only this word does. */
     unhold: tag.default("bot:unhold"),
-    /** Clears one review that requests changes: the tag, then the id of the review. */
+    /** Clears a review that requests changes: the tag, then the id of the review, or `account:` and an account id. */
     clear_review: tag.default("bot:clear-review"),
     /** Body marker that demands evidence from the fixer. */
     require_evidence: tag.default("bot:require-evidence"),

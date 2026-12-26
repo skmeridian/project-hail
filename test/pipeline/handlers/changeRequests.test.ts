@@ -123,6 +123,30 @@ describe("the command that clears a review", () => {
     assert.ok(!(await s.gate()).blocked);
   });
 
+  it("by account id clears what that account asked before the command, and nothing later", async () => {
+    const s = scene();
+    const carol = { login: "carol", id: "u-carol" };
+    s.ask(BOB);
+    s.ask(BOB);
+    const other = s.ask(carol);
+    const all = `bot:clear-review account:${BOB.id ?? ""}`;
+    assert.ok((await s.gate()).text.includes(`\`${all}\``));
+    s.h.clock.advance(1000);
+    const command = s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, all);
+    s.h.clock.advance(1000);
+    const later = s.ask(BOB);
+    const job = () => s.h.jobFor("comment", s.pr.ref, { commentId: command.id }, command.id);
+    await s.h.run(job());
+    const { text } = await s.gate();
+    const cleared = [...text.matchAll(/clear-review ([^`]+)`/gu)].map(([, id]) => id);
+    assert.deepEqual(cleared, [other.id, later.id]);
+    // Run again after a crash: nothing is left to clear, and nobody is told that the command failed.
+    await s.h.run(job());
+    const said = s.h.host.peekComments({ kind: "pr", ...s.pr.ref }).map(({ body }) => body);
+    assert.ok(said.every((body) => !body.includes("cleared nothing")));
+    assert.ok((await s.gate()).text.includes(later.id));
+  });
+
   it("looks at the merge again when the clear was recorded and the job died after it", async () => {
     const s = scene();
     const { id } = s.ask(BOB);
