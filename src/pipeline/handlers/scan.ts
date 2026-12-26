@@ -20,7 +20,7 @@ export const SCAN_TRY_EFFECT = "scan-try";
 export const RETRY_AFTER_MS = [5 * 60_000, 15 * 60_000] as const;
 
 /** Every scan of a head. */
-export const SCANS = ["secrets", "vulnerabilities", "scripts"] as const;
+export const SCANS = ["secrets", "vulnerabilities", "scripts", "base-changes"] as const;
 
 /** The outcomes of the scans of one head. */
 export interface ScanReading {
@@ -32,6 +32,12 @@ export interface ScanReading {
    * untrusted. Absent when no rule asks, which is no answer to one that does.
    */
   readonly scripts?: ScanInput;
+  /**
+   * Whether a merge of the base branch in the pull request left out a change
+   * of the base: `blocked` when one did, or could not be judged. Absent when
+   * nobody asks.
+   */
+  readonly "base-changes"?: ScanInput;
   /**
    * Names what has to be scanned: the base, the settings and, for a result
    * that is too old, which one. Equal for the reader and the scan of the same
@@ -126,9 +132,11 @@ export async function readScans(
   const secrets = settled(reading.secrets, ended["secrets"]);
   const vulnerabilities = settled(reading.vulnerabilities, ended["vulnerabilities"]);
   const scripts = reading.scripts && settled(reading.scripts, ended["scripts"]);
-  const missing = [secrets, vulnerabilities, scripts].some(isPending);
+  const merges = reading["base-changes"] && settled(reading["base-changes"], ended["base-changes"]);
+  const missing = [secrets, vulnerabilities, scripts, merges].some(isPending);
   const ask = missing && live === undefined ? scanJob(threadKey, head) : null;
-  return { secrets, vulnerabilities, ...(scripts && { scripts }), request, ask };
+  const optional = { ...(scripts && { scripts }), ...(merges && { "base-changes": merges }) };
+  return { secrets, vulnerabilities, ...optional, request, ask };
 }
 
 /**

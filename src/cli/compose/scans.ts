@@ -30,6 +30,7 @@ import {
 import { scanDiff } from "../../security/scan.js";
 import { createCommandVulnSource } from "../../security/vuln/commandSource.js";
 import { isHostProgram } from "../../util/programPath.js";
+import { listBaseMerges, readBaseMerges } from "../../workspace/baseMerges.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { readCiFiles } from "../../workspace/ciFiles.js";
 import type { Exec } from "../../workspace/exec.js";
@@ -47,6 +48,7 @@ import { unbundleCommit } from "../../workspace/commitBundle.js";
 import { findAuditProgram } from "./auditProgram.js";
 import { createAuditRunner } from "./auditRunner.js";
 import type { AuditProcessDeps } from "./auditRunner.js";
+import { baseChangesDigest, hasNoMerge } from "./baseChanges.js";
 import { scanHead } from "./headScans.js";
 import type { HeadScanRequest, HeadScans, ScanCheckout } from "./headScans.js";
 import { ComposeError } from "./runtime.js";
@@ -87,6 +89,8 @@ export interface ComposeScansInput {
   readonly env: ConfigEnv;
   /** The platform the audit commands run on. */
   readonly platform: NodeJS.Platform;
+  /** Also compares the merges of the base branch in a pull request. Nothing sets it yet. */
+  readonly baseChanges?: boolean;
   /** The bot, for the git settings of a child process. No commit is made. */
   readonly identity: CommitIdentity;
   /** Where the commits of shadow mode are kept. */
@@ -100,6 +104,10 @@ export interface ComposeScansInput {
     readonly host?: ProcessHost;
   };
 }
+
+/** The patterns of the files that the host rebuilds: no side's lines are expected in them. */
+const lockfilesOf = (config: HailConfig, repo: RepoRef): readonly string[] =>
+  configFor(config, repo.slug)?.sync.lockfiles.map((lockfile) => lockfile.path) ?? [];
 
 const matchesAny = (patterns: readonly string[], file: string): boolean =>
   patterns.some((pattern) => matchesPath(pattern, file));
@@ -256,6 +264,7 @@ async function composeScanCheckouts(
       const runner = createAuditRunner(processes, {
         ...{ owner, scratchDir, gitSafety, signal, onLeft: leave },
       });
+      const lockfiles = lockfilesOf(input.config, repo);
       const checkout: ScanCheckout = {
         base,
         // Without the commit messages: they are public already, and nobody can change one without a new history.
@@ -270,6 +279,23 @@ async function composeScanCheckouts(
           sameScanInput(git, local, { from, to: base, head: workspace.headSha }, (file) =>
             matchesAny(settings.scannerConfigFiles, file),
           ),
+        baseMerges: async () => {
+          const ignored = new Set<string>();
+          const ignore = (file: string): boolean => {
+            const left = matchesAny(lockfiles, file);
+            if (left) ignored.add(file);
+            return left;
+          };
+          const range = { head: workspace.headSha, baseTip: base };
+          const now = () => clock.now().getTime();
+          const seen = await readBaseMerges(git, local, { ...range, ignore, now });
+          return { seen, ignored: [...ignored] };
+        },
+        sameMergesSince: async (from) => {
+          const at = (baseTip: string) =>
+            listBaseMerges(git, local, { head: workspace.headSha, baseTip });
+          return JSON.stringify(await at(from)) === JSON.stringify(await at(base));
+        },
         sources: settings.commands.map((spec) => createCommandVulnSource(spec, runner)),
       };
       return use(checkout);
@@ -317,6 +343,12 @@ export async function composeScans(input: ComposeScansInput): Promise<ScanSource
       {
         ...{ threadKey: job?.threadKey ?? "", signal: job?.signal ?? NEVER, settings },
         ...{ repoId: input.leaseKeyOf(repo), pr: number, head: pull.headSha },
+        ...(input.baseChanges === true && {
+          baseChanges: {
+            digest: baseChangesDigest(lockfilesOf(config, repo)),
+            hasNoMerge: () => hasNoMerge(forges.get(repo.forgeId), pull),
+          },
+        }),
         baseTip: () => forges.get(repo.forgeId).repo.branchHead(repo, pull.baseBranch),
         checkout: job === null || checkouts === null ? null : checkouts(pull, job, settings),
       },

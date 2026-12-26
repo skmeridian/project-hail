@@ -2,8 +2,12 @@ import type { Db } from "./db.js";
 import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions } from "./ownershipFence.js";
 
-/** Which scan a stored result is of. `scripts`: whether the change touches a script that CI calls. */
-export type ScanKind = "secrets" | "vulnerabilities" | "scripts";
+/**
+ * Which scan a stored result is of. `scripts`: whether the change touches a
+ * script that CI calls. `base-changes`: whether a merge of the base branch in
+ * it left out a change of the base.
+ */
+export type ScanKind = "secrets" | "vulnerabilities" | "scripts" | "base-changes";
 
 /**
  * Everything a scan result depends on. A result counts only where all of it
@@ -68,9 +72,10 @@ export interface ScanResultStore {
   ): Promise<void>;
 }
 
-/** Only the newest facts matter, and a pull request can hold very many. */
-const MAX_FINDINGS = 200;
-const MAX_TEXT = 300;
+/** Findings kept of one scan: only the newest facts matter, and a pull request can hold very many. */
+export const MAX_FINDINGS = 200;
+/** Characters kept of each text of a finding. */
+export const MAX_TEXT = 300;
 
 /** Postgres stores neither NUL nor half a surrogate pair; paths and package names are untrusted. */
 function storable(finding: StoredFinding): StoredFinding {

@@ -125,7 +125,25 @@ export interface ScanInput {
   readonly tried?: boolean;
   /** `blocked`: file, line and rule of each finding, as lines for the notice. Written by the host, never a value. */
   readonly found?: readonly string[];
+  /** Only of the scan `base-changes`: what it found, also when nothing of it blocks. */
+  readonly baseChanges?: readonly BaseChange[];
 }
+
+/**
+ * What a merge of the base branch, already in the pull request, did to a
+ * change of the base. Paths are untrusted.
+ *
+ * - `lost`: the change is missing in the file, in that merge and in the head.
+ * - `gone`: the branch had deleted the file, or moved and rewritten it, so
+ *   nobody looked for the change in the new place. It stops nothing.
+ * - `not-judged`: the merge could not be compared, and trying again gives the
+ *   same answer.
+ * - `more`: there is more than can be named.
+ */
+export type BaseChange =
+  | { readonly what: "lost" | "gone"; readonly merge: string; readonly path: string }
+  | { readonly what: "not-judged"; readonly merge: string; readonly because: string }
+  | { readonly what: "more" };
 
 /** The budget module's decision for this thread. */
 export interface BudgetInput {

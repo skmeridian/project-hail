@@ -76,8 +76,8 @@ export async function scanStop(
  * Invariants:
  * - Only when the searches for secrets and vulnerabilities are clean or
  *   switched off. One that found something has its own notice, which says
- *   more. The scan of the CI scripts only has to have an answer: what the
- *   answer means is for the rule that asks for an approval, in its own words.
+ *   more. The scans of the CI scripts and of the merges of the base only have
+ *   to have an answer: what it means is told by the rules that ask for them.
  * - At most once per head. A scan stop after it is announced once more, so
  *   the last word is not that all is well; then it stays at that.
  * - The mark that a person has the next move goes with the notice, unless it
@@ -88,12 +88,13 @@ export async function scansFinished(
   scope: Where,
   threadKey: string,
   head: string,
-  { secrets, vulnerabilities, scripts }: ScanReading,
+  scans: ScanReading,
 ): Promise<NewJob[]> {
   const fine = ({ outcome }: ScanInput): boolean =>
     outcome === "clean" || outcome === "not-scanned";
-  if (!fine(secrets) || !fine(vulnerabilities)) return [];
-  if (scripts !== undefined && !fine(scripts) && scripts.outcome !== "blocked") return [];
+  if (!fine(scans.secrets) || !fine(scans.vulnerabilities)) return [];
+  const answered = (scan = scans.secrets): boolean => fine(scan) || scan.outcome === "blocked";
+  if (!answered(scans.scripts) || !answered(scans["base-changes"])) return [];
   const story = await scanStory(deps, scope, threadKey, head);
   if (story.finished || !story.stopped) return [];
   const key = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
