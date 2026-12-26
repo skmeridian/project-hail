@@ -49,6 +49,7 @@ import { claimSettingsFor } from "./claimTests.js";
 import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
+import type { OnExhaustionOptions } from "./exhaustion.js";
 import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
 import { toLoopLimits } from "./limits.js";
@@ -86,6 +87,7 @@ export interface AgentStepInput {
   readonly tracker: TwoPhaseResourceTracker;
   readonly clock: Clock;
   readonly log: Logger;
+  readonly metrics: OnExhaustionOptions["metrics"];
   readonly hostname: string;
   /** The platform the agents and the commands that check a fix claim run on. */
   readonly platform: NodeJS.Platform;
@@ -386,7 +388,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     accountOf: (id) => runners.accountOf(id),
     leftCheckouts: (threadKey) => countLeftCheckouts(db, { host: hostname, threadKey }),
     onExhaustion: createOnExhaustion({
-      ...{ breakers, clock, log, candidates },
+      ...{ breakers, clock, log, candidates, metrics: input.metrics },
       policy: toExhaustionConfig(config),
     }),
     agents: {
