@@ -862,6 +862,8 @@ What Hail does then:
 
 **Comparing test by test.** One test that is broken on the base branch would stop every fix, because its command always fails. With a `report` Hail tells the tests apart, by file and name:
 
+A runner that writes JUnit, here the one of Node.js:
+
 ```yaml
 checks:
   setup:
@@ -880,13 +882,27 @@ checks:
       report: junit
 ```
 
+A runner that writes the Jest format:
+
+```yaml
+checks:
+  setup:
+    - { name: install, run: [npm, ci] }
+  commands:
+    - name: unit
+      # --bail=0: also when the configuration of Jest says something else.
+      run: [npx, jest, --bail=0, --json, "--outputFile={report}"]
+      report: jest-json
+```
+
+**The command has to run all its tests and must not stop at the first failure** (`--bail`, `-x`, `--fail-fast`). Hail cannot see a test that never ran on either side, so a new failure behind the first one would go unnoticed until the checks on the code host.
+
 Let the command print its failures as well: the fixer gets the output and not the report.
 
 - **A test fails with the fix and not without it:** the fix's fault, however many old failures there are. The fixer gets the output, and its brief names the tests that are not its own. The same holds when no test loads with the fix and some do without.
 - **Every test that fails also fails without the fix:** Hail runs the commands that are left and then pushes. For that, the test of every finding the fixer calls fixed has to be in a report, and to have passed. The summary of the fix names the old failures. With `known_failures: wait` Hail stops here with one notice and keeps the work.
 - **Nothing to compare:** a report is missing, cannot be read or names no failed test; a test that passes without the fix did not run with it; or the command failed twice through other tests each time. Hail stops with one notice and keeps the work.
 - The merge gate is as strict as before: a required check that is red on the code host still blocks the merge.
-- The command has to run all its tests and must not stop at the first failure. Hail cannot see a test that never ran on either side.
 - It is one file for each command, at most 16 MiB. A tool that writes a directory of reports cannot be used here, nor can a runner that starts once per package and writes the same file each time; configure one command per package.
 - The report is written by code of the pull request. Hail reads it as data: it follows no link, loads nothing the file names, and passes the names of tests through the same filters as other untrusted text. What it says is evidence and no proof, like the exit code.
 
