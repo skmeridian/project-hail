@@ -269,3 +269,81 @@ describe("composed forges: signing in as an app", () => {
     assert.deepEqual(asked.at(-1), { repositories: ["widgets"], permissions });
   });
 });
+
+describe("composed forges: whether an app may push to a protected branch", () => {
+  const WIDGETS = "/repos/octo-org/widgets";
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+
+  /** GitHub with classic protection. It lets a token push that may write contents, if `lets` is true. */
+  async function ask(granted: "read" | "write", lets: boolean) {
+    const main = {
+      ...{ kind: "github", bot_id: "4000", webhook: { secret: "${env:HOOK}" } },
+      auth: { type: "app", app_id: 4242, private_key: "${env:APP_KEY}" },
+    };
+    const config = parseConfig(
+      minimal({ forges: { main }, repos: { "octo-org/widgets": { mode: "shadow" } } }),
+    );
+    const clock = new FakeClock();
+    const created: unknown[] = [];
+    const rule = (viewerCanPush: boolean) => ({
+      ...{ requiredApprovingReviewCount: 0, requiresCodeOwnerReviews: false },
+      ...{ requiresLinearHistory: false, requiresSignatures: false, viewerCanPush },
+    });
+    const fetch: FetchFn = (url, init) => {
+      const { pathname } = new URL(url);
+      const mayWrite = init.headers["authorization"]?.endsWith("invented-write") === true;
+      const answer = (): unknown => {
+        switch (pathname) {
+          case `${WIDGETS}/installation`:
+            return { id: 77, permissions: { contents: granted } };
+          case "/app/installations/77/access_tokens": {
+            const { permissions } = JSON.parse(String(init.body)) as {
+              permissions: { contents: string };
+            };
+            created.push(permissions.contents);
+            const expires_at = new Date(clock.now().getTime() + 3_600_000).toISOString();
+            return { token: `invented-${permissions.contents}`, expires_at };
+          }
+          case `${WIDGETS}/branches/main`:
+            return { protected: true, protection: { enabled: true } };
+          case `${WIDGETS}/rules/branches/main`:
+            return [];
+          case "/graphql":
+            return { data: { repository: { ref: { refUpdateRule: rule(mayWrite && lets) } } } };
+          default:
+            // As GitHub answers an app: every value is false, although it may read.
+            return { permissions: { admin: false, push: false, pull: false } };
+        }
+      };
+      const type = (callback: (value: string, name: string) => void) => {
+        callback("application/json", "content-type");
+      };
+      return Promise.resolve({
+        status: 200,
+        headers: { forEach: type },
+        text: () => Promise.resolve(JSON.stringify(answer())),
+      });
+    };
+    const env = { APP_KEY: pem, HOOK: "invented-webhook-secret-value" };
+    const files = new FakeConfigFiles({});
+    const secrets = composeSecrets(config, { env, files, now: () => clock.now() });
+    const forges = await composeForges(config, { secrets, fetch, clock, log: new MemoryLogger() });
+    const { checks } = forges.get("main");
+    const found = await checks.requiredFor?.({ forgeId: "main", slug: "octo-org/widgets" }, "main");
+    const rules = found?.leftToHost?.flatMap((source) => source.rules);
+    return { rules, pushUnknown: found?.pushUnknown, created };
+  }
+
+  it("asks with the credential that merges, and creates none for an app that may only read", async () => {
+    assert.deepEqual(await ask("read", true), {
+      ...{ rules: [], pushUnknown: true, created: ["read"] },
+    });
+    assert.deepEqual(await ask("write", true), {
+      ...{ rules: [], pushUnknown: undefined, created: ["read", "write"] },
+    });
+    assert.deepEqual(await ask("write", false), {
+      ...{ rules: ["restricted pushes"], pushUnknown: undefined, created: ["read", "write"] },
+    });
+  });
+});

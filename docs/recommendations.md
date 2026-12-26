@@ -101,13 +101,15 @@ These scale in different ways, because merge conflicts happen inside a repositor
 - Finish before you start. A pull request that is nearly done should come before a new one.
 - Use a merge queue (below).
 
-**Over many repositories, work runs in parallel.** Two pull requests in different repositories do not conflict, so you can run more in total. The limits become the machine, the model allowance and the code host. The new risk is unfairness: one busy repository can take all the capacity.
+**Over many repositories, work runs in parallel.** Two pull requests in different repositories do not conflict, so you can run more in total. The limits become the machine, the model allowance and the code host. One busy repository cannot make the others wait for ever, because repositories take turns: a free slot goes to the one served longest ago ([several repositories](deployment.md#several-repositories)). `queue.max_working` keeps one repository from filling every slot.
 
 - Keep the half-dozen limit for each repository, and add a total limit for the installation.
 - Give each repository its own daily budget (a `budgets.limits` entry with `scope: repo` and no `id`).
 - If two changes in different repositories depend on each other, merge them in order by hand. Hail treats them as unrelated.
 
-**Planned:** a cap on pull requests being worked on, per repository and in total; fair claiming between repositories; and ordering of pull requests that touch the same files. Today `jobs.concurrency` is the only setting for this. It counts agent jobs for each worker, not pull requests or repositories, so two workers double it. Until the rest exists, control the flow with the opt-in: opt in only as many pull requests as you want worked on.
+Three settings cap the work. `jobs.concurrency` counts the heavy jobs of each worker, so two workers double it. `jobs.max_heavy_jobs` counts them over all workers, and `queue.max_working` counts the pull requests worked on in one repository ([limits across workers](deployment.md#limits-across-workers)).
+
+**Planned:** ordering of pull requests that touch the same files. Until then, opt in only one of them at a time.
 
 ## Splitting work so pull requests do not collide
 
@@ -116,7 +118,7 @@ Most conflicts come from a few shared files: lockfiles, shared configuration fil
 - **Split by module, not by step.** One pull request changes one part of the code.
 - **Put new work in new files.** Keep the edit to a shared file to one line.
 - **Stop sharing the file at all where you can.** One small changelog file per pull request replaces a changelog everyone edits. The optional `changelog-fragment-required` [rule](rules.md) can enforce it; set its `paths` to the fragment folder only, because by default an edit to the shared file counts too.
-- **Regenerate lockfiles; never merge them as text** (`sync.lockfiles`). A text merge can produce a lockfile that looks right and is not.
+- **Regenerate lockfiles; never merge them as text** (`sync.lockfiles`). A text merge can produce a lockfile that looks right and is not. The setting has no effect yet: do it yourself until Hail updates branches.
 - **Order the ones that must overlap.** Finish and merge the first, then opt in the second. The same goes for a pull request built on top of another: hold it until its parent has merged.
 - **Reserve numbers early,** for example for migrations.
 - **Bring in the base branch before a review, not after it.** Otherwise the review is spent on a commit that is about to change.
@@ -133,7 +135,7 @@ In the order we met them. Fix the first one that hurts; the next one then shows.
 1. **Memory on the machine that runs agents.** Each agent brings a checkout, tools and often a build. A handful of agents was the practical limit of one machine for us.
    - **Setting:** start with `jobs.concurrency` at 2. Raise it by one while you watch free memory.
    - **Your side:** run full test suites in CI, not beside the agents. Keep `checks.commands` to quick checks. Add a second machine before you overload the first.
-   - **Planned:** a check of free memory before an agent job is claimed.
+   - **Setting:** `jobs.min_free_memory` keeps a worker from starting another heavy job while less than that is free.
 2. **CI capacity.** Every push by an agent starts CI, and a stuck run holds a place in the line.
    - **Your side:** run quick checks on each pull request and the heavy suite in the merge queue. Put a time limit on every CI job and cancel runs for old commits.
    - **Setting:** `checks.wait_timeout`, `checks.rerun`.
@@ -180,7 +182,7 @@ Complete files. For a first trial take `single-developer.yaml`: a worker starts 
 | ------------------------------------------------------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [single-developer.yaml](../examples/single-developer.yaml)   | One person, one machine          | Polls, so it needs no public address. Two agent jobs at most. Internal review only, because you read and merge everything yourself.                                     |
 | [small-team.yaml](../examples/small-team.yaml)               | A few people, a few repositories | Two agents that can stand in for each other. An external reviewer that only advises at first. Contributors may ask for a review or a fix; maintainers opt in and merge. |
-| [busy-repository.yaml](../examples/busy-repository.yaml)     | Many pull requests in one place  | Built against conflicts: a merge queue, regenerated lockfiles and changelog fragments. Both reviews are required, because Hail merges.                                  |
+| [busy-repository.yaml](../examples/busy-repository.yaml)     | Many pull requests in one place  | Built against conflicts: a merge queue and changelog fragments. Both reviews are required, because Hail merges.                                                         |
 | [many-repositories.yaml](../examples/many-repositories.yaml) | One installation, many projects  | Strict shared defaults with small overrides. A daily budget for each repository, so that one cannot use up the allowance. New repositories start in shadow.             |
 
 ## Mistakes to avoid

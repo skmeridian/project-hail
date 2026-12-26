@@ -120,6 +120,10 @@ export function fakeChecks(world: World): Checks {
       world.enter("checks.atCommit", repo, sha);
       return Promise.resolve(copy(world.repo(repo).checks.get(sha) ?? []));
     },
+    annotations: (repo, id) => {
+      world.enter("checks.annotations", repo, id);
+      return Promise.resolve([...copy(world.repo(repo).annotations.get(id) ?? [])]);
+    },
   };
   if (!world.config.capabilities.requiredChecks) return settled(checks);
   return settled<Checks>({
@@ -148,6 +152,15 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
       branchHead: (repo, branch) => {
         world.enter("repo.branchHead", repo, branch);
         return Promise.resolve(world.repo(repo).branches.get(branch) ?? null);
+      },
+      fileAt: (repo, path, commit, maxBytes) => {
+        world.enter("repo.fileAt", repo, path, commit);
+        const text = world.repo(repo).files.get(`${commit}:${path}`);
+        if (text === undefined) return Promise.resolve(null);
+        const bytes = Buffer.byteLength(text);
+        return Promise.resolve(
+          bytes > maxBytes ? { kind: "too-large", bytes } : { kind: "text", text, bytes },
+        );
       },
       deleteBranch: (repo, branch) => {
         world.enter("repo.deleteBranch", repo, branch);

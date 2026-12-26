@@ -14,9 +14,10 @@ import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { runTurn } from "./agentTurn.js";
 import type { Ticket, TurnInput } from "./agentTurn.js";
 import { LOG_NOT_AVAILABLE } from "./checkLogs.js";
+import { outOfTime } from "./common.js";
 import { markDone } from "./effect.js";
 import { FIX_CLAIMS_EFFECT, fixClaimsKey } from "./fixClaims.js";
-import type { FixCheckout, FixSettings } from "./fixPorts.js";
+import type { CommandTests, FixCheckout, FixSettings } from "./fixPorts.js";
 import { answerable, finishInCheckout } from "./fixPush.js";
 import type { ChecksFailed, FixScene, Pushed } from "./fixPush.js";
 import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
@@ -46,12 +47,18 @@ export function fixTurn(
 
 /** The check's output goes to a model: redacted and cut like the log of a code host's check. */
 function shownCheck(
-  { name, output, unstable }: FailedCheck,
+  { name, output, unstable, notItsFault }: FailedCheck,
   { checkLog, fix }: FixSettings,
 ): FailedCheck {
   const maxBytes = Math.min(checkLog.maxBytes, checkOutputRoom(fix.maxDataChars));
-  const text = failureLogText(output, { check: name, maxBytes, locate: checkLog.locateSecrets });
-  return { name, output: text ?? LOG_NOT_AVAILABLE, ...(unstable ? { unstable } : {}) };
+  const shown = (text: string): string | null =>
+    failureLogText(text, { check: name, maxBytes, locate: checkLog.locateSecrets });
+  const others = notItsFault?.names.flatMap((one) => shown(one) ?? []);
+  return {
+    ...{ name, output: shown(output) ?? LOG_NOT_AVAILABLE },
+    ...(unstable ? { unstable } : {}),
+    ...(notItsFault && others ? { notItsFault: { ...notItsFault, names: others } } : {}),
+  };
 }
 
 /** A round that finished, with the ids of the findings nobody answered. */
@@ -76,6 +83,9 @@ interface Keep {
  * Invariants:
  * - A correction is a round like any other: the governor is asked before it,
  *   about the commit the round started from, and it is counted there.
+ * - A correction that no longer fits into the worker's time limit is not
+ *   begun. The job goes back to the queue without spending an attempt, the
+ *   rounds it ran stay counted, and the next worker starts a new round.
  * - A commit whose check failed is neither pushed nor stored, here and in
  *   shadow mode alike.
  * - The ticket's budget is given back when no checkout can be made.
@@ -168,7 +178,7 @@ export async function runFixRound(
     }
     const { lineAllowance } = prompted;
     const answered = { ...scene, lineAllowance, round: number };
-    return finishInCheckout(deps, answered, checkout, parsed, keep, authors);
+    return finishInCheckout(deps, answered, checkout, parsed, keep, authors, answer.failure);
   };
 
   let ended: OutcomeWithFollowUps | Pushed;
@@ -188,6 +198,11 @@ export async function runFixRound(
       if (next.stopped !== null) {
         done = next.stopped;
         break;
+      }
+      // After the governor: a loop that is over ends here, with the notice that names the check.
+      if (deps.anotherFixRoundFits?.() === false) {
+        log.event("fix.correction-put-off", { head: headSha, rounds: more });
+        throw outOfTime();
       }
       done = await round(
         {
@@ -213,7 +228,10 @@ export async function runFixRound(
   }
   if (!("newHead" in ended)) return ended;
 
-  const { newHead, result, judged, mode, unstable = [] } = ended;
+  const { newHead, result, judged, mode, checks: notes = {} } = ended;
+  const { unstable = [], old = [], unreliable = [] } = notes;
+  const counts = (tests: readonly CommandTests[]) =>
+    tests.map(({ command, count }) => ({ command, count }));
   const { unanswered } = dispositionCoverage(answerable(scene), result);
   log.event("fix.claims", {
     head: newHead,
@@ -235,7 +253,9 @@ export async function runFixRound(
   const record = { threadKey, kind: FIX_CLAIMS_EFFECT, key, head: headSha };
   await markDone(deps.kit, scope, record, {
     claims,
+    ...(unreliable.length === 0 ? {} : { unreliable: counts(unreliable) }),
     ...(unstable.length === 0 ? {} : { unstable: [...unstable] }),
+    ...(old.length === 0 ? {} : { old: counts(old) }),
   });
   return { ...ended, unanswered };
 }

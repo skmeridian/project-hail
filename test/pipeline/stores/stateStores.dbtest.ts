@@ -121,24 +121,24 @@ describe("PgOptInStore", () => {
   it("keeps the opt-in's time until it is closed, and the very first one for good", async () => {
     const { optIns } = live();
     assert.equal(await optIns.get(KEY), null);
-    assert.deepEqual(await optIns.open(KEY, T1), { at: T1 });
-    assert.deepEqual(await optIns.open(KEY, T2), { at: T1 });
+    assert.deepEqual(await optIns.open(KEY, T1), { at: T1, stated: false });
+    assert.deepEqual(await optIns.open(KEY, T2), { at: T1, stated: false });
     await optIns.close(KEY);
     await optIns.close(KEY);
     assert.equal(await optIns.get(KEY), null);
-    assert.deepEqual(await optIns.open(KEY, T2), { at: T2 });
-    assert.deepEqual(await optIns.get(KEY), { at: T2, since: T1 });
+    assert.deepEqual(await optIns.open(KEY, T2), { at: T2, stated: false });
+    assert.deepEqual(await optIns.get(KEY), { at: T2, stated: false, since: T1 });
   });
 
   it("takes an opt-in of an older worker, which knows no first time, for the first one", async () => {
     const { optIns } = live();
     await optIns.open(KEY, T1);
     await testDb.db.query("DELETE FROM loop_start");
-    assert.deepEqual(await optIns.get(KEY), { at: T1, since: T1 });
+    assert.deepEqual(await optIns.get(KEY), { at: T1, stated: false, since: T1 });
     await optIns.open(KEY, T2);
     await optIns.close(KEY);
     await optIns.open(KEY, T2);
-    assert.deepEqual(await optIns.get(KEY), { at: T2, since: T1 });
+    assert.deepEqual(await optIns.get(KEY), { at: T2, stated: false, since: T1 });
   });
 
   it("records who opted in, and keeps the first", async () => {
@@ -158,12 +158,26 @@ describe("PgOptInStore", () => {
     assert.equal((await optIns.get(KEY))?.at, opened[0]?.at);
   });
 
+  it("keeps whether the code host stated the time, and takes a row without that for not stated", async () => {
+    const { optIns } = live();
+    assert.deepEqual(await optIns.open(KEY, T1, "u-mona", true), { at: T1, stated: true });
+    assert.deepEqual(await optIns.open(KEY, T2), { at: T1, stated: true }, "the first one stays");
+    assert.deepEqual(await optIns.get(KEY), { at: T1, stated: true, since: T1 });
+    await optIns.close(KEY);
+    // As a worker of the version before writes it.
+    await testDb.db.query(
+      "INSERT INTO opt_in (thread_key, shadow, opted_in_at) VALUES ($1, false, $2)",
+      [KEY, T1],
+    );
+    assert.deepEqual(await optIns.get(KEY), { at: T1, stated: false, since: T1 });
+  });
+
   it("does not count a shadow opt-in once live, but a shadow close ends the live one", async () => {
     await shadow().optIns.open(KEY, T1);
     assert.equal(await live().optIns.get(KEY), null);
-    assert.deepEqual(await live().optIns.open(KEY, T2), { at: T2 });
-    assert.deepEqual(await live().optIns.get(KEY), { at: T2, since: T2 });
-    assert.deepEqual(await shadow().optIns.get(KEY), { at: T1, since: T1 });
+    assert.deepEqual(await live().optIns.open(KEY, T2), { at: T2, stated: false });
+    assert.deepEqual(await live().optIns.get(KEY), { at: T2, stated: false, since: T2 });
+    assert.deepEqual(await shadow().optIns.get(KEY), { at: T1, stated: false, since: T1 });
     await shadow().optIns.close(KEY);
     assert.equal(await live().optIns.get(KEY), null);
     assert.equal(await shadow().optIns.get(KEY), null);
@@ -447,7 +461,7 @@ describe("state stores: a renamed repository", () => {
     await seedOld();
     await rename();
     const now = live();
-    assert.deepEqual(await now.optIns.get(KEY), { at: T1, since: T1 });
+    assert.deepEqual(await now.optIns.get(KEY), { at: T1, stated: false, since: T1 });
     assert.deepEqual(
       (await now.limitGrants.list(KEY)).map((entry) => entry.use),
       [USE],
@@ -469,7 +483,7 @@ describe("state stores: a renamed repository", () => {
     await now.verdicts.record(verdict({ cycle: 5 }));
     await now.steps.spend(step("aaa"));
     await rename();
-    assert.deepEqual(await now.optIns.get(KEY), { at: T2, since: T1 });
+    assert.deepEqual(await now.optIns.get(KEY), { at: T2, stated: false, since: T1 });
     assert.deepEqual(
       (await now.limitGrants.list(KEY)).map((entry) => entry.use),
       [USE],

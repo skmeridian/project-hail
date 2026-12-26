@@ -7,6 +7,7 @@ import type { NewJob } from "../../core/types.js";
 import type { ApprovalSummary } from "../../forge/types.js";
 import { RateLimitedError } from "../../core/types.js";
 import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import { openPush } from "../gate/hostRules.js";
 import { DEFAULT_WAIT_EXPIRY_MS } from "../gate/inputs.js";
 import type { GateInputs, HostRules } from "../gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../gate/predicates.js";
@@ -72,6 +73,8 @@ export const DECIDED_CONDITIONS: ReadonlySet<string> = new Set([
 const CHECKS_BY_RULE: readonly string[] = [
   ...["no-checks-allowed", "no-checks-configured", "required-unbound"],
   ...["required-unread", "required-workflow", "unknown-rule"],
+  // Hail pushes no change to a workflow file, so its commit would run the same version.
+  "checks-other-workflow",
 ];
 
 /** What the gate is asked about a commit of shadow mode. */
@@ -153,10 +156,13 @@ async function factsAt(
 ): Promise<UnpushedFacts> {
   const { deps, scope, threadKey } = at;
   const { snapshot, inputs } = read;
-  const { verifiedFixes, ...replyAuthors } = inputs.replyAuthors;
+  const { verifiedFixes, settledReplies, ...replyAuthors } = inputs.replyAuthors;
   const missing = new Map([["external-review", NOT_AVAILABLE]]);
 
-  const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit);
+  // `requireFacts` ended the job when the pull request could not be read.
+  const history = snapshot.pr.ok ? await deps.verdicts.history(threadKey) : [];
+  const branch = snapshot.pr.ok ? snapshot.pr.value.baseBranch : "";
+  const review = newestUnpushedAt(history, commit, branch);
   const accepted = review !== null && (await acceptedAt(deps, scope, threadKey, commit));
   const internal = accepted
     ? { ...review, source: DECLINE_SOURCE, verdict: "pass" as const }
@@ -202,6 +208,11 @@ async function factsAt(
         ...(verifiedFixes === undefined
           ? {}
           : { verifiedFixes: verifiedFixes.map((fix) => ({ ...fix, at: "contained" as const })) }),
+        ...(settledReplies === undefined
+          ? {}
+          : {
+              settledReplies: settledReplies.map((one) => ({ ...one, at: "contained" as const })),
+            }),
       },
       checks: {
         ...(checksHold ? inputs.checks : { verdict: "unreadable" }),
@@ -345,7 +356,9 @@ export async function decideUnpushed(
       return { kind: "ignored", reason: skip.reason, summary: skip.message };
     }
     const stopped = await deps.facts.killSwitch();
+    const push = openPush(facts.inputs.checks.hostRules);
     const blockers = [
+      ...(push === null ? [] : [push]),
       ...found.map((blocker) => standing(blocker, facts.missing)),
       ...undecidedConditions(found),
       ...mergeBlockers(stopped, setup.merge.mode),

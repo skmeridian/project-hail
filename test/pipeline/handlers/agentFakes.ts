@@ -15,6 +15,7 @@ import type {
 import type { ReviewThread } from "../../../src/forge/types.js";
 import type {
   CheckRun,
+  ProvingTest,
   FixCheckout,
   FixPushOutcome,
   FailingCheck,
@@ -24,6 +25,8 @@ import type {
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
 import type { ChangeMeasure } from "../../../src/pipeline/limits/sizeTypes.js";
 import type {
+  BaseChangeLimits,
+  BaseChanges,
   AgentAccount,
   AgentRepoSettings,
   AgentStepPorts,
@@ -260,6 +263,10 @@ export class FakeCheckouts {
   failWith: Error | null = null;
   /** The commits in the history of every checked out head. */
   history: readonly string[] = [];
+  /** What the base did to the files of the change, and the limits each review asked with. */
+  baseChanges: BaseChanges | "unknown" | null = null;
+  readonly baseLimits: BaseChangeLimits[] = [];
+  baseFailure: Error | null = null;
 
   acquire(request: CheckoutRequest): Promise<Checkout> {
     if (this.failWith !== null) return Promise.reject(this.failWith);
@@ -268,6 +275,11 @@ export class FakeCheckouts {
       cwd: `checkout-${String(this.acquired.length)}`,
       scratchDir: `scratch-${String(this.acquired.length)}`,
       contains: (sha) => Promise.resolve(this.history.includes(sha)),
+      baseChanges: (limits) => {
+        this.baseLimits.push(limits);
+        if (this.baseFailure !== null) return Promise.reject(this.baseFailure);
+        return Promise.resolve(this.baseChanges);
+      },
       workspaceId: `res-${String(this.acquired.length)}`,
       release: ({ processLeft = false } = {}) => {
         this.released += 1;
@@ -289,6 +301,7 @@ export class FakeUnpushedCheckouts {
   readonly acquired: UnpushedCheckoutRequest[] = [];
   readonly commits = new Map<string, Pick<UnpushedCheckout, "files" | "diff">>();
   released = 0;
+  baseChanges: BaseChanges | null = null;
   private readonly fixes: FakeFixCheckouts;
 
   constructor(fixes: FakeFixCheckouts) {
@@ -311,6 +324,7 @@ export class FakeUnpushedCheckouts {
         ? null
         : {
             contains: () => Promise.resolve(false),
+            baseChanges: () => Promise.resolve(this.baseChanges),
             ...{
               cwd: "unpushed-checkout",
               scratchDir: "unpushed-scratch",
@@ -353,6 +367,8 @@ export class FakeFixCheckouts {
   onPushed: (head: string) => void = () => undefined;
   /** What the checks answer, one per run; the last one stays. Not noted in `calls` while nothing is configured. */
   checkRuns: CheckRun[] = [{ kind: "none" }];
+  /** The tests the last run of the checks was told prove the fixes. */
+  proofs: readonly ProvingTest[] = [];
   /** The lines the round's commit changes. */
   changedLines = 10;
   /** The changed lines of the whole pull request with that commit. */
@@ -375,6 +391,7 @@ export class FakeFixCheckouts {
       cwd: "checkout",
       scratchDir: "scratch",
       contains: () => Promise.resolve(false),
+      baseChanges: () => Promise.resolve(null),
       workspaceId: "res-1",
       release: ({ processLeft = false } = {}) => {
         this.released += 1;
@@ -388,8 +405,9 @@ export class FakeFixCheckouts {
           round: measureOf(this.changedLines),
           pull: measureOf(this.pullLines),
         }),
-      runChecks: async (commit, signal) => {
+      runChecks: async (commit, proofs, signal) => {
         this.commits.push(commit);
+        this.proofs = proofs;
         const [next = { kind: "none" as const }, ...rest] = this.checkRuns;
         if (rest.length > 0) this.checkRuns = rest;
         if (next.kind !== "none") this.calls.push("runChecks");
@@ -525,6 +543,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
   const fakes: AgentFakes = {
     settings: {
       review: role("review", "read-only", REVIEWER_TEMPLATE),
+      baseChanges: { maxFiles: 20, maxLines: 200 },
       advisoryFindings: options.advisoryFindings ?? "post-only",
       fixSeverities: ["BLOCKER", "MAJOR"],
       distinctFromFixer: options.distinctFromFixer ?? "require",
@@ -569,7 +588,8 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       runners: registry,
       runnerAuth: () => ({ mode: options.authMode ?? "api-key" }),
       onExhaustion: async (event) => {
-        if (event.kind !== "provider") return;
+        // The real policy is tested in test/cli/compose/budgetPause.test.ts; here a budget stops.
+        if (event.kind !== "provider") return false;
         exhaustions.push(`${event.runner}:${event.reason}`);
         await breakers.open({
           scope: "runner",
@@ -579,6 +599,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
           nextProbeAt: null,
           detail: {},
         });
+        return true;
       },
       accountOf: (id) => options.accounts?.[id] ?? null,
       leftCheckouts: () => Promise.resolve(fakes.leftCheckouts),

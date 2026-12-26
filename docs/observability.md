@@ -1,6 +1,6 @@
 # Observability
 
-How Project Hail (HAIL: Human AI Loop) reports what it is doing. Hail does not depend on any monitoring product: it writes structured logs to standard output, keeps a small set of metrics in process, and offers exporters for open formats. Grafana and Prometheus appear in this repository only as examples.
+How Project Hail (HAIL: Human AI Loop) reports what it is doing. Hail does not depend on any monitoring product: it writes structured logs to standard output, keeps a small set of metrics in process, and offers exporters for open formats. Grafana and Prometheus appear in this repository only as examples. To look at the numbers, start with [metrics.md](metrics.md); this page is the reference.
 
 **Status: pre-alpha.** The log sinks, the metrics registry, the catalogue below, the tracer and every exporter on this page exist and are unit-tested against in-memory fakes. Two have met the real thing: on 2026-12-25 Prometheus 3.17.0 scraped `hail serve`, and an OpenTelemetry Collector 0.167.0 received the metrics of `hail tick`, each on one Linux host with a nearly empty queue. OTLP logs, OTLP traces and StatsD have never reached a real receiver. `hail worker`, `hail serve` and `hail tick` export metrics as [`observability.metrics`](configuration.md#observability) says. Only some of the metrics below are recorded yet: those read from the database, `hail_repositories`, gate blocks, merges, notices, `hail_unconfigured_repo_events_total` and `hail_metrics_rejected_total`. Nothing starts a span or writes to the optional log sinks. For those, treat this page as the contract the modules will be written against.
 
@@ -51,13 +51,13 @@ All metrics start with `hail_`. Counters end in `_total`. Durations are in secon
 | Metric                                | Type      | Labels                                 | Meaning                                                                                                                                                               |
 | ------------------------------------- | --------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `hail_repositories`                   | gauge     | `write_mode`                           | Repositories this process serves, by write mode (live or shadow). In shadow mode Hail writes nothing to the code host.                                                |
-| `hail_jobs_total`                     | counter   | `kind`, `outcome`                      | Jobs finished, by job kind and typed outcome.                                                                                                                         |
-| `hail_job_duration_seconds`           | histogram | `kind`, `outcome`                      | Time from claim to finish of a job.                                                                                                                                   |
+| `hail_jobs_total`                     | counter   | `kind`, `outcome`                      | Runs of jobs that ended, by job kind and outcome.                                                                                                                     |
+| `hail_job_duration_seconds`           | histogram | `kind`, `outcome`                      | Time one run of a job took, by job kind and outcome.                                                                                                                  |
 | `hail_queue_depth`                    | gauge     | `kind`, `state`                        | Jobs in the queue, by kind and state (queued or claimed). Read from the database.                                                                                     |
 | `hail_queue_oldest_age_seconds`       | gauge     | `kind`                                 | Age of the oldest runnable queued job of a kind. Read from the database.                                                                                              |
 | `hail_queue_oldest_lease_age_seconds` | gauge     | none                                   | Time since the least recent heartbeat among claimed jobs. Read from the database.                                                                                     |
 | `hail_parked_threads`                 | gauge     | `reason`                               | Pull request threads waiting for an event, by wait reason. Read from the database.                                                                                    |
-| `hail_webhook_deliveries_total`       | counter   | `forge`, `result`                      | Webhook deliveries handled by ingest, by forge and result.                                                                                                            |
+| `hail_webhook_deliveries_total`       | counter   | `forge`, `result`                      | Webhook deliveries to a configured forge, by forge and result.                                                                                                        |
 | `hail_unconfigured_repo_events_total` | counter   | none                                   | Jobs ended because their repository is not in the configuration. The log event repo.unconfigured.warn names it.                                                       |
 | `hail_agent_runs_total`               | counter   | `runner`, `role`, `result`             | Agent runs finished, by runner, role and result.                                                                                                                      |
 | `hail_agent_run_duration_seconds`     | histogram | `runner`, `role`, `result`             | Wall-clock time of an agent run.                                                                                                                                      |
@@ -90,6 +90,10 @@ All metrics start with `hail_`. Counters end in `_total`. Durations are in secon
 ### Label values
 
 Label values are configured or enumerated names: a job kind, a runner id, a forge id, a model id, a reason code. A label that does not apply is the empty string.
+
+**`outcome` of a job run:** `done`, `ignored` (nothing had to be done), `superseded`, `failed` (with a notice on the pull request), `retry` (after an error), `requeued` (not now; later without a used-up attempt), `lease-lost` and `write-error` (this worker recorded nothing; another run follows). One job can have several runs. A job that is given up before another run starts counts as `failed` and has no duration.
+
+**`result` of a webhook delivery:** `accepted`, `duplicate`, `ignored` (an event Hail does not act on, or a repository that is not configured), `unverified` (the signature is wrong: check that the secret is the same on both sides), `malformed`, `refused` (wrong method, or the body is too large) and `unavailable` (the database could not be reached). A request that names no configured forge is only logged, because the sender chose the name.
 
 The registry enforces this at run time:
 

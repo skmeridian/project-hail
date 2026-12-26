@@ -2,7 +2,17 @@ import type { Db } from "../../core/db.js";
 import { writeState } from "../../core/stateRows.js";
 import type { StateStoreOptions } from "../../core/stateRows.js";
 import type { IsoTime } from "../../forge/types.js";
-import type { OptInStore } from "../handlers/deps.js";
+import type { OptInStore, OptInTime } from "../handlers/deps.js";
+
+interface OptInRow {
+  readonly opted_in_at: Date;
+  readonly at_stated: boolean;
+}
+
+const timeOf = (row: OptInRow): OptInTime => ({
+  at: row.opted_in_at.toISOString(),
+  stated: row.at_stated,
+});
 
 /**
  * Opt-in times on Postgres. The first `open` fixes the time and every later
@@ -25,8 +35,8 @@ export class PgOptInStore implements OptInStore {
     const shadow = this.options.isShadow(threadKey);
     const result = await this.db.retry("replay-safe", () =>
       // An older worker opens an opt-in without its first time: that opt-in is the first one known.
-      this.db.query<{ opted_in_at: Date; since: Date }>(
-        `SELECT o.opted_in_at, COALESCE(s.started_at, o.opted_in_at) AS since
+      this.db.query<OptInRow & { since: Date }>(
+        `SELECT o.opted_in_at, o.at_stated, COALESCE(s.started_at, o.opted_in_at) AS since
          FROM opt_in o LEFT JOIN loop_start s USING (thread_key, shadow)
          WHERE thread_key = $1 AND shadow = $2`,
         [threadKey, shadow],
@@ -34,27 +44,27 @@ export class PgOptInStore implements OptInStore {
     );
     const row = result.rows[0];
     if (row === undefined) return null;
-    return { at: row.opted_in_at.toISOString(), since: row.since.toISOString() };
+    return { ...timeOf(row), since: row.since.toISOString() };
   }
 
-  open(threadKey: string, at: IsoTime, byId?: string): Promise<{ readonly at: IsoTime }> {
+  open(threadKey: string, at: IsoTime, byId?: string, stated = false): Promise<OptInTime> {
     return writeState(this.db, this.options, threadKey, "replay-safe", async (tx, shadow) => {
-      const result = await tx.query<{ opted_in_at: Date }>(
+      const result = await tx.query<OptInRow>(
         `WITH opted AS (
-           INSERT INTO opt_in (thread_key, shadow, opted_in_at, opted_in_by)
-           VALUES ($1, $2, $3::timestamptz, $4)
+           INSERT INTO opt_in (thread_key, shadow, opted_in_at, opted_in_by, at_stated)
+           VALUES ($1, $2, $3::timestamptz, $4, $5)
            ON CONFLICT (thread_key, shadow) DO UPDATE SET opted_in_at = opt_in.opted_in_at
-           RETURNING opted_in_at
+           RETURNING opted_in_at, at_stated
          ), first AS (
            INSERT INTO loop_start (thread_key, shadow, started_at)
            SELECT $1, $2, opted_in_at FROM opted ON CONFLICT DO NOTHING
          )
-         SELECT opted_in_at FROM opted`,
-        [threadKey, shadow, at, byId ?? null],
+         SELECT opted_in_at, at_stated FROM opted`,
+        [threadKey, shadow, at, byId ?? null, stated],
       );
       const row = result.rows[0];
       if (row === undefined) throw new Error("opt-in: the row was not returned");
-      return { at: row.opted_in_at.toISOString() };
+      return timeOf(row);
     });
   }
 

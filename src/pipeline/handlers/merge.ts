@@ -2,10 +2,12 @@ import { LeaseLostError, RateLimitedError, TransientError } from "../../core/typ
 import { KILL_SWITCH_REASON, KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import type { Handler, HandlerContext } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import { openPush } from "../gate/hostRules.js";
 import { planMerge } from "../merge/plan.js";
 import { interpretMergeResult, resumeMerge } from "../merge/result.js";
 import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
+import type { Blocker } from "../types.js";
 
 import { ignore, isOutcome, ownership, ownershipLost, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
@@ -138,6 +140,8 @@ async function mergeHead(
       const state = row?.detail?.["state"];
       if (row?.detail?.[SHADOW_FLAG] === true) {
         // The gate passed this head again, or the worker died before it recorded the first time.
+        const open = openPush(fresh.inputs.checks.hostRules);
+        if (open !== null) return leftOpen(run, mode, open, fresh);
         await recordDecision(run, { ...reviewsUsed(fresh.snapshot), outcome: "would-merge" });
         return finishShadowed(run, "merge-already-done");
       }
@@ -226,8 +230,41 @@ async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | 
     return replan(run, facts.pr.value.headSha, "head-moved");
   }
   const plan = planMerge(facts, setup.merge, setup.capabilities, deps.clock.now());
-  if (plan.kind === "plan") return plan;
+  if (plan.kind === "plan") {
+    const open = openPush(gateFacts.inputs.checks.hostRules);
+    return open === null ? plan : leftOpen(run, plan.mode, open, gateFacts);
+  }
   return refused(run, plan, facts.eligibility.result.kind === "blocked", gateFacts);
+}
+
+/**
+ * Ends the job at a condition of the gate that shadow mode left open: every
+ * other one holds, and nobody can know this one. No plan leaves here, so
+ * nothing is sent, held back or recorded as a merge.
+ *
+ * Where the repository is no longer in shadow mode the facts were read for
+ * another one, and the gate looks again.
+ */
+async function leftOpen(
+  run: MergeRun,
+  mergeMode: MergeMode,
+  open: Pick<Blocker, "predicate" | "reason">,
+  { snapshot }: GateFacts,
+): Promise<StageOutcome> {
+  const { reason, predicate: condition } = open;
+  if (writeModeOf(run.scope.host, run.scope.repo) !== "shadow") {
+    return replan(run, run.head, reason, RECHECK_MS);
+  }
+  const byHand = mergeMode === "manual" || mergeMode === "dry-run";
+  await recordDecision(run, {
+    ...reviewsUsed(snapshot),
+    outcome: "would-merge-if",
+    onlyIf: [
+      { condition, reason },
+      ...(byHand ? [{ condition: "merge-mode", reason: mergeMode }] : []),
+    ],
+  });
+  return ended(reason, "shadow mode: one condition stays open; nothing was sent");
 }
 
 /**

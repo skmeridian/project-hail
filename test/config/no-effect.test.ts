@@ -80,6 +80,8 @@ const COMMON_NAMES = new Set([
   ...["enabled", "webhook", "settle", "max_size", "level", "sinks", "exporter", "endpoint"],
   ...["headers", "incremental", "waive", "review", "gate", "drain_timeout"],
   ...["jobs", "effects", "audit", "usage", "deliveries", "max_age", "agent_runs"],
+  // `sync` has both; the words that are read belong to `jobs` and to the size limits.
+  ...["max_attempts", "lockfiles"],
   // Also a type of rule in a GitHub ruleset, which the host's rules are read by.
   "max_file_size",
 ]);
@@ -178,41 +180,40 @@ describe("hail config check, for a setting without effect", () => {
   });
 
   it("says that a promise of protection is not kept but refused", () => {
-    for (const settingsOf of [
-      { approval: { human_approvals: 1 } },
-      { gate: { on_unreadable: { "checks-green": "refuse" } } },
-    ]) {
-      const [first = "", ...others] = repo(settingsOf);
-      assert.deepEqual(others, []);
-      assert.match(first, /not built yet.*every merge is refused/u);
-    }
+    const [first = "", ...others] = repo({
+      gate: { on_unreadable: { "checks-green": "refuse" } },
+    });
+    assert.deepEqual(others, []);
+    assert.match(first, /not built yet.*every merge is refused/u);
+  });
+
+  it("is quiet about the rules that are checked, and about required approvals", () => {
+    const rules = { "conventional-title": "required", "linked-issue": { mode: "advisory" } };
+    assert.deepEqual(repo({ rules, approval: { human_approvals: 1 } }), []);
   });
 
   it("says that an advisory rule and a finding for a risky change report nothing", () => {
     const finding = { id: "ci-files", paths: ["ci/**"], action: "finding" };
     const [rules = "", risky = "", ...others] = repo({
-      rules: { "conventional-title": "advisory", "linked-issue": { mode: "advisory" } },
+      rules: { "conventional-title": "advisory", "commit-signoff": { mode: "advisory" } },
       security: { risky_changes: [finding] },
     });
     assert.deepEqual(others, []);
-    assert.match(rules, /rules\.conventional-title is set, but .*reports nothing.*linked-issue$/u);
+    assert.match(rules, /rules\.commit-signoff is set, but .*reports nothing$/u);
     assert.match(risky, /risky_changes\.ci-files is set, but .*raises no finding for it$/u);
-    assert.deepEqual(repo({ rules: { "conventional-title": "off" } }), []);
-    assert.deepEqual(repo({ mode: "off", rules: { "conventional-title": "advisory" } }), []);
+    assert.deepEqual(repo({ rules: { "commit-signoff": "off" } }), []);
+    assert.deepEqual(repo({ mode: "off", rules: { "commit-signoff": "advisory" } }), []);
   });
 
   it("says once that required rules and approvals for risky changes refuse every merge", () => {
     const approval = { id: "ci-files", paths: ["ci/**"], action: "require-approval" };
     const settings = {
-      rules: { "conventional-title": "required", "linked-issue": { mode: "required" } },
+      rules: { "conventional-title": "required", "commit-signoff": { mode: "required" } },
       security: { risky_changes: [approval] },
     };
     const [line = "", ...others] = repo(settings);
     assert.deepEqual(others, []);
-    assert.match(
-      line,
-      /conventional-title is set, but .*refuses every merge.*linked-issue, ci-files$/u,
-    );
+    assert.match(line, /commit-signoff is set, but .*refuses every merge.*ci-files$/u);
     const two = warned({ repos: { "octo-org/widgets": settings, "octo-org/gadgets": settings } });
     assert.equal(two.length, 1);
     assert.match(two[0] ?? "", /Set in 2 repositories$/u);

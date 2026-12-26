@@ -17,8 +17,9 @@ import type { TextTrust, WrittenText } from "./fixThreads.js";
 import type { ReviewStagePolicy } from "./ports.js";
 import { newestReviewAt, OWN_SOURCES } from "./reviewAtHead.js";
 import { storedFindings } from "./reviewPrompt.js";
+import type { PresentBase } from "./reviewedBase.js";
 import type { StoredFinding } from "./reviewPrompt.js";
-import { isSizeFinding } from "./shared.js";
+import { isSizeFinding, isSuperseded } from "./shared.js";
 
 /**
  * The record that an external finding was declined on a trusted instruction,
@@ -105,6 +106,25 @@ export function externalFindingId(ref: Pick<ExternalRef, "source" | "id">): stri
   const id = `${ref.source}:${ref.id}`;
   if (/^[A-Za-z0-9_:/.=+-]{1,128}$/u.test(id)) return id;
   return `${ref.source}:${createHash("sha256").update(ref.id).digest("hex").slice(0, 16)}`;
+}
+
+/**
+ * A reviewer's own text as a finding, titled by its first line. Pure. It
+ * states no severity, so it ranks as {@link EXTERNAL_SEVERITY}.
+ */
+export function quotedFinding(ref: Omit<ExternalRef, "body">, text: string): StoredFinding {
+  const title = text.split(/\r?\n/u, 1)[0]?.slice(0, 200).trim() ?? "";
+  const named = title === "" ? `${ref.source}:${ref.id}` : title;
+  const where = {
+    ...(ref.path === undefined ? {} : { file: ref.path }),
+    ...(ref.line === undefined ? {} : { line: ref.line }),
+  };
+  return {
+    ...{ id: externalFindingId(ref), severity: EXTERNAL_SEVERITY, title: named, body: text },
+    ...where,
+    // The same recipe as the external stage's own, so a finding that comes back is recognised.
+    fingerprint: fingerprintFinding({ title: named, ...where }, "external"),
+  };
 }
 
 /** An external finding as the code host shows it now. */
@@ -205,6 +225,8 @@ export interface FixWorkInput {
   /** `review.blocking_severities`: which advisory findings are worth a fix round. */
   readonly fixSeverities: readonly Severity[];
   readonly shadow: boolean;
+  /** The base of the pull request now: a review on another one is not worked on. */
+  readonly present: PresentBase;
   /** True when a round at this head already answered the advisory findings. */
   readonly answeredBefore: boolean;
   /** What the fixer may read of an account's text (`fixTrust`). */
@@ -231,7 +253,8 @@ function advisoryFilter(rule: AdvisoryRule): (severity: Severity) => boolean {
 
 /**
  * What one internal review leaves to do: everything it left open, what the
- * fixer is handed (never a size finding), and the ids that block. Pure.
+ * fixer is handed (never a size finding, and nothing at all while a finding
+ * says that the change is superseded), and the ids that block. Pure.
  */
 export function internalWork(
   review: VerdictRecord | null,
@@ -249,7 +272,7 @@ export function internalWork(
   );
   return {
     open,
-    findings: own.filter((finding) => !isSizeFinding(finding)),
+    findings: open.some(isSuperseded) ? [] : own.filter((finding) => !isSizeFinding(finding)),
     blockingIds: required ? own.map((finding) => finding.id) : [],
   };
 }
@@ -271,13 +294,21 @@ export function internalWork(
  *   open: a fix moves the head, and the checks then run again anyway.
  */
 export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
-  const { scope, pull, history, stages, shadow } = input;
+  const { scope, pull, history, stages, shadow, present } = input;
   const head = pull.headSha;
   const wantsAdvisory = advisoryFilter(input);
 
-  const internal = stages.internal === "off" ? null : newestReviewAt(history, head, shadow);
+  const internal =
+    stages.internal === "off" ? null : newestReviewAt(history, head, shadow, present);
   const own = internalWork(internal, input);
   const { findings, blockingIds: internalBlockingIds } = own;
+  if (internalBlockingIds.length > 0 && own.open.some(isSuperseded)) {
+    // A person decides first whether the change is needed at all, so nothing else is read either.
+    // An advisory stage holds nothing up: what the others ask for goes on below.
+    const none = { declined: 0, declinedChecks: 0, checks: [], unreadable: 0 };
+    const ids = { internalIds: [], blockingIds: internalBlockingIds, internalBlockingIds };
+    return { findings, ...ids, ...none };
+  }
   const internalIds = findings.map((finding) => finding.id);
   const blockingIds = [...internalBlockingIds];
   let declined = 0;
@@ -306,21 +337,7 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
         if (blocks) unreadable += 1;
         continue;
       }
-      const title = now.text.split(/\r?\n/u, 1)[0]?.slice(0, 200).trim() ?? "";
-      const where = {
-        ...(ref.path === undefined ? {} : { file: ref.path }),
-        ...(ref.line === undefined ? {} : { line: ref.line }),
-      };
-      const named = title === "" ? `${ref.source}:${ref.id}` : title;
-      findings.push({
-        id,
-        severity: EXTERNAL_SEVERITY,
-        title: named,
-        body: now.text,
-        ...where,
-        // The same recipe as the external stage's own, so a finding that comes back is recognised.
-        fingerprint: fingerprintFinding({ title: named, ...where }, "external"),
-      });
+      findings.push(quotedFinding(ref, now.text));
       if (blocks) blockingIds.push(id);
     }
   }

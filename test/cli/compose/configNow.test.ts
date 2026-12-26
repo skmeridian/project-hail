@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { followConfig } from "../../../src/cli/compose/configNow.js";
+import { followConfig, followStops } from "../../../src/cli/compose/configNow.js";
+import { ownershipOf } from "../../../src/cli/compose/handlerDeps.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { servesRepo } from "../../../src/cli/compose/serve.js";
 import { parseConfig } from "../../../src/config/parse.js";
@@ -94,5 +95,91 @@ describe("a configuration file that changes while hail serve runs", () => {
       await followConfig(config, { origin, files }, new MemoryLogger()).reread(),
       config,
     );
+  });
+});
+
+describe("a configuration file that changes while hail worker runs", () => {
+  const REPO = { forgeId: "main", slug: "octo-org/widgets" };
+  /** The decision before a job, over a file a test changes; the lease is held throughout. */
+  function deciding(first: object) {
+    const file: { text: string } = { text: JSON.stringify(first) };
+    const warned: string[] = [];
+    const config = parseConfig(first);
+    const log = new MemoryLogger();
+    const configNow = followStops(
+      config,
+      { origin: FILE, files: { readText: () => Promise.resolve(file.text) } },
+      { log, warn: (text) => warned.push(text) },
+    );
+    const owner = {
+      ...{ repoId: "repo:11", instanceId: "hail-a", epoch: 3 },
+      share: { process: "process-1", since: "then" },
+      ...{ claimedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) },
+    };
+    const input = {
+      ...{ config, configNow: configNow.reread, instanceId: "hail-a" },
+      forges: { defaultForgeId: "main", ids: () => ["main"], get: () => assert.fail("not asked") },
+      identities: { leaseKeyOf: () => "repo:11" },
+      ownership: { owner: () => Promise.resolve(owner) },
+    };
+    const decide = async (repo = REPO) => {
+      const decision = await ownershipOf(input, repo);
+      return decision.allowed ? decision.mode : decision.reason;
+    };
+    return { file, warned, decide };
+  }
+  const shadow = (repos: object) => minimal({ repos });
+
+  it("stops for a repository that was taken out or switched off, between two jobs", async () => {
+    const first = shadow({ "octo-org/widgets": { mode: "shadow" } });
+    const { file, decide } = deciding(first);
+    assert.equal(await decide(), "shadow");
+    file.text = JSON.stringify(shadow({ "octo-org/gadgets": { mode: "shadow" } }));
+    assert.equal(await decide(), "dropped");
+    file.text = JSON.stringify(shadow({ "octo-org/widgets": { mode: "off" } }));
+    assert.equal(await decide(), "dropped");
+    file.text = JSON.stringify(first);
+    assert.equal(await decide(), "shadow");
+  });
+
+  it("a repository routed to another instance is that one's work, not a dropped one", async () => {
+    const repos = { "octo-org/widgets": { mode: "shadow" }, "octo-org/gadgets": {} };
+    const { file, decide } = deciding(shadow(repos));
+    const routing = { instance_id: "hail-a", owned_repos: ["octo-org/gadgets"] };
+    file.text = JSON.stringify(minimal({ repos, routing }));
+    assert.equal(await decide(), "not-routed-here");
+  });
+
+  it("only ever stops: a new repository and a new mode wait for the next start", async () => {
+    const { file, decide } = deciding(shadow({ "octo-org/widgets": { mode: "shadow" } }));
+    file.text = JSON.stringify(shadow({ "octo-org/widgets": {}, "octo-org/gadgets": {} }));
+    assert.equal(await decide(), "shadow", "not live");
+    assert.equal(await decide({ ...REPO, slug: "octo-org/gadgets" }), "not-listed");
+  });
+
+  it("goes down from live to shadow at once, and back up to what it started with", async () => {
+    const at = (mode: string) => JSON.stringify(shadow({ "octo-org/widgets": { mode } }));
+    const { file, decide } = deciding(shadow({ "octo-org/widgets": { mode: "live" } }));
+    const seen: string[] = [];
+    for (const mode of ["live", "shadow", "off", "shadow", "live"]) {
+      file.text = at(mode);
+      seen.push(await decide());
+    }
+    assert.deepEqual(seen, ["live", "shadow", "dropped", "shadow", "live"]);
+  });
+
+  it("goes on while the file cannot be used, and warns once that a removed repository is still served", async () => {
+    const { file, warned, decide } = deciding(shadow({ "octo-org/widgets": { mode: "shadow" } }));
+    file.text = "version: 1\nno_such_section: invented-value";
+    assert.equal(await decide(), "shadow");
+    assert.equal(await decide(), "shadow");
+    assert.equal(warned.length, 1);
+    assert.match(
+      warned[0] ?? "",
+      /took out of the file, or set to off or shadow, in the same edit is STILL SERVED/u,
+    );
+    assert.equal(warned[0]?.includes("invented-value"), false);
+    file.text = JSON.stringify(shadow({ "octo-org/gadgets": {} }));
+    assert.equal(await decide(), "dropped", "a repaired file counts at once");
   });
 });

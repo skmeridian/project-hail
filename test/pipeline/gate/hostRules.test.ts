@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import type {
@@ -8,7 +9,7 @@ import type {
   RulesLeftToHost,
 } from "../../../src/forge/types.js";
 import type { BotAccounts } from "../../../src/forge/types.js";
-import { hostRules } from "../../../src/pipeline/gate/hostRules.js";
+import { hostRules, openPush } from "../../../src/pipeline/gate/hostRules.js";
 import { NO_HOST_RULES } from "../../../src/pipeline/gate/inputs.js";
 import type { ChecksInput, GateConfig, HostRules } from "../../../src/pipeline/gate/inputs.js";
 import { rateLimited, readable, unreadable } from "../../../src/pipeline/types.js";
@@ -55,6 +56,7 @@ interface Case {
   readonly botId?: string | null;
   readonly hidden?: Host["hidden"];
   readonly unpushed?: true;
+  readonly pushUnknown?: Host["pushUnknown"];
   readonly bots?: BotAccounts;
 }
 const DIRECT = { mode: "direct", strategy: "squash" };
@@ -71,6 +73,7 @@ function decide(c: Case): { readonly result: unknown; readonly message: string }
     ...{ state: "read", sources: c.sources, hidden: c.hidden ?? null },
     lastPusher: c.lastPusher ?? readable(PUSHER),
     ...(c.unpushed === true ? { unpushed: true } : {}),
+    ...(c.pushUnknown === undefined ? {} : { pushUnknown: c.pushUnknown }),
     unsigned: c.unsigned ?? null,
   };
   const checks: ChecksInput = { head: HEAD, verdict: "green", hostRules: host };
@@ -323,12 +326,39 @@ describe("the merge Hail plans, held against the code host's rules", () => {
   }
 });
 
+/** Whether source text calls, or takes out, the operation that approves a pull request. */
+const callsApprove = (source: string): boolean =>
+  /\breviews\s*(?:\??\.\s*approve\b|(?:\?\.)?\s*\[\s*["'`]approve)/u.test(source) ||
+  /\{[^{}]*\bapprove\b[^{}]*\}\s*=\s*[^;]*\breviews\b/u.test(source);
+
 describe("what is known of the code host's rules", () => {
   const at = (rules: HostRules): unknown => {
     const checks: ChecksInput = { head: HEAD, verdict: "green", hostRules: rules };
     const found = hostRules.check(passingSnapshot(), context({ checks }));
     return found === "pass" || !("stop" in found) ? found : [found.reason, found.stop];
   };
+
+  it("nothing in src approves a pull request, because a bound host would count that approval", () => {
+    // `approvals-missing` trusts the host's own review decision where the account is bound. That
+    // decision counts every approval, so one by Hail would let Hail meet the rule by itself.
+    const src = new URL("../../../src/", import.meta.url);
+    const calls = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .map((file) => file.replaceAll("\\", "/"))
+      // The adapters offer the call; here it is about who makes it.
+      .filter((file) => file.endsWith(".ts") && !file.startsWith("forge/"))
+      .filter((file) => callsApprove(readFileSync(new URL(file, src), "utf8")));
+    assert.deepEqual(calls, []);
+    for (const call of [
+      "await host.reviews.approve(pr.ref, body)",
+      "const { approve } = scope.host.reviews;",
+      "host.reviews\n  .approve(pr)",
+      'host.reviews["approve"](pr)',
+      "const { reviews } = host; await reviews?.approve(pr)",
+    ]) {
+      assert.equal(callsApprove(call), true, call);
+    }
+    assert.equal(callsApprove("approve: settings.commands.approve,"), false);
+  });
 
   it("passes when there are none, or when the host has no way to tell them", () => {
     assert.equal(at(NO_HOST_RULES), "pass");
@@ -369,6 +399,31 @@ describe("a commit that was never pushed", () => {
     for (const [over, reason] of refusals) {
       const { result } = decide({ sources: [source({ approvals: 1 })], ...unpushed, ...over });
       assert.deepEqual(result, [reason, "refuse"]);
+    }
+  });
+});
+
+describe("a right to push that nobody can know", () => {
+  it("refuses, and says why without naming a rule", () => {
+    const { result, message } = decide({ sources: [], pushUnknown: "refuse" });
+    assert.deepEqual(result, ["push-permission-unknown", "refuse"]);
+    assert.match(message, /may only read can push nowhere/u);
+    assert.match(message, /permission to write contents/u);
+    assert.equal(message.includes("restricted pushes"), false);
+  });
+
+  it("is left to whoever carries out the pass in shadow mode, and hides no other rule", () => {
+    const pushUnknown = "leave-open";
+    assert.equal(decide({ sources: [], pushUnknown }).result, "pass");
+    const { result } = decide({ sources: [source({ approvals: 1 })], pushUnknown });
+    assert.deepEqual(result, PARKED);
+    const open = openPush({ ...EMPTY, pushUnknown });
+    assert.deepEqual(
+      [open?.predicate, open?.reason, open?.stop],
+      ["host-rules", "push-permission-unknown", "park"],
+    );
+    for (const rules of [EMPTY, { ...EMPTY, pushUnknown: "refuse" } as const]) {
+      assert.equal(openPush(rules), null);
     }
   });
 });

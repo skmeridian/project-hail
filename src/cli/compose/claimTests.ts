@@ -19,7 +19,7 @@ import type { ReportFormat } from "./testReport.js";
 
 type Observed = FixClaimObservation["run"];
 /** How one run of the test ended, and whether the runner reported its file as failed to load. */
-type RunOutcome =
+export type RunOutcome =
   | Exclude<Observed, { kind: "passed" | "not-found" }>
   | { readonly kind: "passed"; readonly testsRun: number }
   | { readonly kind: "not-found"; readonly fileFailed: boolean };
@@ -63,6 +63,24 @@ export function claimSettingsFor(config: HailConfig, repo: RepoRef): ClaimSettin
     harnessPaths: found.fix.harness_paths,
     testPaths: found.fix.test_paths,
   };
+}
+
+/** One test to run, and the job it runs for. */
+export type TestTarget = Omit<ClaimedTest, "sha" | "startHead">;
+
+/** Runs of one test in the files of different commits. */
+export interface TestRuns {
+  /**
+   * Runs the test in the files of `commit`, with the base branch's harness;
+   * null without the test's file there. `harnessChanged`: the commit's own
+   * harness, or a file of `more`, was a different one.
+   */
+  at(
+    commit: string,
+    ...more: TreeOverlay[]
+  ): Promise<{ readonly outcome: RunOutcome; readonly harnessChanged: boolean } | null>;
+  /** Whether a file decides how the test runs. The test itself never does. */
+  isHarness(file: string): boolean;
 }
 
 /** What {@link createClaimTestRunner} needs. */
@@ -124,21 +142,14 @@ async function packageRootOf(repoDir: string, test: string): Promise<string> {
 }
 
 /**
- * Builds the runner that checks a `fixed` claim by running the test it names.
+ * Builds what runs one named test in the files of a commit.
  *
  * Invariants:
  * - Only the named test's result counts, as the runner's own report file
  *   states it. Not the exit code, not the console output, not other tests.
  * - What decides how tests run (`harnessPaths`) is the base branch's, not the
- *   pull request's. When the pull request changes any of it, a result other
- *   than a pass says nothing about the claim.
- * - A test that fails on the base too says nothing about the claim either.
- * - A pass counts only when the same test failed without the fix: on the
- *   commit the fix started from, with the test files of the claimed commit
- *   on top. A file the runner reports as failed to load there counts as
- *   failed. A runner that did not start, or that names neither the test nor
- *   its file, leaves it untold.
- * - The command is the operator's. The claim fills placeholders only.
+ *   pull request's.
+ * - The command is the operator's. The target fills placeholders only.
  * - It runs in a clean tree (see `withCleanTree`), with the agents'
  *   environment allowlist and no agent key, under a time limit, and its
  *   whole process tree is gone before this resolves. A command that could not
@@ -146,16 +157,18 @@ async function packageRootOf(repoDir: string, test: string): Promise<string> {
  *
  * The code under test is the pull request's and runs with the account of the
  * worker, so a pass is evidence and not proof.
+ *
+ * @returns null for a test that no command of the repository covers
  */
-export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest {
-  const { log, platform } = options;
+export function createTestRuns(options: ClaimTestOptions): (target: TestTarget) => TestRuns | null {
+  const { platform } = options;
 
   /** Runs one command to its end. True or false: it finished, with that success. Null: it did not. */
   const runOne = async (
     command: HostCommand,
     cwd: string,
     env: Readonly<Record<string, string>>,
-    { jobId, signal, onActivity }: ClaimedTest,
+    { jobId, signal, onActivity }: TestTarget,
     onLeft: () => void,
   ): Promise<boolean | null> => {
     // Output is progress: without it a long run looks like a job that hangs. It is not a result.
@@ -167,7 +180,7 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
 
   const runIn = async (
     tree: CleanTree,
-    claim: ClaimedTest,
+    claim: TestTarget,
     setup: readonly HostCommand[],
     command: ClaimTestCommand,
   ): Promise<RunOutcome> => {
@@ -187,8 +200,9 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
     if ((await runOne({ ...command, run }, cwd, env, claim, tree.leave)) === null) {
       return broken("the test did not finish");
     }
-    const tests = await readReport(command.report, report);
-    if (tests === null) return broken("the test runner wrote no readable report");
+    const written = await readReport(command.report, report);
+    if (written === null) return broken("the test runner wrote no readable report");
+    const { tests } = written;
     const ran = testsNamed(tests, claim.testName, file).filter(
       (test) => test.outcome !== "skipped",
     );
@@ -197,33 +211,66 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
     return { kind: failed ? "failed" : "passed", testsRun: ran.length };
   };
 
+  return (target) => {
+    const { setup, tests, harnessPaths } = options.settingsFor(target.workspace.repo);
+    const command = tests.find(({ files }) => pathMatcher(files)(target.test));
+    if (command === undefined) return null;
+    const matchesHarness = pathMatcher(harnessPaths);
+    const isHarness = (file: string): boolean => file !== target.test && matchesHarness(file);
+    const harness: TreeOverlay = { from: target.base, covers: isHarness };
+    return {
+      isHarness,
+      at: (commit, ...more) =>
+        withCleanTree(options, { ...target, commit, overlays: [harness, ...more] }, async (tree) =>
+          (await isFile(path.join(tree.repoDir, ...target.test.split("/"))))
+            ? {
+                outcome: await runIn(tree, target, setup, command),
+                harnessChanged: tree.overlaid.length > 0,
+              }
+            : null,
+        ).catch((error: unknown) => {
+          if (!(error instanceof LinkLeadsOutError)) throw error;
+          options.log.event("claim.refused", { reason: "link-leads-out", link: error.link });
+          return {
+            outcome: { kind: "infra-error" as const, detail: error.message },
+            harnessChanged: false,
+          };
+        }),
+    };
+  };
+}
+
+/**
+ * Builds the runner that checks a `fixed` claim by running the test it names.
+ *
+ * Invariants:
+ * - The invariants of {@link createTestRuns} hold for every run.
+ * - When the pull request changes what decides how tests run, a result other
+ *   than a pass says nothing about the claim.
+ * - A test that fails on the base too says nothing about the claim either.
+ * - A pass counts only when the same test failed without the fix: on the
+ *   commit the fix started from, with the test files of the claimed commit
+ *   on top. A file the runner reports as failed to load there counts as
+ *   failed. A runner that did not start, or that names neither the test nor
+ *   its file, leaves it untold.
+ */
+export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest {
+  const { log } = options;
+  const runsOf = createTestRuns(options);
+
   return async (claim) => {
-    const { setup, tests, harnessPaths, testPaths } = options.settingsFor(claim.workspace.repo);
-    const command = tests.find(({ files }) => pathMatcher(files)(claim.test));
-    if (command === undefined) {
+    const runs = runsOf(claim);
+    if (runs === null) {
       log.event("claim.not-run", { reason: "no-command", repo: claim.workspace.repo.slug });
       return { kind: "not-run" };
     }
-    const matchesHarness = pathMatcher(harnessPaths);
-    const isTest = pathMatcher(testPaths);
-    const isHarness = (file: string): boolean => file !== claim.test && matchesHarness(file);
-    const harness: TreeOverlay = { from: claim.base, covers: isHarness };
+    const isTest = pathMatcher(options.settingsFor(claim.workspace.repo).testPaths);
     const testFiles: TreeOverlay = {
       from: claim.sha,
-      covers: (file) => file === claim.test || (isTest(file) && !isHarness(file)),
+      covers: (file) => file === claim.test || (isTest(file) && !runs.isHarness(file)),
     };
-    let harnessChanged = false;
-    /** Runs the test in the files of `commit`, with the base branch's harness; null without that file. */
-    const runAt = (commit: string, ...more: TreeOverlay[]): Promise<RunOutcome | null> =>
-      withCleanTree(options, { ...claim, commit, overlays: [harness, ...more] }, async (tree) => {
-        if (commit === claim.sha) harnessChanged = tree.overlaid.length > 0;
-        const exists = await isFile(path.join(tree.repoDir, ...claim.test.split("/")));
-        return exists ? runIn(tree, claim, setup, command) : null;
-      }).catch((error: unknown): RunOutcome => {
-        if (!(error instanceof LinkLeadsOutError)) throw error;
-        log.event("claim.refused", { reason: "link-leads-out", link: error.link });
-        return { kind: "infra-error", detail: error.message };
-      });
+    const runAt = async (commit: string, ...more: TreeOverlay[]): Promise<RunOutcome | null> =>
+      (await runs.at(commit, ...more))?.outcome ?? null;
     /** Whether the test, as the fixer left it, fails on the code the fix started from. */
     const failsWithoutFix = async (): Promise<boolean | null> => {
       const old = await runAt(claim.startHead, testFiles);
@@ -235,8 +282,9 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
       return (await runAt(claim.startHead))?.kind === "failed";
     };
 
-    const run = await runAt(claim.sha);
-    if (run === null) return { kind: "not-found" };
+    const claimed = await runs.at(claim.sha);
+    if (claimed === null) return { kind: "not-found" };
+    const { outcome: run, harnessChanged } = claimed;
     if (run.kind === "passed") return { ...run, failedBefore: await failsWithoutFix() };
     if (run.kind === "infra-error" || run.kind === "not-run") return run;
     if (harnessChanged) {

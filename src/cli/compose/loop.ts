@@ -141,7 +141,7 @@ export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): 
     mode: merge.mode,
     strategy: merge.strategy,
     deleteBranch: merge.delete_branch,
-    protectedBranches: [],
+    protectedBranches: merge.protected_branches,
     titleTemplate: template(merge.title_template, "{title} (#{number})", repo),
     bodyTemplate: template(merge.body_template, "", repo),
     trailers: [],
@@ -158,6 +158,7 @@ export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): 
     externalWaitMs: externalWaitMs(config, repo),
     externalReviewRequired: reviewStagesOf(repo).external === "required",
     allowUnreviewed: merge.allow_unreviewed,
+    retryTag: repo.commands.retry,
   };
 }
 

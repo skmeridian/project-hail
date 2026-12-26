@@ -1,0 +1,1 @@
+Added: `hail worker --time-limit <duration>` for a host that ends a process after a time. The worker claims only jobs that still fit, counted from the start of the process, and then ends by itself. It refuses to start when a kind of job it offers could never fit, and says how much time is needed.

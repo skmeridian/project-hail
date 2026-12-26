@@ -336,6 +336,7 @@ export interface ReviewDismissal {
 export interface ThreadReply extends EditState {
   /** Tells this reply from every other one on the pull request. Absent only when the forge gave none. */
   readonly id?: string;
+  /** Null when the forge says there is no author any more: a deleted account, a removed app. A read that failed throws. */
   readonly author: Actor | null;
   readonly body: string;
   readonly published: boolean;
@@ -387,6 +388,8 @@ export type CheckConclusion =
 
 /** One named result at a commit: a check run, a commit status, a pipeline job, a build policy. */
 export interface CheckRun {
+  /** Why `sourceId` is missing, when the host knows the producer and does not vouch for it. */
+  readonly otherWorkflow?: OtherWorkflow;
   readonly name: string;
   readonly status: CheckStatus;
   readonly conclusion?: CheckConclusion;
@@ -394,6 +397,8 @@ export interface CheckRun {
   readonly source?: string;
   /** The pipeline or workflow run it belongs to, when there is one. */
   readonly pipelineId?: string;
+  /** What `Checks.annotations` reads its remarks by. Absent: it has none to read. */
+  readonly annotationsId?: string;
   readonly url?: string;
   readonly completedAt?: IsoTime;
   /** The commit the result is for. A result for another commit says nothing about the head. */
@@ -414,6 +419,37 @@ export interface CheckRun {
   readonly required?: boolean;
 }
 
+/** A remark a check attached to a place in the commit it tested. Untrusted text, not redacted. */
+export interface CheckAnnotation {
+  /** A path in the repository, as the check wrote it. */
+  readonly path: string;
+  readonly line?: number;
+  readonly level: "failure" | "warning" | "notice" | "unknown";
+  readonly title?: string;
+  readonly message?: string;
+}
+
+/**
+ * A result from a commit with another version of its workflow file than the default
+ * branch has now, or with one that branch does not have.
+ *
+ * Invariant: this explains why the result does not count. It is never a reason
+ * to count it, so nothing may use `withheldSourceId` as a producer.
+ */
+export interface OtherWorkflow {
+  /** The `sourceId` the result would have. */
+  readonly withheldSourceId: string;
+  /** The workflow file. Untrusted text; quote it. */
+  readonly path: string;
+  /** The branch whose version was compared: the default branch. Absent when a commit was given instead. */
+  readonly branch?: string;
+  /**
+   * Which side changed the file since the two parted. `head`: the commits that
+   * were checked, whatever the branch did. `branch`: only the branch. Absent: not known.
+   */
+  readonly changedBy?: "head" | "branch";
+}
+
 /**
  * Reduces check results to the ones that count: for each `(sourceId, name)`
  * only the newest attempt, and only results that state they are for `head`.
@@ -427,7 +463,8 @@ export function currentChecks(checks: readonly CheckRun[], head: Sha): CheckRun[
   const newest = new Map<string, CheckRun>();
   for (const check of checks) {
     if (check.headSha === undefined || check.headSha !== head) continue;
-    const key = JSON.stringify([check.sourceId ?? null, check.name]);
+    const withheld = check.otherWorkflow?.withheldSourceId ?? null;
+    const key = JSON.stringify([check.sourceId ?? null, withheld, check.name]);
     const seen = newest.get(key);
     if (seen === undefined || isNewerCheck(check, seen)) newest.set(key, check);
   }

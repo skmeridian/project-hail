@@ -18,7 +18,8 @@ import { toChecksConfig } from "./loop.js";
 
 /** Counts required checks that have not reported yet as waited for. Pure. */
 function awaitUnreported(result: ChecksVerdict): ChecksVerdict {
-  const late = result.absent.filter((check) => check.detail !== "unbound");
+  const lasting = result.absent.filter(({ detail }) => detail !== undefined);
+  const late = result.absent.filter(({ detail }) => detail === undefined);
   if (late.length === 0) return result;
   return {
     ...result,
@@ -26,7 +27,7 @@ function awaitUnreported(result: ChecksVerdict): ChecksVerdict {
       ? { verdict: "pending" as const, reason: "checks-not-reported" }
       : {}),
     waiting: [...result.waiting, ...late].sort(byNameOrder),
-    absent: result.absent.filter((check) => check.detail === "unbound"),
+    absent: lasting,
   };
 }
 
@@ -92,7 +93,8 @@ function withoutChecks(host: RequiredChecks): RequiredChecks {
  * `host-rules`. A required check that has not reported at this commit
  * is `pending` and listed under `waiting`: it may still start, and
  * `allow_no_checks` is about a repository that names no check. Only a check
- * that waiting cannot bring (it names no producer) stays `missing`.
+ * that waiting cannot bring (it names no producer, or its producer ran another
+ * version of the workflow file) stays `missing`.
  */
 export function requiredChecksOf(
   repo: RepoConfig,
@@ -163,12 +165,15 @@ export async function failingChecksAt(
   return verdict.failing.map(toFailing);
 }
 
-function toFailing(check: Pick<CheckRun, "name" | "url" | "pipelineId">): FailingCheck {
-  const { name, url, pipelineId } = check;
+function toFailing(
+  check: Pick<CheckRun, "name" | "url" | "pipelineId" | "annotationsId">,
+): FailingCheck {
+  const { name, url, pipelineId, annotationsId } = check;
   return {
     name,
     ...(url === undefined ? {} : { url }),
     ...(pipelineId === undefined ? {} : { pipelineId }),
+    ...(annotationsId === undefined ? {} : { annotationsId }),
   };
 }
 

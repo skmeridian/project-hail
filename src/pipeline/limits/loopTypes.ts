@@ -213,6 +213,8 @@ export interface LoopNotice {
   readonly why: string;
   /** What a human can do. Never empty. */
   readonly actions: readonly string[];
+  /** Set when no `extend` lifts it: the limit is at its hard ceiling, or it is a check that no command skips. */
+  readonly atCeiling?: true;
 }
 
 /** The governor's answer. */

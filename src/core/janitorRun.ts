@@ -372,6 +372,7 @@ export async function runJanitor(
   const owners = await readLiveness(deps, resources);
   const openRuns = await readOpenRuns(deps, resources);
   const hosts = await deps.store.listHosts();
+  const hostClock = await deps.store.hostClock();
   const tracked = pathLocators(resources);
   const listings = [];
   for (const [root, state] of states) listings.push(await scanRoot(root, tracked, state));
@@ -380,6 +381,7 @@ export async function runJanitor(
 
   const plan = planJanitor({
     now: (deps.now ?? (() => new Date()))(),
+    hostClock,
     host: deps.host,
     resources,
     owners,

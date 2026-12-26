@@ -12,8 +12,8 @@ import type {
 import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
-import { namedFix } from "../gate/predicates.js";
-import type { ChecksInput, GateInputs, VerifiedFixInput } from "../gate/inputs.js";
+import { namedFix } from "../gate/threadAnswers.js";
+import type { ChecksInput, GateInputs, ScanInput, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
@@ -22,9 +22,7 @@ import { readChangeRequests } from "./changeRequests.js";
 import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import { readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
-import { isDone } from "./effect.js";
 import { readActivity, readChain } from "./externalChain.js";
-import { THREAD_SETTLED_EFFECT } from "./fixAfter.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
@@ -36,6 +34,8 @@ import type { ScanFacts, ScanReading } from "./scan.js";
 import type { UnpushedVulnSource } from "./shadowVulns.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
+import { openRemarksOf, readSettledReplies } from "./threadRecord.js";
+import { readObjections } from "./threadVoices.js";
 import { isFixVerified } from "./verifiedFix.js";
 
 /**
@@ -82,6 +82,11 @@ export interface GateRuleFacts {
   readonly files: Readable<readonly ChangedFile[]>;
   readonly commits: Readable<readonly unknown[]>;
   readonly waivers: Readable<readonly unknown[]>;
+  /**
+   * Whether the change touches a script that CI calls ({@link ScanReading}).
+   * Absent: nobody looked, which is never "no".
+   */
+  readonly scripts?: ScanInput;
 }
 
 /**
@@ -119,6 +124,8 @@ export interface GateFactSources {
    * approval. False saves reading the roles of approvers. Absent: true.
    */
   asksForApproval?(repo: RepoRef): boolean;
+  /** Whether an optional rule of the repository reads the changed files. False saves the request. Absent: true. */
+  rulesReadFiles?(repo: RepoRef): boolean;
   /** The branches Hail merges into besides the default branch, by exact name. */
   baseBranches(repo: RepoRef): readonly string[];
   /** Stable account ids whose reply answers a review thread. */
@@ -242,24 +249,6 @@ async function readVerifiedFixes(
   return verified;
 }
 
-/** The threads with a reply of the bot's that the host recorded as a decline or a deferral. A failed read throws. */
-async function readSettledThreads(
-  deps: GateDeps,
-  scope: Scope,
-  threadKey: string,
-  threads: Readable<readonly ReviewThread[]>,
-  botId: string | null,
-): Promise<readonly string[]> {
-  if (!threads.ok || botId === null) return [];
-  const settled: string[] = [];
-  for (const { id, replies } of threads.value) {
-    if (!replies.some(({ author }) => author?.id === botId)) continue;
-    const row = { threadKey, kind: THREAD_SETTLED_EFFECT, key: id };
-    if (await isDone(deps, scope, row)) settled.push(id);
-  }
-  return settled;
-}
-
 /** Everything one gate decision uses, read in one pass. */
 export interface GateFacts {
   readonly snapshot: PrSnapshot;
@@ -358,6 +347,7 @@ export async function readGateFacts(
   const head = pull.headSha;
   const kept = earlier?.rules.head === head ? earlier : undefined;
   const stages = deps.stages(repo);
+  const reviewed = stages.internal === "required" || stages.external === "required";
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
   const [since, base] = await Promise.all([
     headSince(deps, scope, threadKey, head),
@@ -365,13 +355,19 @@ export async function readGateFacts(
   ]);
   // One read for the holds and for the reviewers.
   const listed = Promise.resolve().then(() => host.comments.list({ kind: "pr", ...ref }));
-  const [approval, standing, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
+  const [approval, standing, mergeability, checks, talk, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
       attempt(() => readChangeRequests(deps, scope, threadKey)),
       attempt(() => host.prs.mergeability(ref)),
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
-      attempt(() => host.threads.list(ref)),
+      attempt(async () => {
+        const list = await host.threads.list(ref);
+        return {
+          list,
+          objections: await readObjections(deps, scope, threadKey, list, people.trustedIds),
+        };
+      }),
       attempt(async (): Promise<BodyTrust> => {
         const [body, holds] = await Promise.all([
           deps.facts.body(pull),
@@ -385,12 +381,14 @@ export async function readGateFacts(
       }),
       attempt(async () => {
         if (stages.internal === "off") return null;
-        return reviewAtHead(deps.verdicts, threadKey, head, writeModeOf(host, repo) === "shadow");
+        const shadow = writeModeOf(host, repo) === "shadow";
+        return reviewAtHead(deps.verdicts, scope, pull, threadKey, shadow);
       }),
       attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
-  const clearTag = scope.settings.tags.clearReview;
-  const changeRequests = standing.ok ? readable({ ...standing.value, clearTag }) : standing;
+  const threads = talk.ok ? readable(talk.value.list) : talk;
+  const { clearReview: clearTag, fix: fixTag } = scope.settings.tags;
+  const changeRequests = standing.ok ? readable({ ...standing.value, clearTag, fixTag }) : standing;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");
@@ -414,7 +412,9 @@ export async function readGateFacts(
   const sources = deps.facts;
   const readRules = async (): Promise<GateRuleFacts> => {
     const [files, commits, waivers] = await Promise.all([
-      attempt(() => host.prs.files(ref)),
+      (sources.rulesReadFiles?.(repo) ?? true)
+        ? attempt(() => host.prs.files(ref))
+        : unreadable("unreadable", "not-asked"),
       wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
       wired(
         sources.ruleWaivers &&
@@ -423,12 +423,13 @@ export async function readGateFacts(
     ]);
     return { head, files, commits, waivers };
   };
-  const rules = kept?.rules ?? (await readRules());
   const readStored = () =>
     decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
   const scans = kept?.scans ?? (await readStored());
+  const { scripts } = scans;
+  const rules = kept?.rules ?? { ...(await readRules()), ...(scripts && { scripts }) };
 
-  const [checksInput, news, pendingInstruction, verifiedFixes, settledThreads] = await Promise.all([
+  const [checksInput, news, pendingInstruction, verifiedFixes, settledReplies] = await Promise.all([
     deps.facts.checks(pull, checks),
     // Without consent nothing is merged, and no command waits to be heard.
     attempt(async () =>
@@ -452,9 +453,13 @@ export async function readGateFacts(
           ? {}
           : { verifiedFixes: kept.inputs.replyAuthors.verifiedFixes }),
       },
-      stages.internal === "required" || stages.external === "required",
+      reviewed,
     ),
-    readSettledThreads(deps, scope, threadKey, threads, botId),
+    readSettledReplies(
+      ...([deps, ctx, scope, pull, threads.ok ? threads.value : []] as const),
+      { ...(kept?.inputs.replyAuthors ?? {}), botId },
+      reviewed,
+    ),
   ]);
 
   return {
@@ -487,7 +492,9 @@ export async function readGateFacts(
       waitingSince: null,
       replyAuthors: {
         ...replyAuthors,
-        settledThreads,
+        settledReplies,
+        objections: talk.ok ? talk.value.objections : [],
+        openRemarks: threads.ok ? openRemarksOf(threads.value, chain, activity) : [],
         ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
       },
       headSince: since,
