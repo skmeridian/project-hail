@@ -7,7 +7,6 @@ import { TransientError } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
-import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import type { ConflictTries } from "../limits/conflictTries.js";
 import { CLEAN_UPDATE_STEP } from "../limits/roundSteps.js";
 import { beforePush } from "../merge/queue.js";
@@ -24,6 +23,7 @@ import {
 } from "./fixAuthor.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import { agentStepDeps } from "./ports.js";
+import { PUSH_NOT_SENT, notePushOutcome, pushUnlessStopped } from "./pushLeave.js";
 import { refusedPush } from "./remoteRefused.js";
 import { endOnOff } from "./runWatch.js";
 import { stopNotice, stopWith } from "./shared.js";
@@ -252,7 +252,8 @@ async function stillOwned({ kit, target }: Update): Promise<void> {
 /**
  * The last look before the push, and before checks that run code of the pull
  * request: everything that could speak against it is read again. Null when the
- * update may be pushed.
+ * update may be pushed. The push then inspects the commits. When they are
+ * about to leave, consent, an unhandled `off` and holds are read once more.
  *
  * Invariant: whatever cannot be read throws, so an unknown answer pushes nothing.
  */
@@ -293,6 +294,21 @@ export async function noLongerWanted(
 }
 
 /**
+ * Consent, an unhandled `off` and holds, read when a live push is about to
+ * leave. The same functions as {@link noLongerWanted}, in the same order.
+ * Whatever cannot be read throws, so the push is not sent.
+ */
+async function leavingLook(update: Update): Promise<OutcomeWithFollowUps | null> {
+  const { kit, ctx, target, threadKey } = update;
+  const { host, pr } = target;
+  const fresh = await host.prs.get(pr);
+  const held = await onHold(update, fresh);
+  if (held !== null) return held;
+  await endOnOff(kit, ctx, target, threadKey);
+  return consentStop(kit, ctx, UPDATE_SKIPPED_EVENT, pr);
+}
+
+/**
  * Everything between a merge commit and its arrival on the code host.
  * `resolvedBy` names the agents that wrote part of it; none for a merge the
  * host made alone.
@@ -321,15 +337,22 @@ export async function pushMerge(
     await recordAuthors(agent, target, threadKey, merged.head, authors, headSha);
   }
   await markDone(kit, target, key, detail);
-  const push = await withFurtherSendCheck(
+  const ended = { ...key, kind: FIX_PUSH_OUTCOME_EFFECT };
+  // As for a fix: a push that did not leave must not look like one nobody knows the end of
+  // (`headAuthors`). An update the host made alone needs no outcome there.
+  const settles = live && resolved !== null;
+  const sent = await pushUnlessStopped(
     () => stillOwned(update),
+    live,
+    () => leavingLook(update),
     () => checkout.push(live ? "send" : "dry-run"),
+    () => (settles ? notePushOutcome(kit, target, ended, PUSH_NOT_SENT) : Promise.resolve()),
   );
+  if (!sent.sent) return sent.outcome;
+  const push = sent.value;
   ctx.log.event("update.push", { outcome: push.kind, ...detail });
-  if (live && resolved !== null && push.kind !== "unknown") {
-    // As for a fix: a push that was refused must not look like one nobody knows the end of (`headAuthors`).
-    const ended = { ...key, kind: FIX_PUSH_OUTCOME_EFFECT };
-    await markDone(kit, target, ended, { outcome: push.kind });
+  if (settles && push.kind !== "unknown") {
+    await notePushOutcome(kit, target, ended, push.kind);
   }
   switch (push.kind) {
     case "pushed":
