@@ -21,9 +21,13 @@ export interface OpenCall {
 export class OpenCalls {
   private readonly calls: OpenCall[] = [];
 
-  /** The call that has been open longest, or undefined when none is. */
+  /**
+   * The call that has been open longest, or undefined when none is. One that
+   * says what it does goes before one that does not: that is a wrapper, and
+   * what the agent waits for is inside it.
+   */
   get oldest(): OpenCall | undefined {
-    return this.calls[0];
+    return this.calls.find((call) => call.input !== undefined) ?? this.calls[0];
   }
 
   /** Feeds one event. Returns the call a result ended, when it is known. */

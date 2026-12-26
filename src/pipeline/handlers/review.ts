@@ -51,6 +51,7 @@ import { baseDetail, presentBase, readReviewedBase, reviewedBaseOf } from "./rev
 import { leftBehind, openSubject, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
 import { afterShadowReview, toShadowGate, unpushedReviewJob } from "./shadowLoop.js";
 import type { ReviewSubject } from "./reviewSubject.js";
+import { watchRuns } from "./runWatch.js";
 
 /** The step name under which unusable review results are counted per head. */
 export const REVIEW_STEP = "review";
@@ -94,7 +95,7 @@ async function runReview(
       scratchDir: checkout.scratchDir,
       workspaceId: checkout.workspaceId,
       headSha: subject.headSha,
-      signal: ctx.signal,
+      watch: watchRuns(deps.kit, ctx),
       onActivity: () => ctx.activity(),
       onProcessLeft: () => {
         processLeft = true;

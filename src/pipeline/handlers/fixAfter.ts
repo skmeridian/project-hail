@@ -398,6 +398,7 @@ export function renderFixSummary(
   unanswered: readonly string[],
   settings: AgentStepSettings,
   pushed = true,
+  unstable: readonly string[] = [],
 ): string {
   const id = cleanId;
   const lines = [
@@ -413,6 +414,13 @@ export function renderFixSummary(
   for (const claim of judged) lines.push(`- ${statement(claim)}`);
   if (unanswered.length > 0) {
     lines.push("", `Not answered by the fixer: ${unanswered.map(id).join(", ")}`);
+  }
+  if (unstable.length > 0) {
+    const names = unstable.map((name) => JSON.stringify(name)).join(", ");
+    lines.push(
+      "",
+      `Failed first and passed when run again on the same commit, so not reliable: ${names}`,
+    );
   }
   return lines.join("\n");
 }

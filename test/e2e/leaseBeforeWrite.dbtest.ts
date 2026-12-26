@@ -104,7 +104,7 @@ describe("a worker that lost its job to another one", () => {
         processHost: createNodeProcessHost(),
         tracker: new MemoryResourceTracker(),
         platform: process.platform,
-        settingsFor: () => ({ setup: [], commands: [], maxOutputChars: 0 }),
+        settingsFor: () => ({ setup: [], commands: [], maxOutputChars: 0, recheckMs: 0 }),
       },
     });
     const hooks = {

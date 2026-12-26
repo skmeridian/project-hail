@@ -230,11 +230,15 @@ describe("composeScans", () => {
       const { unpushedVulns } = await compose(audited(), { db });
       return unpushedVulns.sameInput("octo-org/widgets#7", "f".repeat(40), pull.headSha);
     };
-    assert.equal(await same(["src/a.ts", "docs/deps.md"]), true);
-    assert.equal(await same(["src/a.ts", "tools/package.json"]), false);
-    assert.equal(await same(["src/a.ts"], 501), false, "the list was cut");
+    assert.equal(await same(["README.md", "docs/deps.MD", "docs/press.png"]), true);
+    assert.equal(await same(["README.md", "tools/package.json"]), false);
+    assert.equal(await same(["README.md"], 501), false, "the list was cut");
     assert.equal(await same(null), false, "nothing is on record");
-    for (const file of ["package-lock.json", "a/pnpm-lock.yaml", "go.mod", "Cargo.lock"]) {
+    // Nobody has to list a lockfile: also one of a tool that does not exist yet is an input.
+    for (const file of ["Pipfile.lock", "bun.lock", "gradle.lockfile", "docs/constraints.txt"]) {
+      assert.equal(await same(["README.md", file]), false, file);
+    }
+    for (const file of ["widget-press.lock", "src/a.ts", "Makefile", "a.md/go.mod", "x.md.lock"]) {
       assert.ok(isAuditInput(file), file);
     }
   });
