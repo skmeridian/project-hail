@@ -6,6 +6,7 @@ import { tailBytes } from "../../../src/forge/logTail.js";
 import { failureLogText, plainLogText } from "../../../src/pipeline/checks/index.js";
 import { SecretValueRegistry } from "../../../src/secrets/index.js";
 import { inventedValue } from "../../fakes/secrets.js";
+import { assertLinear } from "../../util/growth.js";
 
 const ESC = "\u001b";
 const known = inventedValue("ci-log", 24);
@@ -119,6 +120,12 @@ describe("failureLogText", () => {
     const log = "=== job lint (1) ===\nerror: lint\n=== job build (2) ===\nerror: build\n";
     assert.equal(prepare(log), "=== job build (2) ===\nerror: build");
     assert.match(prepare(log, 1_000, "deploy"), /error: lint[\s\S]*error: build/u);
+  });
+
+  it("reads a log in time that grows with its length", () => {
+    const read = (log: string) => prepare(`${log}!-----END RSA PRIVATE KEY-----`, 1_000);
+    assertLinear(read, ["A", "A!", "\uFFFD", "\uFFFD!", "=\n", "-----END RSA PRIVATE KEY-----"]);
+    assertLinear((log) => prepare(`${log}!`, log.length * 3 - 1), ["\uFFFD"]);
   });
 
   it("has nothing to show for a log that holds no visible text", () => {

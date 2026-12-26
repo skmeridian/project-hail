@@ -15,7 +15,7 @@ import type { WorkRootLayout } from "../../workspace/paths.js";
 import type { ClaimedTest, RunClaimedTest } from "./checkouts.js";
 import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { HostCommand, HostCommandDeps } from "./hostCommands.js";
-import { fileFailed, parseReport, testsNamed } from "./testReport.js";
+import { fileFailed, GROUP_SEPARATOR, parseReport, testsNamed } from "./testReport.js";
 import type { ReportFormat } from "./testReport.js";
 
 type Observed = FixClaimObservation["run"];
@@ -75,7 +75,7 @@ export interface ClaimTestOptions extends HostCommandDeps {
 }
 
 /** The test's own name, without the groups a runner prints before it. */
-const ownName = (name: string): string => name.split(/\s+[>›]\s+/u).at(-1) ?? name;
+const ownName = (name: string): string => name.split(GROUP_SEPARATOR).at(-1) ?? name;
 
 /**
  * Fills the placeholders of a configured command. Pure.
