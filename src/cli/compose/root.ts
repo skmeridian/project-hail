@@ -364,7 +364,7 @@ export async function composeWorker(
     agentStep,
     mergeStep: composeGateStep({
       ...{ config, forges, db, effects, clock, log, scans, runtimeConfig },
-      registry: secrets,
+      ...{ registry: secrets, mergeLine: state.mergeLine },
     }),
     metrics: {
       inc: (name, labels, value) => {

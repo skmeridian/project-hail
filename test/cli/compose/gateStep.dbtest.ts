@@ -12,6 +12,7 @@ import { openTestDb, testDatabaseUrl } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { MemoryMergeLine } from "../../fakes/memoryMergeLine.js";
 import { testContext } from "../support.js";
 
 const skip = process.env["HAIL_TEST_DATABASE_URL"] === undefined;
@@ -34,6 +35,7 @@ describe("the operator's stop, as the worker's merge step reads it", { skip }, (
       runtimeConfig: new PgRuntimeConfigStore(db),
       registry: { spans: () => [] },
       effects: { get: unasked },
+      mergeLine: new MemoryMergeLine(new FakeClock()),
     }).facts;
 
   it("follows `hail kill-switch` at once, in both directions", async () => {

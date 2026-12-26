@@ -261,6 +261,30 @@ Two rules keep this safe:
 - **A branch update is a merge of the base into the head. Never a rebase, never a force-push.** A review binds to a commit, and history that was reviewed is not rewritten.
 - **A branch is updated only at the review/gate point,** never in reaction to every push to the base. A new head voids the review; updating on every base push would make busy pull requests invalidate each other without end. After an update, the approval either carries (when the update is provably a clean merge that does not touch the pull request's files) or the head is reviewed again. **Carrying is not built yet:** today every update needs a new review and a new approval, whatever `approval.carry_on_base_merge` says.
 
+## The merge order
+
+Two pull requests that change the same files cost more when they become ready together: the first one merges, the second one is behind or in conflict, is updated and has to be reviewed again. So they take turns. A pull request that is about to merge, or to be brought up to date for it, waits (`merge-turn`) while another one for the same base branch that changes the same file was ready first and is on its way.
+
+- **Ready first goes first.** Everybody waits only for one that was ready earlier, so two never wait for each other. Only the one in front is brought up to date with the base; those behind it are not.
+- **An hour at most** (`queue.conflict_wait`), counted from when the turn of the one in front came. Then it is skipped and the next one goes ahead, one and not all. Nobody waits longer than that time for each one before it.
+- **Only one that a machine still works on keeps its place:** a running check, a review of the new commit. Whoever needs a fix or a person holds nobody back. The one in front leaves the line then, and when it is merged, closed, on hold, pointed at another base branch or no longer opted in. Those behind it look again at once, and also when it gets a new commit. It comes back at the end.
+- **One that waits gets no comment.** `hail status` says it: "It waits for #12, which changes the same files." Only the one that was skipped is told so, once.
+- **It is an order, not a safety rule.** It never lets anything merge that the gate would not. Files that cannot be read count as shared; when the order itself cannot be read, the merge goes ahead.
+
+It works in live mode and for `merge.mode: direct` only: a merge queue has an order of its own, and in the other modes Hail merges nothing.
+
+**What it costs.** Nothing at the code host for a pull request that is alone in the line. With others in front: one read of its own changed files, where no rule has read them already, one for each in front whose files are not known yet, and one read of each in front that changes the same files, until one is found that it waits for. While it waits, nothing. A waiting pull request looks again once an hour at most, and that look costs what every look of the gate costs.
+
+A file that everybody only adds lines to makes unrelated pull requests wait for each other. Leave it out:
+
+```yaml
+defaults:
+  queue:
+    conflict_ignore: [CHANGELOG.md]
+```
+
+`conflict_order: serial` lets all pull requests of a base branch take turns, whatever they change; `off` none.
+
 ## Carrying out a plan
 
 The merge is idempotent and verified.

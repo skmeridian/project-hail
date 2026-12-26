@@ -39,6 +39,8 @@ export interface StatusFacts {
     readonly reason: string;
     readonly since: Date;
     readonly until: Date | null;
+    /** Of a wait for a turn: who goes first, and whether both change the same files for certain. */
+    readonly front?: { readonly number: number; readonly shared: boolean } | null;
   } | null;
   /** The stop that was announced at this head, in this mode. */
   readonly stop: {
@@ -379,7 +381,11 @@ function answer(facts: StatusFacts, now: number): Answer {
   const over = wait?.until != null && now - wait.until.getTime() > OVERDUE_MS;
   if (wait !== null && !over) {
     const next = { step: "looking again", at: wait.until };
-    return { ...because("waiting", wait.reason, wait.since, false), next };
+    const waiting = because("waiting", wait.reason, wait.since, false);
+    const { front } = wait;
+    if (front == null) return { ...waiting, next };
+    const which = front.shared ? "which changes the same files" : "which was ready first";
+    return { ...waiting, cause: `It waits for #${String(front.number)}, ${which}.`, next };
   }
   // The notice that ends the wait is on its way.
   if (wait !== null && job !== null) return planned(job);

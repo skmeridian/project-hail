@@ -29,6 +29,7 @@ import { FakeClock } from "../../fakes/clock.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryEffectLedger } from "../../fakes/handlerStores.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { MemoryMergeLine } from "../../fakes/memoryMergeLine.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
 import { passingInputs } from "../../pipeline/gate/fixtures.js";
 import { snapshot } from "../../policy/fixtures.js";
@@ -65,6 +66,7 @@ function step(
   return composeGateStep({
     ...{ config, forges, db: {} as Db, clock: new FakeClock(), log: new MemoryLogger() },
     ...{ scans, runtimeConfig, registry, effects },
+    mergeLine: new MemoryMergeLine(new FakeClock()),
   });
 }
 
@@ -225,6 +227,22 @@ describe("composeGateStep", () => {
     const unlisted = { forgeId: "main", slug: "octo-org/other" };
     assert.throws(() => gateFor(unlisted, rules), GatePartUnavailableError);
     assert.throws(() => gateFor({ ...REPO, forgeId: "other" }, rules), GatePartUnavailableError);
+  });
+
+  it("lets those that share a file take turns, for an hour, unless the repository says otherwise", () => {
+    const orderOf = (queue?: Raw) => {
+      const { gateFor, mergeLine } = step(configured(queue === undefined ? {} : { queue }));
+      assert.ok(mergeLine !== undefined);
+      const order = gateFor(REPO, { head: "", files: null, commits: null } as never)?.order;
+      const ignored = ["CHANGELOG.md", "docs/CHANGELOG.md", "a.ts"].map(order?.ignores ?? String);
+      return [order?.order, order?.maxWaitMs, ignored];
+    };
+    assert.deepEqual(orderOf(), ["overlap", 3_600_000, [false, false, false]]);
+    const own = { conflict_order: "serial", conflict_wait: "20m" };
+    assert.deepEqual(orderOf({ ...own, conflict_ignore: ["CHANGELOG.md"] }), [
+      ...["serial", 1_200_000],
+      [true, true, false],
+    ]);
   });
 
   it("puts the optional rules and the required approvals in the gate, after what is always on", () => {

@@ -76,6 +76,7 @@ describe("composeExternalReviewers", () => {
         runtimeConfig: { get: unused },
         registry: { spans: () => [] },
         effects: { get: unused },
+        mergeLine: new MemoryMergeLine(clock),
       };
       const input = { config, forges, clock, log, db: NO_DB, ...elsewhere };
       const { externalReview, gateFor } = composeGateStep(input);
