@@ -396,15 +396,16 @@ export function fakeMergeQueue(world: World): MergeQueue {
       if (queue === null) return Promise.resolve(null);
       const { queueOrder, queueCut } = world.repo(ref.repo);
       const place = queueOrder.indexOf(ref.number);
-      const ahead = queueOrder
-        .slice(0, Math.max(0, place))
-        .map((number) => world.pr({ ...ref, number }))
-        .filter((other) => other.queue !== null && other.pr.baseBranch === pr.baseBranch)
-        .map((other) => ({
-          ...{ pr: other.pr.ref, headSha: other.pr.headSha, commit: other.queueCommit },
-        }));
+      const queued = (numbers: readonly number[]) =>
+        numbers
+          .map((number) => world.pr({ ...ref, number }))
+          .filter((other) => other.queue !== null && other.pr.baseBranch === pr.baseBranch);
+      const ahead = queued(queueOrder.slice(0, Math.max(0, place))).map((other) => ({
+        ...{ pr: other.pr.ref, headSha: other.pr.headSha, commit: other.queueCommit },
+      }));
+      const behind = place < 0 ? [] : queued(queueOrder.slice(place + 1)).map((o) => o.pr.ref);
       return Promise.resolve({
-        ...{ id: queue.id ?? "", headSha: pr.headSha, commit: queueCommit, ahead },
+        ...{ id: queue.id ?? "", headSha: pr.headSha, commit: queueCommit, ahead, behind },
         complete: !queueCut,
       });
     },

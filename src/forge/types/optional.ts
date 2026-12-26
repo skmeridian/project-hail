@@ -116,6 +116,8 @@ export interface QueueLine {
   /** The commit the queue built and tests, or null while there is none. */
   readonly commit: Sha | null;
   readonly ahead: readonly QueuedAhead[];
+  /** The pull requests behind it, as far as the list says: what the queue built for them holds this one too. */
+  readonly behind: readonly PrRef[];
   /** False when the list came back cut off or with a gap: more may be ahead than `ahead` says. */
   readonly complete: boolean;
 }

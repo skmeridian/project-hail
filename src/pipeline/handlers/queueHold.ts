@@ -65,6 +65,25 @@ export async function lookAtQueueNow(
   return [executeJob(threadKey, at)];
 }
 
+/**
+ * The job that looks at a followed entry now, beside the look planned for
+ * later. Empty when none is planned: nobody follows it, or it is looked at now.
+ *
+ * Invariant: the planned look stays, so nothing is lost when the caller ends
+ * without storing this job. That is what lets another thread's job ask for it.
+ * The woken look plans the next one under the usual key, which joins the two.
+ */
+export async function wakeLook(
+  deps: Pick<HandlerDeps, "jobs">,
+  threadKey: string,
+): Promise<NewJob[]> {
+  const planned = await plannedLook(deps, threadKey);
+  if (planned === undefined) return [];
+  const { kind, payload } = planned;
+  const head = typeof payload["headSha"] === "string" ? payload["headSha"] : "";
+  return [{ kind, threadKey, dedupeKey: `${threadKey}:run.merge:look-now:${head}`, payload }];
+}
+
 /** What keeps a queued pull request from merging: a hold, a person's standing request for changes, a review thread, or another base branch. */
 type Held = "held" | "requested" | "threads" | "rebased";
 

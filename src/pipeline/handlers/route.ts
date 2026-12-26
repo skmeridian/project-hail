@@ -24,7 +24,9 @@ import { noteBase } from "./baseSeen.js";
 import { arriveAtHead } from "./commandTime.js";
 import { descriptionHold } from "./holds.js";
 import { requestsThatStart } from "./requestStart.js";
-import { lookAtQueueNow } from "./queueHold.js";
+import { isExecuteJob, lookForGate } from "./gate.js";
+import { publishes } from "./queueCheck.js";
+import { lookAtQueueNow, plannedLook, wakeLook } from "./queueHold.js";
 import { withdrawReviewCheck } from "./reviewCheck.js";
 import { lookAtReviewCheck, REVIEW_LOOK_MS } from "./reviewLook.js";
 import { firstStage, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
@@ -246,6 +248,27 @@ function reviewLook(
   return Promise.resolve([]);
 }
 
+/**
+ * The look at a merge-queue entry that nobody follows yet: a person queued the
+ * pull request after the gate had stopped, or while it waits. The queue waits
+ * for Hail's own check, and whatever carries the thread does not look there.
+ * Any event plans it, so a lost one is made up for by the next.
+ */
+async function lookAtNewEntry(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  scope: Scope,
+  threadKey: string,
+  pr: PullRequest,
+): Promise<NewJob[]> {
+  if (pr.inMergeQueue !== true || !publishes(scope)) return [];
+  if ((await plannedLook(deps, threadKey)) !== undefined) return [];
+  // A job that merges, or looks right now, plans the next look itself.
+  const others = await otherLiveJobs(deps, ctx.job);
+  if (others.some(({ kind, payload }) => kind === "run.merge" && isExecuteJob(payload))) return [];
+  return [lookForGate(threadKey, pr.headSha)];
+}
+
 async function routeConsented(
   deps: HandlerDeps,
   ctx: HandlerContext,
@@ -319,6 +342,8 @@ async function routeConsented(
   if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarkers).length > 0) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
   }
+  // The queue's commit was built for the earlier base: what Hail said there goes back now.
+  if (rebased) followUps = [...followUps, ...(await wakeLook(deps, threadKey))];
   if (ctx.job.kind === "review" && followUps.length === 0) {
     // A request may start the fixer. The gate decides that, unless a job of the thread leads there anyway.
     const idle = (await otherLiveJobs(deps, ctx.job)).length === 0;
@@ -331,6 +356,7 @@ async function routeConsented(
     // Every opted-in open pull request is carried by a job, a wait with an expiry or a terminal notice.
     throw new Error("routing left an opted-in pull request with no job, wait or notice");
   }
+  const entry = await lookAtNewEntry(deps, ctx, scope, threadKey, pr);
   // The follow-ups are stored with this job's ending: the last look before they exist.
   await allowed();
   ctx.log.event("route.done", { head, state, moved, fresh, rebased, resumed });
@@ -340,7 +366,7 @@ async function routeConsented(
       followUps.length > 0 ? `enqueued ${followUps[0]?.kind ?? ""}` : `carried by a ${state}`,
     reason: state,
     // Beside whatever carries the thread: an answer can come after the reviews had passed.
-    followUps: [...followUps, ...(await reviewLook(deps, ctx, scope, threadKey))],
+    followUps: [...followUps, ...entry, ...(await reviewLook(deps, ctx, scope, threadKey))],
   };
 }
 

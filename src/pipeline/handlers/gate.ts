@@ -100,7 +100,7 @@ export function executeJob(threadKey: string, head: string): NewJob {
  * go on. Somebody else queued the pull request, and the queue waits for Hail's
  * own check, which is about the reviews and not about the whole gate.
  */
-function lookForGate(threadKey: string, head: string): NewJob {
+export function lookForGate(threadKey: string, head: string): NewJob {
   const job = executeJob(threadKey, head);
   return { ...job, payload: { ...job.payload, waitsFor: FOLLOWS_QUEUE, [LOOK_FOR_GATE]: true } };
 }

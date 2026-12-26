@@ -59,13 +59,14 @@ describe("GitHub merge queue", () => {
     };
     const five = { pr: { repo, number: 5 }, headSha: "5".repeat(40), commit: `${"5".repeat(39)}f` };
     const ahead = [five];
-    const full = { id: "MQE_1", headSha: HEAD, commit: BASE, ahead, complete: true };
+    const behind = [{ repo, number: 9 }];
+    const full = { id: "MQE_1", headSha: HEAD, commit: BASE, ahead, behind, complete: true };
     assert.deepEqual(await read(whole, false, { oid: BASE }), full);
     assert.deepEqual(await read(whole, false, null), { ...full, commit: null });
     // The queue has not built the one ahead yet, or GitHub does not say.
     for (const headCommit of [null, undefined]) {
       const unbuilt = [{ ...node("MQE_0", 1, 5), headCommit }, own];
-      const line = { ...full, ahead: [{ ...five, commit: null }] };
+      const line = { ...full, ahead: [{ ...five, commit: null }], behind: [] };
       assert.deepEqual(await read(unbuilt, false, { oid: BASE }), line);
     }
     // More pages, no word about them, a gap, or a list without the entry itself: more may be ahead.
@@ -77,7 +78,12 @@ describe("GitHub merge queue", () => {
       [[whole[0]], false],
     ] as const) {
       const line = await read(nodes, more, { oid: BASE });
-      assert.deepEqual(line, { ...full, complete: false }, JSON.stringify([nodes.length, more]));
+      const known = nodes.length === 1 ? [] : behind;
+      assert.deepEqual(
+        line,
+        { ...full, behind: known, complete: false },
+        JSON.stringify([nodes.length, more]),
+      );
     }
     const { transport, host } = setup();
     transport.onGraphql("entries(first", () => entryReply(HEAD, null));

@@ -137,8 +137,8 @@ async function withoutSuccess(
 ): Promise<StageOutcome> {
   const followed = (outcome.followUps ?? []).length > 0;
   try {
-    const { success } = await takeBackAtQueue(look, facts);
-    return success && !followed ? { ...outcome, followUps: [watchQueue(look)] } : outcome;
+    const { success, behind } = await takeBackAtQueue(look, facts);
+    return withJobs(outcome, [...(success && !followed ? [watchQueue(look)] : []), ...behind]);
   } catch (error) {
     if (!isHostFailure(error) || !followed) throw error;
     look.ctx.log.event("checks.queue-unread", { repo: look.scope.repo.slug, reason: "stopped" });
@@ -209,7 +209,7 @@ async function mergeHead(
           () => settle(run, "queue", { kind: "unknown" }),
           queueLookMs(scope, shown),
         );
-        return withJobs(outcome, [...lostComments(fresh), ...shown.told]);
+        return withJobs(outcome, [...lostComments(fresh), ...shown.told, ...shown.behind]);
       }
       return ended("merge-already-done", "this head was already handled");
     }
@@ -531,12 +531,12 @@ async function refused(
   if (reason === "already-queued") {
     const shown = await showAtQueue(run, facts);
     const next = await followForeign(run, reason, queueLookMs(run.scope, shown));
-    return withJobs(next, [...lostComments(facts), ...shown.told]);
+    return withJobs(next, [...lostComments(facts), ...shown.told, ...shown.behind]);
   }
   const shown = await takeBackAtQueue(run, facts);
   const outcome = await refusedAt(run, refusal, byGate, facts, shown);
   // Where something is in the way, the notice about that is part of the outcome.
-  return shown.blocked ? outcome : withJobs(outcome, shown.told);
+  return withJobs(outcome, [...(shown.blocked ? [] : shown.told), ...shown.behind]);
 }
 
 /** {@link refused}, after the look at Hail's own check in the queue. */

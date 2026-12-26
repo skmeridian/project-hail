@@ -96,13 +96,12 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
     const facts = await readGateFacts(deps, ctx, scope);
     const shown = await showReviews(deps, ctx, scope, facts);
     // The queue may merge on the commit it built before the entry is looked at again.
-    const told =
-      pull.inMergeQueue === false
-        ? []
-        : [
-            ...(facts.newComments?.jobs ?? []),
-            ...(await showAtQueue({ deps, ctx, scope, threadKey: ctx.job.threadKey }, facts)).told,
-          ];
+    const told: NewJob[] = [];
+    if (pull.inMergeQueue !== false) {
+      const { threadKey } = ctx.job;
+      const atQueue = await showAtQueue({ deps, ctx, scope, threadKey }, facts);
+      told.push(...(facts.newComments?.jobs ?? []), ...atQueue.told, ...atQueue.behind);
+    }
     if (shown === "unread") {
       throw new TransientError("the reviews behind Hail's own check could not be read");
     }

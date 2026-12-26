@@ -75,6 +75,7 @@ function lineOf(pr: PrRef, pull: Record<string, unknown>): QueueLine | null {
   const id = reqString(entry, "id", WHAT);
   const position = reqInt(entry, "position", WHAT);
   const ahead: QueuedAhead[] = [];
+  const behind: PrRef[] = [];
   let complete = at(entry, "mergeQueue.entries.pageInfo.hasNextPage") === false;
   let listed = false;
   for (const node of reqArray(entry, "mergeQueue.entries.nodes", WHAT)) {
@@ -82,9 +83,13 @@ function lineOf(pr: PrRef, pull: Record<string, unknown>): QueueLine | null {
       complete = false;
       continue;
     }
-    if (node["id"] === id) listed = true;
-    else if (reqInt(node, "position", WHAT) <= position) {
-      const number = reqInt(node, "pullRequest.number", WHAT);
+    if (node["id"] === id) {
+      listed = true;
+      continue;
+    }
+    const number = reqInt(node, "pullRequest.number", WHAT);
+    if (reqInt(node, "position", WHAT) > position) behind.push({ repo: pr.repo, number });
+    else {
       const headSha = reqSha(node, "pullRequest.headRefOid", WHAT);
       const commit = optSha(node, "headCommit.oid", WHAT) ?? null;
       ahead.push({ pr: { repo: pr.repo, number }, headSha, commit });
@@ -92,7 +97,7 @@ function lineOf(pr: PrRef, pull: Record<string, unknown>): QueueLine | null {
   }
   const headSha = reqSha(pull, "headRefOid", WHAT);
   const commit = optSha(entry, "headCommit.oid", WHAT) ?? null;
-  return { id, headSha, commit, ahead, complete: complete && listed };
+  return { id, headSha, commit, ahead, behind, complete: complete && listed };
 }
 
 /**

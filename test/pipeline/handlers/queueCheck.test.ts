@@ -287,6 +287,112 @@ describe("Hail's own check on the commit of a merge queue", () => {
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
   });
 
+  it("goes at once behind an entry that lost its success, whose own look stays planned", async () => {
+    const s = await succeeded();
+    const { h } = s;
+    const nine = h.addOptedInPr({ number: 9 });
+    h.host.setQueueState(nine.ref, "awaiting_checks");
+    h.host.setQueueCommit(nine.ref, REBUILT);
+    const key = h.threadKey(nine.ref);
+    await h.store.enqueue(followQueue(h.stage, key, nine.headSha, QUEUE_POLL_MS));
+    const looks = async () =>
+      (await h.store.list({ threadKey: key, states: ["queued"], kinds: ["run.merge"] })).map(
+        ({ availableAt }) => Math.max(0, availableAt.getTime() - h.clock.now().getTime()),
+      );
+    await s.look();
+    assert.deepEqual(await looks(), [QUEUE_POLL_MS], "nothing was taken back");
+    await BLOCKS["hold"]?.stop(s);
+    await s.look();
+    assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+    assert.deepEqual(
+      (await looks()).sort((a, b) => a - b),
+      [0, QUEUE_POLL_MS],
+    );
+  });
+
+  it("goes back without the opt-in too when one ahead lost its success, and only then", async () => {
+    let other: PullRequest | undefined;
+    const s = await queued(undefined, (h) => (other = eight(h)));
+    assert.ok(other !== undefined);
+    s.h.host.setQueueCommit(s.pr.ref, BUILT);
+    await s.own(other, "success");
+    await s.own(other, "success", BUILT_AHEAD);
+    await s.look();
+    unlabel(s);
+    await s.h.run(s.h.jobFor("run.review-check", s.pr.ref, {}, "check-1"));
+    assert.deepEqual(s.atQueue(), ["success@built"]);
+    await s.own(other, "pending", BUILT_AHEAD);
+    await s.h.run(s.h.jobFor("run.review-check", s.pr.ref, {}, "check-2"));
+    assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+    assert.equal(takenBack(s).length, 1);
+    // Nothing new without consent, also when the one ahead has its success again.
+    await s.own(other, "success", BUILT_AHEAD);
+    await s.h.run(s.h.jobFor("run.review-check", s.pr.ref, {}, "check-3"));
+    assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+  });
+
+  it("is looked for when a person queues the pull request after the gate stopped with a notice", async () => {
+    const h = createStageHarness({
+      stages: { internal: "required", external: "off" },
+      settings: { reviewCheck: NAME },
+    });
+    h.gateConfig = { ...h.gateConfig, internalReview: "required", allowUnreviewed: false };
+    h.mergeConfig = { ...h.mergeConfig, mode: "queue" };
+    const pr = h.addOptedInPr();
+    const key = h.threadKey(pr.ref);
+    h.host.enableMergeQueue(pr.ref.repo, pr.baseBranch);
+    await h.verdicts.record({
+      ...{ threadKey: key, headSha: pr.headSha, source: "internal", verdict: "pass" },
+      ...{ cycle: 1, detail: ON_MAIN },
+    });
+    h.world.secrets = "blocked";
+    const stop = await h.run(h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }, "gate"));
+    const [notice, ...rest] = stop.queued;
+    assert.ok(notice?.kind === "run.notice", JSON.stringify(stop.queued));
+    assert.deepEqual(rest, []);
+    await h.store.supersedeQueued(key, "test");
+    await h.run({ ...notice, dedupeKey: "told" });
+    const event = async (id: string) => {
+      const { queued: jobs } = await h.run(h.jobFor("pr.edited", pr.ref, {}, id));
+      return jobs.filter(({ kind }) => kind === "run.merge");
+    };
+    assert.deepEqual(await event("before"), [], "the stop carries the thread");
+    h.host.setQueueState(pr.ref, "awaiting_checks");
+    h.host.editQueueEntry(pr.ref, { id: "entry-of-bob", enqueuedBy: BOB });
+    h.host.setQueueCommit(pr.ref, BUILT);
+    const [look, ...more] = await event("merge-queue");
+    assert.ok(look !== undefined, "the entry is looked at");
+    assert.deepEqual([look.payload["execute"], more], [true, []]);
+    assert.equal((await event("again")).length, 1, "one look is enough");
+    await h.store.supersedeQueued(key, "test", ["run.merge"]);
+    const { kind, payload } = look;
+    const done = await h.run({ kind, threadKey: key, dedupeKey: "look", payload });
+    const shown = h.host.callsTo("checks.publishOwn").map(({ args }) => args[1]);
+    assert.ok(
+      shown.some((check) => {
+        const { sha, state } = check as { sha: string; state: string };
+        return sha === BUILT && state === "success";
+      }),
+    );
+    assert.equal(done.queued.filter((job) => job.kind === "run.merge").length, 1, "followed on");
+  });
+
+  it("is looked at now when the pull request is pointed at another base branch", async () => {
+    const s = await succeeded();
+    const event = (id: string) => s.h.run(s.h.jobFor("pr.edited", s.pr.ref, {}, id));
+    const due = ({ queued: jobs }: RunReport) =>
+      jobs.filter(
+        ({ payload, availableAt }) =>
+          payload["execute"] === true && availableAt.getTime() <= s.h.clock.now().getTime(),
+      );
+    assert.deepEqual(due(await event("same-base")), []);
+    s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+    s.h.host.setFiles(s.pr.ref, [], { diff: "+something else" });
+    assert.equal(due(await event("other-base")).length, 1);
+    await s.look();
+    assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+  });
+
   it("is no success while the list of the queue is cut off", async () => {
     const s = await queued();
     s.h.host.setQueueCommit(s.pr.ref, BUILT);
