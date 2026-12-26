@@ -12,23 +12,17 @@ import { reasonCodesIn } from "./support/reasonCodes.js";
 
 /** Files whose reasons go to a log, an audit row or a caller, never into a job, a wait, an effect or a decision. */
 const NOT_STORED = [
-  /^pipeline\/(aiSkip|contextBudget|trust|budgetLedger|protocol\/claims|poll\/\w+|handlers\/(checkLogs|fixAfter|queueEviction))\.ts$/u,
+  /^pipeline\/(aiSkip|contextBudget|trust|budgetLedger|protocol\/claims|poll\/\w+|handlers\/(checkLogs|fixAfter|queueEviction|runWatch))\.ts$/u,
   /^pipeline\/types\/snapshot\.ts$/u,
   /^core\/(janitor\w*|artifacts|selfEvents|ownership|memoryGate|tick|workerLoop)\.ts$/u,
   /^authz\/\w+\.ts$/u,
   /^security\/(vuln\/\w+|fromConfig|allowList)\.ts$/u,
-  /^cli\/compose\/(claimTests|headScans)\.ts$/u,
+  /^cli\/compose\/(claimTests|configNow|headScans)\.ts$/u,
 ];
 
-/** Names of conditions, which the reader of the syntax tree takes for reasons. */
-const NAMES =
-  "consent external-review host-rules human-review mergeable open review-policy threads-resolved trusted-author".split(
-    " ",
-  );
-
-/** Why a branch stays after the merge, whose repository it is, and why a check or a metric was not sent: log events only. */
+/** Why a branch stays after the merge, whose repository it is, and why a check was not sent: log events only, which get them through a variable. */
 const LOGGED =
-  "branch-moved branch-use-unreadable dependents-unreadable ends-before-a-scrape forbidden fork-branch has-dependent-pull-requests has-other-pull-requests is-base-branch is-default-branch not-listed not-merged not-supported protected-branch safe".split(
+  "dependents-unreadable forbidden fork-branch has-dependent-pull-requests is-base-branch not-listed not-merged not-supported protected-branch safe".split(
     " ",
   );
 
@@ -47,7 +41,8 @@ describe("explainReason", () => {
     const stored = [...codes]
       .filter(([, files]) => ![...files].every((file) => NOT_STORED.some((no) => no.test(file))))
       .map(([code]) => code)
-      .filter((code) => ![...NAMES, ...LOGGED].includes(code));
+      // The reader of the syntax tree takes the name of a condition for a reason.
+      .filter((code) => ![...CONDITIONS, ...LOGGED].includes(code));
     assert.ok(stored.length > 200, "the reader of the syntax tree found the codes");
     const without = [...stored, ...THROUGH_VARIABLES].filter((code) => !explainReason(code).known);
     assert.deepEqual(without, [], "add a sentence to src/core/statusReasons.ts for each");

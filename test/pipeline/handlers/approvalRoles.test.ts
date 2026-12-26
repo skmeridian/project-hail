@@ -17,7 +17,10 @@ import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
 const catalogue = (rules: RulesConfig) => (facts: GateRuleFacts) =>
-  toRulePredicates(rules, { ...facts, botLogins: [BOT.login] } as RuleFacts).required;
+  toRulePredicates(rules, {
+    ...facts,
+    bots: { ids: [BOT.id ?? ""], logins: [BOT.login] },
+  } as RuleFacts).required;
 
 /** Every rule that asks for a human approval, as composition builds it. */
 const RULES: Readonly<Record<string, (facts: GateRuleFacts) => readonly AnyPredicate[]>> = {
@@ -26,7 +29,7 @@ const RULES: Readonly<Record<string, (facts: GateRuleFacts) => readonly AnyPredi
   "a risky change": () => [
     riskyChangePredicate(
       [{ rule: "p/ci", description: "CI", requires: "human-approval", assumed: false }],
-      [BOT.login],
+      { ids: [BOT.id ?? ""], logins: [BOT.login] },
     ),
   ],
 };

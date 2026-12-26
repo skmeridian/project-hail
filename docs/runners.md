@@ -322,7 +322,7 @@ Tried on 2026-12-25 on Linux, in the write profile, with an invented file outsid
 | Claude Code | refused       | refused, also through a link in the checkout | `git commit -F <file>` copies the file's text into the new commit's message |
 | Grok        | refused       | **read it**                                  | not needed                                                                  |
 
-The home directory that Hail gives an agent is an empty one of its own, so a tool that looks for a sign-in in `$HOME` finds nothing, and no code-host token is in its environment. The files of the worker's user are still at their usual path. Two of the three tools can open them there, a `gh` sign-in or the private key of a GitHub App included, and Claude Code can copy one into a commit message. Hail looks for secrets in what a commit changes, not in its message (see [security-gate.md](security-gate.md)). So run the worker as a user of its own, keep other sign-ins out of that user's reach, and give the App's key to Hail in a way that the agent's user cannot read, where your system offers one.
+The home directory that Hail gives an agent is an empty one of its own, so a tool that looks for a sign-in in `$HOME` finds nothing, and no code-host token is in its environment. The files of the worker's user are still at their usual path. Two of the three tools can open them there, a `gh` sign-in or the private key of a GitHub App included, and Claude Code can copy one into a commit message. Before a push Hail looks for secrets in the whole commit, its message and its names included, and refuses the push when it finds one (see [security-gate.md](security-gate.md)). It knows secrets by their shape, so any other text of such a file, or a secret that is written in another form, is not recognised. So run the worker as a user of its own, keep other sign-ins out of that user's reach, and give the App's key to Hail in a way that the agent's user cannot read, where your system offers one.
 
 ### Auth modes per adapter
 
@@ -362,6 +362,8 @@ Known limits:
 - **Final event.** `claude-code`, `codex` and `gemini` emit `final` from their result event, and `opencode` from the step that reports the reason `stop` (an assumed field). `aider` has no line that marks its answer while it is still running, so its `final` event comes after exit.
 - **Result file.** A read-only profile that removes every write tool (`claude-code`) cannot write a result file. For such a run the structured result is read from the final answer.
 - **Usage events.** `opencode` reports usage per step, the other JSON adapters once per run. The host adds usage events up.
+
+**A CLI behind a small starter** (Codex 0.180.0 starts its native program from a Node script) counts as a process under the agent when Hail decides whether a silent run is working ([`idle_timeout`](configuration.md)). It does not hold up that limit: waiting for an answer, the program used less than half a second of processor time a minute, and 2 seconds count as work. Measured on Linux on 2026-12-25 against a local server that never answers.
 
 ### Correcting or replacing a bundled adapter
 
@@ -409,4 +411,4 @@ When another runner stands in, the role's model override is dropped, since a mod
 
 Breakers are read fresh from the store before every decision (`assignFromStore`). If they cannot be read, the answer is `paused`: running on a runner that may be exhausted is worse than waiting. A local runner never produces a usage breaker, and `capacity` failures never pause a runner; they are retried.
 
-Log events: `assignment.failover`, `assignment.paused`, `assignment.halt`, `assignment.account-busy`. See [budgets.md](budgets.md) for the exhaustion policy that opens and closes breakers.
+Log events: `assignment.failover`, `assignment.paused`, `assignment.halt`, `assignment.account-busy`, `assignment.checkouts-left`. See [budgets.md](budgets.md) for the exhaustion policy that opens and closes breakers.

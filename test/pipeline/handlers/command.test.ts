@@ -164,6 +164,39 @@ describe("command handler", () => {
     assert.deepEqual(report.queued, []);
   });
 
+  for (const [when, writtenAfter, handledBefore] of [
+    ["before the opt-in", 60_000, false],
+    ["in the second of the opt-in", 0, false],
+    ["and handled before the opt-in", 60_000, true],
+  ] as const) {
+    it(`a hold written ${when} holds the merge and the fixer`, async () => {
+      const harness = createHarness();
+      const pr = harness.host.addPr({ author: { login: "alice", id: "u-alice" } });
+      const target = { kind: "pr" as const, ...pr.ref };
+      const early = harness.host.addComment(target, MONA, "bot:hold");
+      const stranger = harness.host.addComment(target, { login: "eve", id: "u-eve" }, "bot:hold");
+      const handle = (id: string) =>
+        harness.run(harness.jobFor("comment", pr.ref, { commentId: id }, id));
+      const optIn = (): void => {
+        harness.clock.advance(writtenAfter);
+        harness.host.editPr(pr.ref, { labels: ["bot"] }, MONA);
+      };
+      if (!handledBefore) optIn();
+      const posts = harness.host.peekComments(target).length;
+      const report = await handle(early.id);
+      assert.equal(report.job.outcome?.kind, "done");
+      assert.deepEqual(report.queued, []);
+      assert.equal(harness.host.peekComments(target).length, posts, "nothing is posted");
+      if (handledBefore) optIn();
+      assert.equal((await handle(stranger.id)).job.outcome?.reason, "denied");
+      const held = await harness.holds.active(harness.threadKey(pr.ref));
+      assert.deepEqual(
+        held.map(({ id }) => id),
+        [`comment:${early.id}`],
+      );
+    });
+  }
+
   it("enforces the rate limit after authorization", async () => {
     const hour = 3_600_000;
     const s = await setup({
@@ -501,6 +534,8 @@ describe("command handler", () => {
     assert.deepEqual(kinds(on), ["run.internal-review"]);
     assert.notEqual(await harness.optIns.get(threadKey), null);
     assert.equal(harness.optIns.openedBy.get(threadKey), MONA.id, "the opt-in names who gave it");
+    const said = harness.log.events.find(({ name }) => name === "consent.opted-in");
+    assert.equal(said?.fields["by"], MONA.id);
     const off = await say("bot:off\nbot:fix");
     assert.deepEqual(off.queued, [], "off wins and ends the comment; queued work is stood down");
     assert.equal(await harness.optIns.get(threadKey), null);
@@ -518,10 +553,11 @@ describe("command handler", () => {
       return real(pr);
     };
     Object.assign(s.harness.deps, { readConsent });
-    const report = await s.say(MONA, "bot:hold");
+    const report = await s.say(MONA, "bot:fix\nbot:hold");
     assert.equal(report.job.outcome?.reason, "no-consent");
-    assert.deepEqual(await s.harness.holds.active(s.threadKey), []);
     assert.deepEqual(report.queued, []);
+    // A hold only stops, so it is written down all the same.
+    assert.equal((await s.harness.holds.active(s.threadKey)).length, 1);
   });
 
   it("in shadow mode makes the same state transitions as live and posts no refusal", async () => {
