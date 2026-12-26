@@ -125,13 +125,15 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       rateLimits: authz.rateLimits,
       denialNotice: authz.denialNotice,
       tags: {
-        ...DEFAULT_COMMAND_TAG_SET,
+        // Every word by name, so that a new command without a key here does not compile.
+        hold: DEFAULT_COMMAND_TAG_SET.hold,
         ...consentWords(settings.consent),
         review: settings.commands.review,
         fix: settings.commands.fix,
         retry: settings.commands.retry,
         extend: settings.commands.extend,
         unhold: settings.commands.unhold,
+        clearReview: settings.commands.clear_review,
         approve: settings.commands.approve,
       },
       holdMarker: settings.commands.hold,

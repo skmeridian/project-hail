@@ -60,6 +60,7 @@ describe("the whole loop in shadow mode", () => {
       `1\\. REVIEW of ${head.slice(0, 12)}, the pushed commit by .*changes requested, 1 finding`,
       `2\\. FIX ${stored.head_sha.slice(0, 12)}, stored and not pushed.*1 file changed`,
       `3\\. REVIEW of ${stored.head_sha.slice(0, 12)}, the stored fix by .*passed, 0 findings`,
+      "HAIL WOULD ALSO HAVE done this, and did not: push a fix",
       ...["WHAT HAIL WOULD HAVE POSTED", "The review, .*\\n  \\| ", "The fix, .*\\n  \\| "],
     ];
     assert.equal(show.code, 0, show.text);

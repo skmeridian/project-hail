@@ -11,16 +11,18 @@ import { ALICE, MONA, createHarness } from "../../pipeline/handlers/harness.js";
 const WORDS = {
   ...{ fix: "own:fix", review: "own:review", retry: "own:retry" },
   ...{ extend: "own:extend", approve: "own:approve", unhold: "own:unhold" },
+  clearReview: "own:clear",
 };
 
 /** What the handlers get for a repository with these settings beside its command words. */
 function settingsOf(defaults: object = {}): RepoSettings {
   const base = minimal();
+  const { clearReview: clear_review, ...words } = WORDS;
   const config = parseConfig({
     ...base,
     defaults: {
       ...(base["defaults"] as object),
-      commands: { ...WORDS, hold: "own:hold-merge" },
+      commands: { ...words, clear_review, hold: "own:hold-merge" },
       ...defaults,
     },
     repos: { "octo-org/widgets": {} },

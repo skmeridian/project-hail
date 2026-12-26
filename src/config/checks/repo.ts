@@ -200,6 +200,7 @@ export function checkRepo(
     ["commands.approve", commands.approve],
     ["commands.hold", commands.hold],
     ["commands.unhold", commands.unhold],
+    ["commands.clear_review", commands.clear_review],
     ["commands.waive", commands.waive],
     ["commands.require_evidence", commands.require_evidence],
   ];
