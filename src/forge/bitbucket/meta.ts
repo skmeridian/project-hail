@@ -1,5 +1,6 @@
 import { isHostError } from "../types.js";
 import type { CheckRun, Checks, Identity, RepoMeta, WebTarget } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import { bitbucketGitCredentials } from "./auth.js";
 import type { BitbucketCredentials } from "./auth.js";
 import type { BitbucketClient } from "./client.js";
@@ -60,7 +61,7 @@ export function createRepoReads(client: BitbucketClient): RepoReads {
       try {
         const body = await client.getObject(path, repo);
         const hash = (digString(body, "target", "hash") ?? "").toLowerCase();
-        if (!/^[0-9a-f]{40}$/u.test(hash)) throw unexpected("branch.target.hash is not a full id");
+        if (!isFullCommitId(hash)) throw unexpected("branch.target.hash is not a full id");
         return hash;
       } catch (err) {
         if (isHostError(err, "not_found")) return null;

@@ -121,18 +121,19 @@ export async function showAtQueue(look: QueueLook, facts: GateFacts): Promise<At
  * {@link showAtQueue}: a stop, a hold, or a gate that blocks. Reads no facts
  * unless Hail has answered on the queue's commit.
  *
- * Invariant: a failure is thrown, unlike there, because nobody may look at the entry again.
+ * Invariant: a failure is thrown, unlike there, because nobody may look at the entry again. Facts
+ * that cannot be read count as a block, as with `facts` null.
  *
  * @param facts Null when they could not be read, which counts as a block. Absent: they are read here.
  */
 export async function takeBackAtQueue(look: QueueLook, facts?: GateFacts | null): Promise<AtQueue> {
-  const { deps, ctx, scope } = look;
+  const { scope } = look;
   const pr = facts?.snapshot.pr;
   if (!publishes(scope) || (pr?.ok === true && pr.value.inMergeQueue === false)) return NOTHING;
   if (facts !== undefined) return show(look, facts);
   const { commit = null } = (await scope.host.mergeQueue?.line?.(scope.pr)) ?? {};
   if (commit === null || (await standingAt(scope, commit)) === null) return NOTHING;
-  return show(look, await readGateFacts(deps, ctx, scope));
+  return show(look, await readAgain(look));
 }
 
 /** What Hail's own check says at a commit, read now. */

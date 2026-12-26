@@ -233,6 +233,14 @@ describe("the test that proves a fix", () => {
     assert.equal(areProved(claim, [[ended([short])], [ended([short])]]), false);
   });
 
+  it("is not in a file with a longer path that ends the same", () => {
+    const claim = [{ test: "src/a.test.ts", testName: "counts" }];
+    for (const place of ["pkg2/src/a.test.ts", "pkg2\\src\\a.test.ts", "/w/src/a.test.ts"]) {
+      assert.equal(areProved(claim, [[ended([one("passed", place)])]]), false, place);
+    }
+    assert.equal(areProved(claim, [[ended([one("passed", "a.test.ts")])]]), true);
+  });
+
   it("needs the only test of that name where the report gives only a class", () => {
     assert.equal(proved([one("passed", "pkg.test.a")]), true);
     assert.equal(proved([one("passed")]), true);

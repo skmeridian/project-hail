@@ -412,6 +412,19 @@ describe("run.external-review handler", () => {
     await s.run();
     assert.deepEqual(s.h.host.writes(), []);
 
+    // Sent live, and found by a job of shadow mode: it stays a real request, once live again too.
+    const down = scene("required", [people]);
+    const at = down.pr.headSha;
+    down.h.host.editPr(down.pr.ref, { requestedReviewers: [CAROL] });
+    down.h.effects.seed(down.key, SUMMON_EFFECT, `people:${at}:1`, "attempted", at);
+    for (const mode of ["shadow", "live"] as const) {
+      down.h.mode = mode;
+      await down.run();
+      const row = await down.h.effects.get(down.key, SUMMON_EFFECT, `people:${at}:1`);
+      assert.deepEqual([row?.state, row?.detail?.["shadow"]], ["confirmed", undefined], mode);
+    }
+    assert.deepEqual(down.h.host.writes(), []);
+
     // A plain comment review removes the request and is no verdict: it still arrived.
     const seen = scene("required", [people]);
     const head = seen.pr.headSha;

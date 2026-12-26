@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { COMMAND_EFFECT_KIND, commandEffectKey } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
-import { THREAD_SETTLED_EFFECT } from "../../../src/pipeline/handlers/fixAfter.js";
+import { THREAD_SETTLED_EFFECT } from "../../../src/pipeline/handlers/threadRecord.js";
 import { QUEUE_POLL_MS, RECHECK_MS, followQueue } from "../../../src/pipeline/handlers/mergeRun.js";
 import { COMMENT_LOOK_MS } from "../../../src/pipeline/handlers/newComments.js";
 import { REVIEW_CHECK_EFFECT } from "../../../src/pipeline/handlers/reviewCheck.js";
@@ -160,9 +160,15 @@ const BLOCKS: Readonly<
       const [thread] = h.host.peekThreads(pr.ref);
       assert.ok(thread !== undefined);
       await h.host.threads.reply(pr.ref, thread.id, "Declined: as designed. Spec: README.md");
+      const reply = h.host.peekThreads(pr.ref)[0]?.replies.at(-1);
       await h.host.threads.setResolved?.(pr.ref, thread.id, true);
       // A reply in Hail's form counts only with the host's own record of it.
-      await h.effects.record(h.threadKey(pr.ref), THREAD_SETTLED_EFFECT, thread.id, {});
+      await h.effects.record(
+        h.threadKey(pr.ref),
+        THREAD_SETTLED_EFFECT,
+        `${thread.id}:${reply?.id ?? ""}`,
+        { head: pr.headSha },
+      );
     },
     words: /A review thread is open, or was resolved without an answer\. Answer and resolve it\.$/u,
     told: "queue-check-pending",
@@ -637,14 +643,22 @@ describe("Hail's own check on the commit of a merge queue", () => {
     assert.doesNotMatch(summary, /operator/u);
   });
 
-  it("goes back for an open thread on Hail's own entry, which stays in the queue", async () => {
+  it("goes back for a stranger's open thread, for which Hail's own entry stays in the queue", async () => {
     const s = await succeeded("hail");
-    await BLOCKS["threads-resolved"]?.stop(s);
+    s.h.host.addThread(s.pr.ref, { author: { login: "zoe", id: "u-zoe" } });
     const report = await s.look();
     assert.equal(nextLook(s, report), RECHECK_MS);
     assert.equal(notices(report).length, 1);
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
     assert.deepEqual(s.h.host.callsTo("mergeQueue.dequeue"), []);
+  });
+
+  it("needs no change for a thread of a person, which takes Hail's own entry out", async () => {
+    const s = await succeeded("hail");
+    await BLOCKS["threads-resolved"]?.stop(s);
+    await s.look();
+    assert.equal(s.h.host.callsTo("mergeQueue.dequeue").length, 1);
+    assert.deepEqual(s.atQueue(), ["success@built"]);
   });
 
   it("goes back when it cannot be read whether something is in the way, and nobody is told", async () => {

@@ -9,7 +9,7 @@ import { bodyHolds } from "../trust.js";
 import { baseTipOf, ignore, isOutcome, noticeJob, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import { coverageOf, WORK_KINDS } from "./carried.js";
-import type { HandlerDeps } from "./deps.js";
+import type { HandlerDeps, OptInTime } from "./deps.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { arriveAtHead } from "./commandTime.js";
@@ -70,15 +70,15 @@ export async function standDown(
 }
 
 /** The facts of an opt-in: when it began and, where the forge names one, the account id that gave it. */
-export interface OptInFacts {
-  readonly at: string;
+export interface OptInFacts extends OptInTime {
   readonly byId?: string;
 }
 
 /**
  * When the current opt-in began, and who gave it.
  *
- * The time is the forge's label time where it has one, otherwise now. The
+ * The time is the one the forge states, of the label or of the `on`, and
+ * otherwise now, which `stated` tells apart. The
  * account is who applied the label, or who gave the command in force. It is
  * for the record only: consent is decided by the consent reader, so an
  * account that cannot be read is left out and stops nothing.
@@ -90,7 +90,9 @@ export async function optInFacts(
 ): Promise<OptInFacts> {
   const { consent } = scope.settings;
   const facts = (at: string | null | undefined, byId: string | undefined): OptInFacts => ({
-    at: at == null || Number.isNaN(Date.parse(at)) ? deps.clock.now().toISOString() : at,
+    ...(at == null || Number.isNaN(Date.parse(at))
+      ? { at: deps.clock.now().toISOString(), stated: false }
+      : { at, stated: true }),
     ...(byId === undefined || byId === "" ? {} : { byId }),
   });
   try {
@@ -105,7 +107,9 @@ export async function optInFacts(
     }
     if (consent.mode === "command") {
       const { record, stale } = await deps.commandConsent.get(threadKey);
-      return facts(null, stale || record?.state !== "on" ? undefined : record.byId);
+      return stale || record?.state !== "on"
+        ? facts(null, undefined)
+        : facts(record.at, record.byId);
     }
   } catch {
     // The later time is the stricter one: fewer comments count as commands.
@@ -249,11 +253,11 @@ async function routeConsented(
   const closed = (await deps.optIns.get(threadKey)) === null;
   const fresh = closed || reopened;
   if (closed) {
-    const { at, byId } = await optInFacts(deps, scope, threadKey);
+    const { at, byId, stated } = await optInFacts(deps, scope, threadKey);
     await allowed();
     // Consent stands, so this opt-in is newer than whatever stopped the pull request before.
     await liftStops(deps, threadKey, new Date(at), { id: byId ?? "", login: "" });
-    await deps.optIns.open(threadKey, at, byId);
+    await deps.optIns.open(threadKey, at, byId, stated);
     // Whoever opts in starts paid work, so the log names the account, by its id.
     ctx.log.event("consent.opted-in", { by: byId ?? "unknown" });
   }

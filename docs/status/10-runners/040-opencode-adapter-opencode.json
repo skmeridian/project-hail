@@ -2,13 +2,13 @@
   "item": "`opencode` adapter (opencode)",
   "level": "docs",
   "wired": "yes",
-  "date": "2026-12-24",
+  "date": "2026-12-26",
   "evidence": [
     "docs/runners.md",
     "test/runners/adapters/bundled.test.ts",
     "test/runners/adapters/streams.test.ts",
     "test/cli/compose/agentStep.test.ts"
   ],
-  "limits": "Experimental. Flags from the documentation only. Event shapes, and that the `plan` agent does not edit, are assumed. Enforcement is prompt-only.",
+  "limits": "Experimental. Started with version 1.19.6 on Linux with an invented provider, in a container without a network, against a local stand-in for the model; no real model was asked. That the `plan` agent does not edit is assumed. An instruction file in a subdirectory of the checkout can still be read, so both modes are refused for untrusted pull requests. Enforcement is prompt-only.",
   "covers": ["adapter:opencode"]
 }

@@ -103,7 +103,7 @@ Hail cannot recognise an account of its own that you did not list. If it also po
 
 A role that cannot be read is never an approval. If it would decide, the gate says that it could not read it, waits and looks again; when the wait reaches its limit, it stops with one notice.
 
-**Not used by `hail worker` yet.** It does not evaluate these rules. While one of them is `required`, or a setting asks for an approval, it blocks every merge with a notice that names the setting.
+**`hail worker` does not check risky changes yet.** While one that needs an approval is configured, it blocks every merge with a notice that names the setting.
 
 A request for changes is judged apart from this. It blocks the merge when the person has write access or any role in Hail ([details](merging.md#whose-request-blocks)). One by a bot does not: that is an account the code host marks as a bot, Hail's own account, or one listed under `foreign_bots`.
 
@@ -173,7 +173,7 @@ Hail learns since when a pull request is at a commit when it handles the push. W
 | Whose counts    | As an [external review](reviewers.md): only the accounts the operator lists for it, by id | The role that `approve-merge` needs, `maintainer` by default       |
 | Where it counts | As the external review of a commit                                                        | **Nowhere yet.** It is recorded and audited, and no check reads it |
 
-Some settings ask for the approval of a person: `approval.human_approvals`, a risky change with `require-approval`, and the rules `human-approvals` and `dependency-added-needs-approval`. **`hail worker` does not count approvals for them yet**, neither reviews nor commands. While such a setting is on (a rule: in mode `required`), it blocks every merge with a notice that names the setting.
+Some settings ask for the approval of a person. For `approval.human_approvals` and the rules `human-approvals` and `dependency-added-needs-approval`, `hail worker` counts approving reviews, never the command. **For a risky change with `require-approval` it counts nothing yet:** while one is configured, it blocks every merge with a notice that names the setting.
 
 The command is meant for code hosts whose approvals are not bound to a commit.
 

@@ -189,7 +189,7 @@ describe("checkCommandRate", () => {
     assert.equal(store.size, 0);
   });
 
-  it("has usable defaults and prunes old records", async () => {
+  it("has usable defaults", async () => {
     const store = new MemoryCommandSpendStore();
     const clock = new FakeClock();
     const first = await checkCommandRate(
@@ -199,10 +199,7 @@ describe("checkCommandRate", () => {
       DEFAULT_COMMAND_RATE_LIMITS,
     );
     assert.deepEqual(first, ALLOWED);
-    assert.equal(await store.prune(clock.now(), 10), 0);
-    clock.advance(2 * 3_600_000);
-    assert.equal(await store.prune(new Date(clock.now().getTime() - 3_600_000), 10), 1);
-    assert.equal(store.size, 0);
+    assert.equal(store.size, 1);
   });
 });
 

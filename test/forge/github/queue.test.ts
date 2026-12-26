@@ -184,6 +184,8 @@ describe("GitHub merge queue", () => {
     assert.equal(transport.writes.length, 0);
     await host.mergeQueue.dequeue(pr);
     assert.equal(transport.writes.length, 1);
+    assert.equal(transport.writes[0]?.pastWritePause, true, "it does not wait for a pause");
+    assert.equal(transport.requests.filter((one) => one.pastWritePause).length, 1);
   });
 });
 

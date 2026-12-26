@@ -149,6 +149,8 @@ Nothing else counts: not the time in the queue, behind a limit on parallel jobs 
 
 When the code host's rules ask for approvals that the current commit does not have, the gate waits **14 days** (`approvals-missing`, counted from when it first missed them at that commit). The value is fixed; there is no setting for it. An approval, a new commit or a command wakes the gate earlier. See [the rules of the code host](merging.md#the-rules-of-the-code-host).
 
+The rules [`human-approvals` and `dependency-added-needs-approval`](rules.md#notes-on-single-rules) wait equally long, each from when it was first missed at that commit.
+
 ## When the size is measured
 
 Measuring needs a checkout, and planning the next step does not. So the size is measured by the job that runs a review or a fix, before it starts a model, and stored for that commit and that state of the base branch. The jobs that only plan use the stored size. When there is none yet they plan the step, and a change that is too large is refused by the job itself: no model has been called by then.

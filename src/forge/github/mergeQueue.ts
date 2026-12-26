@@ -126,6 +126,8 @@ const STATES: Readonly<Record<string, MergeQueueEntry["state"]>> = {
  *   the queue changes all the time.
  * - `enqueue` and `dequeue` are idempotent: a pull request already in the
  *   queue at that head, or already out of it, is left alone.
+ * - `dequeue` goes out during a pause of writes, because the queue may merge
+ *   meanwhile. No other write does.
  */
 export function createMergeQueue(api: GitHubApi, pacer: WritePacer): Required<MergeQueue> {
   async function read(
@@ -194,7 +196,12 @@ export function createMergeQueue(api: GitHubApi, pacer: WritePacer): Required<Me
     async dequeue(pr: PrRef): Promise<void> {
       const before = await read(pr);
       if (before.entry === null) return;
-      await pacer.run(undefined, () => api.graphql(DEQUEUE, { id: before.id }, { repo: pr.repo }));
+      const past = { pastWritePause: true } as const;
+      await pacer.run(
+        undefined,
+        () => api.graphql(DEQUEUE, { id: before.id }, { repo: pr.repo, ...past }),
+        past,
+      );
     },
 
     async line(pr: PrRef): Promise<QueueLine | null> {

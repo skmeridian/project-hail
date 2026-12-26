@@ -915,10 +915,11 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
 
   it("accepts the bot's own reply and a trusted account's", () => {
     const bot = { login: "hail-bot[bot]", id: BOT_ID };
-    const declined = thread(true, [by(bot, "Declined. Spec: caching is opt-in")]);
-    const settledThreads = [declined.id];
+    const reply = { ...(by(bot, "Declined. Spec: caching is opt-in") as object), id: "r1" };
+    const declined = thread(true, [reply as never]);
+    const settledReplies = [{ thread: declined.id, reply: "r1", at: "measured" as const }];
     const replyAuthors = { botId: BOT_ID, trustedIds: [ALICE_ID] };
-    const recorded = { replyAuthors: { ...replyAuthors, settledThreads } };
+    const recorded = { replyAuthors: { ...replyAuthors, settledReplies } };
     assert.equal(gate({ threads: readable([declined]) }, recorded), "merge");
     assert.equal(answered([by({ login: "alice", id: ALICE_ID })]), "merge");
   });
@@ -1049,6 +1050,10 @@ describe("the bot's own reply answers a thread only in a canonical form", () => 
     assert.equal(answered(`Fixed in ${long}. Test: x`, [long]), "merge", "a SHA-256 commit id");
     assert.equal(answered(`Fixed in ${HEAD.slice(0, 9)}.`, [HEAD]), unanswered, "names no test");
     assert.equal(answered("Fixed in abc. Test: x", [HEAD]), unanswered, "names no commit");
+    for (const sha of ["ab".repeat(20), "ab".repeat(32)]) {
+      assert.equal(answered(`Fixed in ${sha}. Test: x`, [sha]), "merge", String(sha.length));
+      assert.equal(answered(`Fixed in ${sha}. Test: x`, [HEAD]), unanswered);
+    }
   });
 });
 

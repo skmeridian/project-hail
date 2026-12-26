@@ -221,6 +221,7 @@ Hail passes a review comment to the fixer only when nobody but trusted accounts 
 - **Who changed a comment:** cannot be told. A changed comment is withheld, even when its author changed it.
 - **Whether the text was changed:** `lastContentUpdatedDate` is about the text alone, so a change of the thread's status does not matter.
 - **Hidden comments:** the API has no such state.
+- **Who resolved a thread:** is not told. A trusted person's comment after Hail's answer is therefore the decision itself, and Hail does not open the thread again ([rules](../reviewers.md#a-comment-after-hails-answer)).
 
 ### Service-hook events: author id and edit version
 

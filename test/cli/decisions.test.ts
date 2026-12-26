@@ -7,8 +7,10 @@ import {
   jsonOf,
   leftOut,
   parseSince,
+  pausesOf,
 } from "../../src/cli/commands/decisions.js";
 import { EXIT_USAGE, runCli } from "../../src/cli/run.js";
+import { openLine } from "../../src/cli/shadowWords.js";
 import type { ShadowListEntry } from "../../src/core/shadowDecisionList.js";
 import type { StoredShadowDecision } from "../../src/core/shadowDecisions.js";
 import { testContext } from "./support.js";
@@ -70,6 +72,21 @@ describe("hail decisions", () => {
     ]);
   });
 
+  it("says of a wait for approvals how many are missing and who can give them", () => {
+    const { decision } = entry();
+    assert.ok(decision);
+    const reason = "rule-human-approvals";
+    const missing = "0 of 2 required approval(s) by people who may approve merges.";
+    const waits = entry({
+      decision: { ...decision, onlyIf: [{ condition: reason, reason, missing }] },
+    });
+    assert.equal(columnsOf(waits)[4], `open: ${reason} (${missing})`);
+    assert.equal(
+      openLine({ condition: reason, reason, missing }),
+      `- one more condition of this repository holds (${missing.slice(0, -1)}) [${reason}]`,
+    );
+  });
+
   it("tells a stored fix from the pushed head, in the line and in JSON", () => {
     const { decision } = entry();
     assert.ok(decision);
@@ -88,9 +105,29 @@ describe("hail decisions", () => {
       text({ kind: "job", job: "run.merge", at: AT }),
       /next is run\.merge, due .* UTC/u,
     );
+    assert.match(
+      text({ kind: "job", job: "run.internal-review", at: AT, paused: true }),
+      /next is run\.internal-review, agents are paused, looks again .* UTC/u,
+    );
     assert.match(text({ kind: "wait", reason: "external-pending", until: AT }), /waits: .* UTC/u);
     assert.match(text({ kind: "ended", reason: "no-consent" }), /left: no-consent/u);
     assert.match(text({ kind: "nothing", lastJob: "run.fixer" }), /NOTHING IS DUE .*run\.fixer/u);
+  });
+
+  it("names every pause that can hold up what it lists, and until when", () => {
+    const pause = { openedAt: NOW, nextProbeAt: null, detail: {}, reason: "budget" };
+    const open = [
+      { ...pause, scope: "global", scopeId: "", until: AT },
+      { ...pause, scope: "repo", scopeId: "octo-org/other", until: null },
+    ] as const;
+    const all = pausesOf(open).split("\n");
+    assert.match(all[0] ?? "", /^paused: global \(budget\) until 2031-03-04 07:50 UTC; /u);
+    assert.match(
+      all[1] ?? "",
+      /^paused: repo:octo-org\/other \(budget\) until a person clears it; /u,
+    );
+    assert.equal(pausesOf(open, "octo-org/widgets").trim().split("\n").length, 1);
+    assert.equal(pausesOf([]), "");
   });
 
   it("a decision at an earlier head is never shown as the outcome of the current one", () => {
