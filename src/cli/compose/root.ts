@@ -230,6 +230,7 @@ export async function composeWorker(
   const { agentStep, loopGovernor } = await composeSteps({
     ...{ config, runtime, forges, db, log, metrics, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
+    ...(window === undefined ? {} : { anotherFixRoundFits: () => window.fits("run.fixer", now()) }),
   }).catch(closeAndThrow);
   if (options.capabilities.has("workspace")) {
     await claimRoots(config, db, log).catch(closeAndThrow);
