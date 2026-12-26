@@ -1,7 +1,9 @@
 import type { ConfigFiles, ConfigOrigin } from "../../config/load.js";
 import { parseConfigText } from "../../config/parse.js";
 import type { HailConfig } from "../../config/types.js";
-import type { Logger } from "../../core/types.js";
+import type { Clock, Logger } from "../../core/types.js";
+import { writeModeFor } from "./forges.js";
+import { stricterMode } from "./jobModes.js";
 import { ComposeError } from "./runtime.js";
 
 /** The configuration of a process that outlives a change to its file. */
@@ -19,6 +21,28 @@ export interface ConfigNow {
   readonly reread: () => Promise<HailConfig>;
 }
 
+/** How long a text that takes something away must stay the same before it counts. */
+const SETTLE_MS = 500;
+
+/** Where the configuration comes from, and how to read it again. */
+export interface ConfigSource {
+  readonly origin: ConfigOrigin;
+  readonly files: ConfigFiles;
+  readonly clock: Pick<Clock, "sleep">;
+}
+
+/**
+ * True when `next` serves a repository less than `now` does: it is gone,
+ * routed elsewhere, or in a stricter mode. Pure.
+ */
+export function takesAway(now: HailConfig, next: HailConfig): boolean {
+  const [from, to] = [writeModeFor(now), writeModeFor(next)];
+  return Object.values(now.repos).some(({ slug, forge }) => {
+    const repo = { forgeId: forge, slug };
+    return stricterMode(from(repo), to(repo)) !== from(repo);
+  });
+}
+
 /**
  * Follows the file a process was configured from.
  *
@@ -28,21 +52,22 @@ export interface ConfigNow {
  * - `default_forge` is part of every thread's key, so a file with another
  *   one is not taken over by a running process; it needs a restart.
  * - A configuration from the environment cannot change while the process runs.
+ * - A file that is only half written can be valid and list fewer
+ *   repositories. So a text that takes something away ({@link takesAway})
+ *   counts only when a second read, half a second later, finds the same text.
  * - The text decides whether the file changed, not its size and time: those
  *   can stay the same when a mounted file is replaced, and the repository
  *   that was added would be ignored for good.
  */
 export function followConfig(
   first: HailConfig,
-  source: {
-    readonly origin: ConfigOrigin;
-    readonly files: ConfigFiles;
+  source: ConfigSource & {
     /** Told once for each text that cannot be used, for a person who reads no log. */
     readonly onUnusable?: (reason: string) => void;
   },
   log: Logger,
 ): ConfigNow {
-  const { origin, files } = source;
+  const { origin, files, clock } = source;
   let config = first;
   /** The text that was read last, and why it cannot be used. */
   let seen: { readonly text: string | null; readonly reason?: string } | undefined;
@@ -54,7 +79,8 @@ export function followConfig(
     seen = { text, reason };
     throw new ComposeError(`the configuration file cannot be used (${reason})`);
   };
-  const read = async (path: string): Promise<HailConfig> => {
+  /** `before`: the text a read half a second ago found, when that one takes something away. */
+  const read = async (path: string, before?: string): Promise<HailConfig> => {
     const text = await files.readText(path).catch(() => null);
     if (text === null) return refuse(null, "unreadable");
     if (seen !== undefined && text === seen.text) {
@@ -67,6 +93,10 @@ export function followConfig(
       return refuse(text, "invalid");
     }
     if (next.default_forge !== first.default_forge) return refuse(text, "default-forge-changed");
+    if (text !== before && takesAway(config, next)) {
+      await clock.sleep(SETTLE_MS);
+      return read(path, text);
+    }
     const names = (of: HailConfig): string => Object.keys(of.repos).sort().join("\n");
     if (names(next) !== names(config)) {
       log.event("config.reread", { repos: Object.keys(next.repos).length });
@@ -102,7 +132,7 @@ export function fixedConfig(config: HailConfig): ConfigNow {
  */
 export function followStops(
   first: HailConfig,
-  source: { readonly origin: ConfigOrigin; readonly files: ConfigFiles },
+  source: ConfigSource,
   { log, warn }: { readonly log: Logger; readonly warn: (text: string) => void },
 ): ConfigNow {
   const current = followConfig(
