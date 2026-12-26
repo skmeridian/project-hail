@@ -2,27 +2,10 @@
 import { isHostError } from "../../src/forge/types.js";
 import type { MergeOptions } from "../../src/forge/types.js";
 import type { ReadsAfter } from "./answerLoser.js";
-import { TITLE, branchesOf, draftStep, need, yes } from "./steps.js";
+import { TITLE, branchesOf, draftStep, need, settle, yes } from "./steps.js";
 import type { RunContext, Step } from "./steps.js";
 
 const MESSAGE = { commitTitle: "test: merge an invented change", commitBody: "An invented text." };
-
-/** How often a read is repeated while the code host still works on a change. */
-const LOOKS = 10;
-
-/** Reads until `done` or for {@link LOOKS} times, and returns the last answer whichever it was. */
-async function settle<T>(
-  { pause }: RunContext,
-  read: () => Promise<T>,
-  done: (value: T) => boolean,
-): Promise<T> {
-  let value = await read();
-  for (let look = 1; look < LOOKS && !done(value); look += 1) {
-    await pause();
-    value = await read();
-  }
-  return value;
-}
 
 const updateStep = (what: string, expected: string, right: boolean): Step => ({
   ...{ op: "branchSync.updateFromBase", what, expected },

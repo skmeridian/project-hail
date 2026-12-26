@@ -4,6 +4,7 @@ import { HostError } from "../../src/forge/types.js";
 import { guardWrites } from "../../src/forge/writeGuard.js";
 import { FakeCodeHost } from "../../test/fakes/fakeCodeHost.js";
 import type { ReadsAfter } from "./answerLoser.js";
+import { RULES_BRANCH } from "./safety.js";
 import type { RunContext } from "./steps.js";
 
 const SILENT: Logger = { event: () => undefined, child: () => SILENT };
@@ -13,6 +14,9 @@ const SELF_ID = "9001";
 export function fakeRun(): RunContext & { readonly fake: FakeCodeHost } {
   const fake = new FakeCodeHost({ botId: SELF_ID });
   const repo = fake.addRepo("octo-org/widgets-testbed");
+  // What a person prepares for the queue.
+  fake.setBranch(repo, RULES_BRANCH, "ee".repeat(20));
+  fake.enableMergeQueue(repo, RULES_BRANCH);
   // What the adapter makes of a lost answer: it reads, and without a read nobody knows.
   let readsAfter: ReadsAfter | null = null;
   let merges = 0;
@@ -30,6 +34,7 @@ export function fakeRun(): RunContext & { readonly fake: FakeCodeHost } {
     ...{ fake, repo, selfId: SELF_ID, run: "fake" },
     pause: () => Promise.resolve(),
     hostCommits: new Map(),
+    notes: [],
     host: guardWrites(losing, () => "live", { log: SILENT }),
     bench: {
       answers: {
@@ -60,6 +65,8 @@ export function fakeRun(): RunContext & { readonly fake: FakeCodeHost } {
       },
       // The fake keeps no author of a commit.
       authorOf: () => Promise.resolve(null),
+      // The fake queue does not ask for a check.
+      passCheck: () => Promise.resolve(),
       openThread: (pr) => {
         fake.addThread(pr);
         return Promise.resolve();

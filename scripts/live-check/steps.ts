@@ -25,6 +25,8 @@ export interface Bench {
   makeConflict(pr: PrRef, branches: { readonly base: string; readonly head: string }): Promise<Sha>;
   /** The account the code host names as the author of a commit, or null. */
   authorOf(commit: Sha): Promise<string | null>;
+  /** Reports the one check the branch with rules requires as passed, for this commit alone. */
+  passCheck(commit: Sha): Promise<void>;
   /** Loses the answer of the next merge, as {@link AnswerLoser} says. */
   readonly answers: Pick<AnswerLoser, "start" | "end">;
   /** Opens a review thread on the pull request's change. */
@@ -50,10 +52,14 @@ export interface RunContext {
   movedSha?: Sha;
   /** The commits the code host wrote itself, by what they are. Who it names as their author is printed. */
   readonly hostCommits: Map<string, Sha>;
+  /** Findings nobody judges, in fixed words. They are printed below the table. */
+  readonly notes: string[];
   /** The pull request that conflicts with its base, and its head. */
   conflict?: { readonly pr: PrRef; readonly head: Sha };
   /** The commit the branch of the pushes is at. */
   pushedSha?: Sha;
+  /** The pull request for the queue, its head, and the commit it was made on. */
+  queued?: { readonly pr: PrRef; readonly head: Sha; readonly before: Sha };
   pr?: PrRef;
   threadId?: string;
 }
@@ -76,6 +82,23 @@ export class NotTriedError extends Error {}
 
 export function need<T>(value: T | undefined | null): T {
   if (value === undefined || value === null) throw new NotTriedError("an earlier step is missing");
+  return value;
+}
+
+/** How often a read is repeated while the code host still works on a change. */
+const LOOKS = 10;
+
+/** Reads until `done` or for {@link LOOKS} times, and returns the last answer whichever it was. */
+export async function settle<T>(
+  { pause }: RunContext,
+  read: () => Promise<T>,
+  done: (value: T) => boolean,
+): Promise<T> {
+  let value = await read();
+  for (let look = 1; look < LOOKS && !done(value); look += 1) {
+    await pause();
+    value = await read();
+  }
   return value;
 }
 
@@ -257,12 +280,9 @@ export const FIRST_STEPS: readonly Step[] = [
   approveStep("approve its own pull request", "validation", ({ headSha }) => headSha),
 ];
 
-const LATER = "no step for it yet";
 const NO_ISSUES = "the GitHub adapter has no issues";
 /** The writes no step tries, each with the reason. A test holds this list and the steps to the contract. */
 export const NOT_TRIED: Readonly<Partial<Record<WriteOp, string>>> = {
-  "mergeQueue.enqueue": LATER,
-  "mergeQueue.dequeue": LATER,
   "reviews.requestReview": "an App cannot be asked for a review; only a user account can",
   "ciReruns.rerun": "needs Actions: write, which the App of this check does not get",
   "issues.create": NO_ISSUES,

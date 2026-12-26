@@ -88,7 +88,7 @@ async function tryWrites(
     const real = await runSteps(STEPS, all, stopped);
     const rows = compare(STEPS, real, await runSteps(STEPS, fakeRun()));
     io.write(formatTable(rows));
-    for (const line of await describeAuthors(all)) io.write(line);
+    for (const line of [...(await describeAuthors(all)), ...all.notes]) io.write(line);
     for (const line of gitGate.refused) io.write(`refused before it was started: ${line}`);
     good = rows.every(({ verdict }) => verdict === "as expected") && gitGate.refused.length === 0;
   } finally {
@@ -124,7 +124,7 @@ async function writeAndClean(
     if (mode === "write") {
       const context = {
         ...{ host, repo, bench: createBench(api, repo, defaultBranch, pacer, answers) },
-        ...{ selfId: String(selfId), hostCommits: new Map() },
+        ...{ selfId: String(selfId), hostCommits: new Map(), notes: [] },
         ...{ run, defaultBranch, pause: () => io.clock.sleep(PAUSE_MS) },
       };
       good = await tryWrites(io, gate, live, context, () => stopped);

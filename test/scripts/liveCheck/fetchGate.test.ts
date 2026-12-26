@@ -106,6 +106,8 @@ describe("live check: the writes the gate lets out", () => {
     ["PUT", `/contents/${own}.txt`, { branch: own, content: "" }],
     ["DELETE", `/git/refs/heads/${own}`],
     ["POST", "/pulls", pull],
+    ["POST", "/pulls", { ...pull, base: "live-check-rules" }],
+    ["POST", `/statuses/${"a".repeat(40)}`, { state: "success", context: "live-check" }],
     ["PATCH", "/pulls/1", { title: "x" }],
     ["PUT", "/pulls/1/merge", { sha: "a".repeat(40) }],
     ["PUT", "/pulls/1/update-branch", { expected_head_sha: "a".repeat(40) }],
@@ -126,6 +128,7 @@ describe("live check: the writes the gate lets out", () => {
     await assert.rejects(setup().send("POST", `${API}/graphql`, { query: ready }));
   });
 
+  const RULES = "live-check-rules";
   const others: [string, string, string, object?][] = [
     ["a new branch with a foreign name", "POST", "/git/refs", { ref: "refs/heads/main" }],
     ["a tag", "POST", "/git/refs", { ref: "refs/tags/live-check/r1" }],
@@ -139,6 +142,11 @@ describe("live check: the writes the gate lets out", () => {
     ["a pull request into the default branch", "POST", "/pulls", { ...pull, base: "main" }],
     ["a pull request from a fork", "POST", "/pulls", { ...pull, head: `mallory:${own}` }],
     ["a new base that is the default branch", "PATCH", "/pulls/1", { base: "main" }],
+    ["a pull request from the prepared branch", "POST", "/pulls", { ...pull, head: RULES }],
+    ["the prepared branch as a new base", "PATCH", "/pulls/1", { base: RULES }],
+    ["a file on the prepared branch", "PUT", `/contents/${own}.txt`, { branch: RULES }],
+    ["another check", "POST", `/statuses/${"a".repeat(40)}`, { context: "ci" }],
+    ["a check on a name", "POST", "/statuses/main", { context: "live-check" }],
     ["a foreign label", "POST", "/issues/1/labels", { labels: ["live-check/r1", "bug"] }],
     ["the deletion of a foreign label", "DELETE", "/labels/bug"],
     ["the deletion of the repository", "DELETE", ""],
@@ -171,16 +179,28 @@ describe("live check: the writes the gate lets out", () => {
 });
 
 describe("live check: the mutations of the adapter", () => {
-  it("pass the gate, but for the merge queue's", async () => {
+  it("pass the gate", async () => {
     const passed: string[] = [];
     for (const file of ["pullWrites", "threads", "mergeQueue"]) {
       const source = await readFile(`src/forge/github/${file}.ts`, "utf8");
       for (const [, query = ""] of source.matchAll(/`(mutation[^`]*)`/gu)) {
-        if (isListedMutation(query, {})) passed.push(/\{\s*(\w+)/u.exec(query)?.[1] ?? "");
-        else assert.equal(file, "mergeQueue", query);
+        assert.ok(isListedMutation(query, { head: "a".repeat(40) }), query);
+        passed.push(/\{\s*(\w+)/u.exec(query)?.[1] ?? "");
       }
     }
-    assert.equal(passed.length, 6, passed.join(", "));
+    assert.equal(passed.length, 8, passed.join(", "));
+  });
+
+  it("put nothing in the queue without naming the commit", async () => {
+    const source = await readFile("src/forge/github/mergeQueue.ts", "utf8");
+    const query = /`(mutation[^`]*enqueue[^`]*)`/u.exec(source)?.[1] ?? "";
+    assert.equal(isListedMutation(query, { head: "a".repeat(40) }), true);
+    for (const variables of [{}, { head: "main" }, { head: "a".repeat(12) }]) {
+      assert.equal(isListedMutation(query, variables), false);
+    }
+    const without = query.replace(", expectedHeadOid: $head", "");
+    assert.notEqual(without, query);
+    assert.equal(isListedMutation(without, { head: "a".repeat(40) }), false);
   });
 
   it("delete a branch only under the prefix, at a commit that is named", async () => {

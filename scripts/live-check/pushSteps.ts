@@ -5,7 +5,7 @@ import type { PushTry } from "./gitSide.js";
 import { branchesOf, need, yes } from "./steps.js";
 import type { RunContext, Step } from "./steps.js";
 
-const NO_FAKE = "no fake: our tests push with real git";
+export const NO_FAKE = "no fake: our tests push with real git";
 const TEXT = "An invented line.\n";
 /** It could only be started by hand, from the default branch, where it never is. */
 const WORKFLOW = `on: workflow_dispatch
@@ -17,7 +17,7 @@ jobs:
 `;
 
 /** What came of a push, in words of closed lists only. */
-function said(outcome: PushOutcome): string {
+export function said(outcome: PushOutcome): string {
   if (outcome.kind === "remote-refused") return `${outcome.kind} (${outcome.because})`;
   if (outcome.kind !== "refused") return outcome.kind;
   return `${outcome.kind} (${outcome.violations.map(({ rule }) => rule).join(", ")})`;
