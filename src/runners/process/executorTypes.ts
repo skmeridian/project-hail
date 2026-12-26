@@ -42,6 +42,8 @@ export interface RunRequestExtras {
   readonly agentWritableDirs?: readonly string[];
   /** Called with every event of the run, after it is in the log. */
   readonly onEvent?: (event: AgentEvent) => void;
+  /** When the tool call that is open longest began (epoch milliseconds), or null. */
+  readonly openCallSince?: () => number | null;
 }
 
 /** A run request as the executor reads it. */
