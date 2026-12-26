@@ -4,9 +4,10 @@ import { describe, it } from "node:test";
 import { COMMAND_EFFECT_KIND, commandEffectKey } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { THREAD_SETTLED_EFFECT } from "../../../src/pipeline/handlers/fixAfter.js";
-import { QUEUE_POLL_MS, RECHECK_MS } from "../../../src/pipeline/handlers/mergeRun.js";
+import { QUEUE_POLL_MS, RECHECK_MS, followQueue } from "../../../src/pipeline/handlers/mergeRun.js";
 import { COMMENT_LOOK_MS } from "../../../src/pipeline/handlers/newComments.js";
 import { REVIEW_CHECK_EFFECT } from "../../../src/pipeline/handlers/reviewCheck.js";
+import { answerStops } from "../../../src/pipeline/handlers/stops.js";
 import { BOB } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -172,7 +173,13 @@ const BLOCKS: Readonly<
   },
   off: {
     stop: (s) => says(s, "bot:off"),
-    lift: handled,
+    lift: async (s) => {
+      const { h, pr } = s;
+      await handled(s);
+      // An `on` in the same second would not answer it.
+      h.clock.advance(1_000);
+      return answerStops(h.stage, h.threadKey(pr.ref), h.clock.now(), MONA);
+    },
     words:
       /A person switched Hail off for this pull request with a comment\. Opt the pull request in again\.$/u,
     told: null,
@@ -403,6 +410,38 @@ describe("Hail's own check on the commit of a merge queue", () => {
     }
   });
 
+  it("goes back for an `off` whose job ran, at once, with and without the label, until `on`", async () => {
+    for (const labelled of [true, false]) {
+      const s = await succeeded();
+      if (!labelled) await unlabel(s);
+      const hear = async (body: string): Promise<RunReport> => {
+        s.h.clock.advance(RECHECK_MS);
+        const { id } = says(s, body);
+        // The look that follows the entry is planned, as after every look.
+        const planned = followQueue(
+          s.h.stage,
+          s.h.threadKey(s.pr.ref),
+          s.pr.headSha,
+          QUEUE_POLL_MS,
+        );
+        await s.h.store.supersedeQueued(planned.threadKey, "test");
+        await s.h.store.enqueue(planned);
+        return s.h.run(s.h.jobFor("comment", s.pr.ref, { commentId: id, authorId: MONA.id }, id));
+      };
+      const { queued: jobs } = await hear("bot:off");
+      const [next] = jobs.filter(({ kind }) => kind === "run.merge");
+      assert.ok(next !== undefined && next.availableAt.getTime() <= s.h.clock.now().getTime());
+      await s.look();
+      assert.deepEqual(s.atQueue(), ["success@built", "pending@built"], String(labelled));
+      assert.deepEqual(takenBack(s), ["hail_queue_checks_taken_back_total{reason=off}"]);
+      await s.look();
+      assert.equal(s.atQueue().length, 2, "once");
+      await hear("bot:on");
+      await s.look();
+      assert.equal(s.atQueue().length, labelled ? 3 : 2, "`on` replaces no missing label");
+    }
+  });
+
   it("goes back when the comments cannot be read, also without the label", async () => {
     for (const labelled of [true, false]) {
       const s = await succeeded();
@@ -452,14 +491,16 @@ describe("Hail's own check on the commit of a merge queue", () => {
     }
   });
 
-  it("queues the job of an `off` whose event got lost, and says nothing about an open thread", async () => {
-    const s = await succeeded();
-    await BLOCKS["off"]?.stop(s);
-    await BLOCKS["threads-resolved"]?.stop(s);
-    const report = await s.look();
-    assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
-    assert.equal(report.queued.filter(({ kind }) => kind === "comment").length, 1);
-    assert.deepEqual(notices(report), []);
+  it("queues the job of an `off` whose event got lost, and says nothing about anything else", async () => {
+    for (const other of ["threads-resolved", "hold"]) {
+      const s = await succeeded();
+      await BLOCKS["off"]?.stop(s);
+      await BLOCKS[other]?.stop(s);
+      const report = await s.look();
+      assert.deepEqual(s.atQueue(), ["success@built", "pending@built"], other);
+      assert.equal(report.queued.filter(({ kind }) => kind === "comment").length, 1, other);
+      assert.deepEqual(notices(report), [], other);
+    }
   });
 
   it("stays when only the label is gone, and nothing new is written", async () => {

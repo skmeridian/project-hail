@@ -28,6 +28,7 @@ import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import { readNewComments } from "./newComments.js";
+import { activeStops } from "./stops.js";
 import type { NewComments } from "./newComments.js";
 import { readScans } from "./scan.js";
 import type { ScanFacts, ScanReading } from "./scan.js";
@@ -247,6 +248,12 @@ async function readSettledThreads(
   return settled;
 }
 
+/** Whether one of two facts is true: null when neither is known to be and one could not be read. Pure. */
+function anyOf(a: Readable<boolean>, b: Readable<boolean>): boolean | null {
+  if ((a.ok && a.value) || (b.ok && b.value)) return true;
+  return a.ok && b.ok ? false : null;
+}
+
 /** Everything one gate decision uses, read in one pass. */
 export interface GateFacts {
   readonly snapshot: PrSnapshot;
@@ -259,7 +266,8 @@ export interface GateFacts {
   /** What is behind `inputs.newComments`, with the jobs to queue. Null when it was not read. */
   readonly newComments: NewComments | null;
   /**
-   * Whether a person switched Hail off here with a comment, handled or not.
+   * Whether a person switched Hail off here with a comment, handled or not,
+   * and no later opt-in answered it.
    * Null when that could not be read. Without consent it is only asked where
    * a merge queue may wait for Hail's own check, and is false elsewhere.
    */
@@ -419,24 +427,31 @@ export async function readGateFacts(
     scope.settings.reviewCheck !== undefined &&
     host.mergeQueue?.line !== undefined &&
     pull.inMergeQueue !== false;
-  const [checksInput, news, pendingInstruction, verifiedFixes, settledThreads] = await Promise.all([
-    deps.facts.checks(pull, checks),
-    attempt(async () =>
-      decision.granted || mayStillMerge
-        ? readNewComments(deps, scope, threadKey, head, await listed)
-        : Promise.resolve(null),
-    ),
-    attempt(async () => {
-      const fixing = await deps.jobs.list({
-        threadKey,
-        states: ["queued", "claimed"],
-        kinds: ["run.fixer"],
-      });
-      return fixing.length > 0;
-    }),
-    readVerifiedFixes(deps, scope, threadKey, threads, botId),
-    readSettledThreads(deps, scope, threadKey, threads, botId),
-  ]);
+  const [checksInput, news, stopped, pendingInstruction, verifiedFixes, settledThreads] =
+    await Promise.all([
+      deps.facts.checks(pull, checks),
+      attempt(async () =>
+        decision.granted || mayStillMerge
+          ? readNewComments(deps, scope, threadKey, head, await listed)
+          : Promise.resolve(null),
+      ),
+      // Consent says so itself where the opt-in still stands. Without one, only the record does.
+      attempt(async () => {
+        if (decision.reason === "opted-out") return true;
+        if (decision.granted || !mayStillMerge) return false;
+        return (await activeStops(deps, threadKey)).length > 0;
+      }),
+      attempt(async () => {
+        const fixing = await deps.jobs.list({
+          threadKey,
+          states: ["queued", "claimed"],
+          kinds: ["run.fixer"],
+        });
+        return fixing.length > 0;
+      }),
+      readVerifiedFixes(deps, scope, threadKey, threads, botId),
+      readSettledThreads(deps, scope, threadKey, threads, botId),
+    ]);
   const heard = decision.granted ? news : readable(null);
 
   return {
@@ -476,6 +491,6 @@ export async function readGateFacts(
     rules,
     scans,
     newComments: heard.ok ? heard.value : null,
-    off: decision.reason === "opted-out" ? true : news.ok ? news.value?.off === true : null,
+    off: anyOf(stopped, news.ok ? readable(news.value?.off === true) : news),
   };
 }
