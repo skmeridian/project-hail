@@ -1,0 +1,1 @@
+Added: `hail status [<pr>] [--repo] [--json]` says how the open pull requests stand, or one of them, in shadow and in live mode: who must act, why and since when, and what a person can write to move it. It reads the database only, in a read-only transaction, and prints no text of a pull request, a person or a log.

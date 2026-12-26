@@ -1,16 +1,17 @@
 import { HostError } from "../types.js";
-import type { EditState, PrRef, ReviewThread, ReviewThreads, ThreadReply } from "../types.js";
+import type { PrRef, ReviewThread, ReviewThreads, ThreadReply } from "../types.js";
 import { readConnection } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optInt, optSha, optString, reqBool, reqString } from "./json.js";
 import { withoutUndefined } from "./json.js";
-import { ACTOR_FIELDS, graphqlActor } from "./map.js";
+import { graphqlActor } from "./map.js";
+import { EDITED_TEXT, editState, reviewIdOf } from "./editState.js";
 import type { WritePacer } from "./pacing.js";
 import { pullNode, pullVariables } from "./pulls.js";
 
 const WHAT = "GitHub response";
 
-const COMMENT = `author { ${ACTOR_FIELDS} } body createdAt lastEditedAt editor { ${ACTOR_FIELDS} } state
+const COMMENT = `id ${EDITED_TEXT} createdAt state
   pullRequestReview { fullDatabaseId databaseId commit { oid } }`;
 
 const LIST_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -19,7 +20,7 @@ const LIST_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after
       reviewThreads(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          id isResolved isOutdated path line originalLine
+          id isResolved resolvedBy { login databaseId } isOutdated path line originalLine
           comments(first: 100) { pageInfo { hasNextPage endCursor } nodes { ${COMMENT} } }
         }
       }
@@ -63,25 +64,16 @@ function published(comment: unknown): boolean {
   return reqString(comment, "state", WHAT) === "SUBMITTED";
 }
 
-/** Who changed a comment last. A deleted editor is an edit without a name. */
-function editState(comment: unknown): EditState {
-  const editedAt = at(comment, "lastEditedAt");
-  if (editedAt === undefined) return {};
-  return editedAt === null
-    ? { edited: false }
-    : { edited: true, lastEditor: graphqlActor(at(comment, "editor")) };
-}
-
 /** Pure mapping of one thread node and its complete, ordered comment list. */
 export function mapThread(node: unknown, comments: readonly unknown[]): ReviewThread {
   const [first, ...rest] = comments;
   const review = at(first, "pullRequestReview");
-  const fullId = at(review, "fullDatabaseId");
-  const reviewId =
-    typeof fullId === "string" ? fullId : optInt(review, "databaseId", WHAT)?.toString();
+  const resolved = reqBool(node, "isResolved", WHAT);
   return withoutUndefined<ReviewThread>({
     id: reqString(node, "id", WHAT),
-    resolved: reqBool(node, "isResolved", WHAT),
+    resolved,
+    // GitHub types it as a user, so an App that resolved a thread may be missing here.
+    resolvedBy: resolved ? graphqlActor(at(node, "resolvedBy")) : undefined,
     outdated: reqBool(node, "isOutdated", WHAT),
     path: optString(node, "path", WHAT) ?? null,
     // `line` is null once the anchored code changed; the original line still locates the remark.
@@ -90,14 +82,18 @@ export function mapThread(node: unknown, comments: readonly unknown[]): ReviewTh
     body: first === undefined ? "" : reqString(first, "body", WHAT),
     createdAt: first === undefined ? null : reqString(first, "createdAt", WHAT),
     ...editState(first),
-    reviewId,
+    reviewId: reviewIdOf(review),
     reviewCommit: optSha(review, "commit.oid", WHAT),
-    replies: rest.map((reply): ThreadReply => ({
-      author: graphqlActor(at(reply, "author")),
-      body: reqString(reply, "body", WHAT),
-      published: published(reply),
-      ...editState(reply),
-    })),
+    replies: rest.map((reply) =>
+      withoutUndefined<ThreadReply>({
+        id: optString(reply, "id", WHAT),
+        author: graphqlActor(at(reply, "author")),
+        body: reqString(reply, "body", WHAT),
+        published: published(reply),
+        createdAt: optString(reply, "createdAt", WHAT),
+        ...editState(reply),
+      }),
+    ),
   });
 }
 

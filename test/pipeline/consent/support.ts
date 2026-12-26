@@ -61,6 +61,7 @@ export function comment(login: string, body: string): Comment {
     author: actor(login),
     body,
     createdAt: `2026-01-01T00:${minute}:00Z`,
+    edited: false,
   };
 }
 

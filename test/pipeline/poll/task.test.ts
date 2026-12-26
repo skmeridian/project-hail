@@ -250,6 +250,52 @@ describe("polling tick task", () => {
     assert.deepEqual([cursor?.repoId, Object.keys(cursor?.prs ?? {})], ["202", ["7"]]);
   });
 
+  it("reads a held repository once, and finds what happened meanwhile after the confirmation", async () => {
+    const { source, jobs, log, clock, deps } = setup();
+    let id = "101";
+    let heldFor: string | null = null;
+    const task = createPollTask({
+      ...deps,
+      sourceFor: () => Object.assign(source, { stableId: () => Promise.resolve(id) }),
+      heldId: () => Promise.resolve(heldFor),
+    });
+    const tick = async (minute: number) => {
+      clock.advance(Date.parse(at(minute)) - clock.now().getTime());
+      return (await task.run({ log, clock, signal: new AbortController().signal })).counts;
+    };
+    source.prs.set(widgets.slug, [pull(1)]);
+    await tick(30);
+
+    id = "202";
+    heldFor = "202";
+    source.prs.set(widgets.slug, [pull(7, { updatedAt: at(31) })]);
+    assert.equal(
+      (await tick(32))?.["enqueued"],
+      1,
+      "the first pass gives the new repository a cursor",
+    );
+    source.prs.set(widgets.slug, [
+      pull(7, { updatedAt: at(33), headSha: SHA_B, labels: ["bot"] }),
+      pull(8, { updatedAt: at(34) }),
+    ]);
+    source.comments.set(7, [comment("1", at(33))]);
+    const before = [...jobs.queued.keys()];
+    for (const minute of [35, 45, 58]) assert.equal((await tick(minute))?.["repos"], 0);
+    assert.deepEqual([...jobs.queued.keys()], before, "nothing piles up while it is held");
+    assert.equal(log.names().filter((name) => name === "poll.repo.held").length, 3);
+
+    heldFor = null;
+    await tick(59);
+    const found = [...jobs.queued].filter(([key]) => !before.includes(key));
+    const kinds = found.map(([, job]) => `${job.threadKey} ${job.kind}`);
+    assert.deepEqual(kinds.sort(), [
+      "octo-org/widgets#7 comment",
+      "octo-org/widgets#7 pr.labeled",
+      "octo-org/widgets#7 pr.synchronize",
+      "octo-org/widgets#8 pr.opened",
+    ]);
+  });
+
   it("does not ask a rate-limited forge for the id, and keeps the cursor it had", async () => {
     const { source, cursors, clock, tick } = setup();
     let asked = 0;
