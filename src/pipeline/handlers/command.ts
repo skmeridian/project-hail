@@ -48,6 +48,7 @@ import { mentionAgain } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
 import { lookAtQueueNow } from "./queueHold.js";
+import { RESOLVE_ENDED_EFFECT } from "./resolveConflict.js";
 import { noteRefusedOn } from "./refusedOn.js";
 import { firstStage } from "./stages.js";
 import { voidStops } from "./startOver.js";
@@ -130,6 +131,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   }
   // Also recorded without a merge record: the queue threw the head out just before a stop.
   await deps.effects.clearHead(threadKey, QUEUE_FAILURE_EFFECT, head);
+  await deps.effects.clearHead(threadKey, RESOLVE_ENDED_EFFECT, head);
   await voidStops(deps, threadKey, head, true);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];

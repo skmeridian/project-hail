@@ -94,6 +94,8 @@ const GOES: readonly string[] = [
   "scan-ended",
   "scan-try",
   "scan-wait",
+  "resolve-ended",
+  "resolve-push",
   "shadow-accepted",
   "shadow-fix-summary",
   "shadow-scan",

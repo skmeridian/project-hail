@@ -11,6 +11,7 @@ import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "../../../src/pipeline/handle
 import { COMMENT_WAIT_EFFECT } from "../../../src/pipeline/handlers/newComments.js";
 import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "../../../src/pipeline/handlers/scan.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
+import { RESOLVE_ENDED_EFFECT } from "../../../src/pipeline/handlers/resolveConflict.js";
 import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "../../../src/pipeline/handlers/queueForeign.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
@@ -445,6 +446,17 @@ describe("command handler", () => {
     for (const kind of kindsHeld) {
       assert.equal(await effects.get(s.threadKey, kind, head), null);
     }
+  });
+
+  it("retry lets an agent try a conflict again that none settled", async () => {
+    const s = await setup();
+    const head = s.pr.headSha;
+    const { effects } = s.harness;
+    const key = `${head}:${"b".repeat(40)}`;
+    await effects.reserve(s.threadKey, RESOLVE_ENDED_EFFECT, key, head);
+    await effects.confirm(s.threadKey, RESOLVE_ENDED_EFFECT, key, { reason: "undecided" });
+    await s.say(MONA, "bot:retry");
+    assert.equal(await effects.get(s.threadKey, RESOLVE_ENDED_EFFECT, key), null);
   });
 
   it("extend records one audited limit grant for the head and re-drives", async () => {

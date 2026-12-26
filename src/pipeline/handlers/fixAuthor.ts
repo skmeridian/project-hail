@@ -18,6 +18,12 @@ export const FIX_AUTHOR_EFFECT = "fix-author";
 export const UPDATE_PUSH_EFFECT = "update-push";
 
 /**
+ * The same record for a merge whose conflict an agent settled. A kind of its
+ * own, because such a commit names somebody new: that agent wrote part of it.
+ */
+export const RESOLVE_PUSH_EFFECT = "resolve-push";
+
+/**
  * Records who wrote `head`, which must be a commit the host is about to push,
  * and the commit `startHead` that the fix began at.
  *

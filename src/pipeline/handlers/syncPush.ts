@@ -8,12 +8,13 @@ import type { HandlerContext } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
+import type { ConflictTries } from "../limits/conflictTries.js";
 import { CLEAN_UPDATE_STEP } from "../limits/roundSteps.js";
 import { beforePush } from "../merge/queue.js";
 import { ownership, ownershipLost, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, standingRow } from "./effect.js";
-import { authorsOf, recordAuthors, UPDATE_PUSH_EFFECT } from "./fixAuthor.js";
+import { authorsOf, recordAuthors, RESOLVE_PUSH_EFFECT, UPDATE_PUSH_EFFECT } from "./fixAuthor.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import { agentStepDeps } from "./ports.js";
 import { refusedPush } from "./remoteRefused.js";
@@ -40,6 +41,8 @@ export interface Update {
   readonly threadKey: string;
   /** The head the update starts from. */
   readonly headSha: string;
+  /** The count of conflict rounds; only the step that settles conflicts has it. */
+  readonly tries?: ConflictTries;
 }
 
 const shadowKey = ({ threadKey, headSha }: Update) => ({
@@ -153,9 +156,13 @@ export async function headChanged(
 ): Promise<OutcomeWithFollowUps> {
   const { kit, target, threadKey } = update;
   if (head !== null) {
-    const key = { threadKey, kind: UPDATE_PUSH_EFFECT, key: head, head };
-    const row = await standingRow(kit, target, key);
-    if (row?.state === "confirmed" && row.detail?.["from"] === from) return updated(update, head);
+    for (const kind of [UPDATE_PUSH_EFFECT, RESOLVE_PUSH_EFFECT]) {
+      const row = await standingRow(kit, target, { threadKey, kind, key: head, head });
+      if (row?.state !== "confirmed" || row.detail?.["from"] !== from) continue;
+      const base = row.detail["base"];
+      const resolved = kind === RESOLVE_PUSH_EFFECT && typeof base === "string";
+      return updated(update, head, resolved ? { headSha: from, baseSha: base } : null);
+    }
   }
   const stage = firstStage(kit.stages(target.repo));
   return {
@@ -166,14 +173,23 @@ export async function headChanged(
   };
 }
 
-/** The update arrived at `head`: it is counted once, and the thread goes to its first stage there. */
+/**
+ * The update arrived at `head`: it is counted once, and the thread goes to its
+ * first stage there. `resolved` names the merge whose conflict an agent
+ * settled: that try was counted before the agent started, and is over now.
+ */
 async function updated(
-  { kit, target, threadKey }: Update,
+  { kit, target, threadKey, tries }: Update,
   head: string,
+  resolved: { readonly headSha: string; readonly baseSha: string } | null,
 ): Promise<OutcomeWithFollowUps> {
-  const { steps } = kit.agentStep;
-  const spent = { threadKey, headSha: head, step: CLEAN_UPDATE_STEP };
-  if ((await steps.read(spent)) === 0) await steps.spend(spent);
+  if (resolved === null) {
+    const { steps } = kit.agentStep;
+    const spent = { threadKey, headSha: head, step: CLEAN_UPDATE_STEP };
+    if ((await steps.read(spent)) === 0) await steps.spend(spent);
+  } else {
+    await tries?.settled({ threadKey, ...resolved, madeHead: head });
+  }
   return {
     kind: "done",
     reason: "branch-updated",
@@ -256,12 +272,17 @@ async function noLongerWanted(
   return null;
 }
 
-/** Everything between a merge commit and its arrival on the code host. */
+/**
+ * Everything between a merge commit and its arrival on the code host.
+ * `resolvedBy` names the agents that wrote part of it; none for a merge the
+ * host made alone.
+ */
 export async function pushMerge(
   update: Update,
   settings: SyncSettings,
   checkout: Pick<SyncCheckout, "push">,
   merged: { readonly baseSha: string; readonly head: string },
+  resolvedBy: readonly string[] = [],
 ): Promise<OutcomeWithFollowUps> {
   const { kit, ctx, target, threadKey, headSha } = update;
   const { host, pr } = target;
@@ -270,10 +291,12 @@ export async function pushMerge(
 
   const live = target.mode === "live";
   const detail = { from: headSha, base: merged.baseSha };
-  const key = { threadKey, kind: UPDATE_PUSH_EFFECT, key: merged.head, head: merged.head };
-  // The merge adds nothing of its own: whoever wrote the head before it wrote this one, and may not review it.
+  const resolved = resolvedBy.length > 0 ? { headSha, baseSha: merged.baseSha } : null;
+  const kind = resolved === null ? UPDATE_PUSH_EFFECT : RESOLVE_PUSH_EFFECT;
+  const key = { threadKey, kind, key: merged.head, head: merged.head };
+  // Whoever wrote the head before it wrote this one too, and may not review it.
   const agent = agentStepDeps(kit);
-  const authors = await authorsOf(agent, threadKey, headSha);
+  const authors = [...(await authorsOf(agent, threadKey, headSha)), ...resolvedBy];
   if (authors.length > 0) {
     await recordAuthors(agent, target, threadKey, merged.head, authors, headSha);
   }
@@ -286,7 +309,7 @@ export async function pushMerge(
   switch (push.kind) {
     case "pushed":
       if (!live) throw new Error("a dry-run push reported that it sent commits");
-      return updated(update, push.head);
+      return updated(update, push.head, resolved);
     case "would-push":
       if (live) throw new TransientError("the write mode changed before the push");
       ctx.log.event("effect.would", {
@@ -297,6 +320,10 @@ export async function pushMerge(
       });
       if (writeModeOf(host, target.repo) !== "shadow") {
         throw new TransientError("the write mode changed during a dry run");
+      }
+      if (resolved !== null) {
+        // The dry run is all that can be confirmed here. First, so that a crash repeats it.
+        await update.tries?.settled({ threadKey, ...resolved, madeHead: merged.head });
       }
       // The remote head never moves here: the thread ends at this head, as after a shadow fix.
       await markDone(kit, target, shadowKey(update));
