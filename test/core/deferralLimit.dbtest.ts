@@ -11,6 +11,7 @@ import { PgJobStore } from "../../src/core/queue.js";
 import { DEFAULT_RETRY_POLICY } from "../../src/core/retry.js";
 import { PgRetryBudgetStore } from "../../src/core/retryBudgetStore.js";
 import { RunnersPausedError } from "../../src/core/types.js";
+import type { Handler } from "../../src/core/types.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { stopNotice } from "./support/stopNotice.js";
@@ -36,6 +37,7 @@ beforeEach(async () => {
 async function runUntilStopped(
   maxDeferrals: number,
   head: string | null,
+  handler: Handler = () => Promise.reject(new RunnersPausedError("invented pause")),
 ): Promise<{ results: JobRunResult[]; log: MemoryLogger }> {
   const fence = unfenced("a test without an owner");
   const store = new PgJobStore(testDb.db, {
@@ -45,7 +47,7 @@ async function runUntilStopped(
   });
   await store.enqueue({ kind: KIND, threadKey: KEY, dedupeKey: `${KEY}:review`, payload: {} });
   const registry = createHandlerRegistry();
-  registry.register(KIND, () => Promise.reject(new RunnersPausedError("invented pause")));
+  registry.register(KIND, handler);
   const log = new MemoryLogger();
   const results: JobRunResult[] = [];
   for (;;) {
@@ -131,5 +133,18 @@ describe("a job that is deferred again and again", () => {
       { kind: KIND, state: "failed", reason: "runners-paused-too-long", about: null },
       { kind: "run.notice", state: "queued", reason: null, about: "runners-paused-too-long" },
     ]);
+  });
+
+  it("does not end a job that waits for a used-up budget, however often it looks", async () => {
+    const limit = 200;
+    let looks = 0;
+    const { results } = await runUntilStopped(limit, "aaa111", () => {
+      looks += 1;
+      if (looks > limit + 5) return Promise.resolve({ kind: "done", summary: "went on" });
+      const opens = new Date(Date.now() + 30 * 24 * 3_600_000);
+      return Promise.reject(new RunnersPausedError("used up", opens, { untilReset: true }));
+    });
+    assert.equal(results.filter((result) => result === "requeued").length, limit + 5);
+    assert.equal(results.at(-1), "done");
   });
 });
