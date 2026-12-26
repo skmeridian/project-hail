@@ -1,5 +1,6 @@
 import type { HailConfig, RepoConfig, ReviewerConfig } from "../../config/types.js";
-import { externalFixerRule, reviewStagesOf } from "../../config/reviewStages.js";
+import { agentReviewersOf, externalFixerRule, reviewStagesOf } from "../../config/reviewStages.js";
+import type { RoleSettings } from "../../pipeline/handlers/ports.js";
 import type { ExternalAgentSettings } from "../../pipeline/handlers/stageKit.js";
 import type { AgentReviewerSpec } from "../../reviewers/agent.js";
 import { parseDuration } from "../../util/duration.js";
@@ -72,4 +73,17 @@ export function toExternalAgents(
     });
   }
   return agents;
+}
+
+/**
+ * How each agent reviewer is run that a repository's external review uses.
+ * Empty while the stage is off: then none of them runs.
+ */
+export function externalAgentsOf(
+  config: HailConfig,
+  repo: RepoConfig,
+  reviewerTemplate: string,
+): readonly RoleSettings[] {
+  if (agentReviewersOf(config, repo).length === 0) return [];
+  return [...toExternalAgents(config, repo, reviewerTemplate).values()].map(({ role }) => role);
 }

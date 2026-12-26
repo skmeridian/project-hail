@@ -31,7 +31,10 @@ function config(internal: Stage, external: Stage, fixer: boolean, mode: string):
   const agents = base["agents"] as Raw;
   return {
     ...base,
-    agents: { ...agents, "second-agent": agents["helper"] },
+    agents: {
+      ...agents,
+      "second-agent": { ...(agents["helper"] as object), adapter: "other-cli" },
+    },
     defaults: {
       trust: (base["defaults"] as Raw)["trust"],
       roles: {
