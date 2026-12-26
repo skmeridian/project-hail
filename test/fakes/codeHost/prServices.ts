@@ -350,6 +350,12 @@ export function fakeBranchSync(world: World): BranchSync {
   });
 }
 
+/** Puts a queued pull request at the end of the queue, unless it has a place already. */
+export function queueLast(world: World, { repo, number }: PrRef): void {
+  const { queueOrder } = world.repo(repo);
+  if (!queueOrder.includes(number)) queueOrder.push(number);
+}
+
 /** A merge queue: entries are kept per pull request and enqueue is guarded by the expected head. */
 export function fakeMergeQueue(world: World): MergeQueue {
   let entries = 0;
@@ -377,12 +383,33 @@ export function fakeMergeQueue(world: World): MergeQueue {
         id: `entry-${String((entries += 1))}`,
         enqueuedBy: world.config.bot,
       };
+      queueLast(world, ref);
       return Promise.resolve();
     },
     dequeue: (ref) => {
       world.enter("mergeQueue.dequeue", ref);
       world.pr(ref).queue = null;
       return Promise.resolve();
+    },
+    line: (ref) => {
+      world.enter("mergeQueue.line", ref);
+      const { queue, queueCommit, pr } = world.pr(ref);
+      if (queue === null) return Promise.resolve(null);
+      const { queueOrder, queueCut } = world.repo(ref.repo);
+      const place = queueOrder.indexOf(ref.number);
+      const queued = (numbers: readonly number[]) =>
+        numbers
+          .map((number) => world.pr({ ...ref, number }))
+          .filter((other) => other.queue !== null && other.pr.baseBranch === pr.baseBranch)
+          .map((other) => ({
+            ...{ pr: other.pr.ref, headSha: other.pr.headSha, commit: other.queueCommit },
+          }));
+      const ahead = queued(queueOrder.slice(0, Math.max(0, place)));
+      const behind = place < 0 ? [] : queued(queueOrder.slice(place + 1));
+      return Promise.resolve({
+        ...{ id: queue.id ?? "", headSha: pr.headSha, commit: queueCommit, ahead, behind },
+        complete: !queueCut,
+      });
     },
     lastRemoval: (ref) => {
       world.enter("mergeQueue.lastRemoval", ref);

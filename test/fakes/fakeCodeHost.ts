@@ -24,6 +24,7 @@ import type {
 } from "../../src/forge/types.js";
 import type { Reviews, Sha, Target, WebhookHeaders, WebhookSource } from "../../src/forge/types.js";
 import { fakeBranchSync, fakeMergeQueue, fakePullRequests } from "./codeHost/prServices.js";
+import { queueLast } from "./codeHost/prServices.js";
 import { fakeReviewThreads, fakeReviews } from "./codeHost/prServices.js";
 import {
   FAKE_WEBHOOK_HEADER,
@@ -487,6 +488,17 @@ export class FakeCodeHost implements CodeHost {
     const record = this.world.pr(pr);
     record.queue =
       state === null ? null : { ...(record.queue ?? { pr, headSha: record.pr.headSha }), state };
+  }
+
+  /** The queue built `commit` for the pull request, on top of everything ahead of it. */
+  setQueueCommit(pr: PrRef, commit: string): void {
+    this.world.pr(pr).queueCommit = commit;
+    queueLast(this.world, pr);
+  }
+
+  /** Whether the list of queue entries comes back cut off. */
+  cutQueueList(repo: RepoRef, cut = true): void {
+    this.world.repo(repo).queueCut = cut;
   }
 
   /** Changes fields of the queue entry, as when somebody else queued the pull request again. */

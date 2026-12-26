@@ -32,6 +32,7 @@ import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import { pendingOf, readNewComments } from "./newComments.js";
+import { activeStops } from "./stops.js";
 import type { NewComments } from "./newComments.js";
 import { readScans } from "./scan.js";
 import type { ScanFacts, ScanReading } from "./scan.js";
@@ -266,6 +267,12 @@ async function readVerifiedFixes(
   return verified;
 }
 
+/** Whether one of two facts is true: null when neither is known to be and one could not be read. Pure. */
+function anyOf(a: Readable<boolean>, b: Readable<boolean>): boolean | null {
+  if ((a.ok && a.value) || (b.ok && b.value)) return true;
+  return a.ok && b.ok ? false : null;
+}
+
 /** Everything one gate decision uses, read in one pass. */
 export interface GateFacts {
   readonly snapshot: PrSnapshot;
@@ -277,6 +284,13 @@ export interface GateFacts {
   readonly scans: ScanFacts;
   /** What is behind `inputs.newComments`, with the jobs to queue. Null when it was not read. */
   readonly newComments: NewComments | null;
+  /**
+   * Whether a person switched Hail off here with a comment, handled or not,
+   * and no later opt-in answered it.
+   * Null when that could not be read. Without consent it is only asked where
+   * a merge queue may wait for Hail's own check, and is false elsewhere.
+   */
+  readonly off: boolean | null;
 }
 
 /**
@@ -356,7 +370,7 @@ export async function readGateFacts(
         replyAuthors,
       },
       rules: { head: "", files: none, commits: none, waivers: none },
-      ...{ scans, newComments: null },
+      ...{ scans, newComments: null, off: decision.reason === "opted-out" ? true : null },
     };
   }
 
@@ -466,38 +480,51 @@ export async function readGateFacts(
   const { scripts } = scans;
   const rules = kept?.rules ?? { ...(await readRules()), ...(scripts && { scripts }) };
 
-  const [checksInput, news, pendingInstruction, verifiedFixes, settledReplies] = await Promise.all([
-    deps.facts.checks(pull, checks),
-    // Without consent nothing is merged, and no command waits to be heard.
-    attempt(async () =>
-      decision.granted
-        ? readNewComments(deps, scope, threadKey, head, await listed)
-        : Promise.resolve(null),
-    ),
-    attempt(async () => {
-      const fixing = await deps.jobs.list({
-        threadKey,
-        states: ["queued", "claimed"],
-        kinds: ["run.fixer"],
-      });
-      return fixing.length > 0;
-    }),
-    readVerifiedFixes(
-      ...([deps, ctx, scope, pull, threads] as const),
-      {
-        ...replyAuthors,
-        ...(kept?.inputs.replyAuthors.verifiedFixes === undefined
-          ? {}
-          : { verifiedFixes: kept.inputs.replyAuthors.verifiedFixes }),
-      },
-      reviewed,
-    ),
-    readSettledReplies(
-      ...([deps, ctx, scope, pull, threads.ok ? threads.value : []] as const),
-      { ...(kept?.inputs.replyAuthors ?? {}), botId },
-      reviewed,
-    ),
-  ]);
+  // Without consent Hail merges nothing, and no command waits to be heard. But a queue may still
+  // merge on Hail's own check, which an `off` takes back (ADR 0011).
+  const mayStillMerge =
+    scope.settings.reviewCheck !== undefined &&
+    host.mergeQueue?.line !== undefined &&
+    pull.inMergeQueue !== false;
+  const [checksInput, news, stopped, pendingInstruction, verifiedFixes, settledReplies] =
+    await Promise.all([
+      deps.facts.checks(pull, checks),
+      attempt(async () =>
+        decision.granted || mayStillMerge
+          ? readNewComments(deps, scope, threadKey, head, await listed)
+          : Promise.resolve(null),
+      ),
+      // Consent says so itself where the opt-in still stands. Without one, only the record does.
+      attempt(async () => {
+        if (decision.reason === "opted-out") return true;
+        if (decision.granted || !mayStillMerge) return false;
+        return (await activeStops(deps, threadKey)).length > 0;
+      }),
+      attempt(async () => {
+        const fixing = await deps.jobs.list({
+          threadKey,
+          states: ["queued", "claimed"],
+          kinds: ["run.fixer"],
+        });
+        return fixing.length > 0;
+      }),
+      readVerifiedFixes(
+        ...([deps, ctx, scope, pull, threads] as const),
+        {
+          ...replyAuthors,
+          ...(kept?.inputs.replyAuthors.verifiedFixes === undefined
+            ? {}
+            : { verifiedFixes: kept.inputs.replyAuthors.verifiedFixes }),
+        },
+        reviewed,
+      ),
+      readSettledReplies(
+        ...([deps, ctx, scope, pull, threads.ok ? threads.value : []] as const),
+        { ...(kept?.inputs.replyAuthors ?? {}), botId },
+        reviewed,
+      ),
+    ]);
+  const heard = decision.granted ? news : readable(null);
 
   return {
     snapshot: {
@@ -525,7 +552,7 @@ export async function readGateFacts(
       vulnerabilities: scans.vulnerabilities,
       budget: budgetInput,
       ...{ base, pendingInstruction },
-      newComments: news.ok ? readable(pendingOf(news.value)) : news,
+      newComments: heard.ok ? readable(pendingOf(heard.value)) : heard,
       waitingSince: null,
       replyAuthors: {
         ...replyAuthors,
@@ -538,6 +565,7 @@ export async function readGateFacts(
     },
     rules,
     scans,
-    newComments: news.ok ? news.value : null,
+    newComments: heard.ok ? heard.value : null,
+    off: anyOf(stopped, news.ok ? readable(news.value?.off === true) : news),
   };
 }

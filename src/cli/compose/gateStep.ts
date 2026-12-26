@@ -35,6 +35,7 @@ import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { gateRules, rulesRead } from "./gateRules.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
+import { ownCheckOf, withoutOwnCheck } from "./ownCheck.js";
 import { hiddenRules, queueChecksAt, requiredChecksOf, unboundChecks } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 import { ruleCommits } from "./ruleCommits.js";
@@ -274,8 +275,10 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
   const facts: GateFactSources = {
     checks: async (pull, runs) => {
       const repo = listed(pull.ref.repo);
+      const own = await ownCheckOf(forges.get(pull.ref.repo.forgeId), repo);
       const host = await requiredByHost(repo, pull);
-      const input = checksInputOf(repo, pull, runs, host);
+      const left = withoutOwnCheck(own, { repo, runs, host });
+      const input = checksInputOf(left.repo, pull, left.runs, left.host);
       return { ...input, hostRules: await rulesOf(pull, host) };
     },
     ...input.scans,

@@ -95,6 +95,33 @@ export interface MergeQueueEntry {
   readonly enqueuedBy?: Actor;
 }
 
+/** Another pull request in the same merge queue, with its present head. */
+export interface QueuedOther {
+  readonly pr: PrRef;
+  readonly headSha: Sha;
+  /** The commit the queue built for it, or null while there is none or the forge does not say. */
+  readonly commit: Sha | null;
+}
+
+/**
+ * What the commit that a merge queue built for a pull request stands for: the
+ * pull request and every one ahead of it. One answer of the forge, so its
+ * parts belong together.
+ */
+export interface QueueLine {
+  /** The forge's id of the pull request's entry. */
+  readonly id: string;
+  /** The present head of the pull request. */
+  readonly headSha: Sha;
+  /** The commit the queue built and tests, or null while there is none. */
+  readonly commit: Sha | null;
+  readonly ahead: readonly QueuedOther[];
+  /** The pull requests behind it, as far as the list says: what the queue built for them holds this one too. */
+  readonly behind: readonly QueuedOther[];
+  /** False when the list came back cut off or with a gap: more may be ahead than `ahead` says. */
+  readonly complete: boolean;
+}
+
 /**
  * Why a merge queue let go of a pull request. `unknown`: the forge gave no
  * reason, or one its adapter does not know. Never read it as one of the others.
@@ -128,6 +155,12 @@ export interface MergeQueue {
    * forge keeps no such record, or the adapter does not read it.
    */
   lastRemoval?(pr: PrRef): Promise<QueueRemoval | null>;
+  /**
+   * What the queue's commit for this pull request stands for, or null when it
+   * is not queued. Absent: the forge does not say, so nothing may be claimed
+   * about that commit.
+   */
+  line?(pr: PrRef): Promise<QueueLine | null>;
 }
 
 /** One version of a body: its text after an edit, and who made the edit. */

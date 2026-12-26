@@ -288,6 +288,8 @@ export interface RepoSettings {
   readonly markerNamespace: string | null;
   /** Who is mentioned when a notice waits for a person, as the operator wrote the names. Empty lists: nobody. */
   readonly mentions: { readonly people: readonly string[]; readonly teams: readonly string[] };
+  /** Name of the check Hail publishes for its reviews (`checks.publish`). Absent: it publishes none. */
+  readonly reviewCheck?: string;
   readonly reconcile: ReconcileSettings;
 }
 

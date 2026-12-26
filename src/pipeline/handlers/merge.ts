@@ -1,6 +1,6 @@
 import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
 import { KILL_SWITCH_REASON, KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
-import type { Handler, HandlerContext } from "../../core/types.js";
+import type { Handler, HandlerContext, NewJob } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { openPush } from "../gate/hostRules.js";
 import { planMerge } from "../merge/plan.js";
@@ -13,10 +13,11 @@ import { ignore, isOutcome, ownership, ownershipLost, scopeOf, stopJob } from ".
 import type { Scope } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { markFinished } from "./finished.js";
+import { LOOK_FOR_GATE } from "./gate.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
-import { NEW_COMMENTS, readNewComments } from "./newComments.js";
+import { COMMENT_LOOK_MS, NEW_COMMENTS, readNewComments } from "./newComments.js";
 import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
 import {
   MERGE_EFFECT,
@@ -32,6 +33,10 @@ import { noticeOf, stopNotice, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
 import { claimUnanswered, entryIdentity, isFollowed } from "./queueEntry.js";
+import { isHostFailure, publishes, queueLookMs, showAtQueue } from "./queueCheck.js";
+import { takeBackAtQueue, tellOnce } from "./queueCheck.js";
+import type { AtQueue } from "./queueCheck.js";
+import { QUEUE_CHECK_PENDING } from "./queueBlock.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
 import { resumeEviction } from "./queueRerun.js";
@@ -59,8 +64,10 @@ async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
     if (error instanceof LeaseLostError) throw error;
     const merge = { threadKey, kind: MERGE_EFFECT, key: head, head };
     const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, merge));
-    if (row !== null && isFollowed(row)) return entryUnknown(run, row);
-    if (await followsForeign(run)) return entryUnknown(run, null);
+    if (row !== null && isFollowed(row)) {
+      return withoutSuccess(run, await entryUnknown(run, row), null);
+    }
+    if (await followsForeign(run)) return withoutSuccess(run, await entryUnknown(run, null), null);
     throw error;
   }
 }
@@ -107,15 +114,64 @@ export function mergeHandler(deps: GateDeps): Handler {
     // Before anything else: an entry already in the merge queue would merge after the stop.
     await claimUnanswered(deps, scope, threadKey, head);
     const stopped = await leaveQueueWhenStopped(deps, ctx, scope, head);
-    if (stopped !== null) return stopped;
+    if (stopped !== null) return withoutSuccess({ deps, ctx, scope, threadKey, head }, stopped);
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
     const outOfQueue = await leaveQueueWhenHeld({ deps, ctx, scope, threadKey, head });
-    if (outOfQueue !== null) return outOfQueue;
+    if (outOfQueue !== null) {
+      return withoutSuccess({ deps, ctx, scope, threadKey, head }, outOfQueue);
+    }
     return orUndecided({ deps, ctx, scope, threadKey, head }, () =>
       mergeHead(deps, ctx, scope, head, writes),
     );
   };
 }
+
+/**
+ * Ends a look that a stop or a hold decided, or that could not read the facts (`facts` null). Where
+ * the entry is still in the queue, Hail's own success on the queue's commit goes back to pending
+ * when it must (`takeBackAtQueue`).
+ *
+ * Invariants:
+ * - A failure of that never costs the job that follows the entry, which tries again; without such
+ *   a job this one is retried.
+ * - While a success stands, somebody looks at the entry again. Whoever ended the look tells people.
+ */
+async function withoutSuccess(
+  look: MergeJob,
+  outcome: StageOutcome,
+  facts?: null,
+): Promise<StageOutcome> {
+  const followed = (outcome.followUps ?? []).length > 0;
+  try {
+    const { success, behind } = await takeBackAtQueue(look, facts);
+    return withJobs(outcome, [...(success && !followed ? [watchQueue(look)] : []), ...behind]);
+  } catch (error) {
+    if (!isHostFailure(error) || !followed) throw error;
+    look.ctx.log.event("checks.queue-unread", { repo: look.scope.repo.slug, reason: "stopped" });
+    return outcome;
+  }
+}
+
+/** The outcome with `jobs` before its own follow-ups. */
+function withJobs(outcome: StageOutcome, jobs: readonly NewJob[]): StageOutcome {
+  return jobs.length === 0
+    ? outcome
+    : { ...outcome, followUps: [...jobs, ...(outcome.followUps ?? [])] };
+}
+
+/** The jobs of comments whose event is late or got lost. A queued entry has no gate that would queue them. */
+function lostComments({ newComments }: GateFacts): readonly NewJob[] {
+  return newComments?.jobs ?? [];
+}
+
+/** The usual look at an entry in the queue. One that the gate asked for stays one. */
+function watchQueue({ deps, ctx, threadKey, head }: MergeJob, ms = QUEUE_POLL_MS): NewJob {
+  const job = followQueue(deps, threadKey, head, ms);
+  return isForGate(ctx) ? { ...job, payload: { ...job.payload, [LOOK_FOR_GATE]: true } } : job;
+}
+
+const isForGate = ({ job }: Pick<HandlerContext, "job">): boolean =>
+  job.payload[LOOK_FOR_GATE] === true;
 
 /** Plans the merge of `head` and carries it out. */
 async function mergeHead(
@@ -153,7 +209,13 @@ async function mergeHead(
       }
       if (state === "merged") return finishMerged(run, "merge-already-done");
       if (state === "requested" && row?.detail?.["mode"] === "queue") {
-        return trackQueue(run, () => settle(run, "queue", { kind: "unknown" }));
+        const shown = await showAtQueue(run, fresh);
+        const outcome = await trackQueue(
+          run,
+          () => settle(run, "queue", { kind: "unknown" }),
+          queueLookMs(scope, shown),
+        );
+        return withJobs(outcome, [...lostComments(fresh), ...shown.told, ...shown.behind]);
       }
       const evicted = state === "evicted" ? row?.detail : undefined;
       if (evicted?.["waitingSince"] !== undefined || evicted?.["why"] !== undefined) {
@@ -406,7 +468,9 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
       return ended(
         `merge-${outcome.what}`,
         `the merge was requested (${outcome.what})`,
-        outcome.what === "enqueued" ? [followQueue(deps, threadKey, head, QUEUE_POLL_MS)] : [],
+        outcome.what === "enqueued"
+          ? [followQueue(deps, threadKey, head, queueLookMs(run.scope))]
+          : [],
       );
     case "unconfirmed":
       await deps.effects.reserve(threadKey, MERGE_READ_EFFECT, rowKey, head);
@@ -475,22 +539,48 @@ async function refused(
   run: MergeRun,
   refusal: MergeRefusal,
   byGate: boolean,
-  { snapshot }: GateFacts,
+  facts: GateFacts,
 ): Promise<StageOutcome> {
-  const { reason, stop, notice, retryAt, predicate } = refusal;
+  const { reason, stop } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
-  if (reason === "already-queued") return followForeign(run, reason);
+  if (reason === "already-queued") {
+    const shown = await showAtQueue(run, facts);
+    const next = await followForeign(run, reason, queueLookMs(run.scope, shown));
+    return withJobs(next, [...lostComments(facts), ...shown.told, ...shown.behind]);
+  }
+  const shown = await takeBackAtQueue(run, facts);
+  const outcome = await refusedAt(run, refusal, byGate, facts, shown);
+  // Where something is in the way, the notice about that is part of the outcome.
+  return withJobs(outcome, [...(shown.blocked ? [] : shown.told), ...shown.behind]);
+}
+
+/** {@link refused}, after the look at Hail's own check in the queue. */
+async function refusedAt(
+  run: MergeRun,
+  refusal: MergeRefusal,
+  byGate: boolean,
+  facts: GateFacts,
+  shown: AtQueue,
+): Promise<StageOutcome> {
+  const { snapshot } = facts;
+  const { reason, stop, notice, retryAt, predicate } = refusal;
+  const { blocked, unheard, off, success, explained, told } = shown;
+  // While a success stands somebody looks whether it must go, also when Hail does nothing else here.
+  const watch = success ? [watchQueue(run)] : [];
+  const { pr } = snapshot;
+  const queued = pr.ok && pr.value.inMergeQueue === true;
   // Still open and somebody else requested the auto-merge. The other skips (closed, no consent) can be undone.
-  if (reason === "already-armed") {
-    await markFinished(run.deps, run.scope, run.threadKey, run.head);
+  const armed = reason === "already-armed";
+  // In a queue that waits for Hail's check it is not over, whatever the check says now.
+  const follows = armed && (success || (queued && publishes(run.scope)));
+  if (armed && !follows) await markFinished(run.deps, run.scope, run.threadKey, run.head);
+  if (stop === "skip" && !(follows && blocked)) {
+    const next = follows ? [watchQueue(run, queueLookMs(run.scope, shown))] : watch;
+    return {
+      ...{ kind: "ignored", reason, summary: "nothing to merge" },
+      ...(next.length === 0 ? {} : { followUps: next }),
+    };
   }
-  if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
-  if (stop === "retry") {
-    // Out of tries, the notice names the switch that could not be read.
-    const spent = predicate === KILL_SWITCH_REASON ? { spentReason: KILL_SWITCH_UNREAD } : {};
-    throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason }, spent);
-  }
-  if (byGate) return replan(run, run.head, reason, RECHECK_MS);
   const said = noticeOf(
     run,
     notice ??
@@ -498,6 +588,34 @@ async function refused(
         `Resolve the condition. Then comment \`${run.scope.settings.tags.retry}\`.`,
       ]),
   );
+  if (blocked) {
+    // The entry waits for Hail's check, and is looked at until nothing is in the way. A request for
+    // changes and an open thread have a notice of their own. Otherwise the gate's stands, for a hold; an operator's stop is not told on every pull request, and after an `off` nothing is.
+    const gates = !explained && !off && stop === "refuse" && reason !== KILL_SWITCH_REASON;
+    return ended(QUEUE_CHECK_PENDING, "in the merge queue, with something in the way", [
+      ...lostComments(facts),
+      ...(gates ? await tellOnce(run, said) : told),
+      watchQueue(run, RECHECK_MS),
+    ]);
+  }
+  if (stop === "retry") {
+    if (success) return ended(reason, "could not be read just now", [watchQueue(run, RECHECK_MS)]);
+    // Out of tries, the notice names the switch that could not be read.
+    const spent = predicate === KILL_SWITCH_REASON ? { spentReason: KILL_SWITCH_UNREAD } : {};
+    throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason }, spent);
+  }
+  if (byGate && isForGate(run.ctx)) {
+    // The gate knows already: its wait or its notice stands, and only the entry is looked at.
+    return ended(reason, "the gate does not pass; only the merge queue was looked at", [
+      ...lostComments(facts),
+      ...(queued ? [watchQueue(run, queueLookMs(run.scope, shown))] : watch),
+    ]);
+  }
+  if (byGate) {
+    const again = replan(run, run.head, reason, unheard ? COMMENT_LOOK_MS : RECHECK_MS);
+    const jobs = [...lostComments(facts), ...(again.followUps ?? []), ...watch];
+    return { ...again, followUps: jobs };
+  }
   // An operator's stop of all merging has no known end, so it is a "no" and not an "if".
   const opens = (stop === "wait" || stop === "park") && reason !== KILL_SWITCH_REASON;
   await recordDecision(run, {
@@ -514,7 +632,8 @@ async function refused(
     return ended(reason, "waiting for a known time", [
       stopJob(said),
       { ...next, payload: { ...next.payload, waitsFor: reason } },
+      ...watch,
     ]);
   }
-  return ended(reason, "refused", [stopJob(said)]);
+  return ended(reason, "refused", [stopJob(said), ...watch]);
 }

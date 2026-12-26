@@ -74,6 +74,7 @@ function strictest(a: MergeTerms, b: Partial<MergeTerms>): MergeTerms {
         ? other.methods
         : methods.filter((method) => other.methods?.includes(method) !== false),
     queue: a.queue || other.queue,
+    ...(a.queueOnLast === true || other.queueOnLast === true ? { queueOnLast: true } : {}),
     signed: a.signed || other.signed,
   };
 }
@@ -178,7 +179,9 @@ function readRules(rules: readonly unknown[]): {
       terms = strictest(terms, review.terms);
       review.left.forEach((name) => left.add(name));
     } else if (type === "merge_queue") {
-      terms = strictest(terms, { queue: true });
+      // "Only merge non-failing pull requests" is switched off. For a warning only.
+      const onLast = at(rule, "parameters.grouping_strategy") === "HEADGREEN";
+      terms = strictest(terms, { queue: true, ...(onLast ? { queueOnLast: true } : {}) });
     } else if (type === "required_signatures") {
       terms = strictest(terms, { signed: true });
     } else if (type === "required_linear_history") {

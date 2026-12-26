@@ -211,6 +211,30 @@ describe("what the code host says about a trial", () => {
     }
   });
 
+  it("warns when the merge queue could merge past Hail's check, where Hail publishes one", async () => {
+    const main = {
+      ...{ kind: "github", bot_id: "4000", webhook: { secret: "${env:HAIL_WEBHOOK_SECRET}" } },
+      auth: { type: "app", app_id: 4242, private_key: "${env:HAIL_APP_KEY}" },
+    };
+    const terms = {
+      ...{ approvals: 0, extraForBotAuthor: false, codeOwners: false, methods: null },
+      ...{ queue: true, signed: false },
+    };
+    const about = async (publishes: boolean, onLast: { readonly queueOnLast?: true }) => {
+      const host = goodHost();
+      const asks = { ...terms, ...onLast };
+      const source = { rules: [], terms: asks, mayBypass: false, confirmable: true };
+      host.setRequiredChecks(REPO, "main", { checks: [], unread: null, leftToHost: [source] });
+      const checks = publishes ? { publish: { enabled: true } } : {};
+      const repo = { review: { internal: "required" }, checks };
+      const { warnings } = await ask(host, { repo, patch: { forges: { main } } });
+      return /Switch on "Only merge non-failing pull requests"/u.test(texts(warnings));
+    };
+    assert.equal(await about(true, { queueOnLast: true }), true);
+    assert.equal(await about(true, {}), false);
+    assert.equal(await about(false, { queueOnLast: true }), false);
+  });
+
   it("says that a credential which may only read cannot know whether it may push", async () => {
     const host = goodHost();
     const pushUnknown = { checks: [], unread: null, pushUnknown: true } as const;

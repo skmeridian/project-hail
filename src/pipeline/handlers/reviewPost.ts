@@ -12,6 +12,7 @@ import type { Scope } from "./common.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
+import { publishReviewCheck } from "./reviewCheck.js";
 import { diffHash } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
 import {
@@ -211,6 +212,11 @@ export async function publish(
       reason: posted,
       summary: "the review was not posted (no-consent); nothing was queued",
     };
+  }
+  if (verdict === "changes") {
+    // The gate shows a pass. This verdict may go to the fixer without it, and an earlier pass must not stand.
+    const shown = { threadKey, head: headSha, state: "failure" } as const;
+    await publishReviewCheck(deps.kit, scene.ctx, scene.scope, shown);
   }
   const onward = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
   const done = (reason: string, next: NewJob): OutcomeWithFollowUps => ({

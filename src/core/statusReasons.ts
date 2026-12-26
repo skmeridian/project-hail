@@ -167,6 +167,10 @@ const AUTHOR: Readonly<Record<string, string>> = {
   "pr-closed": "The pull request is closed.",
   "pr-gone": "The pull request does not exist any more.",
   "pr-not-open": "The pull request is not open.",
+  "queue-ahead-not-passed":
+    "Hail's check is no success any more for it or for a pull request ahead in the merge queue.",
+  "queue-reviews-not-passed":
+    "The reviews of it or of a pull request ahead in the merge queue do not pass any more.",
   "queue-changes-requested": "A person asked for changes while it was in the merge queue.",
   "queue-unmergeable": "The merge queue says that it cannot be merged.",
   "rule-branch-naming": "The name of the branch does not follow the rule of this repository.",

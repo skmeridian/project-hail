@@ -1,6 +1,7 @@
 import type { Clock } from "../../core/types.js";
 import type {
   BranchSync,
+  Checks,
   CiPipelines,
   CiReruns,
   CodeHost,
@@ -23,6 +24,7 @@ import { createIdentity } from "./identity.js";
 import { createLabelReads, createLabelWrites } from "./labels.js";
 import { createLastPusher } from "./lastPusher.js";
 import { createMergeQueue } from "./mergeQueue.js";
+import { createOwnChecks } from "./ownChecks.js";
 import { createWritePacer } from "./pacing.js";
 import type { WritePacer } from "./pacing.js";
 import { createPermissionLookup } from "./permissions.js";
@@ -68,6 +70,14 @@ export interface GitHubCodeHostOptions {
   readonly fetchTokens?: TokenProvider;
   /** For pushing only. Defaults to `tokens`. */
   readonly pushTokens?: TokenProvider;
+  /**
+   * For publishing Hail's own check: a transport whose token may write checks
+   * and the App's id. Absent (no App): the host cannot publish one.
+   */
+  readonly ownChecks?: {
+    readonly transport: HttpTransport;
+    readonly appId: () => Promise<number>;
+  };
   /** Webhook secrets; at least one. */
   readonly webhookSecrets: readonly string[];
   /** Web base URL. Default public GitHub. */
@@ -106,7 +116,7 @@ export interface GitHubCodeHost extends CodeHost {
     Partial<GitHubReviewWrites> &
     Pick<GitHubReviewWrites, "approve">;
   readonly threads: Required<ReviewThreads>;
-  readonly checks: GitHubChecks;
+  readonly checks: GitHubChecks & Pick<Checks, "ownSource" | "publishOwn">;
   readonly repo: RepoMeta;
   readonly identity: Identity;
   readonly webhooks: WebhookSource;
@@ -200,7 +210,16 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
         : {}),
     },
     threads: createReviewThreads(api, pacer),
-    checks: createChecks(api, options.mayWriteContents),
+    checks: {
+      ...createChecks(api, options.mayWriteContents),
+      ...(options.ownChecks === undefined
+        ? {}
+        : createOwnChecks({
+            api: apiOver(options.ownChecks.transport),
+            pacer,
+            appId: options.ownChecks.appId,
+          })),
+    },
     repo: { ...repoReads, deleteBranch },
     identity: createIdentity({
       api,

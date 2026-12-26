@@ -1,3 +1,4 @@
+import { FOLLOWS_QUEUE } from "../../core/killSwitch.js";
 import { RateLimitedError } from "../../core/types.js";
 import type { Handler, HandlerContext, NewJob, WaitTrigger } from "../../core/types.js";
 import { decideStop } from "../gate/evaluate.js";
@@ -21,6 +22,7 @@ import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
+import { showReviews, unpublishedBlocker } from "./reviewCheck.js";
 import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_UNREAD, commentWaitKey } from "./newComments.js";
 import { recordFailedScan, SCANS } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
@@ -92,6 +94,19 @@ export function executeJob(threadKey: string, head: string): NewJob {
     payload: { headSha: head, execute: true },
   };
 }
+
+/**
+ * The look at a merge-queue entry of `head` that the gate itself does not let
+ * go on. Somebody else queued the pull request, and the queue waits for Hail's
+ * own check, which is about the reviews and not about the whole gate.
+ */
+export function lookForGate(threadKey: string, head: string): NewJob {
+  const job = executeJob(threadKey, head);
+  return { ...job, payload: { ...job.payload, waitsFor: FOLLOWS_QUEUE, [LOOK_FOR_GATE]: true } };
+}
+
+/** Marks a look at a merge-queue entry while the gate waits or has refused. What ends that is the gate's. */
+export const LOOK_FOR_GATE = "lookForGate";
 
 /** True for the job built by {@link executeJob}. */
 export function isExecuteJob(payload: Readonly<Record<string, unknown>>): boolean {
@@ -197,11 +212,12 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * - A quiet stop's expiry is measured from the first time it was seen at
  *   this head and is never extended; evaluated past it, the stop comes back
  *   as a refusal and posts one notice.
- * - The gate writes four things to the code host: an advisory rule's comment,
+ * - The gate writes five things to the code host: an advisory rule's comment,
  *   once per (reason, head); the comment about a request for changes that does
  *   not block, once per account (`tellUncounted`); a thread opened again
- *   (`reopenThreads`); and that only an approval is missing, once per reason
- *   (`askForApproval`). Follow-ups are stored with the job's ending in
+ *   (`reopenThreads`); that only an approval is missing, once per reason
+ *   (`askForApproval`); and Hail's own check for the reviews when its state
+ *   changed (`publishReviewCheck`). Follow-ups are stored with the job's ending in
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
@@ -249,6 +265,8 @@ async function evaluate(
   if (setup === null) return gateMissing(ctx, EVENT, threadKey, head, target.settings.tags.retry);
   await endScanWait(deps, target, threadKey, head, facts.scans);
   let decision = decideStop(setup.gate.evaluate(facts.snapshot, facts.inputs));
+  /** The pull request is in a merge queue that may wait for Hail's own check. */
+  let inQueue = false;
   if (
     (decision.kind === "park" || decision.kind === "wait") &&
     decision.blocker.retryAt === undefined
@@ -268,6 +286,14 @@ async function evaluate(
     if (outcome !== undefined) ctx.log.event("gate.scan", { head, scan, outcome });
   }
   if (decision.kind !== "skip") {
+    const { reviewCheck } = target.settings;
+    const shown = await showReviews(deps, ctx, target, facts);
+    inQueue =
+      shown !== "off" && facts.snapshot.pr.ok && facts.snapshot.pr.value.inMergeQueue === true;
+    if (shown === "refused" && decision.kind === "merge" && reviewCheck !== undefined) {
+      const blocker = unpublishedBlocker(reviewCheck);
+      decision = { kind: "refuse", blocker, blockers: [blocker], notice: true };
+    }
     if (facts.snapshot.changeRequests.ok) {
       // Before the merge is queued: a comment that cannot be posted fails the job, and nothing is merged.
       const { uncounted } = facts.snapshot.changeRequests.value;
@@ -309,8 +335,9 @@ async function evaluate(
   // A pass that goes on is recorded by the merge, which decides the rest.
   const goesOn = (acted.followUps ?? []).length > 0 && said === null;
   const outcome = { ...acted, followUps: [...tell, ...(acted.followUps ?? [])] };
-  const lost = decision.kind === "skip" ? [] : (facts.newComments?.jobs ?? []);
   if (decision.kind === "merge" && goesOn) return outcome;
+  const look = inQueue ? [lookForGate(threadKey, head)] : [];
+  const lost = decision.kind === "skip" ? [] : (facts.newComments?.jobs ?? []);
   if (decision.kind === "refuse") {
     // Told or told already: the row names the notice a live run stands on.
     const context = { threadKey, head, retryTag: target.settings.tags.retry };
@@ -329,10 +356,10 @@ async function evaluate(
   } else {
     await recordDecision({ ...at, head }, judged);
   }
-  if (lost.length === 0) return outcome;
   // Their events are late or lost, so nobody else would handle these comments.
-  ctx.log.event("gate.comments-found", { head, comments: lost.length });
-  return { ...outcome, followUps: [...(outcome.followUps ?? []), ...lost] };
+  if (lost.length > 0) ctx.log.event("gate.comments-found", { head, comments: lost.length });
+  if (lost.length + look.length === 0) return outcome;
+  return { ...outcome, followUps: [...(outcome.followUps ?? []), ...look, ...lost] };
 }
 
 /**

@@ -1,0 +1,17 @@
+{
+  "item": "Hail's own check for the reviews (`checks.publish`)",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "docs/checks.md",
+    "test/pipeline/handlers/reviewLook.test.ts",
+    "test/pipeline/handlers/reviewCheck.test.ts",
+    "test/pipeline/handlers/queueCheck.test.ts",
+    "test/forge/github/ownChecks.test.ts",
+    "test/cli/compose/ownCheck.test.ts",
+    "test/config/publish.test.ts"
+  ],
+  "limits": "GitHub with a GitHub App only, and off by default. Tested against stubs and in-memory fakes; no check run was ever created on GitHub, and no rule was ever seen to accept one. On the commit of a merge queue it was tried with a fake queue only; one pull request ahead without the check holds those behind it, and more than 100 entries give no success. A late answer of an external reviewer takes a pass back only when its event arrives, or at the hourly look of a waiting gate.",
+  "covers": ["job:run.review-check"]
+}

@@ -24,6 +24,7 @@ export const JOB_KINDS = [
   "run.measure",
   "run.scan",
   "run.merge",
+  "run.review-check",
   "run.resolve-conflict",
   "run.update-branch",
   "reconcile.repo",
@@ -89,6 +90,8 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   // Security scans of a checkout; starts no agent.
   "run.scan": ["workspace"],
   "run.merge": [],
+  // Corrects Hail's own check on the code host; reads and writes nothing else.
+  "run.review-check": [],
   "run.resolve-conflict": ["workspace", "agent"],
   "run.update-branch": ["workspace"],
   "reconcile.repo": [],

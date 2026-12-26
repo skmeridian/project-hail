@@ -81,6 +81,8 @@ interface GitHubTokenSet {
    */
   readonly fetch?: TokenProvider;
   readonly push: TokenProvider;
+  /** For Hail's own check. Present only for an App: nobody else can create a check run. */
+  readonly checks?: { readonly tokens: TokenProvider; readonly appId: () => Promise<number> };
   /** For an App: whether its installation grants to write contents. A personal token is asked about by the adapter. */
   readonly mayWriteContents?: (repo: RepoRef) => Promise<boolean>;
 }
@@ -138,6 +140,7 @@ async function githubTokens(
       write: tokens.forUse("write"),
       fetch: tokens.forUse("git-fetch"),
       push: tokens.forUse("git-push"),
+      checks: { tokens: tokens.forUse("checks"), appId: () => tokens.appId() },
       mayWriteContents: (repo) => tokens.mayWriteContents(repo),
     };
   }
@@ -235,6 +238,14 @@ async function githubHost(
     tokens: tokens.read,
     ...(tokens.fetch === undefined ? {} : { fetchTokens: tokens.fetch }),
     pushTokens: tokens.push,
+    ...(tokens.checks === undefined
+      ? {}
+      : {
+          ownChecks: {
+            transport: transport(tokens.checks.tokens),
+            appId: tokens.checks.appId,
+          },
+        }),
     ...(tokens.mayWriteContents === undefined ? {} : { mayWriteContents: tokens.mayWriteContents }),
     // A forge that is only polled takes no deliveries: nobody knows this secret, so none can verify.
     webhookSecrets: [

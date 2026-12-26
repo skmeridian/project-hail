@@ -1,6 +1,6 @@
 import { FOLLOWS_QUEUE } from "../../core/killSwitch.js";
 import { isLeaseNotHeld } from "../../core/types.js";
-import type { NewJob } from "../../core/types.js";
+import type { Job, NewJob } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
@@ -29,8 +29,18 @@ import { tryTellUncounted } from "./uncounted.js";
 /** Reason of the notice that a held pull request is in the merge queue by somebody else's hand. */
 export const HELD_BY_OTHER = "held-in-queue";
 
+/** The queued job that looks at a merge-queue entry later, whoever made the entry. */
+export async function plannedLook(
+  { jobs }: Pick<HandlerDeps, "jobs">,
+  threadKey: string,
+): Promise<Job | undefined> {
+  return (await jobs.list({ threadKey, states: ["queued"] })).find(
+    (job) => job.kind === "run.merge" && job.payload["waitsFor"] === FOLLOWS_QUEUE,
+  );
+}
+
 /**
- * The job that looks at Hail's merge-queue entry now, in place of the look
+ * The job that looks at the merge-queue entry Hail follows now, in place of the look
  * planned for later. Empty when Hail follows no entry and waits for no answer. For the moment a hold
  * appears or consent ends: the queue may merge at any time. The entry is that
  * of the planned look, whose head may be older than `head`.
@@ -43,18 +53,36 @@ export async function lookAtQueueNow(
   threadKey: string,
   head: string | null,
 ): Promise<NewJob[]> {
-  const planned = (await deps.jobs.list({ threadKey, states: ["queued"] })).find(
-    (job) => job.kind === "run.merge" && job.payload["waitsFor"] === FOLLOWS_QUEUE,
-  );
+  const planned = await plannedLook(deps, threadKey);
   const named = planned?.payload["headSha"];
   const at = typeof named === "string" ? named : head;
   if (at === null) return [];
   const key = { threadKey, kind: MERGE_EFFECT, key: at };
   const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, key));
   // An unanswered request may have made an entry too; the look settles it.
-  if (!mayHaveEntry(row)) return [];
+  // An entry somebody else made has no such row, only the planned look.
+  if (planned === undefined && !mayHaveEntry(row)) return [];
   await deps.jobs.supersedeQueued(threadKey, "queue-look", ["run.merge"]);
   return [executeJob(threadKey, at)];
+}
+
+/**
+ * The job that looks at a followed entry now, beside the look planned for
+ * later. Empty when none is planned: nobody follows it, or it is looked at now.
+ *
+ * Invariant: the planned look stays, so nothing is lost when the caller ends
+ * without storing this job. That is what lets another thread's job ask for it.
+ * The woken look plans the next one under the usual key, which joins the two.
+ */
+export async function wakeLook(
+  deps: Pick<HandlerDeps, "jobs">,
+  threadKey: string,
+): Promise<NewJob[]> {
+  const planned = await plannedLook(deps, threadKey);
+  if (planned === undefined) return [];
+  const { kind, payload } = planned;
+  const head = typeof payload["headSha"] === "string" ? payload["headSha"] : "";
+  return [{ kind, threadKey, dedupeKey: `${threadKey}:run.merge:look-now:${head}`, payload }];
 }
 
 /** What keeps a queued pull request from merging: a hold, a person's standing request for changes, a review thread, or another base branch. */
