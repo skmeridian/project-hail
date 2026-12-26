@@ -34,6 +34,7 @@ import { composeMetrics } from "./metrics.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { requestReserve } from "./requestReserve.js";
+import { stopReminderMs } from "./stopReminder.js";
 
 /** The processed-event record on the core database type; the store's own type is wider, its values are text and dates. */
 export function processedEventsOn(db: Db): ProcessedEventStore {
@@ -110,10 +111,10 @@ export function unseenTaskOf(config: HailConfig, { forges, db }: TaskBase): Tick
  * `notices.stop_reminder`, and no task when that is `0`.
  */
 export function holdReminderTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {
-  const { stop_reminder: after } = config.notices;
-  if (after === 0 || after === "0") return [];
+  const after = stopReminderMs(config);
+  if (after === null) return [];
   const { defaultForgeId } = forges;
-  const seconds = Math.ceil(parseDuration(after) / 1000);
+  const seconds = Math.ceil(after / 1000);
   const modeOf = writeModeFor(config);
   const repos = servedRefs(config).map((ref) => ({ ref, shadow: modeOf(ref) !== "live" }));
   return [
