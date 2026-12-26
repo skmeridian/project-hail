@@ -269,7 +269,9 @@ function decided(facts: StatusFacts): Answer | null {
   if (decision !== null) {
     const { at, onlyIf } = decision;
     const [first] = [...decision.because, ...onlyIf];
-    const byHand = onlyIf.length > 0 && onlyIf.every((code) => code === "manual");
+    // The person who merges meets the rules Hail cannot read: the code host holds them against the merge.
+    const open = onlyIf.filter((code) => code !== "unchecked-on-this-forge");
+    const byHand = open.length > 0 && open.every((code) => code === "manual");
     if (decision.outcome === "would-merge") {
       return nobody("ready", "Every condition holds. Hail would have merged it.", at);
     }
