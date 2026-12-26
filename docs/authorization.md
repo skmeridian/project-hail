@@ -42,7 +42,7 @@ A forge permission or a membership that cannot be read grants nothing. Reading t
 
 ### Bots
 
-An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other.
+An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other. A listed bot is no person even when it works from an ordinary user's account that is also listed as a maintainer: it opts nothing in, its approval counts for nothing, and its reply answers no review thread.
 
 ## What each role may do
 
