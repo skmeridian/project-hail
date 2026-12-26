@@ -160,7 +160,8 @@ async function recordVerdicts(
  *   stored with the job's ending in one write.
  * - A chain that is still waiting leaves a wait WITH an expiry whose
  *   follow-up is this stage again; past the configured limit the stage stops
- *   with one notice instead of waiting on.
+ *   with one notice instead of waiting on. While a local agent waits for the
+ *   end of a pause, the limit of a required stage does not run.
  * - While a reviewer is awaited whose answer no event reports, the stage looks
  *   again every hour (`PARK_LOOK_MS`). It is this same job: it asks nobody who
  *   is not due anyway, and moves no limit.
@@ -330,7 +331,9 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         );
       case "waiting": {
         const now = deps.clock.now().getTime();
-        const deadline = since.getTime() + Math.max(0, setup.waitMs);
+        // An advisory stage never holds a pull request up for longer than its limit.
+        const paused = mode === "advisory" ? 0 : (reading.pausedUntil?.getTime() ?? 0);
+        const deadline = Math.max(since.getTime(), paused) + Math.max(0, setup.waitMs);
         const park = (until: number): Promise<void> =>
           deps.waits.wait(
             threadKey,

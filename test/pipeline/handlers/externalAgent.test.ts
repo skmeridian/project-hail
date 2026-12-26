@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Job, JobKind } from "../../../src/core/types.js";
+import { retryExternal } from "../../../src/pipeline/handlers/externalChain.js";
 import { RECORDED_REQUEST_LAUNCHER } from "../../../src/pipeline/handlers/externalAgent.js";
 import {
   AGENT_REVIEW_EFFECT,
@@ -44,6 +45,8 @@ interface Options {
   readonly runners?: readonly string[];
   readonly stage?: "required" | "advisory";
   readonly maxSummons?: number;
+  /** Minutes until the reviewer counts as silent. Default 0: never. */
+  readonly silence?: number;
   readonly rotateEveryRounds?: number;
   /** False: the code host cannot give the whole commit list, so the authors are unknown. */
   readonly commits?: boolean;
@@ -97,7 +100,7 @@ function scene(options: Options = {}) {
       independence: settings.notFixer === "require" ? "different-runner" : "allow",
       policy: {
         maxSummonsPerHead: maxSummons,
-        silenceMinutes: 0,
+        silenceMinutes: options.silence ?? 0,
         summonIdentity: "bot",
         autoReviewsOnPush: false,
         allowTimeBoundApproval: false,
@@ -249,7 +252,7 @@ describe("run.external-agent handler", () => {
     assert.deepEqual(await s.h.verdicts.history(s.key), []);
   });
 
-  it("a usage limit moves to another agent, and with none left it is no review", async () => {
+  it("a usage limit moves to another agent, and without a known end it is no review", async () => {
     const s = scene();
     s.h.agent.agents.script(fails("usage-exhausted"), reviewed("pass"));
     assert.equal((await s.ask()).job.outcome?.reason, "external-agent-approved");
@@ -262,12 +265,62 @@ describe("run.external-agent handler", () => {
     assert.match(alone.notice(ended), /usage limit/u);
   });
 
-  it("a spent budget starts no agent and is no review", async () => {
-    const s = scene();
+  it("a usage limit with a known end is waited out, and the first request is reviewed then", async () => {
+    // Longer than the wait of the stage (two hours) and than the silence of the reviewer.
+    const s = scene({ runners: ["alpha"], maxSummons: 3, silence: 30 });
+    const end = new Date(s.h.clock.now().getTime() + 300 * MINUTE);
+    s.h.agent.agents.script(fails("usage-exhausted", end), reviewed("pass"));
+    const waits = async (ran: RunReport): Promise<void> => {
+      assert.equal(ran.job.state, "queued");
+      const queued = ran.queued.map(({ kind }) => kind);
+      assert.deepEqual(queued, ["run.external-agent"], "only itself: nobody is told anything");
+      assert.equal(await s.h.effects.get(s.key, AGENT_REVIEW_EFFECT, `second:${s.head()}:1`), null);
+    };
+    await waits(await s.ask());
+
+    s.h.clock.advance(200 * MINUTE);
+    const looked = await s.external();
+    assert.equal(looked.job.outcome?.reason, "external-waiting");
+    assert.equal(s.only(looked, "run.external-agent").payload["attempt"], 1);
+
+    s.h.clock.advance(100 * MINUTE);
+    assert.equal((await s.external()).job.outcome?.reason, "external-waiting");
+    assert.equal((await s.agentRun()).job.outcome?.reason, "external-agent-approved");
+    assert.equal((await s.external()).job.outcome?.reason, "external-approved");
+    assert.deepEqual(s.ranOn(), ["alpha", "alpha"]);
+  });
+
+  it("a review that does not come after a pause still ends, counted from the end of the pause", async () => {
+    const s = scene({ runners: ["alpha"] });
+    await s.h.agent.breakers.open({
+      ...{ scope: "global", scopeId: "", reason: "budget", nextProbeAt: null, detail: {} },
+      until: new Date(s.h.clock.now().getTime() + 300 * MINUTE),
+    });
+    assert.equal((await s.ask()).job.state, "queued");
+    s.h.clock.advance(410 * MINUTE);
+    assert.equal((await s.external()).job.outcome?.reason, "external-waiting");
+    s.h.clock.advance(20 * MINUTE);
+    const ended = await s.external();
+    assert.equal(ended.job.outcome?.reason, "external-pending-expired");
+    s.only(ended, "run.notice");
+  });
+
+  it("a budget that never opens again ends the review at once with one notice, until a person asks again", async () => {
+    const s = scene({ maxSummons: 3 });
     s.h.agent.budget.refuse = true;
     assert.equal((await s.ask()).job.outcome?.reason, "external-agent-declined");
     assert.equal(s.h.agent.agents.calls.length, 0);
-    assert.match(s.notice(await s.external()), /budget would be exceeded/u);
+    const ended = await s.external();
+    assert.equal(ended.job.outcome?.reason, "external-stalled", "no second request");
+    assert.match(s.notice(ended), /budget would be exceeded/u);
+
+    s.h.agent.budget.refuse = false;
+    s.h.agent.agents.script(reviewed("pass"));
+    await retryExternal(s.h.stage, s.key, s.head());
+    const asked = await s.external();
+    assert.equal(s.only(asked, "run.external-agent").payload["attempt"], 2);
+    assert.equal((await s.agentRun(2)).job.outcome?.reason, "external-agent-approved");
+    assert.equal((await s.external()).job.outcome?.reason, "external-approved");
   });
 
   it("the agent that wrote the change never reviews it; with no other the review is unavailable", async () => {

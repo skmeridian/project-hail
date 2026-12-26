@@ -210,6 +210,14 @@ export class Loop {
     await this.db.db.query("UPDATE thread_wait SET expires_at = now()");
   }
 
+  /** Moves what budgets and pauses go by one day back, and lets every waiting job look again. */
+  async nextDay(): Promise<void> {
+    const { db } = this.db;
+    await db.query("UPDATE usage_ledger SET started_at = started_at - interval '1 day'");
+    await db.query("UPDATE breaker SET until = until - interval '1 day'");
+    await db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
+  }
+
   private async due(): Promise<boolean> {
     const { rows } = await this.db.db.query(
       `SELECT 1 FROM job WHERE state = 'queued' AND available_at <= now()

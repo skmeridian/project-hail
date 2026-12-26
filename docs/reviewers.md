@@ -295,7 +295,12 @@ Give Hail an account of its own. If it shares a person's account, that person's 
 
 With both rules on `require` you need at least three agents in all: one that fixes, one that reviews and one for the second opinion. `hail config check` warns when the rules can leave a reviewer with nobody.
 
-A usage limit, a crash or an unusable answer means that no review happened. It is never read as a pass.
+**When no agent can run now.** What happens depends on whether the cause ends by itself:
+
+- **It does:** a daily budget that is used up, or a usage limit. The review waits, as the internal review does. It uses up no request and posts no notice, and no time limit runs out meanwhile: they count from the end of the pause. An `advisory` external review never holds a pull request up for longer than its usual limit.
+- **It does not:** the pull request's own budget is used up, a pause only a person can end, or no agent may do the review. The review stops at once with one notice. After a used-up budget or a pause, `retry` asks once more.
+
+A crash or an unusable answer means that no review happened, and the agent is asked again up to `max_summons_per_head` times. Nothing of this is ever read as a pass.
 
 ## Turn it off for one repository
 
