@@ -1,0 +1,1 @@
+Fixed: With consent by command, the words under `consent.on` and `consent.off` also start and stop the work. Before, a pull request that was opted in with a renamed word got no job and no notice. `bot:on` no longer starts anything where a label or a review request gives consent.

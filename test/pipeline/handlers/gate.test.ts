@@ -5,6 +5,7 @@ import type { Job, JobKind, NewJob } from "../../../src/core/types.js";
 import { TransientError } from "../../../src/core/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
+import { holdWords } from "../../../src/util/holdTag.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { executeJob, gateHandler, PARK_LOOK_MS } from "../../../src/pipeline/handlers/gate.js";
 import type { LoopQuestion } from "../../../src/pipeline/handlers/deps.js";
@@ -443,7 +444,7 @@ describe("run.merge handler: the gate", () => {
     ] as const) {
       const s = scene();
       assert.ok(s.h.settings !== null);
-      s.h.settings = { ...s.h.settings, holdMarker: tag };
+      s.h.settings = { ...s.h.settings, holdMarkers: holdWords(tag, true) };
       s.h.host.editPr(s.pr.ref, { body }, { login: "mallory", id: "u-mallory" });
       const { queued } = await s.run();
       assert.deepEqual(kinds(queued), ["run.notice"]);
