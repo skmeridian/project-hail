@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import type { ChecksConfig, Readable, RequiredSpec } from "../../../src/pipeline/checks/index.js";
 import { resolveRequired } from "../../../src/pipeline/checks/index.js";
+import type { RequiredInput } from "../../../src/pipeline/checks/required.js";
 import { ok, UNREADABLE } from "./fixtures.js";
 
 interface Cfg {
@@ -22,7 +23,7 @@ function spec(value: string | RequiredSpec): RequiredSpec {
 function names(
   forgeRequired: Readable<readonly RequiredSpec[]> | null,
   config: Cfg,
-  seen: readonly { name: string; sourceId?: string }[] = reported,
+  seen: RequiredInput["reported"] = reported,
 ): readonly string[] | "unreadable" {
   const result = resolveRequired({
     forgeRequired,
@@ -155,6 +156,15 @@ describe("resolveRequired", () => {
       names(ok([{ name: "ci" }]), { scope: "all", ignore: ["coverage/*", "lint"] }),
       ["build@ci", "ci", "test (node 22)@ci", "test (node 24)@ci"],
     );
+  });
+
+  it("names the producer of a result that its workflow file keeps from counting", () => {
+    const otherWorkflow = { withheldSourceId: "ci:workflow:a.yml", path: "a.yml" };
+    const seen = [{ name: "build", otherWorkflow }];
+    const bound = { name: "bui*", sourceId: "ci:workflow:a.yml" };
+    // Never without a producer: that would ask the operator to name one.
+    assert.deepEqual(names(ok([]), { scope: "all" }, seen), ["build@ci:workflow:a.yml"]);
+    assert.deepEqual(names(ok([]), { required: [bound] }, seen), ["build@ci:workflow:a.yml"]);
   });
 
   it("scope required leaves unrequired reported checks out", () => {

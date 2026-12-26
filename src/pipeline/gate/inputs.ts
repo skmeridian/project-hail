@@ -37,6 +37,14 @@ export type HostRules =
       readonly unsigned: Readable<readonly string[]> | null;
       /** The commit was never pushed (shadow mode), so nobody approved it and nobody signed it. */
       readonly unpushed?: true;
+      /**
+       * Whether Hail's account may push to the branch is not known
+       * (`RequiredChecks.pushUnknown`). `refuse`: the condition does not hold.
+       * `leave-open`: it lets the gate pass, so that shadow mode goes on to its
+       * end. Only for a repository in shadow mode, where no merge is sent: the
+       * merge step ends at it (`openPush`) and never says "would merge".
+       */
+      readonly pushUnknown?: "refuse" | "leave-open";
     }
   /** The read failed just now. */
   | { readonly state: "unread"; readonly cause: Unread };
@@ -62,7 +70,8 @@ export interface ChecksInput {
    * no producer, and `required-unread` that some rules of the code host could
    * not be read while the bot account may be able to bypass them; no amount
    * of waiting can fix either. `required-workflow` and `unknown-rule` mean
-   * the code host has a rule that Hail cannot evaluate.
+   * the code host has a rule that Hail cannot evaluate, and
+   * `checks-other-workflow` that a result does not count (`otherWorkflow`).
    * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
@@ -77,6 +86,19 @@ export interface ChecksInput {
   readonly transient?: boolean;
   /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
   readonly unread?: readonly UnreadRules[];
+  /**
+   * With `checks-other-workflow`: the workflow files that ran in another
+   * version than the default branch has now, and why. `outdated`: only that
+   * branch changed them, and the pull request goes into it. `changed`: the
+   * pull request changes one of them. `differs`: neither is known.
+   */
+  readonly otherWorkflow?: {
+    /** Untrusted text. */
+    readonly paths: readonly string[];
+    /** The default branch. */
+    readonly branch?: string;
+    readonly why: "outdated" | "changed" | "differs";
+  };
   /** With `required-workflow` and `unknown-rule`: the rules. The names are untrusted text. */
   readonly unevaluated?: readonly {
     readonly kind: "workflow" | "unknown";
