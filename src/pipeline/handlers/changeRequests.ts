@@ -122,23 +122,17 @@ export async function findChangeRequests(
 /**
  * The standing requests of trusted accounts, with their text, for the fixer.
  *
- * Invariants: the opposite of blocking. Only an account that is known to have
+ * Invariant: the opposite of blocking. Only an account that is known to have
  * the right to use the fix command counts; one whose role could not be read
- * is a stranger here. When the read may succeed later it throws, so the round
- * waits for it and does not start without the request.
+ * is a stranger here.
  */
 export async function readTrustedRequests(
   deps: HandlerDeps,
   scope: Scope,
   threadKey: string,
 ): Promise<Review[]> {
-  const trusted: Review[] = [];
-  for (const { review, role, undecided } of await readStanding(deps, scope, threadKey)) {
-    const failure = role.trusted ? undecided : role.unread ? role.failure : undefined;
-    if (failure !== undefined) throw failure;
-    if (role.trusted) trusted.push(review);
-  }
-  return trusted;
+  const standing = await readStanding(deps, scope, threadKey);
+  return standing.filter(({ role }) => role.trusted).map(({ review }) => review);
 }
 
 /**
