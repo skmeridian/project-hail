@@ -19,7 +19,7 @@ import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
-import { COMMENT_LOOK_MS, NEW_COMMENTS, commentWaitKey } from "./newComments.js";
+import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_UNREAD, commentWaitKey } from "./newComments.js";
 import { recordFailedScan } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
@@ -126,7 +126,7 @@ async function waitSince(
 ): Promise<Date> {
   const key = lacksScan(blocker)
     ? scanWaitKey(threadKey, head)
-    : blocker.reason === NEW_COMMENTS
+    : blocker.reason === NEW_COMMENTS || blocker.reason === ROLE_UNREAD
       ? commentWaitKey(threadKey, head)
       : { threadKey, kind: GATE_WAIT_EFFECT, key: `${head}:${blocker.reason}`, head };
   const stored = async (): Promise<Date | null> => {
