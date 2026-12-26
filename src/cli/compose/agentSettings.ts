@@ -95,6 +95,12 @@ export function toAgentRepoSettings(
             reviewerTemplate,
             bytes(repo.review.max_diff_size),
           ),
+    baseChanges: repo.review.base_changes.enabled
+      ? {
+          maxFiles: repo.review.base_changes.max_files,
+          maxLines: repo.review.base_changes.max_lines,
+        }
+      : null,
     advisoryFindings: "fix",
     fixSeverities: repo.review.blocking_severities,
     distinctFromFixer: repo.review.distinct_from_fixer,

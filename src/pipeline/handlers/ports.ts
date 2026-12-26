@@ -61,6 +61,8 @@ export interface RoleSettings {
 export interface AgentRepoSettings {
   /** The internal review's role, or null when the repository has none (`review.internal: off`). */
   readonly review: RoleSettings | null;
+  /** `review.base_changes`, or null when the review is not to be asked whether the change is still needed. */
+  readonly baseChanges: BaseChangeLimits | null;
   /** `review.advisory_findings`: what happens to the findings of an advisory internal review. */
   readonly advisoryFindings: "fix" | "post-only";
   /**

@@ -536,6 +536,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
   const fakes: AgentFakes = {
     settings: {
       review: role("review", "read-only", REVIEWER_TEMPLATE),
+      baseChanges: { maxFiles: 20, maxLines: 200 },
       advisoryFindings: options.advisoryFindings ?? "post-only",
       fixSeverities: ["BLOCKER", "MAJOR"],
       distinctFromFixer: options.distinctFromFixer ?? "require",

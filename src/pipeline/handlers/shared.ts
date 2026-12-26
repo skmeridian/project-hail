@@ -39,6 +39,14 @@ export function isSizeFinding(finding: { readonly category?: string }): boolean 
   return finding.category?.trim().toLowerCase() === SIZE_CATEGORY;
 }
 
+/** The category of the finding that the base branch already does what the change is for. */
+export const SUPERSEDED_CATEGORY = "superseded";
+
+/** True for a finding that only a person can settle. While one blocks, no fixer works on the change at all. */
+export function isSuperseded(finding: { readonly category?: string }): boolean {
+  return finding.category?.trim().toLowerCase() === SUPERSEDED_CATEGORY;
+}
+
 /**
  * The stage that follows a step under the stage policy: after a fix the
  * first enabled stage, after the internal review the first enabled stage

@@ -5,13 +5,14 @@
  * the posted result into a verdict bound to the commit the run started on.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import type { HandlerContext } from "../../core/types.js";
+import type { HandlerContext, VerdictRecord } from "../../core/types.js";
 import type { RunResult } from "../../runners/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { aiSkippedEvent, shouldReview } from "../aiSkip.js";
 import { reviewUnusableNotice } from "../notices.js";
 import { parseReviewResult } from "../protocol/parse.js";
 import { decideRetry } from "../stepBudget.js";
+import type { RenderedPrompt } from "../prompts.js";
 import type { ParsedResult, ReviewResult } from "../types.js";
 import { coverageSummary, decideVerdict } from "../verdict.js";
 import type { VerdictDecision } from "../verdict.js";
@@ -24,7 +25,7 @@ import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
 import { waitNotices } from "./pausedNotice.js";
 import { finishLostRound } from "./fixRecovery.js";
-import type { AgentStepDeps, StepHandler } from "./ports.js";
+import type { AgentStepDeps, BaseChanges, StepHandler } from "./ports.js";
 import { publish } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
 import {
@@ -45,6 +46,12 @@ import {
   stopNotice,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
+import {
+  answeredBefore,
+  settleSuperseded,
+  stillNeededDetail,
+  withBaseChangeNote,
+} from "./superseded.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
 import { leftBehind, openSubject, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
@@ -56,6 +63,33 @@ export const REVIEW_STEP = "review";
 
 const REVIEW_KIND = "run.internal-review";
 
+/**
+ * Opens the checkout and reads from it what the base did to the same files.
+ * Null when there is nothing to ask: no such file, or an earlier review
+ * among `history` answered the same.
+ */
+async function openMaterial(
+  { ctx, settings }: Scene,
+  subject: ReviewSubject,
+  history: readonly VerdictRecord[],
+) {
+  const checkout = await subject.checkout();
+  try {
+    const limits = settings.baseChanges;
+    const found = limits === null ? null : await checkout.baseChanges(limits);
+    if (found === null) return { checkout, baseChanges: null };
+    const { baseTip: base, files } = found;
+    const asked = !answeredBefore(history, found);
+    const shown = files.filter(({ diff }) => diff !== null).length;
+    const fields = { head: subject.headSha, base, files: files.length, shown, asked };
+    ctx.log.event("review.base-changed", fields);
+    return { checkout, baseChanges: asked ? found : null };
+  } catch (error) {
+    await checkout.release();
+    throw error;
+  }
+}
+
 /** Runs the review turn in a checkout and parses its result, with at most one repair turn. */
 async function runReview(
   deps: AgentStepDeps,
@@ -63,31 +97,36 @@ async function runReview(
   turn: TurnInput,
   ticket: Ticket,
   subject: ReviewSubject,
-  prompt: string,
+  history: readonly VerdictRecord[],
+  render: (baseChanges: BaseChanges | null) => RenderedPrompt,
   nonce: string,
 ): Promise<
   | {
       readonly parsed: ParsedResult<ReviewResult>;
       readonly result: RunResult;
       readonly ticket: Ticket;
+      readonly rendered: RenderedPrompt;
+      readonly baseChanges: BaseChanges | null;
     }
   | TicketRefusal
 > {
   const { ctx } = scene;
-  let checkout;
+  let material;
   try {
-    checkout = await subject.checkout();
+    material = await openMaterial(scene, subject, history);
   } catch (error) {
     // Nothing ran: the reservation must not stand and the run's row must not stay open.
     await deps.budget.release(ticket.reservationId);
     await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
     throw error;
   }
+  const { checkout, baseChanges } = material;
   let processLeft = false;
   try {
     await ctx.heartbeat();
+    const rendered = render(baseChanges);
     const run = {
-      prompt,
+      prompt: rendered.text,
       nonce,
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
@@ -128,7 +167,11 @@ async function runReview(
         parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
       }
     }
-    return { parsed, result, ticket: used };
+    if (parsed.ok) {
+      const findings = settleSuperseded(parsed.value.findings, baseChanges !== null);
+      parsed = { ok: true, value: { ...parsed.value, findings } };
+    }
+    return { parsed, result, ticket: used, rendered, baseChanges };
   } finally {
     await checkout.release({ processLeft });
   }
@@ -160,6 +203,10 @@ async function runReview(
  * - In shadow mode the job may name a commit that was never pushed
  *   (`openSubject`). Its verdict is recorded under a source of its own, which
  *   lets nothing go on, and nothing is posted about it.
+ * - What the base did to the same files meanwhile is read before the run,
+ *   from the remote. Only when there is such a file does the prompt hold it,
+ *   with the question whether the change is still needed, and only until a
+ *   review has answered it for the same state of the base's files.
  * - The checkout is released in `finally`; the budget is settled for every
  *   run that started.
  * - Every stop returns exactly one notice job.
@@ -303,16 +350,18 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
     const prior = [...internal].reverse().find((record) => record.verdict === "changes");
-    const rendered = renderReviewPrompt({
-      pull,
-      headSha,
-      files,
-      diff,
-      priorFindings: prior === undefined ? [] : storedFindings(prior),
-      instructions,
-      settings: review,
-      nonce,
-    });
+    const render = (baseChanges: BaseChanges | null): RenderedPrompt =>
+      renderReviewPrompt({
+        pull,
+        headSha,
+        files,
+        diff,
+        priorFindings: prior === undefined ? [] : storedFindings(prior),
+        instructions,
+        baseChanges,
+        settings: review,
+        nonce,
+      });
     const turn: TurnInput = {
       jobId: job.id,
       threadKey,
@@ -334,8 +383,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
       return refusalStop(ticket, at);
     }
-    const ran = await runReview(deps, scene, turn, ticket, subject, rendered.text, nonce);
+    const ran = await runReview(deps, scene, turn, ticket, subject, internal, render, nonce);
     if ("kind" in ran) return refusalStop(ran, at);
+    const { rendered, baseChanges } = ran;
 
     // A review binds to a commit: the head is read again before the result may count.
     const fresh = await host.prs.get(pr);
@@ -382,12 +432,13 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     }
 
     const summary = withIgnoredSpecNote(
-      ran.parsed.ok ? ran.parsed.value.summary : "",
+      withBaseChangeNote(ran.parsed.ok ? ran.parsed.value.summary : "", baseChanges),
       instructions,
     );
     const findings = [...decision.blocking, ...decision.minor];
     const detail = {
       ...verdictDetail(summary, findings, advisory),
+      ...stillNeededDetail(baseChanges, findings),
       ...(unpushed ? { [SHADOW_FLAG]: true, builtOn: pull.headSha } : {}),
     };
     await deps.verdicts.record({

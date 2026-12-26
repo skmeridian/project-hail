@@ -22,7 +22,7 @@ import type { Pushed } from "./fixPush.js";
 import { gateDepsOf } from "./gateFacts.js";
 import type { AgentStepDeps } from "./ports.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
-import { afterVerdict, sizeStop } from "./reviewPost.js";
+import { afterVerdict, personStop } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
 import { storedFindings } from "./reviewPrompt.js";
 import { recordDecision } from "./shadowDecision.js";
@@ -193,7 +193,8 @@ export function afterShadowReview(
   const { threadKey, settings } = scene;
   const verdict = review.verdict === "pass" ? "pass" : "changes";
   const findings = storedFindings(review);
-  switch (afterVerdict(settings, verdict, findings).next) {
+  const { next } = afterVerdict(settings, verdict, findings);
+  switch (next) {
     case "fix":
       return {
         kind: "done",
@@ -202,7 +203,12 @@ export function afterShadowReview(
         followUps: [unpushedFixJob(threadKey, pull.headSha, review.headSha)],
       };
     case "size":
-      return sizeStop({ threadKey, head: pull.headSha, retryTag: settings.retryTag }, findings);
+    case "superseded":
+      return personStop(
+        next,
+        { threadKey, head: pull.headSha, retryTag: settings.retryTag },
+        findings,
+      );
     case "onward":
       return toShadowGate(scene, pull, review.headSha);
   }
