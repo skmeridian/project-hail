@@ -50,6 +50,8 @@ export function satisfiesEnforcement(actual: Enforcement, required: Enforcement)
 export interface RunRequest {
   /** The agent run id (the `agent_run` row), used for the ledger, the transcript and usage. */
   readonly runId: string;
+  /** The job the run belongs to, for its log. */
+  readonly jobId?: string;
   readonly threadKey: string;
   /** Free-form role id from configuration, such as `review` or `fix`. */
   readonly role: string;
@@ -133,7 +135,11 @@ export type AgentEvent =
   | {
       readonly kind: "tool-result";
       readonly id?: string;
+      /** The tool, for an agent that reports some calls only when they have ended. */
+      readonly name?: string;
       readonly ok?: boolean;
+      /** The exit code of the command the tool ran, when the agent reports it. */
+      readonly exitCode?: number;
       readonly output?: unknown;
     }
   | ({ readonly kind: "usage" } & UsageReport)

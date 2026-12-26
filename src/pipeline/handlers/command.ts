@@ -14,9 +14,12 @@ import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfE
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
+import { wordsAfterTag } from "../../util/tags.js";
 import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
 
+import { ACCOUNT_PREFIX } from "../gate/changeRequests.js";
+import { REVIEW_CLEARED_EFFECT, findChangeRequests } from "./changeRequests.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import {
   accountOf,
@@ -138,6 +141,66 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));
 }
 
+/** The effect kind of the answer to a clear command that names no standing request: key = the comment's id. */
+export const NOTHING_CLEARED_EFFECT = "command.nothing-cleared";
+
+/** Effect kind of a clear command that found something to clear: key = the comment's id. */
+const CLEAR_COMMAND_EFFECT = "command.clear-review";
+
+/**
+ * Clears the reviews the comment names, one per command line, by review id or
+ * by account id, and looks at the merge again.
+ *
+ * Invariants:
+ * - Only a request that stands now can be cleared, and nothing else: no hold.
+ * - By account id, only the requests submitted before the comment was written;
+ *   a later review by the same account stands on its own.
+ * - A review that is cleared already is no error: the job may have died before
+ *   it looked again.
+ */
+async function clearReviews(a: Act): Promise<NewJob[]> {
+  const { deps, scope, threadKey, pr, actor, comment } = a;
+  const tag = scope.settings.tags.clearReview;
+  const named = new Set(wordsAfterTag(comment.body, tag));
+  const { standing } = await findChangeRequests(deps, scope, threadKey);
+  const found = standing.filter(
+    ({ reviewId, accountId, submittedAt }) =>
+      named.has(reviewId) ||
+      (accountId !== null &&
+        named.has(`${ACCOUNT_PREFIX}${accountId}`) &&
+        Date.parse(submittedAt) < Date.parse(comment.createdAt)),
+  );
+  const began = { threadKey, kind: CLEAR_COMMAND_EFFECT, key: comment.id };
+  if (found.length === 0 && (await isDone(deps, scope, began))) return tryAgain(a);
+  for (const id of named) {
+    if (found.length > 0) break;
+    if (await isDone(deps, scope, { threadKey, kind: REVIEW_CLEARED_EFFECT, key: id }))
+      return tryAgain(a);
+  }
+  if (found.length === 0) {
+    const sentence = `The command ${tagHint(tag)} cleared nothing: it needs the id of a review that requests changes and still stands, or \`${ACCOUNT_PREFIX}\` and the id of an account that made one before the command. The notice about the blocked merge shows the ids.`;
+    await refuse(a, NOTHING_CLEARED_EFFECT, comment.id, sentence);
+    return [];
+  }
+  await markDone(deps, scope, began, { by: actor.id });
+  for (const { reviewId, accountId } of found) {
+    await deps.audit.append({
+      actor: actor.login,
+      actorId: actor.id,
+      actorKind: "forge",
+      action: "review.clear",
+      outcome: "changed",
+      repo: scope.repo,
+      pr: scope.pr.number,
+      threadKey,
+      detail: { reviewId, reviewerId: accountId, commentId: comment.id, head: pr.headSha },
+    });
+    const row = { threadKey, kind: REVIEW_CLEARED_EFFECT, key: reviewId };
+    await markDone(deps, scope, row, { by: actor.id, commentId: comment.id });
+  }
+  return tryAgain(a);
+}
+
 /** Runs one authorised command. Returns the jobs that continue the thread. */
 async function act(name: CommandName, a: Act): Promise<NewJob[]> {
   const { deps, ctx, scope, threadKey, pr, actor, comment } = a;
@@ -202,6 +265,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       return lookAtQueueNow(deps, threadKey, head);
     case "unhold":
       return (await liftHolds(a)) ? tryAgain(a) : [];
+    case "clearReview":
+      return clearReviews(a);
     case "approve": {
       if (!(await countsForHead(a, name))) return [];
       const key = `${head}:${actor.id}`;

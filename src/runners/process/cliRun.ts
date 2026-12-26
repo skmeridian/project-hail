@@ -412,7 +412,11 @@ async function runPrepared(
       loopReason: observer.loopReason,
       classify: () => runner.classify(exitInfo),
     });
-    return { ending: { ...decided, resultPath }, observer };
+    const { processes } = exit;
+    return {
+      ending: { ...decided, resultPath, ...(processes === undefined ? {} : { processes }) },
+      observer,
+    };
   } finally {
     for (const relative of plan.cleanup ?? []) {
       const target = insideScratch(request.scratchDir, relative, platform);

@@ -7,6 +7,8 @@ import { UNPUSHED_SOURCE } from "../handlers/reviewAtHead.js";
 import { storedFindings } from "../handlers/reviewPrompt.js";
 import type { StoredFinding } from "../handlers/reviewPrompt.js";
 import { FIX_SHADOWED_EFFECT } from "../handlers/shadowLoop.js";
+import { WRITE_EFFECTS, writeOf } from "./shadowWrites.js";
+import type { StoryWrite } from "./shadowWrites.js";
 
 /** A review of one commit. `summary` and `findings` are text of an agent. */
 export interface StoryReview {
@@ -54,6 +56,8 @@ export interface HeadStory {
   /** In the order of the loop: a review, its fix, the review of that fix, and so on. */
   readonly steps: readonly (StoryReview | StoryFix)[];
   readonly comments: readonly StoryComment[];
+  /** What else a live run would have done on the code host, in the order of time. */
+  readonly writes: readonly StoryWrite[];
 }
 
 /** One pull request Hail knows. */
@@ -76,6 +80,8 @@ export interface StoryRows {
     readonly at: Date;
   })[];
   readonly comments: readonly (StoryComment & { readonly head: string | null })[];
+  /** Without the pushes: those are the rounds and the patches. Each names the commit it was about. */
+  readonly writes: readonly (StoryWrite & { readonly head: string })[];
 }
 
 /** The pull requests a person's text can mean: by number, in one repository when it is named. */
@@ -100,7 +106,7 @@ export async function findThreads(
  * a review of the pull request.
  */
 export function storiesOf(rows: StoryRows): HeadStory[] {
-  const { currentHead, decisions, reviews, rounds, patches, comments } = rows;
+  const { currentHead, decisions, reviews, rounds, patches, comments, writes } = rows;
   const made = new Set([
     ...rounds.flatMap((round) => (round.made === null ? [] : [round.made])),
     ...patches.map((patch) => patch.commit),
@@ -113,6 +119,7 @@ export function storiesOf(rows: StoryRows): HeadStory[] {
       ...rounds.map((round) => round.from),
       ...reviews.map((review) => review.commit),
       ...comments.flatMap(({ head }) => (head === null ? [] : [head])),
+      ...writes.map((write) => write.head),
     ].filter((head) => !made.has(head)),
   );
   const stories = [...heads].map((head): HeadStory => {
@@ -137,15 +144,25 @@ export function storiesOf(rows: StoryRows): HeadStory[] {
       visit(patch.commit);
     }
     if (decision !== null) visit(decision.commitSha);
+    // A live run pushes each fix, and it is stored only after every check that comes before a push.
+    const pushes = steps.flatMap((step): StoryWrite[] =>
+      step.kind === "fix" && step.commit !== null
+        ? [{ kind: "push", target: step.commit, at: step.at }]
+        : [],
+    );
+    const others = writes.filter((write) => commits.has(write.head));
     return {
       ...{ head, decision, steps },
       comments: comments.filter((item) => commits.has(item.head ?? currentHead ?? "")),
+      writes: [...pushes, ...others]
+        .map(({ kind, target, at }) => ({ kind, target, at }))
+        .sort((a, b) => a.at.getTime() - b.at.getTime()),
     };
   });
-  const newest = ({ decision, steps, comments: texts }: HeadStory): number =>
+  const newest = ({ decision, steps, comments: texts, writes: held }: HeadStory): number =>
     Math.max(
       decision?.decidedAt.getTime() ?? 0,
-      ...[...steps, ...texts].map(({ at }) => at.getTime()),
+      ...[...steps, ...texts, ...held].map(({ at }) => at.getTime()),
     );
   const rank = (story: HeadStory): number =>
     story.head === currentHead ? Infinity : newest(story);
@@ -196,14 +213,17 @@ export async function readStories(
     readonly key: string;
     readonly head: string | null;
     readonly commit: string | null;
+    readonly mode: string | null;
     readonly text: string | null;
     readonly created_at: Date;
   }>(
-    `SELECT kind, key, head, detail->>'commit' AS commit, detail->>$3 AS text, created_at
+    `SELECT kind, key, head, detail->>'commit' AS commit, detail->>'mode' AS mode,
+            detail->>$3 AS text, created_at
        FROM effect
-      WHERE thread_key = $1 AND detail->'shadow' = 'true'::jsonb AND (kind = $2 OR detail ? $3)
+      WHERE thread_key = $1 AND detail->'shadow' = 'true'::jsonb
+        AND (kind = ANY($2::text[]) OR detail ? $3)
       ORDER BY created_at, kind, key`,
-    [threadKey, FIX_SHADOWED_EFFECT, SHADOW_EFFECT_TEXT],
+    [threadKey, [FIX_SHADOWED_EFFECT, ...WRITE_EFFECTS], SHADOW_EFFECT_TEXT],
   );
   return storiesOf({
     currentHead,
@@ -231,5 +251,12 @@ export async function readStories(
     comments: effects.rows.flatMap(({ kind, head, text, created_at: at }) =>
       text === null ? [] : [{ kind, head, text, at }],
     ),
+    writes: effects.rows.flatMap((row) => {
+      const write = writeOf(row);
+      // Every one of these rows names its commit. One that did not could only be guessed at.
+      return write === null || row.head === null
+        ? []
+        : [{ ...write, head: row.head, at: row.created_at }];
+    }),
   });
 }

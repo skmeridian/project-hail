@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { inspect } from "node:util";
 
 import { MemoryEtagCache } from "../../src/forge/etagCache.js";
 import { RateBudgetTracker } from "../../src/forge/rateBudget.js";
@@ -255,6 +256,18 @@ describe("FetchTransport retry", () => {
     );
   });
 
+  it("keeps the text of a cut-off body out of the error, also out of its cause", async () => {
+    const { stub, transport } = setup({ retry: { attempts: 1 } });
+    const body = '{"temp_clone_token": invented-clone-value';
+    stub.reply({ body, headers: { "content-type": "application/json" } });
+    await assert.rejects(transport.request({ method: "GET", path: "x" }), (err) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.cause, undefined);
+      assert.ok(!inspect(err, { depth: null }).includes("invented"));
+      return true;
+    });
+  });
+
   it("fails a try that exceeds the time limit as transient and aborts the request", async () => {
     const stub = new StubFetch();
     const clock = new FakeClock();
@@ -444,7 +457,7 @@ describe("FetchTransport rate limits", () => {
 
   it("stops sending once the budget is spent, until the reset", async () => {
     const budget = new RateBudgetTracker();
-    const { stub, clock, transport } = setup({ budget });
+    const { stub, clock, transport } = setup({ budgetFor: () => budget });
     const headers = {
       "x-ratelimit-limit": "5000",
       "x-ratelimit-remaining": "0",
@@ -465,11 +478,24 @@ describe("FetchTransport rate limits", () => {
   });
 
   it("holds every request back while a secondary limit is in force", async () => {
-    const { stub, transport } = setup({ budget: new RateBudgetTracker() });
+    const budget = new RateBudgetTracker();
+    const { stub, transport } = setup({ budgetFor: () => budget });
     stub.reply({ status: 429, headers: { "retry-after": "120" } });
-    await assert.rejects(transport.request({ method: "POST", path: "x", body: {} }), RateLimited);
+    await assert.rejects(transport.request({ method: "GET", path: "x" }), RateLimited);
     await assert.rejects(transport.request({ method: "GET", path: "y" }), RateLimited);
+    await assert.rejects(transport.request({ method: "POST", path: "y", body: {} }), RateLimited);
     assert.equal(stub.sent.length, 1);
+  });
+
+  it("still reads after a write was refused for its pace, but writes nothing", async () => {
+    const budget = new RateBudgetTracker();
+    const { stub, transport } = setup({ budgetFor: () => budget });
+    stub.reply({ status: 429, headers: { "retry-after": "120" } }, { body: [] });
+    const write = { method: "POST", path: "x", body: {} } as const;
+    await assert.rejects(transport.request(write), RateLimited);
+    await transport.request({ method: "GET", path: "x" });
+    await assert.rejects(transport.request(write), RateLimited);
+    assert.equal(stub.sent.length, 2);
   });
 });
 

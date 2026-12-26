@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { DEFAULT_FORGE_PERMISSION_ROLES } from "../../../src/authz/roles.js";
 import type { Job, JsonObject } from "../../../src/core/types.js";
 import { HostError, RateLimited } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
@@ -9,7 +10,7 @@ import { DEQUEUE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
 import type { QueueEntryChange } from "../../fakes/fakeCodeHost.js";
-import { MONA } from "./harness.js";
+import { BOB, MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -121,6 +122,131 @@ describe("a hold on a pull request in the merge queue", () => {
     assert.equal(result, "retry");
     assert.equal(s.sent("mergeQueue.dequeue"), 0);
     assert.ok(!s.h.log.names().includes("merge.held"));
+  });
+
+  describe("a person's request for changes", () => {
+    const review = (s: Scene, state: "changes_requested" | "approved") =>
+      s.h.host.addReview(s.pr.ref, { author: BOB, state });
+    const told = (jobs: readonly Job[]) =>
+      jobs.filter(({ kind }) => kind === "run.notice").map(({ payload }) => payload["reason"]);
+
+    it("takes the entry out, and the same reviewer's approval lets it in again", async () => {
+      const s = scene();
+      s.h.permissions.setPermission("u-bob", "write");
+      await s.merge();
+      review(s, "changes_requested");
+      const { job } = await s.merge();
+      assert.equal(job.outcome?.reason, "changes-requested");
+      assert.equal(await s.queue(), null);
+      assert.equal(s.sent("mergeQueue.dequeue"), 1);
+      assert.deepEqual(told((await s.merge(false)).queued), ["changes-requested"]);
+      review(s, "approved");
+      assert.equal((await s.merge(false)).job.outcome?.reason, "gate-pass");
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-enqueued");
+    });
+
+    it("by a stranger: the entry stays, and people are told once", async () => {
+      const s = scene();
+      await s.merge();
+      review(s, "changes_requested");
+      s.h.host.fail("comments.post", "transient", { times: 1 });
+      await s.merge();
+      assert.equal(s.sent("mergeQueue.dequeue"), 0, "a comment that fails changes nothing");
+      for (let look = 0; look < 3; look += 1) await s.merge();
+      assert.notEqual(await s.queue(), null);
+      const said = s.h.host.peekComments({ kind: "pr", ...s.pr.ref });
+      assert.equal(said.filter(({ body }) => body.includes("does NOT block")).length, 1);
+    });
+
+    it("the access of its author is read again before the entry comes out", async () => {
+      const s = scene();
+      await s.merge();
+      review(s, "changes_requested");
+      s.h.permissions.failTransiently();
+      const { job, queued } = await s.merge();
+      assert.equal(job.outcome?.reason, "hold-unreadable");
+      assert.deepEqual(told(queued), []);
+      assert.notEqual(await s.queue(), null, "one failed read empties no queue");
+      s.h.permissions.failWith = null;
+      await s.merge();
+      assert.notEqual(await s.queue(), null, "the author cannot write, so nothing holds it");
+      s.h.permissions.failTransiently();
+      await s.merge();
+      s.h.clock.advance(120_000);
+      await s.merge();
+      assert.equal(await s.queue(), null, "but not for ever");
+    });
+
+    it("counts from the next look on when its author has been given write access", async () => {
+      const s = scene();
+      await s.merge();
+      review(s, "changes_requested");
+      await s.merge();
+      assert.notEqual(await s.queue(), null);
+      s.h.permissions.setPermission("u-bob", "write");
+      assert.equal((await s.merge()).job.outcome?.reason, "changes-requested");
+      assert.equal(await s.queue(), null);
+    });
+
+    it("leaves an entry by somebody else's hand and says so", async () => {
+      const s = scene();
+      s.h.permissions.setPermission("u-bob", "write");
+      await s.merge();
+      s.h.host.editQueueEntry(s.pr.ref, { enqueuedBy: BOB });
+      review(s, "changes_requested");
+      assert.deepEqual(told((await s.merge()).queued), ["held-in-queue"]);
+      assert.notEqual(await s.queue(), null);
+    });
+
+    it("reviews that cannot be read are read again before the entry comes out", async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.fail("reviews.list", "transient");
+      assert.equal((await s.merge()).job.outcome?.reason, "hold-unreadable");
+      assert.notEqual(await s.queue(), null);
+      s.h.clock.advance(120_000);
+      await s.merge();
+      assert.equal(await s.queue(), null);
+    });
+
+    it("the role of who dismissed a review is read once per entry, and again while it is unreadable", async () => {
+      const s = scene();
+      const { settings } = s.h;
+      assert.ok(settings !== null);
+      const sources = {
+        ...settings.authz.sources,
+        // Could give MONA more than the maintainers' list does, so it is asked.
+        forgePermission: { ...DEFAULT_FORGE_PERMISSION_ROLES, admin: "operator" as const },
+      };
+      s.h.settings = { ...settings, authz: { ...settings.authz, sources } };
+      const { id } = review(s, "changes_requested");
+      s.h.host.dismissReview(s.pr.ref, id, MONA);
+      const reads = async (): Promise<number> => {
+        const before = s.h.permissions.calls.length;
+        await s.merge();
+        return s.h.permissions.calls.length - before;
+      };
+      await s.merge();
+      s.h.permissions.failTransiently();
+      assert.deepEqual([await reads(), await reads()], [1, 1]);
+      s.h.permissions.failWith = null;
+      assert.deepEqual([await reads(), await reads(), await reads()], [1, 0, 0]);
+      assert.notEqual(await s.queue(), null);
+    });
+
+    it("is looked at as soon as the review arrives", async () => {
+      const s = scene();
+      await s.h.run(s.h.jobFor("pr.labeled", s.pr.ref));
+      await s.h.store.supersedeQueued(s.key, "test");
+      await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha, execute: true }));
+      review(s, "changes_requested");
+      await s.h.run(s.h.jobFor("review", s.pr.ref));
+      const now = s.h.clock.now().getTime();
+      const due = (await s.h.store.list({ states: ["queued"] })).filter(
+        (job) => job.kind === "run.merge" && job.availableAt.getTime() <= now,
+      );
+      assert.equal(due.length, 1);
+    });
   });
 
   it("keeps the merge record and looks again while the entry is still there", async () => {
