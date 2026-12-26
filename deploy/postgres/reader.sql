@@ -698,7 +698,9 @@ CREATE OR REPLACE VIEW hail_read.effect AS
   SELECT thread_key, kind, state, hail_read.sha(head) AS head, updated_at,
          jsonb_build_object('shadow', detail->'shadow' = 'true',
                             'state', CASE WHEN detail->>'state' = 'merged' THEN 'merged' END,
-                            'reason', hail_read.code(detail->>'reason')) AS detail
+                            'reason', hail_read.code(detail->>'reason'),
+                            'retryLimit', hail_read.code(detail->>'retryLimit'),
+                            'retryAtCeiling', detail->'retryAtCeiling' = 'true') AS detail
     FROM effect WHERE kind IN ('notice.terminal', 'merge', 'fix-push');
 
 CREATE OR REPLACE VIEW hail_read.shadow_decision AS
@@ -706,6 +708,9 @@ CREATE OR REPLACE VIEW hail_read.shadow_decision AS
          jsonb_build_object('because', hail_read.reasons(detail->'because'),
                             'onlyIf', hail_read.reasons(detail->'onlyIf')) AS detail
     FROM shadow_decision;
+
+CREATE OR REPLACE VIEW hail_read.limit_grant AS
+  SELECT thread_key, shadow, hail_read.sha(head) AS head, granted_at FROM limit_grant;
 
 CREATE OR REPLACE VIEW hail_read.hold AS
   SELECT thread_key, placed_at, lifted_at FROM hold;
