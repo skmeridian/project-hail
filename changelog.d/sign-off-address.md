@@ -1,0 +1,1 @@
+Changed: the optional rule `commit-signoff` counts a `Signed-off-by:` line only when it has the address of the commit's author or committer, in any case. Until now any address passed. The notice names the commits, never an address.
