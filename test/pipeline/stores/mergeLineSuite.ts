@@ -24,6 +24,15 @@ export function mergeLineSuite(make: () => MergeLineStore): void {
     assert.deepEqual(await keys(line, B), [A]);
   });
 
+  it("forgets the files of one that got a new commit, and not its place", async () => {
+    const line = make();
+    await line.join(A, at(["a.ts"]));
+    await line.forgetPaths(A);
+    await line.forgetPaths(C);
+    const seen = (await line.join(B, at())).map(({ threadKey, paths }) => [threadKey, paths]);
+    assert.deepEqual(seen, [[A, null]], "and one that is in no line gets no place");
+  });
+
   it("compares only one repository and one base branch, and a new base is a new place", async () => {
     const line = make();
     await keys(line, A);

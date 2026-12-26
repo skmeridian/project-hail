@@ -67,6 +67,15 @@ export class PgMergeLineStore implements MergeLineStore {
     });
   }
 
+  forgetPaths(threadKey: string): Promise<void> {
+    return this.locked(threadKey, async (tx) => {
+      await tx.query(
+        `UPDATE effect SET updated_at = now(), detail = detail || '{"paths": null}' WHERE ${OWN}`,
+        [threadKey],
+      );
+    });
+  }
+
   leave(threadKey: string): Promise<boolean> {
     return this.locked(threadKey, async (tx) => {
       const { rowCount } = await tx.query(`DELETE FROM effect WHERE ${OWN}`, [threadKey]);

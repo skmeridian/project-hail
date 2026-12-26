@@ -36,6 +36,8 @@ export interface MergeLineStore {
   ): Promise<readonly LineEntry[]>;
   /** Records what it waits for. False, and nothing recorded, when that one has left the line. */
   wait(threadKey: string, behind: Behind): Promise<boolean>;
+  /** Forgets which files it changes, after a new commit. It keeps its place. */
+  forgetPaths(threadKey: string): Promise<void>;
   /** @returns whether it was in the line. */
   leave(threadKey: string): Promise<boolean>;
   /** The pull requests that wait for this one, each with the head it waits at. */

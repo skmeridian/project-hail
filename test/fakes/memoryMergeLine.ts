@@ -43,6 +43,12 @@ export class MemoryMergeLine implements MergeLineStore {
     return Promise.resolve(true);
   }
 
+  forgetPaths(threadKey: string): Promise<void> {
+    const row = this.rows.get(threadKey);
+    if (row !== undefined) this.rows.set(threadKey, { ...row, paths: null });
+    return Promise.resolve();
+  }
+
   leave(threadKey: string): Promise<boolean> {
     return Promise.resolve(this.rows.delete(threadKey));
   }

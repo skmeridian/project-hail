@@ -276,6 +276,7 @@ const CASES: Readonly<Record<string, Case>> = {
     write: (s) =>
       s.mergeLine.wait(KEY, { threadKey: KEY, number: 1, shared: true, paths: ["a.ts"] }),
   },
+  "mergeLine.forgetPaths": { seed: inLine, write: (s) => s.mergeLine.forgetPaths(KEY) },
   "mergeLine.leave": { seed: inLine, write: (s) => s.mergeLine.leave(KEY) },
   "limitGrants.grant": { write: granted },
   "limitGrants.use": {
