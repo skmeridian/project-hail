@@ -1,0 +1,1 @@
+Fixed: `CLAUDE_CODE_OAUTH_TOKEN` now reaches Claude Code in `subscription` mode, as the documentation said. The name was always refused, because it looks like a credential. An adapter file can name such a variable for its own command line with `token_env`; listing one under `inherit` or `env_passthrough` is still refused, and its value is redacted.

@@ -189,7 +189,7 @@ Every bound has a default and none can be switched off: a value that is zero, ne
 ## Keys and what leaves your machine
 
 - A key is referenced by the **name** of an environment variable. Where the host supplies its own model client, the host attaches the key and the runner's code never holds it. Otherwise the runner reads exactly the one variable the agent names, sends it in the provider's auth header, and puts it in no event, log line or error message.
-- A configured extra header whose value looks like a credential is refused at start-up, as is a `base_url` with embedded credentials.
+- Only the headers `accept`, `anthropic-beta`, `anthropic-version` and `content-type` can be set for a direct agent. Any other name is refused at start-up, and so are a value that looks like a credential and a `base_url` with embedded credentials. A key is given only through `auth.api_key_env`.
 - Error text from a provider is cut short and redacted before it is stored.
 - **A hosted endpoint receives your code.** The prompt carries the diff and, in a tool loop, whatever files the model reads. With a local endpoint nothing leaves the machine. Choose per role accordingly.
 
@@ -240,7 +240,7 @@ The runner (`createDirectRunner` and `directRunnerFromSettings` in `src/runners/
 | `api_version`                         | The `anthropic-version` header                                                                                                                         |
 | `stream`                              | Turn streaming off for a server that does not support it                                                                                               |
 | `send_effort`                         | Pass the effort tier to the provider (`reasoning_effort` or `output_config.effort`)                                                                    |
-| `headers`, `extra_body`               | Extra non-credential headers and extra top-level request fields                                                                                        |
+| `headers`, `extra_body`               | The protocol headers named above, and extra top-level request fields                                                                                   |
 | `tools.max_total_tokens` and the caps | The token bound of a run (default 1,000,000) and the per-tool caps                                                                                     |
 | `tools.sandbox_wrapper`               | The argument list that starts an operating-system sandbox; every command is appended to it. Required before a code-running program can be allow-listed |
 | `tools.protected_dirs`                | Further directory names no edit may write under                                                                                                        |
@@ -253,4 +253,4 @@ The runner (`createDirectRunner` and `directRunnerFromSettings` in `src/runners/
 - A request for more than one repair turn is treated as one.
 - Prompt-cache controls are not set by the runner. Extra top-level request fields can be passed through for a provider that needs them.
 - The command tool depends on the process host; without one it is not offered.
-- Through the host's own model client only the request path and body are passed on. Protocol headers (such as the API version) and configured extra headers must be attached by the host, and a streamed reply arrives whole, so it gives no activity signal while it is being generated.
+- The host's own model client is a contract that Hail does not implement yet; `hail worker` uses the direct request path. Through it the request path, the body and the protocol headers (such as the API version) are passed on, and the host adds the key. A streamed reply arrives whole there, so it gives no activity signal while it is being generated.

@@ -6,9 +6,24 @@ import { renderPrompt } from "../prompts.js";
 import type { DataBlock, RenderedPrompt } from "../prompts.js";
 import { identifySpecLines } from "../protocol/claims.js";
 import type { Finding } from "../types.js";
+import { testNames } from "./fixCheckStop.js";
+import type { TestNames } from "./fixPorts.js";
 import type { FixThread } from "./fixThreads.js";
 import type { RoleSettings, TrustedInstructions } from "./ports.js";
+import { repoInstructionParts } from "./repoInstructions.js";
 import { fitDiff, splitDiff } from "./reviewPrompt.js";
+
+/** A configured check that failed on commits the fixer already made. */
+export interface FailedCheck {
+  /** The operator's name for the command. */
+  readonly name: string;
+  /** The end of what it printed. Untrusted. */
+  readonly output: string;
+  /** The operator's names of commands that failed and then passed on the same commit: not the fixer's to repair. */
+  readonly unstable?: readonly string[];
+  /** Tests of it that fail without the fixer's commits too, or only now and then. Untrusted names. */
+  readonly notItsFault?: TestNames;
+}
 
 /** What a fix prompt is built from. */
 export interface FixPromptInput {
@@ -20,12 +35,23 @@ export interface FixPromptInput {
   readonly findings: readonly Finding[];
   /** The unresolved review threads, without the text of accounts that are not trusted. */
   readonly threads: readonly FixThread[];
+  /** The redacted output of the failing checks (`readCheckLogs`); empty when no check is handed on. */
+  readonly checkOutput: string;
   readonly instructions: TrustedInstructions;
   readonly settings: Pick<RoleSettings, "template" | "maxDataChars">;
   readonly nonce: string;
+  /** The lines the fix may change, added plus removed; null when the host has no number. */
+  readonly lineAllowance: number | null;
+  /** Set when the fixer is asked to correct its own commits, which are in the checkout. */
+  readonly failedCheck?: FailedCheck;
 }
 
 const MAX_THREADS = 30;
+
+/** The most of a prompt's data that the output of failing checks may take, in characters. */
+export function checkOutputRoom(maxDataChars: number): number {
+  return Math.floor(maxDataChars / 4);
+}
 
 function findingText(finding: Finding): string {
   const where = finding.file === undefined ? "" : ` ${finding.file}:${String(finding.line ?? 0)}`;
@@ -52,21 +78,46 @@ function threadText(thread: FixThread, findings: readonly Finding[]): string {
 /**
  * Renders the fixer's prompt.
  *
- * Invariants: the findings, threads, diff and title are untrusted (findings
- * are model output, threads are people's comments) and appear only as data
+ * Invariants: the findings, check output, threads, diff and title are
+ * untrusted (findings are model output, threads are people's comments, and
+ * whatever runs in a check can print anything) and appear only as data
  * blocks; of a comment by an account that is not trusted there is no text at
  * all (`readableThreads`); the findings come first so a tight budget cuts the diff, which the
  * fixer can read in its checkout, before it cuts what must be answered; the
- * starting commit is a host value; and the result nonce is always present.
+ * starting commit and the line allowance are host values; and the result nonce is always present.
  */
 export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
   const { pull, settings } = input;
   const changed = input.files.map((file) => file.path);
   const fitted = fitDiff(changed, splitDiff(input.diff), Math.floor(settings.maxDataChars / 2));
+  const { failedCheck } = input;
   const data: DataBlock[] = [
+    // First: what it says is why there is another run at all.
+    ...(failedCheck === undefined
+      ? []
+      : [
+          {
+            kind: "failed-host-check" as const,
+            text: [
+              `Command: ${failedCheck.name}`,
+              "It failed twice with your commits, and not in the same way without them.",
+              ...(failedCheck.unstable ?? []).map(
+                (name) => `Not yours, fails now and then on the same commit: ${name}`,
+              ),
+              ...(failedCheck.notItsFault === undefined
+                ? []
+                : [
+                    `Not yours either, these tests fail without your commits too or only now and then: ${testNames(failedCheck.notItsFault)}`,
+                  ]),
+              failedCheck.output,
+            ].join("\n"),
+            maxChars: checkOutputRoom(settings.maxDataChars),
+          },
+        ]),
     { kind: "findings", text: input.findings.map(findingText).join("\n\n") },
     { kind: "pr-title", text: pull.title, maxChars: 300 },
   ];
+  if (input.checkOutput !== "") data.push({ kind: "check-output", text: input.checkOutput });
   if (input.threads.length > 0) {
     data.push({
       kind: "threads",
@@ -78,13 +129,19 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
     });
   }
   data.push({ kind: "diff", text: fitted.text, files: fitted.shown, omittedFiles: fitted.omitted });
+  const rules = repoInstructionParts(input.instructions);
   return renderPrompt({
     template: settings.template,
     specLines: identifySpecLines(input.instructions.specLines),
     data,
     maxDataChars: settings.maxDataChars,
-    run: { head: input.headSha, startHead: input.headSha },
+    run: {
+      head: input.headSha,
+      startHead: input.headSha,
+      ...rules.run,
+      ...(input.lineAllowance === null ? {} : { maxChangedLines: String(input.lineAllowance) }),
+    },
     nonce: input.nonce,
-    ...(input.instructions.overlay === undefined ? {} : { overlay: input.instructions.overlay }),
+    ...rules.overlay,
   });
 }

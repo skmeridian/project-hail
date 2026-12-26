@@ -1,5 +1,5 @@
 import { createGitHubCodeHost } from "../../../src/forge/github/host.js";
-import type { GitHubCodeHost } from "../../../src/forge/github/host.js";
+import type { GitHubCodeHost, GitHubCodeHostOptions } from "../../../src/forge/github/host.js";
 import { UNPACED } from "../../../src/forge/github/pacing.js";
 import type { TokenProvider } from "../../../src/forge/types.js";
 import { API, StubTransport } from "./stubTransport.js";
@@ -11,7 +11,10 @@ export const tokens: TokenProvider = {
 };
 
 /** A GitHub code host over a fresh stub transport, with write pacing off. */
-export function setup(botAccount: "app" | "user" = "app"): {
+export function setup(
+  botAccount: "app" | "user" = "app",
+  more: Partial<GitHubCodeHostOptions> = {},
+): {
   transport: StubTransport;
   host: GitHubCodeHost;
 } {
@@ -26,6 +29,7 @@ export function setup(botAccount: "app" | "user" = "app"): {
     webUrl: "https://forge.example",
     pacer: UNPACED,
     botAccount,
+    ...more,
   });
   return { transport, host };
 }

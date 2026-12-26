@@ -69,8 +69,6 @@ export interface ArtifactStore {
   read(id: string): Promise<Uint8Array | null>;
   /** Marks an entry as taken by a run. Returns `false` if it was already taken or is missing. */
   take(id: string, runId: string, at: Date): Promise<boolean>;
-  /** Deletes entries created before `before` (retention). Returns how many, at most `limit`. */
-  prune(before: Date, limit: number): Promise<number>;
 }
 
 /** Whether a preserved patch may be offered to a run, and why not. */
@@ -148,10 +146,43 @@ async function fencedKey(tx: Queryable, fence: WriteFence, threadKey: string): P
   }
 }
 
+/** The newest entries, at most `limit`, of one thread or of all. For an operator's list; reads no patch. */
+export async function listPreservedWork(
+  db: Queryable,
+  threadKey: string | null,
+  limit: number,
+): Promise<PreservedWorkEntry[]> {
+  const { rows } = await db.query(
+    `SELECT ${COLUMNS} FROM preserved_work WHERE $1::text IS NULL OR thread_key = $1
+      ORDER BY created_at DESC, id DESC LIMIT $2`,
+    [threadKey, limit],
+  );
+  return rows.map(toEntry);
+}
+
+/**
+ * One entry with its patch, or null when there is none. `patch` is null when
+ * the stored bytes do not have the recorded digest: damaged work is never returned.
+ */
+export async function readPreservedWork(
+  db: Queryable,
+  id: string,
+): Promise<{ readonly entry: PreservedWorkEntry; readonly patch: Uint8Array | null } | null> {
+  const { rows } = await db.query(`SELECT ${COLUMNS}, patch FROM preserved_work WHERE id = $1`, [
+    id,
+  ]);
+  const row = rows[0];
+  if (row === undefined) return null;
+  const entry = toEntry(row);
+  const patch = row["patch"];
+  const intact = patch instanceof Uint8Array && sha256Hex(patch) === entry.sha256;
+  return { entry, patch: intact ? new Uint8Array(patch) : null };
+}
+
 /**
  * Builds the preserved-work store over a database connection. Requires
  * `migrations/112_artifacts.sql`. `save` and `take` run behind the ownership
- * fence; `prune` is retention by age, which any instance may do.
+ * fence. Old entries go by age with the other tables (`retention.ts`).
  */
 export function createArtifactStore(
   db: TransactionalDb,
@@ -199,11 +230,7 @@ export function createArtifactStore(
     },
 
     async read(id: string): Promise<Uint8Array | null> {
-      const result = await db.query(`SELECT patch, sha256 FROM preserved_work WHERE id = $1`, [id]);
-      const row = result.rows[0];
-      const patch = row?.["patch"];
-      if (!(patch instanceof Uint8Array)) return null;
-      return sha256Hex(patch) === row?.["sha256"] ? new Uint8Array(patch) : null;
+      return (await readPreservedWork(db, id))?.patch ?? null;
     },
 
     async take(id: string, runId: string, at: Date): Promise<boolean> {
@@ -219,16 +246,6 @@ export function createArtifactStore(
         );
         return result.rowCount === 1;
       });
-    },
-
-    async prune(before: Date, limit: number): Promise<number> {
-      const result = await db.query(
-        `DELETE FROM preserved_work
-          WHERE id IN (SELECT id FROM preserved_work WHERE created_at < $1
-                        ORDER BY created_at LIMIT $2)`,
-        [before, Math.max(0, Math.floor(limit))],
-      );
-      return result.rowCount ?? 0;
     },
   };
 }

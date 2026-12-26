@@ -2,7 +2,7 @@
 
 Project Hail never guesses what an agent concluded. Every agent role ends its final answer with one delimited block of JSON, the host validates that block against the role's schema, and only a valid block counts. This page is the contract between Hail and any agent, model or runner. The code is in [`src/pipeline/protocol/`](../src/pipeline/protocol/) and [`src/pipeline/verdict.ts`](../src/pipeline/verdict.ts).
 
-Status: the parsing, validation and decision rules described here are implemented as pure functions with tests. The handlers that call them are not in the tree yet.
+Status: the parsing, validation and decision rules described here are implemented as pure functions with tests. The review and fix handlers use them, in shadow mode. Results of Claude Code and Codex from real sessions have been read with them.
 
 ## The block
 
@@ -115,7 +115,7 @@ Everything in a fix result is a claim. The fixer cannot post, resolve a thread, 
 - **`fixed` is verified by running the test it names.** The commit must be on the pushed branch and not already on the base, the named test must exist there, the runner must report that very test as run, and it must pass. The same test must also fail on the code the fix started from. The outcome is the contract's `FixClaimCheck`:
   - `verified`: all of that held.
   - `refuted`, with one of `sha-not-on-branch`, `test-missing`, `test-not-found` (the runner reports no such test as run), `no-tests-ran` or `test-failed`. The finding goes back to the fixer. A repository can also require that every claim names a test and that the test fails without the fix; a claim that breaks either rule is `test-missing`.
-  - `unproven`: the claim names no test, nothing is configured to run one, or the test was not shown to fail without the fix. This is a normal outcome, not a failure: the finding stays open for a person.
+  - `unproven`: the claim names no test, nothing is configured to run one, or the test was not shown to fail without the fix. This is a normal outcome, not a failure. The next review of the new commit decides about a finding of Hail's own review; a review thread stays open for a person.
   - `infra-error`: the host could not tell, for example after a timeout or when the test fails on the base too. The finding stays open and the fixer is neither failed nor re-run because of it.
 
   **What this does not prove.** The test runs the pull request's own code, and the fixer may have written the test. `verified` says that a test of that name ran and passed. It does not say that the test is a good one, and code under test could interfere with its own report.

@@ -1,5 +1,6 @@
 import type { SecretKind } from "../util/redact.js";
 import { pathMatcher } from "./glob.js";
+import type { HelperBasis, TestHelper } from "./testHelpers.js";
 
 /** How a file differs from the remote head because of the run, in the commit about to be pushed. */
 export interface PushedFile {
@@ -57,8 +58,10 @@ export interface PushFacts {
   readonly secrets: readonly SecretHit[];
   /** Added lines that look like a way to switch a test off (skip, only, an early return). */
   readonly disableMarkers: readonly LineRef[];
-  /** Changed files the tests rely on: called by a test script, or imported by a changed test and by nothing else. */
-  readonly testSupport: readonly string[];
+  /** Changed files that a test script names. */
+  readonly testScripts: readonly string[];
+  /** Changed files that are, or may be, helpers of the tests. */
+  readonly testHelpers: readonly TestHelper[];
 }
 
 /** A lockfile and the manifests that justify changing it. Names are file names, matched in any directory. */
@@ -77,6 +80,8 @@ export interface PushPolicy {
   readonly harnessPaths: readonly string[];
   /** True: existing tests may be changed. Deleting or disabling a test still needs a human. */
   readonly mayChangeTests?: boolean;
+  /** True: a helper of the tests that holds working code may be changed. One that may hold what a test expects stays guarded. */
+  readonly mayChangeTestHelpers?: boolean;
   readonly lockfiles: readonly LockfileRule[];
   readonly maxFiles: number;
   readonly maxFileBytes: number;
@@ -90,12 +95,14 @@ export type PushRule =
   | "wrong-branch"
   | "git-dir-changed"
   | "unreadable-head"
+  | "commit-changed"
   | "test-disabled"
   | "mode-changed"
   | "git-internal-path"
   | "secret-literal"
   | "protected-path"
   | "harness-changed"
+  | "test-helper-changed"
   | "test-deleted"
   | "test-expectation-changed"
   | "lockfile-without-manifest"
@@ -114,9 +121,19 @@ export interface PushViolation {
   readonly action: "refuse" | "needs-human";
   readonly path?: string;
   readonly line?: number;
+  /** For `test-helper-changed`: why the file is taken for a helper, and the file with the import that decided it. */
+  readonly basis?: HelperBasis;
+  readonly data?: boolean;
+  readonly importedBy?: string;
   /** A short fixed description. Never contains file content or a secret. */
   readonly detail: string;
 }
+
+const HELPER_DETAIL: Readonly<Record<HelperBasis, string>> = {
+  "only-tests": "a file that tests import, and no other code does, was changed",
+  unclear: "a changed file may be a helper of the tests: an import could not be resolved",
+  limit: "whether a changed file is a helper of the tests could not be determined",
+};
 
 const dirOf = (file: string): string =>
   file.includes("/") ? file.slice(0, file.lastIndexOf("/") + 1) : "";
@@ -166,7 +183,16 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
   const isProtected = pathMatcher(policy.protectedPaths);
   const isTest = pathMatcher(policy.testPaths);
   const isHarness = pathMatcher(policy.harnessPaths);
-  const testSupport = new Set(policy.harnessPaths.length > 0 ? facts.testSupport : []);
+  const testScripts = new Set(policy.harnessPaths.length > 0 ? facts.testScripts : []);
+  for (const helper of policy.harnessPaths.length > 0 ? facts.testHelpers : []) {
+    if (policy.mayChangeTestHelpers === true && !helper.data) continue;
+    found.push({
+      rule: "test-helper-changed",
+      action: "needs-human",
+      ...helper,
+      detail: HELPER_DETAIL[helper.basis],
+    });
+  }
   const changedNames = facts.files.map((file) => file.path);
   for (const marker of facts.disableMarkers) {
     if (!isTest(marker.path)) continue;
@@ -198,12 +224,12 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
         detail: "a protected path was changed",
       });
     }
-    if (isHarness(file.path) || testSupport.has(file.path)) {
+    if (isHarness(file.path) || testScripts.has(file.path)) {
       found.push({
         rule: "harness-changed",
         action: "needs-human",
         ...at,
-        detail: "a file that decides which tests run, or that tests rely on, was changed",
+        detail: "a file that decides which tests run was changed",
       });
     }
     if (isTest(file.path)) {

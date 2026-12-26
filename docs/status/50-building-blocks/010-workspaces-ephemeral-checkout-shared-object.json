@@ -1,0 +1,15 @@
+{
+  "item": "Workspaces: ephemeral checkout, shared object cache, hardened git runner, host-side base merge",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/workspace/manager.test.ts",
+    "test/workspace/hostGit.test.ts",
+    "test/workspace/hostGitMerge.test.ts",
+    "test/workspace/git.test.ts",
+    "test/workspace/objectFormat.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Real `git` against local repositories in a temporary directory, with SHA-1 and with SHA-256; never against a remote on a real code host."
+}

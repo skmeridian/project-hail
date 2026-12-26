@@ -4,26 +4,30 @@
  * does, stores what came of it and posts it; the external stage then judges
  * the stored result like any other reviewer's answer.
  */
-import { RunnersPausedError } from "../../core/types.js";
 import type { Handler, JsonObject } from "../../core/types.js";
+import { AGENT_REASONS } from "../../reviewers/agent.js";
 import type { AgentReviewLauncher } from "../../reviewers/agent.js";
 import type { ReviewedAuthor } from "../../reviewers/types.js";
 import { barsFor } from "../../runners/independence.js";
 import { decideVerdict } from "../verdict.js";
-import { openTicket } from "./agentTurn.js";
+import { NoAgentNowError, openTicket } from "./agentTurn.js";
 import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
 import { ignore, isOutcome } from "./common.js";
 import { AGENT_REVIEW_EFFECT, readAgentReview, recordAgentReview } from "./externalAgentRecord.js";
 import type { AgentReviewKey, StoredAgentReview } from "./externalAgentRecord.js";
 import { authorsOf } from "./fixAuthor.js";
+import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
+import { waitNotices } from "./pausedNotice.js";
 import { agentStepDeps } from "./ports.js";
 import type { AgentStepDeps } from "./ports.js";
 import { postOnce, readConsentOrRetry } from "./post.js";
+import { logRepoInstructions, withRepoInstructionsNote } from "./repoInstructions.js";
 import { renderReview, reviewNeedle } from "./reviewPost.js";
 import type { ReviewPosting } from "./reviewPost.js";
 import { renderReviewPrompt } from "./reviewPrompt.js";
 import { runReview } from "./reviewRun.js";
-import { internalAt, ownershipLost } from "./shared.js";
+import type { ReviewRan } from "./reviewRun.js";
+import { INTERNAL_SOURCE, ownershipLost } from "./shared.js";
 import { openStage } from "./stageKit.js";
 import type { StageDeps, StageOutcome } from "./stageKit.js";
 import { firstStage, stepJob } from "./stages.js";
@@ -51,8 +55,7 @@ function requestIn(payload: JsonObject): (AgentReviewKey & { readonly headSha: s
 /** Stored when the author is not known and the reviewer has to differ from it. */
 const AUTHOR_UNKNOWN: StoredAgentReview["outcome"] = {
   kind: "unavailable",
-  reason:
-    "it is not known who wrote this commit, and this reviewer must not be an agent that wrote it",
+  reason: AGENT_REASONS.authorUnknown,
 };
 
 /**
@@ -79,34 +82,33 @@ const declined = (reason: string, retryable: boolean): StoredAgentReview["outcom
 });
 
 /** Why no run could start, as a result: no review happened. */
-function refused(refusal: TicketRefusal): StoredAgentReview["outcome"] {
+function refused(refusal: TicketRefusal, bars: TurnInput["bars"]): StoredAgentReview["outcome"] {
   return refusal.kind === "budget"
-    ? declined("a budget would be exceeded, so the review was not run", true)
-    : { kind: "unavailable", reason: refusal.reason };
+    ? declined(AGENT_REASONS.budget, true)
+    : { kind: "unavailable", reason: bars.length > 0 ? AGENT_REASONS.barred : AGENT_REASONS.none };
 }
-
-type Ran = Exclude<Awaited<ReturnType<typeof runReview>>, TicketRefusal>;
 
 /**
  * Opens a ticket and runs the review.
  *
  * Invariant: agents that are all paused (a usage limit) are a result, not a
- * wait: no review happened, and the chain decides what that means. Asking
+ * wait: no review happened, and the chain decides what that means. A pause that
+ * says nothing about the agents, such as an account in use, is a wait. Asking
  * again is allowed (it costs nothing while they are paused), so a person's
  * `retry` works once the limit has passed.
  */
 async function runOnce(
   deps: AgentStepDeps,
   turn: TurnInput,
-  run: (ticket: Ticket) => Promise<Ran | TicketRefusal>,
-): Promise<Ran | StoredAgentReview["outcome"]> {
+  run: (ticket: Ticket) => Promise<ReviewRan | TicketRefusal>,
+): Promise<ReviewRan | StoredAgentReview["outcome"]> {
   try {
     const ticket = await openTicket(deps, turn);
     const ran = "kind" in ticket ? ticket : await run(ticket);
-    return "kind" in ran ? refused(ran) : ran;
+    return "kind" in ran ? refused(ran, turn.bars) : ran;
   } catch (error) {
-    if (!(error instanceof RunnersPausedError)) throw error;
-    return declined("every agent for this review is at a usage limit or paused", true);
+    if (!(error instanceof NoAgentNowError)) throw error;
+    return declined(AGENT_REASONS.paused, true);
   }
 }
 
@@ -121,7 +123,8 @@ async function runOnce(
  *   never run again; a repeated job only finishes the post and hands the
  *   thread back to the external stage.
  * - The result binds to the head the run started on. When the head moved, it
- *   is discarded and nothing is recorded or posted.
+ *   is discarded and nothing is recorded or posted. So it is when the base
+ *   branch changed during the run.
  * - A crash, a timeout, an unusable answer, a usage limit or a spent budget
  *   is recorded as "no review happened", never as a pass.
  * - Under `notFixer: require` a head whose author is not known is not
@@ -172,16 +175,23 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         log.event("external-agent.author-unknown", { head, rule: settings.notFixer });
       }
       const history = await deps.verdicts.history(threadKey);
-      const reviewers = internalAt(history, head).flatMap((row) => row.runner ?? []);
+      // On whatever base it was: the agent has read this commit.
+      const reviewers = history
+        .filter(({ source, headSha }) => source === INTERNAL_SOURCE && headSha === head)
+        .flatMap((row) => row.runner ?? []);
       const [files, diff, instructions] = await Promise.all([
         host.prs.files(pr),
         host.prs.diff(pr),
         agents.instructionsFor(pull),
       ]);
+      logIgnoredSpec(log, instructions, head);
+      logRepoInstructions(log, instructions, head);
       const nonce = agents.newNonce();
       const rendered = renderReviewPrompt({
         ...{ pull, headSha: head, files, diff, instructions, nonce },
         priorFindings: [],
+        // Whether the change is still needed is asked by the internal review only.
+        baseChanges: null,
         settings: settings.role,
       });
       const turn: TurnInput = {
@@ -197,14 +207,25 @@ export function externalAgentHandler(deps: StageDeps): Handler {
           ...barsFor("reviewers.distinct_from_reviewer", settings.notReviewer, reviewers),
         ],
         repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
+        // A pause that only a person can end is told in the notice of the stage.
+        onCheckoutsLeft: waitNotices(deps, ctx, target, { threadKey, head }).onCheckoutsLeft,
         now: clock.now(),
+        queuedAt: job.createdAt,
         log,
       };
       const ran =
         unproven && settings.notFixer === "require"
           ? AUTHOR_UNKNOWN
           : await runOnce(agents, turn, (ticket) =>
-              runReview(agents, ctx, turn, ticket, { pull, prompt: rendered.text, nonce }),
+              runReview(agents, ctx, turn, ticket, {
+                ...{ headSha: head, nonce, baseLimits: null, history: [] },
+                render: () => rendered,
+                checkout: () =>
+                  agents.checkouts.acquire({
+                    ...{ pull, headSha: head, threadKey, jobId: job.id },
+                    ...{ profile: "read-only", signal: ctx.signal },
+                  }),
+              }),
             );
       // A review binds to a commit: the head is read again before the result may count.
       const fresh = await host.prs.get(pr);
@@ -212,6 +233,15 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         return ignore(ctx, EVENT, "not-open", "the pull request was closed during the review");
       }
       if (fresh.headSha !== head) return moved(fresh.headSha);
+      if (fresh.baseBranch !== pull.baseBranch) {
+        log.event("external-agent.discarded", { reason: "base-changed", head });
+        return {
+          kind: "superseded",
+          reason: "base-changed",
+          summary: "the base branch changed during the review; it is asked for again",
+          followUps: [stepJob("run.external-review", threadKey, head)],
+        };
+      }
 
       const at = clock.now().toISOString();
       const runner = "kind" in ran ? "" : ran.ticket.runner.id;
@@ -228,10 +258,17 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         const unusable = decision.verdict === "unparseable";
         review = {
           outcome: unusable
-            ? declined("the agent's run gave no usable review", true)
+            ? declined(AGENT_REASONS.unusable, true)
             : { kind: decision.verdict === "pass" ? "approved" : "changes" },
           ...{ at, runner, author, ...turnDetail(ran.ticket) },
-          summary: !unusable && ran.parsed.ok ? ran.parsed.value.summary : "",
+          summary:
+            !unusable && ran.parsed.ok
+              ? withRepoInstructionsNote(
+                  withIgnoredSpecNote(ran.parsed.value.summary, instructions),
+                  instructions,
+                  files,
+                )
+              : "",
           findings: unusable ? [] : [...decision.blocking, ...decision.minor],
         };
       }
@@ -247,6 +284,8 @@ export function externalAgentHandler(deps: StageDeps): Handler {
     if (kind === "approved" || kind === "changes") {
       const posting: ReviewPosting = {
         headSha: head,
+        // An external verdict binds to the commit only, so its post names no base.
+        base: { branch: null, diff: null },
         verdict: kind === "approved" ? "pass" : "changes",
         advisory: stages.external === "advisory",
         summary: review.summary,

@@ -1,0 +1,8 @@
+{
+  "item": "Azure DevOps: permission lookup",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/azure-devops.md"],
+  "limits": "Not implemented. Roles from a forge permission level or team membership grant nothing on Azure DevOps."
+}

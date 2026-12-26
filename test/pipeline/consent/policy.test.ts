@@ -89,6 +89,7 @@ describe("capability table", () => {
         mergeHeadGuard: "emulated",
         mergeQueue: false,
         checks: false,
+        requiredChecks: false,
         approvals: "unbound",
         webhookAuth: "none",
         editHistory: false,
@@ -111,7 +112,7 @@ describe("capability table", () => {
       capabilityRows("main", "gitea", capabilities({ labels: false })),
     );
     const lines = text.split("\n");
-    assert.equal(lines.length, 14);
+    assert.equal(lines.length, 15);
     assert.match(lines[0] ?? "", /^forge +kind +capability +value +fallback$/u);
     assert.equal(
       lines.some((line) => /\s$/u.test(line)),

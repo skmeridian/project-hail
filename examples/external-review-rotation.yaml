@@ -1,8 +1,10 @@
 # Project Hail: external reviewers that take turns, a hosted service and an agent.
 #
-# WORKS TODAY: this file loads, and `hail config check --strict` accepts it.
-# DOES NOT WORK YET: Hail is pre-alpha. External review is not connected to the
-# worker, so no reviewer is asked. See docs/status.md.
+# WORKS TODAY: this file loads, and `hail config check` has nothing against it but
+# that no worker runs an agent as a reviewer, and the choice that `workspace` leaves to you.
+# DOES NOT WORK YET: Hail is pre-alpha. No agent is run as an external reviewer
+# yet, so `hail worker` refuses to start with it. Between hosted services and
+# people the turns work, in shadow mode. See docs/status.md.
 #
 # One reviewer looks at each commit, and the next commit goes to the other one.
 # `alpha` fixes, `beta` reviews and `gamma` gives the second opinion when it is
@@ -46,7 +48,9 @@ reviewers:
     accounts:
       - { id: "5150", login: "review-service[bot]" }
     summon_comment: "/review-service review {head}"
-    approve_pattern: "^No issues found at [0-9a-f]{40}"
+    approve_pattern: "^No issues found"
+    # The service's own words around the commit it reviewed. Never a bare commit id.
+    commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,64})"
     changes_pattern: "^Found [0-9]+ issues?"
     decline_pattern: "^Review skipped"
     max_summons_per_head: 2
@@ -54,6 +58,19 @@ reviewers:
   local:
     type: agent
     agents: [gamma]
+
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
 
 budgets:
   limits:
@@ -75,6 +92,12 @@ defaults:
     rotate_every_rounds: 1
   merge:
     mode: manual
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   # Decides and logs, and writes nothing to the code host.

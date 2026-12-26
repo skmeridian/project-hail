@@ -64,6 +64,11 @@ export interface OncePost {
    * the bot's own account, by account id.
    */
   readonly isThisPost: (comment: Comment) => boolean;
+  /**
+   * Set only for the one answer to an `off` (ADR 0013): it is posted although
+   * that comment ended consent. Any other end of consent still withholds it.
+   */
+  readonly afterOff?: true;
   /** The same post under the key an earlier version of Hail kept it by, if that key was less exact. */
   readonly earlier?: EarlierPost;
 }
@@ -92,7 +97,8 @@ export type PostResult = "posted" | "already" | "no-consent" | "shadowed" | "not
  *
  * Invariants:
  * - Consent is re-read immediately before the post; nothing is ever posted
- *   on a pull request that is not opted in.
+ *   on a pull request that is not opted in, but the answer to the `off`
+ *   that ended it (`afterOff`).
  * - The write goes through {@link effect}: keyed in the effect ledger, fenced
  *   by the job's lease, held back in shadow mode.
  * - A post whose outcome is unknown (the request may have left, then an
@@ -110,7 +116,8 @@ export async function postOnce(
   post: OncePost,
 ): Promise<PostResult> {
   const consent = await readConsentOrRetry(deps, scope.pr);
-  if (!consent.granted) return "no-consent";
+  const answers = post.afterOff === true && consent.reason === "opted-out";
+  if (!consent.granted && !answers) return "no-consent";
   const target = { kind: "pr" as const, ...scope.pr };
   const selfIds = deps.self(scope.repo.forgeId).accountIds.filter((id) => id !== "");
   const key = {
@@ -118,6 +125,7 @@ export async function postOnce(
     kind: post.effectKind,
     key: post.effectKey,
     ...(post.head === undefined ? {} : { head: post.head }),
+    text: post.body,
   };
   const ownComments = async (): Promise<Comment[]> => {
     const comments = await scope.host.comments.list(target);

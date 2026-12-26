@@ -11,7 +11,7 @@ describe("config schema", () => {
     assert.equal(config.workspace.mode, "ephemeral");
     assert.equal(config.jobs.max_attempts, 6);
     const repo = widgets(minimal());
-    assert.deepEqual(repo.consent, { mode: "auto", label: "bot" });
+    assert.deepEqual(repo.consent, { mode: "auto", label: "bot", on: "bot:on", off: "bot:off" });
     assert.equal(repo.commands.fix, "bot:fix");
     assert.equal(repo.merge.strategy, "squash");
     assert.equal(repo.merge.mode, "direct");
@@ -131,5 +131,22 @@ describe("secrets in configuration", () => {
       assert.match(issues[0]?.message ?? "", /inline secret/u);
       assert.ok(!JSON.stringify(issues).includes(opaque), "the value must not be echoed");
     }
+  });
+});
+
+describe("instructions", () => {
+  const settings = (instructions: object) =>
+    minimal({ repos: { "octo-org/widgets": { instructions } } });
+
+  it("is off by default, with a limit for when it is set", () => {
+    assert.deepEqual(widgets(minimal()).instructions, { max_size: "32KB" });
+  });
+
+  it("takes one file inside the repository and at most 256KB", () => {
+    assert.ok(parseConfig(settings({ file: "docs/agent rules.md", max_size: "256KB" })));
+    for (const file of ["../AGENTS.md", "/etc/rules.md", "docs\\rules.md", "a`b.md"]) {
+      assert.match(issuesOf(settings({ file }))[0]?.path ?? "", /instructions\.file$/u);
+    }
+    assert.match(issuesOf(settings({ max_size: "257KB" }))[0]?.path ?? "", /max_size$/u);
   });
 });

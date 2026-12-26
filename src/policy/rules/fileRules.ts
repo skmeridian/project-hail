@@ -2,7 +2,7 @@
 import type { ChangedFile } from "../../forge/types.js";
 import { changedPaths, matchesAny } from "../paths.js";
 import { RULE_PARAMS } from "./params.js";
-import { addedLines, humanApprovalsAtHead } from "./text.js";
+import { addedLines, APPROVER_ROLE, approvalState, humanApprovalsAtHead } from "./text.js";
 import { defineRule } from "./types.js";
 
 /** Most paths one finding carries as evidence. */
@@ -126,25 +126,31 @@ export const dependencyAddedNeedsApproval = defineRule({
   params: RULE_PARAMS["dependency-added-needs-approval"],
   paramHelp: {
     manifests: "Globs of dependency manifests.",
-    approvals: "Human approvals of the current commit needed when a manifest changed.",
+    approvals:
+      "Approvals of the current commit needed when a manifest changed. Who counts is the same as for `human-approvals`.",
   },
-  needs: ["pr", "approval", "files"],
+  needs: ["pr", "approval", "approverRoles", "files"],
   fixable: false,
   waivableBy: "maintainer",
+  waitsForApproval: true,
   notice: {
     what: "A dependency manifest changed without a human approval of the current commit.",
-    why: "This repository requires a person to approve every change to its dependencies.",
-    actions: ["Ask a reviewer to check the dependency change and approve the current head commit."],
+    why: "This repository requires a person who may approve merges to approve every change to its dependencies.",
+    actions: [
+      "Ask somebody other than the author who may approve merges (a maintainer by default) to check the dependency change and approve the current head commit.",
+    ],
   },
-  check({ pr, approval, files, botLogins }, params) {
+  check({ pr, approval, approverRoles, files, bots }, params) {
     const manifests = matching(files, params.manifests);
     if (manifests.length === 0) return [];
-    const have = humanApprovalsAtHead(pr, approval, botLogins);
-    return have >= params.approvals
+    const have = humanApprovalsAtHead(pr, approval, approverRoles, bots);
+    const state = approvalState(have, params.approvals);
+    if (state === "unread") return { unread: APPROVER_ROLE };
+    return state === "met"
       ? []
       : [
           {
-            message: `A dependency manifest changed; ${String(have)} of ${String(params.approvals)} required human approval(s) of the current commit.`,
+            message: `A dependency manifest changed; ${String(have.count)} of ${String(params.approvals)} required approval(s) of the current commit by people who may approve merges.`,
             paths: evidence(manifests),
           },
         ];

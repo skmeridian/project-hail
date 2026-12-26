@@ -4,9 +4,15 @@
  * harmless costs little, leaking a credential does not.
  */
 
-/** The shape that identified a secret. */
+/** The shape that identified a secret. `unreadable`: the text could not be searched, so all of it counts as one. */
 export type SecretKind =
-  "private-key" | "token" | "jwt" | "authorization" | "url-credentials" | "assigned-secret";
+  | "private-key"
+  | "token"
+  | "jwt"
+  | "authorization"
+  | "url-credentials"
+  | "assigned-secret"
+  | "unreadable";
 
 /** A secret found in a text, as a half-open range of UTF-16 offsets. */
 export interface SecretSpan {
@@ -22,8 +28,15 @@ interface Pattern {
   /** Global regex. With `prefixed`, group 1 is kept context and group 2 the secret. */
   readonly re: RegExp;
   readonly prefixed: boolean;
+  /** Group 1 is the start of the secret and lies right before the match. */
+  readonly looksBack?: true;
 }
 
+/*
+ * Every repeat that can start at many places of one long run has an upper
+ * bound. Without it a hostile text (a comment, a build log) costs time that
+ * grows with the square of its length and stalls the worker.
+ */
 const PATTERNS: readonly Pattern[] = [
   {
     kind: "private-key",
@@ -37,9 +50,13 @@ const PATTERNS: readonly Pattern[] = [
     prefixed: false,
   },
   {
+    // The header may be long (a certificate chain), so its length has no limit. What keeps this
+    // linear: it starts at the first dot and reads the one run before it backwards. That repeat
+    // stays lazy: a greedy one makes the regex engine throw on a run of millions of characters.
     kind: "jwt",
-    re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/gu,
+    re: /\.(?<=\b(eyJ[A-Za-z0-9_-]{8,}?)\.)[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/gu,
     prefixed: false,
+    looksBack: true,
   },
   {
     kind: "authorization",
@@ -48,13 +65,13 @@ const PATTERNS: readonly Pattern[] = [
   },
   {
     kind: "url-credentials",
-    re: /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:)([^\s/@]+)(?=@)/giu,
+    re: /(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]*:)([^\s/@]+)(?=@)/giu,
     prefixed: true,
   },
   {
     // A long opaque value assigned to a name that says it is a credential.
     kind: "assigned-secret",
-    re: /((?:key|secret|token|password|passwd|pwd|credential)[A-Za-z0-9_]*["']?\s*[:=]\s*["']?)([A-Za-z0-9+/_=-]{20,})/giu,
+    re: /((?:key|secret|token|password|passwd|pwd|credential)[A-Za-z0-9_]{0,64}["']?\s*[:=]\s*["']?)([A-Za-z0-9+/_=-]{20,})/giu,
     prefixed: true,
   },
 ];
@@ -73,8 +90,20 @@ function looksOpaque(value: string): boolean {
  *
  * Spans are sorted, do not overlap, and never cover an existing
  * `[REDACTED:...]` placeholder, which keeps {@link redact} idempotent.
+ *
+ * Never throws: the regex engine gives up on a match of several million
+ * characters, and such a text is one `unreadable` span as a whole.
  */
 export function findSecrets(text: string): SecretSpan[] {
+  try {
+    return search(text);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return [{ kind: "unreadable", start: 0, end: text.length }];
+  }
+}
+
+function search(text: string): SecretSpan[] {
   const spans: SecretSpan[] = [];
   for (const pattern of PATTERNS) {
     for (const match of text.matchAll(pattern.re)) {
@@ -83,7 +112,8 @@ export function findSecrets(text: string): SecretSpan[] {
       if (secret === "" || secret.startsWith(PLACEHOLDER_START)) continue;
       if (pattern.kind === "assigned-secret" && !looksOpaque(secret)) continue;
       const start = match.index + prefix.length;
-      spans.push({ kind: pattern.kind, start, end: start + secret.length });
+      const before = pattern.looksBack === true ? (match[1] ?? "").length : 0;
+      spans.push({ kind: pattern.kind, start: start - before, end: start + secret.length });
     }
   }
   spans.sort((a, b) => a.start - b.start || b.end - a.end);

@@ -1,3 +1,4 @@
+import { isCommitId } from "../util/commitId.js";
 import { mergePayloadDroppingHeadBound } from "./types.js";
 import type { ClaimedJob, Job, JobKind, JsonObject, JsonValue, NewJob, Outcome } from "./types.js";
 
@@ -99,9 +100,12 @@ export const JOB_FAILED_NOTICE = "job-failed";
  *   the notice handler reads the failed row and guards what it posts.
  * - A failed notice job gets no notice of its own, so notices cannot loop.
  */
-export const defaultFailureNotice: FailureNoticeOf = ({ job }, outcome) => {
+export const defaultFailureNotice: FailureNoticeOf = ({ job }, outcome) =>
+  jobFailedNotice(job, outcome.reason ?? "failed");
+
+/** The notice job of {@link defaultFailureNotice}, for a stop that no worker reported. */
+export function jobFailedNotice(job: Job, reason: string): NewJob | null {
   if (job.kind === "run.notice") return null;
-  const reason = outcome.reason ?? "failed";
   const head = headOf(job);
   return {
     kind: "run.notice",
@@ -115,12 +119,12 @@ export const defaultFailureNotice: FailureNoticeOf = ({ job }, outcome) => {
       ...(head === null ? {} : { headSha: head }),
     },
   };
-};
+}
 
 /** The head commit a job says it is about: a hexadecimal `headSha` in its payload, else null. */
 function headOf(job: Job): string | null {
   const head = job.payload["headSha"];
-  return typeof head === "string" && /^[0-9a-f]{7,64}$/i.test(head) ? head : null;
+  return typeof head === "string" && isCommitId(head.toLowerCase()) ? head : null;
 }
 
 /** The part of a notice dedupe key that names the head; empty when the job names none. */

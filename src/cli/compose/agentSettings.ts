@@ -1,9 +1,16 @@
 import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
+import type { BudgetLimit } from "../../core/types.js";
 import { estimateTokensFromChars } from "../../core/usage.js";
+import { estimateInUnit } from "../../pipeline/budget.js";
+import { estimateOf } from "../../pipeline/budgetLedger.js";
+import type { CheckLogSettings, FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentRepoSettings, RoleSettings } from "../../pipeline/handlers/ports.js";
 import type { CapabilityProfile, RoleAssignment } from "../../runners/types.js";
+import type { SecretValueRegistry } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
+import { ownAccountIds } from "./access.js";
 import { bytes } from "./host.js";
+import { scanPushFor } from "./scans.js";
 
 /** Output tokens held for a run before it starts, on top of the largest prompt it may get. */
 export const ESTIMATED_OUTPUT_TOKENS = 8_000;
@@ -38,7 +45,9 @@ export function toRoleSettings(
   assignment: RoleAssignment,
   template: string,
   maxDataChars: number,
+  instructions: RepoConfig["instructions"],
 ): RoleSettings {
+  const rules = instructions.file === undefined ? 0 : bytes(instructions.max_size);
   const agents = [...assignment.runners, ...assignment.failover].flatMap(
     (id) => config.agents[id] ?? [],
   );
@@ -49,10 +58,51 @@ export function toRoleSettings(
     timeoutMs: Math.max(...agents.map((agent) => parseDuration(agent.timeout))),
     idleTimeoutMs: Math.max(...agents.map((agent) => parseDuration(agent.idle_timeout))),
     estimate: {
-      inputTokens: estimateTokensFromChars(template.length + maxDataChars),
+      inputTokens: estimateTokensFromChars(template.length + rules + maxDataChars),
       outputTokens: ESTIMATED_OUTPUT_TOKENS,
       estimated: true,
     },
+  };
+}
+
+/** One configured role of one repository, as the budgets see it. */
+export interface BudgetedRole {
+  /** The slug of its repository. */
+  readonly repo: string;
+  readonly settings: Pick<RoleSettings, "assignment" | "estimate">;
+}
+
+/**
+ * What the smallest run that counts against `limit` adds to it, in its unit.
+ * Null when no configured role counts against it. A run without a price
+ * counts as `unpricedCostUsd`, as it does when it is reserved.
+ */
+export function smallestRunOf(
+  roles: readonly BudgetedRole[],
+  { scope, scopeId, unit }: BudgetLimit,
+  unpricedCostUsd: number | null,
+): number | null {
+  const counted = roles.filter(({ repo, settings: { assignment } }) => {
+    if (scopeId === undefined) return true;
+    if (scope === "repo") return repo.toLowerCase() === scopeId.toLowerCase();
+    if (scope === "runner")
+      return [...assignment.runners, ...assignment.failover].includes(scopeId);
+    return true;
+  });
+  const sizes = counted.map(({ settings }) =>
+    estimateInUnit(estimateOf(settings.estimate, {}, unpricedCostUsd), unit),
+  );
+  return sizes.length === 0 ? null : Math.min(...sizes);
+}
+
+/** How much of a failing check's log the fixer gets, and which known credentials are taken out of it. */
+export function toCheckLogSettings(
+  repo: RepoConfig,
+  registry: Pick<SecretValueRegistry, "spans">,
+): CheckLogSettings {
+  return {
+    maxBytes: bytes(repo.checks.failure_log_limit),
+    locateSecrets: (text) => registry.spans(text),
   };
 }
 
@@ -79,10 +129,63 @@ export function toAgentRepoSettings(
             toRoleAssignment("review", "read-only", role),
             reviewerTemplate,
             bytes(repo.review.max_diff_size),
+            repo.instructions,
           ),
+    baseChanges: repo.review.base_changes.enabled
+      ? {
+          maxFiles: repo.review.base_changes.max_files,
+          maxLines: repo.review.base_changes.max_lines,
+        }
+      : null,
     advisoryFindings: "fix",
     fixSeverities: repo.review.blocking_severities,
     distinctFromFixer: repo.review.distinct_from_fixer,
     maxAutoRetries: repo.review.max_unusable_results,
+  };
+}
+
+/** What the fix settings read at run time. */
+export interface FixReads {
+  readonly failingChecks: FixSettings["failingChecks"];
+  /** The registry the worker's own secrets are in, or their values stay in a check's log. */
+  readonly registry: Pick<SecretValueRegistry, "spans">;
+}
+
+/**
+ * The fix settings of a repository, or null when it wants no fixer.
+ *
+ * Invariants:
+ * - The secret scan runs with the allow-list of the installation's own
+ *   configuration, never with anything from the pull request.
+ * - Only a thread the bot's own account opened may be resolved. A person's
+ *   thread and an external reviewer's are theirs to close.
+ *
+ * @throws {Error} when the security section cannot be honoured.
+ */
+export function toFixSettings(
+  config: HailConfig,
+  repo: RepoConfig,
+  fixerTemplate: string,
+  ports: FixReads,
+): FixSettings | null {
+  const role = repo.roles.fix;
+  if (!repo.fix.enabled || role === undefined) return null;
+  const own = ownAccountIds(config.forges[repo.forge]);
+  return {
+    fix: toRoleSettings(
+      config,
+      toRoleAssignment("fix", "workspace-write", role),
+      fixerTemplate,
+      bytes(repo.review.max_diff_size),
+      repo.instructions,
+    ),
+    distinctFromReviewer: repo.fix.distinct_from_reviewer,
+    scanPush: scanPushFor(repo.security),
+    // The configuration has no key for either: a claim that names no test, or a test that also
+    // passes without the fix, is unproven and stays open for a person. It is never verified.
+    claimPolicy: { requireTest: false, requireFailFirst: false },
+    failingChecks: ports.failingChecks,
+    checkLog: toCheckLogSettings(repo, ports.registry),
+    mayResolveThread: ({ author }) => author?.id !== undefined && own.includes(author.id),
   };
 }
