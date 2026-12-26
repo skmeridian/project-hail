@@ -171,6 +171,15 @@ The other bot does its work, and Hail watches the same pull requests. When both 
 
 **Problems in a comment that names no commit count** until the reviewer approves the current commit, also when the comment is about an older one. In live mode the same holds before Hail's first request for a commit.
 
+**How soon Hail sees an answer that comes while it waits.** A comment by anybody but Hail makes it look again two minutes later, once for all comments in that time:
+
+| How Hail learns of the comment | From the comment to the decision                                                       |
+| ------------------------------ | -------------------------------------------------------------------------------------- |
+| Webhook                        | A little over 2 minutes                                                                |
+| Polling                        | The same, plus the time until the next poll: up to `polling.interval` (2 minutes here) |
+
+So with polling every 2 minutes it takes about 2 to 4.5 minutes. In a measured run with a poll right after the comment it took 125 seconds, 120 of them the fixed wait. The code host and the agent were stand-ins, so real ones add their own time, and so does a worker that is busy.
+
 Hail cannot know who asked. Its record says that Hail did not, and that somebody else did or nobody. With several reviewers, `any` takes an answer of any of them; `all` and `quorum` need as many as they do live.
 
 ### What Hail would have done
