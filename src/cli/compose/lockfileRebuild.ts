@@ -1,0 +1,78 @@
+import path from "node:path";
+
+import type { CleanTreeDeps } from "../../workspace/cleanTree.js";
+import { rebuildLockfile } from "../../workspace/rebuildLockfile.js";
+import { commandEnv, runHostCommand } from "./hostCommands.js";
+import type { HostCommandDeps } from "./hostCommands.js";
+
+/** What {@link createLockfileRebuild} needs. */
+export interface LockfileRebuildDeps extends HostCommandDeps, CleanTreeDeps {
+  readonly tracker: HostCommandDeps["tracker"];
+}
+
+/** One lockfile to rebuild, with the operator's command for it. */
+export type RebuildJob = Parameters<typeof rebuildLockfile>[1] & {
+  /** The program as a full path, and its arguments (`sync.lockfiles[].regenerate`). */
+  readonly command: readonly string[];
+  readonly timeoutMs: number;
+  /** Called when the command shows progress. */
+  readonly onActivity?: () => void;
+};
+
+/** Rebuilds a lockfile and resolves with the id of the new blob; null when there is none to take. */
+export type RebuildLockfile = (job: RebuildJob) => Promise<string | null>;
+
+/**
+ * Builds the function that rebuilds a lockfile with the operator's command.
+ *
+ * Invariants:
+ * - The command and its arguments come from the configuration only. Nothing
+ *   of the pull request becomes part of them, and no shell is involved. A
+ *   program that is not a full path is not started: looked up later, it could
+ *   be a file of the pull request.
+ * - It runs in a clean copy (see `rebuildLockfile`) with the agents'
+ *   environment allowlist: no code-host credential, no agent key, and a home
+ *   directory of its own, so no registry login of the worker either.
+ * - It has a time limit, is in the ledger before it starts, and its whole
+ *   process tree is gone before this resolves; a stopped job ends it too.
+ * - What it printed is not logged: the pull request's files shape it.
+ *
+ * The package manager reads the pull request's manifests with the account of
+ * the worker. Whether it runs scripts of packages is up to the command.
+ */
+export function createLockfileRebuild(deps: LockfileRebuildDeps): RebuildLockfile {
+  return async ({ command, timeoutMs, onActivity, ...request }) => {
+    const [program] = command;
+    const thread = request.workspace.threadKey;
+    if (program === undefined || !path.isAbsolute(program)) {
+      deps.log.event("lockfile.rebuild", { thread, result: "no-program" });
+      return null;
+    }
+    const outcome = await rebuildLockfile(deps, request, async (copy, cwd) => {
+      const env: Record<string, string> = {
+        ...(await commandEnv(deps, copy)),
+        // Windows would look for the tool's helpers in the working directory first.
+        NoDefaultCurrentDirectoryInExePath: "1",
+      };
+      // With it package managers refuse to change a lockfile.
+      delete env["CI"];
+      const end = await runHostCommand(
+        deps,
+        { name: "lockfile", run: command, timeoutMs },
+        {
+          ...{ cwd, env, jobId: request.jobId, signal: request.signal },
+          ...{ event: "lockfile.command", onLeft: copy.leave },
+          onLine: () => onActivity?.(),
+        },
+      );
+      return end === "passed";
+    });
+    const rebuilt = outcome.kind === "rebuilt";
+    deps.log.event("lockfile.rebuild", {
+      ...{ thread, result: rebuilt ? "rebuilt" : outcome.why },
+      // Thrown away with the copy.
+      ...(rebuilt ? { other_files: outcome.otherFiles } : {}),
+    });
+    return rebuilt ? outcome.blob : null;
+  };
+}
