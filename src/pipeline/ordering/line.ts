@@ -7,8 +7,14 @@ export interface LineEntry {
   readonly threadKey: string;
   /** Null: not known yet. */
   readonly paths: readonly string[] | null;
-  /** How long ago it became ready, by the store's clock. */
-  readonly readyForMs: number;
+  /** The commit it was at when it last asked. */
+  readonly head: string;
+  /** Whether it waits for another one itself. */
+  readonly waits: boolean;
+  /** How long it has held the others back, by the store's clock: since its turn came or, while it waits, since it last asked. */
+  readonly heldForMs: number;
+  /** Names this turn, for {@link MergeLineStore.drop}. */
+  readonly turn: string;
 }
 
 /** What a pull request waits for. */
@@ -40,6 +46,18 @@ export interface MergeLineStore {
   forgetPaths(threadKey: string): Promise<void>;
   /** @returns whether it was in the line. */
   leave(threadKey: string): Promise<boolean>;
-  /** The pull requests that wait for this one, each with the head it waits at. */
+  /**
+   * Takes another one out of the line, as it was seen: nothing happens when it
+   * asked again meanwhile, so of several that find the same thing exactly one
+   * gets true. With `skipped` it is noted for the one that lost its place.
+   */
+  drop(
+    threadKey: string,
+    seen: Pick<LineEntry, "threadKey" | "turn">,
+    skipped: boolean,
+  ): Promise<boolean>;
+  /** The turn at which it was skipped, until it joins or leaves; null when it was not. */
+  skipped(threadKey: string): Promise<string | null>;
+  /** The pull requests that wait for this one, also under a former name, each with the head it waits at. */
   behind(threadKey: string): Promise<readonly { threadKey: string; head: string }[]>;
 }

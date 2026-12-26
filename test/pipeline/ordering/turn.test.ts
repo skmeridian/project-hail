@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import ts from "typescript";
 
 import type { ChangedFile } from "../../../src/forge/types.js";
 import { decideStop } from "../../../src/pipeline/gate/evaluate.js";
-import { lineMove, occupiedPaths, overlaps } from "../../../src/pipeline/ordering/turn.js";
+import {
+  ENDS_BY_ITSELF,
+  holds,
+  lineMove,
+  NEEDS_SOMEBODY,
+  occupiedPaths,
+  overlaps,
+} from "../../../src/pipeline/ordering/turn.js";
 import { readable, unreadable } from "../../../src/pipeline/types.js";
 import type { Blocker } from "../../../src/pipeline/types.js";
 
@@ -30,23 +42,108 @@ it("finds a shared file that counts, and takes unknown files for shared", () => 
   assert.equal(overlaps(["b"], null, none), true);
 });
 
-it("joins to merge or to be updated, keeps its place on the way there, leaves for a fix or a person", () => {
-  const move = (stop: Blocker["stop"], routeTo?: Blocker["routeTo"]) => {
-    const blocker: Blocker = {
-      ...{ predicate: "head", reason: "head-moved", message: "invented", stop },
-      ...(routeTo === undefined ? {} : { routeTo }),
-    };
-    return lineMove(decideStop({ kind: "blocked", blockers: [blocker] }));
-  };
+it("lets one hold others for the longest wait, and twice that while it waits itself", () => {
+  const entry = { threadKey: "octo-org/widgets#1", paths: null, head: "aaa", turn: "1" };
+  const order = { order: "overlap", maxWaitMs: 10, ignores: none } as const;
+  const at = (heldForMs: number, waits: boolean) => holds({ ...entry, heldForMs, waits }, order);
+  assert.deepEqual(
+    [at(9, false), at(10, false), at(19, true), at(20, true)],
+    [true, false, true, false],
+  );
+});
+
+const move = (stop: Blocker["stop"], reason: string, routeTo?: Blocker["routeTo"]) => {
+  const route = routeTo === undefined ? {} : { routeTo };
+  const blocker: Blocker = { predicate: "x", reason, message: "invented", stop, ...route };
+  return lineMove(decideStop({ kind: "blocked", blockers: [blocker] }));
+};
+
+it("joins to merge or to be updated, and leaves for a fix or a refusal", () => {
   assert.equal(lineMove({ kind: "merge", head: "aaa" }), "turn");
-  assert.equal(move("route", "run.update-branch"), "turn");
-  assert.equal(move("route", "run.resolve-conflict"), "turn");
-  assert.equal(move("route", "run.internal-review"), "keep");
-  assert.equal(move("route", "run.external-review"), "keep");
-  assert.equal(move("wait"), "keep");
-  assert.equal(move("retry"), "keep");
-  assert.equal(move("route", "run.fixer"), "leave");
-  assert.equal(move("park"), "leave");
-  assert.equal(move("refuse"), "leave");
-  assert.equal(move("skip"), "leave");
+  assert.equal(move("route", "behind-base", "run.update-branch"), "turn");
+  assert.equal(move("route", "conflict", "run.resolve-conflict"), "turn");
+  assert.equal(move("route", "review-missing", "run.internal-review"), "keep");
+  assert.equal(move("route", "external-missing", "run.external-review"), "keep");
+  assert.equal(move("route", "checks-red", "run.fixer"), "leave");
+  assert.equal(move("refuse", "checks-red"), "leave");
+  assert.equal(move("refuse", "hold"), "leave");
+  assert.equal(move("refuse", "changes-requested"), "leave");
+  assert.equal(move("skip", "no-consent"), "leave");
+});
+
+const QUIET = ["wait", "retry", "park"];
+const SRC = fileURLToPath(new URL("../../../src/", import.meta.url));
+
+/** The reason of every `wait`, `retry` and `park` that the gate, the policy and the scans build, from the syntax tree. */
+function quietReasons(): ReadonlySet<string> {
+  const files = ["pipeline/gate", "policy", "security"].flatMap((directory) =>
+    readdirSync(join(SRC, directory), { recursive: true, encoding: "utf8" })
+      .filter((name) => name.endsWith(".ts"))
+      .map((name) => join(SRC, directory, name)),
+  );
+  const found = new Set<string>();
+  const quiet = (node: ts.Node | undefined) =>
+    node !== undefined && ts.isStringLiteral(node) && QUIET.includes(node.text);
+  const add = (node: ts.Node | undefined) => {
+    if (node === undefined) return;
+    if (ts.isConditionalExpression(node)) [node.whenTrue, node.whenFalse].forEach(add);
+    else found.add(ts.isStringLiteral(node) ? node.text : node.getText());
+  };
+  const walk = (node: ts.Node): void => {
+    // `block(..., reason, message, stop)`
+    if (ts.isCallExpression(node) && node.arguments.length > 2 && quiet(node.arguments.at(-1))) {
+      add(node.arguments.at(-3));
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      const value = (name: string) =>
+        node.properties
+          .filter(ts.isPropertyAssignment)
+          .find((property) => property.name.getText() === name)?.initializer;
+      if (quiet(value("stop"))) add(value("reason") ?? node);
+    }
+    ts.forEachChild(node, walk);
+  };
+  for (const file of files) {
+    walk(ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true));
+  }
+  return found;
+}
+
+/** What stands in the source in place of a literal, with the reasons it becomes. */
+const SCANS = ["secrets-clean", "vulns-within-policy"];
+const COMPOSED: Readonly<Record<string, readonly string[]>> = {
+  PUSH_UNKNOWN: ["push-permission-unknown"],
+  BASE_STACKED: ["base-stacked"],
+  "`${id}-stale`": SCANS.map((id) => `${id}-stale`),
+  "`${id}${SCAN_PENDING}`": SCANS.map((id) => `${id}-pending`),
+  "`${id}${SCAN_UNREADABLE}`": SCANS.map((id) => `${id}-unreadable`),
+  '{ predicate: RISKY_CHANGE_PREDICATE_ID, stop: "wait", ...open }': ["ci-scripts-pending"],
+  // A rule of the repository: it cannot be read, or it waits for an approval.
+  "`${id}-unreadable`": ["rule-linked-issue-unreadable"],
+  id: ["rule-linked-issue"],
+};
+
+it("knows for every reason that waits whether a machine ends it or somebody has to", () => {
+  const written = [...quietReasons()].flatMap((text) => COMPOSED[text] ?? [text]);
+  assert.ok(written.length > 15, "the syntax tree gave the reasons");
+  const machine = [...ENDS_BY_ITSELF];
+  const sorted = (reason: string) =>
+    ENDS_BY_ITSELF.has(reason) !== NEEDS_SOMEBODY.has(reason) || reason.startsWith("rule-");
+  assert.deepEqual(
+    written.filter((reason) => !sorted(reason)),
+    [],
+    "put each into ENDS_BY_ITSELF or NEEDS_SOMEBODY in src/pipeline/ordering/turn.ts",
+  );
+  assert.deepEqual(
+    [...machine, ...NEEDS_SOMEBODY].filter((reason) => !written.includes(reason)),
+    [],
+    "no gate says these any more",
+  );
+  for (const stop of ["wait", "retry", "park"] as const) {
+    for (const reason of machine) assert.equal(move(stop, reason), "keep", reason);
+    for (const reason of NEEDS_SOMEBODY) assert.equal(move(stop, reason), "leave", reason);
+    assert.equal(move(stop, "rule-linked-issue-unreadable"), "keep");
+    assert.equal(move(stop, "rule-linked-issue"), "leave", "it waits for an approval");
+    assert.equal(move(stop, "never-seen"), "leave", "an unknown one holds nobody back");
+  }
 });

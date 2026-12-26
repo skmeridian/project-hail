@@ -18,7 +18,7 @@ export function mergeLineSuite(make: () => MergeLineStore): void {
     assert.deepEqual(await line.join(A, at(["a.ts"])), []);
     const [first, ...others] = await line.join(B, at(["b.ts"]));
     assert.deepEqual([first?.threadKey, first?.paths, others], [A, ["a.ts"], []]);
-    assert.ok(first !== undefined && first.readyForMs >= 0 && first.readyForMs < 60_000);
+    assert.ok(first !== undefined && first.heldForMs >= 0 && first.heldForMs < 60_000);
     assert.deepEqual(await keys(line, A), [], "asking again costs it no place");
     assert.deepEqual(await keys(line, C), [A, B]);
     assert.deepEqual(await keys(line, B), [A]);
@@ -54,6 +54,45 @@ export function mergeLineSuite(make: () => MergeLineStore): void {
     assert.equal(await line.wait(C, behind), false);
     await keys(line, B);
     assert.deepEqual(await line.behind(A), [], "it goes on, so it waits for nobody");
+  });
+
+  it("starts a new turn for one that waited, and none for one that asks again", async () => {
+    const line = make();
+    const front = async () =>
+      (await line.join(C, at())).map(({ turn, waits }) => ({ turn, waits }));
+    await line.join(A, at());
+    await line.join(B, at());
+    const [a, b] = await front();
+    await line.wait(B, { threadKey: A, number: 1, shared: true, paths: null });
+    assert.deepEqual(await front(), [a, { ...b, waits: true }]);
+    await line.join(A, at());
+    await line.join(B, at());
+    const [again, next] = await front();
+    assert.deepEqual(again, a);
+    assert.deepEqual([next?.waits, next?.turn === b?.turn], [false, false]);
+  });
+
+  it("drops another one once, as it was seen, and it comes back at the end", async () => {
+    const line = make();
+    await line.join(A, at());
+    const [seen] = await line.join(B, at());
+    await line.join(C, at());
+    assert.ok(seen !== undefined);
+    assert.equal(await line.drop(B, { ...seen, turn: "1" }, true), false, "another turn");
+    const once = await Promise.all([line.drop(B, seen, true), line.drop(C, seen, true)]);
+    assert.deepEqual(once.sort(), [false, true]);
+    assert.deepEqual([await line.skipped(A), await line.skipped(B)], [seen.turn, null]);
+    assert.deepEqual(await keys(line, C), [B]);
+    assert.equal(
+      await line.wait(B, { threadKey: A, number: 1, shared: true, paths: null }),
+      false,
+      "it has no place",
+    );
+    assert.deepEqual(await keys(line, A), [B, C]);
+    assert.equal(await line.skipped(A), null);
+    const [other] = await line.join(C, at());
+    assert.ok(other !== undefined && (await line.drop(C, other, false)));
+    assert.deepEqual([await line.skipped(B), await line.leave(B)], [null, false]);
   });
 
   it("lets exactly one of two that join at the same time see the other", async () => {
