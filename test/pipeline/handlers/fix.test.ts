@@ -570,6 +570,14 @@ test("rules decide before the model is called", async (t) => {
         branch,
       );
     }
+    // Asked again before the push: the base branch may have become the pull request's own.
+    const later = await ready();
+    later.agents.script((...asked) => {
+      later.host.editPr(later.pr, { baseBranch: later.pull().headBranch });
+      return fixed()(...asked);
+    });
+    assert.equal((await run(later)).reason, "shared-branch");
+    assert.ok(!later.fixCheckouts.calls.some((call) => call.startsWith("push")));
     const { host, pr, harness } = await ready();
     assert.ok(harness.settings !== null);
     const scope = { host, repo: pr.repo, settings: harness.settings };

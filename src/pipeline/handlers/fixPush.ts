@@ -39,6 +39,7 @@ import {
   withAdvice,
   withoutConsent,
 } from "./shared.js";
+import { SHARED_BRANCH, sharedHead } from "./sharedHead.js";
 import { leftBehind, stillUnpushed } from "./reviewSubject.js";
 import { watchRuns } from "./runWatch.js";
 import { unpushedFixJob } from "./shadowLoop.js";
@@ -359,8 +360,15 @@ export async function finishInCheckout(
   if (size !== null && "stopped" in size) return size.stopped;
 
   // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
-  const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
+  const now = await host.prs.get(pr);
+  const held = await heldStop(deps.kit, scope, at, ctx.log, "push", now);
   if (held !== null) return held;
+  // The default branch and the base branch may have changed since the start.
+  const shared = await sharedHead(scope, now);
+  if (shared !== null) {
+    const notice = fixRejectedNotice(at, SHARED_BRANCH, shared);
+    return stopWith(notice, "the head is a branch others work from; nothing was pushed");
+  }
   const gone = await requestGone();
   if (gone !== null) return gone;
   // Read here too, so a repository that changed hands ends the job by name and not as a refused write.
