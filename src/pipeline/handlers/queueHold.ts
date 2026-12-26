@@ -15,6 +15,7 @@ import { holdsInForce } from "./holds.js";
 import { readNewComments } from "./newComments.js";
 import { dequeueKey, leaveQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT, QUEUED_BASE_EFFECT } from "./mergeIo.js";
+import { threadsHoldNow } from "./queueThreads.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, replan } from "./mergeRun.js";
 import type { MergeJob } from "./mergeRun.js";
 import { HOLD_UNREAD_CLOCK, NOT_LEFT_CLOCK, TELL_AFTER_MS, clockOf } from "./queueEntry.js";
@@ -53,8 +54,8 @@ export async function lookAtQueueNow(
   return [executeJob(threadKey, at)];
 }
 
-/** What keeps a queued pull request from merging: a hold, a person's standing request for changes, or another base branch. */
-type Held = "held" | "requested" | "rebased";
+/** What keeps a queued pull request from merging: a hold, a person's standing request for changes, a review thread, or another base branch. */
+type Held = "held" | "requested" | "threads" | "rebased";
 
 /** On hold, or an `off` stands. `lost`: the jobs of commands whose event never came. */
 interface OnHold {
@@ -65,6 +66,10 @@ interface OnHold {
 const HELD_TEXT: Readonly<Record<Held, { readonly why: string; readonly end: string }>> = {
   held: { why: "The pull request is on hold", end: "lift the hold" },
   requested: { why: "A person requested changes", end: "settle the request for changes" },
+  threads: {
+    why: "A review thread is open, or somebody commented after its answer",
+    end: "settle the thread",
+  },
   rebased: {
     why: "The pull request no longer points at the branch it was queued for, or Hail does not merge into that branch",
     end: "point it at that branch again",
@@ -79,7 +84,8 @@ interface Passed {
 /**
  * Whether anything holds the pull request, read now: a hold by command or in
  * the description, an `off` that nobody handled yet, or a review by a person
- * that requests changes and still stands. A base branch that is not the one
+ * that requests changes and still stands, or a review thread that the gate
+ * would not pass and in which somebody whose word counts takes part (`threadsHoldNow`). A base branch that is not the one
  * the entry was made for, or that Hail does not merge into, holds it as well:
  * nobody has shown that the code host always drops the entry then. `over` when the pull request is no
  * longer open at the tracked head, and the error when any of it cannot be read.
@@ -106,6 +112,7 @@ async function holdNow(
     const kept = { threadKey, head, enqueuedAt };
     const { standing, uncounted } = await readChangeRequests(deps, scope, threadKey, kept);
     if (standing.length > 0) return "requested";
+    if (await threadsHoldNow(run, pull, comments, kept)) return "threads";
     const queued = await deps.effects.get(threadKey, QUEUED_BASE_EFFECT, head);
     const branch = queued?.detail?.["branch"];
     if (typeof branch === "string" && branch !== pull.baseBranch) return "rebased";
@@ -121,9 +128,10 @@ async function holdNow(
 const HELD_REASON: Readonly<Record<Held, string>> = {
   held: "hold",
   requested: "changes-requested",
+  threads: "threads-unresolved",
   rebased: "base-changed",
 };
-const HELD_KINDS = ["held", "requested", "rebased"] as const;
+const HELD_KINDS = ["held", "requested", "threads", "rebased"] as const;
 
 /** Reason of the notice that a held pull request could not be taken out of the merge queue. */
 export const HELD_NOT_LEFT = "held-not-left";
@@ -180,6 +188,8 @@ function heldByOther(run: MergeJob, hold: Held, lost: readonly NewJob[]): StageO
  * - Every hold counts, by command or in the description (`holdsInForce`), and
  *   so does a standing request for changes that blocks (`readChangeRequests`).
  *   About one that does not block, people are told, and the entry stays.
+ * - A review thread the gate would not pass takes the entry out as well, when
+ *   somebody whose word counts takes part in it (`threadsHoldNow`).
  * - An entry whose pull request points at another branch than it was queued
  *   for, or at one Hail does not merge into, comes out in the same way.
  * - Holds that cannot be read count as a hold: they are read again within

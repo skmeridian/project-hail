@@ -1,5 +1,6 @@
 import { HostError, isHostError } from "../types.js";
 import type { Checks, PrRef, RepoRef, Sha } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, optInt, optSha, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
@@ -11,7 +12,6 @@ import type { MayWriteContents } from "./requiredChecks.js";
 import type { GitHubCheckRun } from "./types.js";
 
 const WHAT = "GitHub response";
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 /** The check read operations. */
 export interface GitHubChecks extends Required<Pick<Checks, "requiredFor">> {
@@ -281,7 +281,7 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
       options: { readonly baseSha?: Sha } = {},
     ): Promise<GitHubCheckRun[]> {
       const commit = sha.toLowerCase();
-      if (!FULL_SHA.test(commit)) {
+      if (!isFullCommitId(commit)) {
         throw new HostError("validation", "checks are read at a full commit id");
       }
       const base = `${repoPath(repo)}/commits/${commit}`;
@@ -309,7 +309,7 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
       const workflowOf = (run: unknown): WorkflowOrigin | undefined =>
         workflows.get(optInt(run, "check_suite.id", WHAT) ?? -1);
       const baseSha = options.baseSha?.toLowerCase();
-      if (baseSha !== undefined && !FULL_SHA.test(baseSha)) {
+      if (baseSha !== undefined && !isFullCommitId(baseSha)) {
         throw new HostError("validation", "the base is a full commit id");
       }
       return [

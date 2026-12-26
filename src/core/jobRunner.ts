@@ -436,8 +436,10 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
   let counter: RetryCounter | null = null;
   const classified = classifyError(settled.error);
   const { retryClass } = classified;
+  const untilReset = classified.retryClass === "paused" && classified.untilReset === true;
   if (retryClass === "transient") counter = "attempt";
-  else if (isUncounted(classified, clock.now())) counter = null;
+  // Waiting for a budget to open again is not counted, or a long one would use up the later waits.
+  else if (untilReset || isUncounted(classified, clock.now())) counter = null;
   else if (retryClass === "rate-limited" || retryClass === "paused") counter = "not-now";
   if (deps.retryBudget !== undefined && deps.headReader !== undefined && counter !== null) {
     scope = await resolveRetryScope(job, deps.headReader);
