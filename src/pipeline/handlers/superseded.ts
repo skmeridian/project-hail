@@ -12,7 +12,13 @@ import type { NoticeContext } from "../notices.js";
 import type { DataBlock } from "../prompts.js";
 import type { Finding } from "../types.js";
 import type { BaseChanges } from "./ports.js";
-import { SUPERSEDED_CATEGORY, isSuperseded, stopNotice, stopWith } from "./shared.js";
+import {
+  INTERNAL_SOURCE,
+  SUPERSEDED_CATEGORY,
+  isSuperseded,
+  stopNotice,
+  stopWith,
+} from "./shared.js";
 
 /** Cap on the list of files, in characters: the one part no setting bounds. */
 const MAX_LIST_CHARS = 4_000;
@@ -58,6 +64,23 @@ export function stillNeededDetail(
 export function supersededQuestion({ detail }: Pick<VerdictRecord, "detail">): string | null {
   const question = detail[SUPERSEDED_DETAIL];
   return typeof question === "string" ? question : null;
+}
+
+/**
+ * How many reviews of the pull request's commit `headSha` found the change
+ * superseded before `record` was made, or so far. Whatever base they were
+ * made on: so a repeated job counts the same after a change of the base. Pure.
+ */
+export function supersededBefore(
+  history: readonly VerdictRecord[],
+  headSha: string,
+  record?: VerdictRecord,
+): number {
+  const earlier = record === undefined ? history : history.slice(0, history.indexOf(record));
+  return earlier.filter(
+    (row) =>
+      row.source === INTERNAL_SOURCE && row.headSha === headSha && supersededQuestion(row) !== null,
+  ).length;
 }
 
 /** Whether an earlier review answered this very question with "still needed". A later round does not pay for it again. */

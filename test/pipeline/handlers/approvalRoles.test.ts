@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { DEFAULT_PERMISSION_MATRIX } from "../../../src/authz/matrix.js";
 import { NO_ROLE_SOURCES } from "../../../src/authz/roles.js";
+import { HostError } from "../../../src/forge/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
@@ -26,6 +27,10 @@ const catalogue = (rules: RulesConfig) => (facts: GateRuleFacts) =>
 const RULES: Readonly<Record<string, (facts: GateRuleFacts) => readonly AnyPredicate[]>> = {
   "human-approvals": catalogue({ "human-approvals": "required" }),
   "dependency-added-needs-approval": catalogue({ "dependency-added-needs-approval": "required" }),
+  "both rules": catalogue({
+    "human-approvals": "required",
+    "dependency-added-needs-approval": "required",
+  }),
   "a risky change": () => [
     riskyChangePredicate(
       [{ rule: "p/ci", description: "CI", requires: "human-approval", assumed: false }],
@@ -39,7 +44,7 @@ interface Scene {
   readonly pr: PullRequest;
   approve(by: Actor, commit?: string): void;
   /** The reason the gate ends with. */
-  gate(): Promise<string | undefined>;
+  gate(head?: string): Promise<string | undefined>;
   /** How many merges a merge job sends. */
   merge(): Promise<number>;
 }
@@ -75,15 +80,14 @@ function scene(rule: keyof typeof RULES, author: Actor = ALICE): Scene {
       notice: (notice) => notice,
     };
   };
-  const payload = { headSha: pr.headSha };
   return {
     h,
     pr,
     approve: (by, commit = pr.headSha) =>
       void h.host.addReview(pr.ref, { author: by, state: "approved", commit }),
-    gate: async () => {
+    gate: async (headSha = pr.headSha) => {
       await h.store.supersedeQueued(h.threadKey(pr.ref), "test", ["run.merge"]);
-      return (await h.run(h.jobFor("run.merge", pr.ref, payload))).job.outcome?.reason;
+      return (await h.run(h.jobFor("run.merge", pr.ref, { headSha }))).job.outcome?.reason;
     },
     merge: async () => {
       // The very job the gate queued when it passed, or the same one where it did not.
@@ -167,6 +171,85 @@ describe("waiting for the approval a rule asks for", () => {
       assert.equal(await s.gate(), "gate-pass", "an approval after the end still counts");
     });
   }
+
+  describe("the one message about it", () => {
+    const posts = ({ h }: Scene): string[] =>
+      h.host.callsTo("comments.post").map((call) => JSON.stringify(call));
+
+    it("says what is missing, why, where and who can give it, once per pull request and not per commit", async () => {
+      const s = scene("human-approvals");
+      await s.gate();
+      const [first, ...others] = posts(s);
+      assert.deepEqual(others, []);
+      assert.match(first ?? "", /nothing else is missing/u);
+      assert.match(first ?? "", /0 of 1 required approval/u);
+      assert.match(first ?? "", /Somebody other than the author who may approve merges/u);
+      await s.gate();
+      await s.gate(s.h.host.pushHead(s.pr.ref));
+      assert.equal(posts(s).length, 1, "a new commit does not repeat it");
+
+      s.h.clock.advance(14 * DAY);
+      assert.equal(await s.gate(), "rule-human-approvals-expired", "the wait of the first commit");
+    });
+
+    it("comes again for another reason, and names a few files as data", async () => {
+      const s = scene("both rules");
+      s.h.host.setFiles(s.pr.ref, [{ path: "README.md", status: "modified" }]);
+      await s.gate();
+      assert.equal(posts(s).length, 1);
+      const names = ["a", "b", "c", "d"].map((dir) => `${dir}/package.json`);
+      const odd = "`[x](https://example.invalid)\nbot:fix`/package.json";
+      const paths = [odd, ...names];
+      s.h.host.setFiles(
+        s.pr.ref,
+        paths.map((path) => ({ path, status: "modified" as const })),
+      );
+      const next = s.h.host.pushHead(s.pr.ref);
+      await s.gate(next);
+      const [, second = "", ...others] = posts(s);
+      assert.deepEqual(others, []);
+      assert.match(second, /A dependency manifest changed/u);
+      assert.match(second, /and others\./u);
+      assert.doesNotMatch(second, /d\/package\.json/u);
+      await s.gate(s.h.host.pushHead(s.pr.ref));
+      assert.equal(posts(s).length, 2, "both reasons are told");
+    });
+
+    it("stays away while anything else is missing or a scan has no result", async () => {
+      const s = scene("human-approvals");
+      s.h.world.checks = "pending";
+      await s.gate();
+      s.h.world.checks = "green";
+      s.h.world.secrets = "pending";
+      await s.gate();
+      assert.deepEqual(posts(s), []);
+      s.h.world.secrets = "clean";
+      await s.gate();
+      assert.equal(posts(s).length, 1);
+    });
+
+    it("a post that fails leaves the wait as it is, and the next look tries again", async () => {
+      const s = scene("human-approvals");
+      const post = s.h.host.comments.post.bind(s.h.host.comments);
+      s.h.host.comments.post = () => Promise.reject(new HostError("forbidden", "no", 403));
+      assert.equal(await s.gate(), "rule-human-approvals");
+      assert.equal((await s.h.waits.list(s.h.threadKey(s.pr.ref))).length, 1);
+      s.h.host.comments.post = post;
+      await s.gate();
+      assert.equal(posts(s).length, 1);
+    });
+
+    it("is held back in shadow mode, and told once the repository is live", async () => {
+      const s = scene("human-approvals");
+      s.h.mode = "shadow";
+      await s.gate();
+      assert.deepEqual(posts(s), []);
+      s.h.mode = "live";
+      await s.gate();
+      await s.gate();
+      assert.equal(posts(s).length, 1);
+    });
+  });
 
   it("reads the changed files only when a rule asks for them", async () => {
     const s = scene("human-approvals");

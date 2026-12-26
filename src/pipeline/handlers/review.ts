@@ -54,14 +54,14 @@ import {
   questionId,
   settleSuperseded,
   stillNeededDetail,
-  supersededQuestion,
+  supersededBefore,
   withBaseChangeNote,
   withUnknownBaseNote,
 } from "./superseded.js";
 import { takenNamesFindings } from "./takenNames.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
-import { baseDetail, readReviewedBase } from "./reviewedBase.js";
+import { baseDetail, presentBase, readReviewedBase, reviewedBaseOf } from "./reviewedBase.js";
 import { leftBehind, openSubject, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
 import { afterShadowReview, toShadowGate, unpushedReviewJob } from "./shadowLoop.js";
 import type { ReviewSubject } from "./reviewSubject.js";
@@ -95,7 +95,7 @@ async function openMaterial(
     }
     const found = await checkout.baseChanges(limits);
     if (found === "unknown") {
-      ctx.log.event("review.base-unknown", { head: subject.headSha });
+      ctx.log.event("review.no-common-commit", { head: subject.headSha });
       return { checkout, baseChanges: null, baseUnknown: true, taken };
     }
     if (found === null) return { checkout, baseChanges: null, baseUnknown: false, taken };
@@ -219,8 +219,9 @@ async function runReview(
  *   whatever the answer was worth. A run without one (a crash, a timeout)
  *   spends only the retry brake.
  * - The verdict comes only from one valid result block carrying this run's
- *   nonce, and binds to the head the run started on. When the head moved
- *   during the run the result is discarded and the thread planned again.
+ *   nonce, and binds to the head and the base the run started on. When the
+ *   head moved during the run the result is discarded, when the base branch
+ *   changed it counts for the reviewed diff only, and the review runs again.
  * - With `distinctFromFixer: require`, no agent that worked on a head Hail's fixer
  *   pushed reviews it, on failover and repair turns included. When that
  *   leaves only paused agents the job waits; when it leaves none, it stops
@@ -298,12 +299,11 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const again = unpushed
       ? unpushedReviewJob(threadKey, pull.headSha, headSha)
       : stepJob(REVIEW_KIND, threadKey, headSha);
-    const newest = internalAt(history, headSha).at(-1);
+    const present = unpushed ? null : await presentBase(scope, pull, history);
+    const newest = present === null ? undefined : internalAt(history, headSha, present).at(-1);
     // A person has said that the change is still needed: this commit is reviewed once more, without the question.
     const answered = await isAnswered(kit, scope, threadKey, newest);
     const recorded = answered ? undefined : newest;
-    const isClosed = (row: VerdictRecord): boolean => supersededQuestion(row) !== null;
-    const closed = internalAt(history, headSha).filter(isClosed).length;
     const files = await subject.files();
     const changed = files.map((file) => file.path);
     const needed = shouldReview({
@@ -319,16 +319,17 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     });
     if (!needed.run) {
       skipped(needed.reason);
-      if (recorded !== undefined && !unpushed) {
+      const madeOn = recorded === undefined ? null : reviewedBaseOf(recorded);
+      if (recorded !== undefined && madeOn !== null) {
         // The verdict exists; finish what an earlier job may not have: the post and the routing.
         return publish(
           deps,
           scene,
-          headSha,
+          { headSha, base: madeOn },
           recorded.verdict,
           storedSummary(recorded),
           storedFindings(recorded),
-          isClosed(recorded) ? closed - 1 : closed,
+          supersededBefore(history, headSha, recorded),
         );
       }
       const { reason } = needed;
@@ -378,7 +379,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const authors =
       settings.distinctFromFixer === "off" ? [] : await authorsOf(deps, threadKey, headSha);
     const nonce = deps.newNonce();
-    const base = unpushed ? null : await readReviewedBase(scope, pull, log);
+    const base = await readReviewedBase(scope, pull, diff, log);
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
     logRepoInstructions(log, instructions, headSha);
@@ -441,6 +442,18 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       filesRead: null,
     };
     const decision: VerdictDecision = decideVerdict(ran.parsed, headSha, context);
+    // A review binds to its base as well: a result for another one is kept for that one only.
+    const rebased = fresh.baseBranch !== pull.baseBranch;
+    const baseChanged = (): OutcomeWithFollowUps => {
+      log.event("review.retargeted", { head: headSha });
+      return {
+        kind: "superseded",
+        reason: "base-changed",
+        summary: "the base branch changed during the review; it is reviewed again",
+        followUps: [again],
+      };
+    };
+    if (decision.verdict === "unparseable" && rebased) return baseChanged();
     if (decision.verdict === "unparseable") {
       log.event("review.unusable", { reason: decision.reason, head: headSha });
       if (advisory) {
@@ -478,9 +491,10 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const findings = [...reported, ...takenNamesFindings(taken, reported)];
     const detail = {
       ...verdictDetail(summary, findings, advisory),
-      ...stillNeededDetail(baseChanges, findings),
-      // After a change of the base branch during the run it is not certain which one was compared.
-      ...baseDetail(fresh.baseBranch === pull.baseBranch ? base : null),
+      // After a change during the run it is not certain which branch was compared; the diff is.
+      // Nor which base the answer about the need for the change is about: that is asked again.
+      ...(rebased ? {} : stillNeededDetail(baseChanges, findings)),
+      ...baseDetail(rebased ? { ...base, branch: null } : base),
       ...(unpushed ? { [SHADOW_FLAG]: true, builtOn: pull.headSha } : {}),
     };
     await deps.verdicts.record({
@@ -504,10 +518,19 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       blocking: decision.blocking.length,
       advisory,
     });
+    if (rebased) return baseChanged();
     if (unpushed) {
       return afterShadowReview(scene, pull, { headSha, verdict: decision.verdict, detail });
     }
-    return publish(deps, scene, headSha, decision.verdict, summary, findings, closed);
+    return publish(
+      deps,
+      scene,
+      { headSha, base },
+      decision.verdict,
+      summary,
+      findings,
+      supersededBefore(history, headSha),
+    );
   };
   return async (ctx) => {
     let held: ReviewSubject | undefined;
