@@ -43,7 +43,7 @@ function db(): Queryable {
 
 async function empty(): Promise<RepoOwnershipStore> {
   await db().query("TRUNCATE repo_ownership");
-  return createRepoOwnershipStore(db());
+  return createRepoOwnershipStore(db(), "process-1");
 }
 
 /** Makes every lease `ms` older in the database, so that a test never waits for one to run out. */
@@ -51,7 +51,10 @@ async function age(ms: number): Promise<void> {
   await db().query(
     `UPDATE repo_ownership
         SET claimed_at = claimed_at - $1::double precision * interval '1 millisecond',
-            expires_at = expires_at - $1::double precision * interval '1 millisecond'`,
+            expires_at = expires_at - $1::double precision * interval '1 millisecond',
+            holders = (SELECT jsonb_object_agg(key, jsonb_set(value, '{until}', to_jsonb(
+              (value ->> 'until')::timestamptz - $1::double precision * interval '1 millisecond')))
+              FROM jsonb_each(holders))`,
     [ms],
   );
 }
@@ -68,7 +71,8 @@ before(async () => {
   }
   pool = new pg.Pool({ connectionString, max: 8, options: `-c search_path=${schema}` });
   hail = connectDb({ connectionString, schema, maxConnections: 16 });
-  for (const file of ["113_repo_ownership.sql", "114_repo_ownership_epoch.sql"]) {
+  const files = ["113_repo_ownership.sql", "114_repo_ownership_epoch.sql"];
+  for (const file of [...files, "183_ownership_holders.sql"]) {
     const migration = await readFile(join("migrations", file), "utf8");
     await db().query(migration);
     // Applying it twice must be harmless.
@@ -88,6 +92,7 @@ after(async () => {
 
 repoOwnershipContract("postgres", async () => ({
   store: await empty(),
+  sibling: createRepoOwnershipStore(db(), "process-2"),
   advance: age,
 }));
 
@@ -105,6 +110,21 @@ describe("postgres ownership store: two instances racing", () => {
       assert.equal((await store.owner(REPO))?.instanceId, winner);
       assert.equal(await store.release(REPO, loser), false);
       assert.equal(await store.release(REPO, winner), true);
+    }
+  });
+
+  it("ends the lease with the last of several processes that leave at the same moment", async () => {
+    await empty();
+    const stores = ["1", "2", "3", "4"].map((n) => createRepoOwnershipStore(db(), n));
+    for (let round = 0; round < 25; round += 1) {
+      await Promise.all(stores.map((store) => store.claim(REPO, "hail-a", 60_000)));
+      const [stays, ...leave] = stores;
+      assert.ok(stays);
+      await Promise.all(leave.map((store) => store.release(REPO, "hail-a")));
+      assert.equal((await stays.owner(REPO))?.epoch, round + 1);
+      await Promise.all(leave.map((store) => store.claim(REPO, "hail-a", 60_000)));
+      await Promise.all(stores.map((store) => store.release(REPO, "hail-a")));
+      assert.equal(await stays.owner(REPO), null, `round ${String(round)}`);
     }
   });
 
@@ -147,9 +167,10 @@ describe("postgres ownership store: two instances racing", () => {
   });
 
   it("reports an unreachable database as unreadable, not as free", async () => {
-    const broken: Pick<RepoOwnershipStore, "owner"> = createRepoOwnershipStore({
-      query: () => Promise.reject(new Error("connection refused")),
-    });
+    const broken: Pick<RepoOwnershipStore, "owner"> = createRepoOwnershipStore(
+      { query: () => Promise.reject(new Error("connection refused")) },
+      "process-1",
+    );
     assert.deepEqual(await readOwnership(broken, REPO), { readable: false });
   });
 });
@@ -181,12 +202,13 @@ describe("ownership fence: Hail's own writes", () => {
     });
   }
   const now = (): Promise<void> => Promise.resolve();
-  /** Whether a claim on this file's table is waiting for another transaction's lock. */
-  async function claimIsBlocked(): Promise<boolean> {
+  /** Whether a claim (or a statement with `text`) on this file's table waits for another transaction's lock. */
+  async function claimIsBlocked(text = "INSERT INTO repo_ownership"): Promise<boolean> {
     const waiting = await db().query(
       `SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
-        WHERE l.relation = 'repo_ownership'::regclass AND a.query LIKE '%INSERT INTO repo_ownership%'
+        WHERE l.relation = 'repo_ownership'::regclass AND a.query LIKE '%' || $1 || '%'
           AND cardinality(pg_blocking_pids(l.pid)) > 0`,
+      [text],
     );
     return waiting.rows.length > 0;
   }
@@ -221,6 +243,51 @@ describe("ownership fence: Hail's own writes", () => {
     assert.deepEqual(await written(), []);
     await assert.rejects(db().query("UPDATE repo_ownership SET epoch = NULL"), /not-null/u);
   });
+
+  it("refuses what a paused process decided, although another process kept the lease", async () => {
+    const { store, hail: on } = await fresh();
+    const sibling = createRepoOwnershipStore(db(), "process-2");
+    const paused = await take(store, "hail-a", LONG);
+    await age(LONG / 2);
+    const working = await take(sibling, "hail-a", LONG);
+    await age(LONG / 2);
+    await assert.rejects(write(on, paused, now), OwnershipLostError, "its share ran out");
+    const again = await take(store, "hail-a", LONG);
+    assert.equal(again.epoch, paused.epoch);
+    await assert.rejects(write(on, paused, now), OwnershipLostError, "and a new one is no excuse");
+    await assert.rejects(write(on, { ...again, share: null }, now), OwnershipLostError);
+    await store.release(REPO, "hail-a");
+    await assert.rejects(write(on, again, now), OwnershipLostError, "it left");
+    await write(on, working, now);
+  });
+
+  for (const first of ["release", "claim"] as const) {
+    it(`leaves a new process its lease when the last one leaves meanwhile (${first} first)`, async () => {
+      const { store: last, hail: on } = await fresh();
+      const next = createRepoOwnershipStore(db(), "process-2");
+      const old = await take(last, "hail-a", LONG);
+      const steps = {
+        release: { run: () => last.release(REPO, "hail-a"), text: "SET holders = holders -" },
+        claim: { run: () => next.claim(REPO, "hail-a", LONG), text: "INSERT INTO repo_ownership" },
+      };
+      // Both wait for the row, in this order, so neither sees what the other did before it starts.
+      const order = [steps[first], steps[first === "release" ? "claim" : "release"]];
+      const waiting: Promise<unknown>[] = [];
+      await on.transaction(async (tx) => {
+        await tx.query("SELECT 1 FROM repo_ownership FOR UPDATE");
+        for (const { run, text } of order) {
+          waiting.push(run());
+          while (!(await claimIsBlocked(text))) await sleep(20);
+        }
+      });
+      await Promise.all(waiting);
+      const held = await next.owner(REPO);
+      assert.ok(held?.share, "the new process holds the lease");
+      assert.equal((await next.claim(REPO, "hail-b", LONG)).held, false);
+      await write(on, held, now);
+      await assert.rejects(write(on, old, now), OwnershipLostError, "the one that left");
+    });
+  }
 
   it("makes a takeover wait for a write that is already past the fence", async () => {
     const { store, hail: on } = await fresh();

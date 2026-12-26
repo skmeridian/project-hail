@@ -8,8 +8,11 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { runtimeOf } from "../../src/cli/commands/worker.js";
+import { composeWorker } from "../../src/cli/compose/root.js";
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { runCli } from "../../src/cli/run.js";
+import { loadConfig } from "../../src/config/load.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
 import { connectDb } from "../../src/core/db.js";
 import { readMigrations } from "../../src/core/migrate.js";
@@ -435,7 +438,11 @@ describe("hail worker with an agent, in shadow mode", () => {
       );
       // What it had noted before the agent started, and nothing of the review.
       const effects = await scratch.db.query("SELECT kind FROM effect ORDER BY kind");
-      assert.deepEqual(effects.rows, [{ kind: "head-at" }, { kind: "size-measure" }]);
+      const noted = ["base-seen", "head-at", "size-measure"];
+      assert.deepEqual(
+        effects.rows,
+        noted.map((kind) => ({ kind })),
+      );
       assert.doesNotMatch(text, /"event":"effect\.would"/u);
       assertNothingWritten(text);
 
@@ -475,6 +482,25 @@ describe("hail worker with an agent, in shadow mode", () => {
 
     const next = await drain(0);
     assert.equal((await agentRuns()).length, 1, next.text);
+  });
+
+  it("tells the fixer whether another round fits, and only a worker with a time limit does", async () => {
+    const { config } = await loadConfig({ env: {}, files: nodeConfigFiles, path: configFile });
+    const { context } = contextOf();
+    const fits = async (minutesLeft: number | null): Promise<boolean | undefined> => {
+      const limitMs = 24 * 60 * 60_000;
+      const startedAt = new Date(Date.now() - limitMs + (minutesLeft ?? 0) * 60_000);
+      const worker = await composeWorker(config, runtimeOf(context), {
+        ...{ mode: "drain", capabilities: new Set(["workspace", "agent"] as const) },
+        ...{ warn: context.stderr, configDir: path.dirname(configFile), schema: scratch.schema },
+        ...(minutesLeft === null ? {} : { timeLimit: { startedAt, limitMs } }),
+      });
+      await worker.close();
+      return worker.deps.agentStep.anotherFixRoundFits?.();
+    };
+    assert.equal(await fits(60), true);
+    assert.equal(await fits(5), false);
+    assert.equal(await fits(null), undefined);
   });
 
   describe("a private repository", () => {

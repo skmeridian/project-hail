@@ -276,6 +276,14 @@ describe("budgets and exhaustion", () => {
 });
 
 describe("workspace, cleanup and retention", () => {
+  it("refuses the setting that is gone and names the one that does it", () => {
+    assertIssue(
+      minimal({ cleanup: { delete_merged_branches: true } }),
+      "cleanup.delete_merged_branches",
+      /merge\.delete_branch/u,
+    );
+  });
+
   it("is ephemeral with a disk budget by default", () => {
     const config = parseConfig(minimal());
     assert.deepEqual(config.workspace, {
@@ -287,7 +295,6 @@ describe("workspace, cleanup and retention", () => {
       cache: { enabled: true, max_size: "5GB" },
     });
     assert.equal(config.cleanup.on_worker_start, true);
-    assert.equal(config.cleanup.delete_merged_branches, false);
     assert.equal(config.retention.deliveries, "14d");
   });
 
