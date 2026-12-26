@@ -239,7 +239,7 @@ With `merge.delete_branch`, the head branch is deleted after a confirmed merge. 
 - **one of these could not be read**;
 - it belongs to a fork;
 - it is the base branch, is listed in `merge.base_branches` (exact names) or matches `merge.protected_branches`;
-- it no longer points at the merged commit, because somebody pushed after the merge.
+- it no longer points at the merged commit, because somebody pushed after the merge. On GitHub and Azure DevOps the request itself names the commit, so a push in the last instant is safe too. On the other code hosts Hail reads the branch right before it.
 
 Keeping a branch never blocks the merge. The log says why it stayed (`merge.branch`, `reason`).
 

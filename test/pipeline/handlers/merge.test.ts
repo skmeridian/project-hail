@@ -432,6 +432,23 @@ describe("run.merge handler: the merge executor", () => {
       assert.equal(s.sent("repo.deleteBranch"), 0);
     });
 
+    it("is kept when somebody pushes to it after the last read", async () => {
+      const s = scene();
+      const once = s.h.effects.once.bind(s.h.effects);
+      // The deletion is recorded as the next thing to do: every read before it is over.
+      s.h.effects.once = (threadKey, kind, ...rest) => {
+        if (kind === BRANCH_DELETE_EFFECT) {
+          s.h.host.setBranch(s.pr.ref.repo, s.pr.headBranch, "f".repeat(40));
+        }
+        return once(threadKey, kind, ...rest);
+      };
+      assert.equal((await s.merge()).job.outcome?.reason, "merged");
+      assert.equal(s.sent("repo.deleteBranch"), 1, "the code host refused it");
+      const tip = await s.h.host.repo.branchHead(s.pr.ref.repo, s.pr.headBranch);
+      assert.equal(tip, "f".repeat(40));
+      assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
+    });
+
     it("is read last, its tip and who uses it together", async () => {
       const s = await mergeAndChange(() => undefined);
       assert.equal(s.sent("repo.deleteBranch"), 1);
