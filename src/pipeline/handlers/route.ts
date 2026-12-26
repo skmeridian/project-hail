@@ -1,41 +1,23 @@
-import { assertCoverage } from "../../core/coverage.js";
 import { selfEventPreflight } from "../../core/selfEvents.js";
 import { TransientError } from "../../core/types.js";
-import type { HandlerContext, Job, JobKind, NewJob, WaitTrigger } from "../../core/types.js";
+import type { HandlerContext, JobKind, NewJob, WaitTrigger } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
-import { INFORMATIONAL_NOTICES } from "../notices.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { bodyHolds } from "../trust.js";
 
-import {
-  baseTipOf,
-  ignore,
-  isOutcome,
-  noticeJob,
-  otherLiveJobs,
-  readPr,
-  scopeOf,
-} from "./common.js";
-import { TERMINAL_NOTICE_EFFECT } from "./common.js";
+import { baseTipOf, ignore, isOutcome, noticeJob, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
+import { coverageOf, WORK_KINDS } from "./carried.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone } from "./effect.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { noteBase } from "./baseSeen.js";
 import { forgetHead, noteHead } from "./commandTime.js";
 import { descriptionHold } from "./holds.js";
 import { lookAtQueueNow } from "./queueHold.js";
-import {
-  firstStage,
-  loopStepOf,
-  skipMeasured,
-  stepJob,
-  updateFacts,
-  OVERDUE_LOOK,
-} from "./stages.js";
+import { firstStage, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
 import { voidStops } from "./startOver.js";
 
 /** The event kinds the router handles: everything ingest enqueues about one pull request except comments. */
@@ -51,18 +33,6 @@ export const ROUTED_KINDS = [
   "check_suite",
   "workflow_run",
 ] as const satisfies readonly JobKind[];
-
-/** Agent job kinds ended when a pull request closes or loses consent. */
-export const WORK_KINDS: readonly JobKind[] = [
-  "run.internal-review",
-  "run.fixer",
-  "run.external-review",
-  "run.measure",
-  "run.scan",
-  "run.merge",
-  "run.resolve-conflict",
-  "run.update-branch",
-];
 
 /**
  * The wait triggers an event stands for, when it can wake a parked thread.
@@ -98,25 +68,6 @@ export async function standDown(
   await deps.jobs.supersedeQueued(threadKey, reason, WORK_KINDS);
   await deps.optIns.close(threadKey);
   return look;
-}
-
-/**
- * Whether a queued or claimed job is a step of the loop, so that nothing has
- * to be planned beside it. Pure.
- *
- * Invariant: only a job that itself leaves the thread with a job, a wait or a
- * notice counts. A comment or an event does not: it can end without planning
- * anything, and whoever relied on it would leave the thread to nobody.
- */
-export function isLoopStep(job: Pick<Job, "kind" | "dedupeKey">): boolean {
-  return WORK_KINDS.includes(job.kind) && !job.dedupeKey.endsWith(OVERDUE_LOOK);
-}
-
-/** Whether a queued or claimed job carries the thread: a step, the gate's late look, or the notice of a stop. Pure. */
-function carries(job: Pick<Job, "kind" | "payload">): boolean {
-  if (job.kind !== "run.notice") return WORK_KINDS.includes(job.kind);
-  const kind = job.payload["notice"];
-  return !INFORMATIONAL_NOTICES.some((informational) => informational === kind);
 }
 
 /** The facts of an opt-in: when it began and, where the forge names one, the account id that gave it. */
@@ -227,7 +178,11 @@ export async function planStep(
   return [stepJob(next, threadKey, head)];
 }
 
-async function routeOpen(
+/**
+ * Routes one open pull request: the next step, unless something carries it
+ * already or consent is gone. The invariants are those of {@link routeHandler}.
+ */
+export async function routeOpen(
   deps: HandlerDeps,
   ctx: HandlerContext,
   scope: Scope,
@@ -315,26 +270,8 @@ async function routeConsented(
     resumed += (await deps.waits.resume(threadKey, trigger, head)).length;
   }
 
-  const covered = async (planned: readonly NewJob[]): Promise<string> => {
-    const jobs = [
-      ...(await otherLiveJobs(deps, ctx.job)).filter(carries),
-      ...planned.map(() => ({ threadKey, state: "queued" as const })),
-    ];
-    const terminal = await isDone(deps, scope, {
-      threadKey,
-      kind: TERMINAL_NOTICE_EFFECT,
-      key: head,
-      head,
-    });
-    const report = assertCoverage({
-      threads: [{ threadKey, head }],
-      jobs,
-      waits: await deps.waits.list(threadKey),
-      notices: terminal ? [{ threadKey, head, terminal: true }] : [],
-      now: deps.clock.now(),
-    });
-    return report.threads[0]?.state ?? "uncovered";
-  };
+  const covered = (planned: readonly NewJob[]): Promise<string> =>
+    coverageOf(deps, scope, ctx.job, { threadKey, head }, planned);
 
   let followUps: NewJob[] = [];
   const before = await covered([]);

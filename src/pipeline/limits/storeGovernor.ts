@@ -12,6 +12,7 @@ import { countFileTries, repeatedConflicts } from "./conflictTries.js";
 import type { ConflictTries } from "./conflictTries.js";
 import { readFixTotals } from "./fixGrowth.js";
 import type { FixTotalsDeps } from "./fixGrowth.js";
+import { forgivenRounds } from "./forgivenRounds.js";
 import { decideLoop } from "./governor.js";
 import { fixAnswers, reviewHistory, reviewedUpdates, roundCount } from "./loopFacts.js";
 import type { FixAnswers } from "./loopFacts.js";
@@ -232,7 +233,8 @@ export function decideWithGrants(
  * - A change that could not be measured throws too: retried, then one
  *   failure notice. It never passes in silence.
  * - A grant is recorded as spent before the answer is `continue`. If another
- *   job spent it first the question fails and is asked again.
+ *   job spent it first the question fails and is asked again. Only a question
+ *   that starts nothing (`onlyAsking`) spends none.
  * - Asking twice about one round is harmless: a spent grant stays in force
  *   for what it bought.
  */
@@ -270,6 +272,15 @@ export function storeGovernor(
       },
     };
     const shadow = deps.isShadow(threadKey);
+    const forgiven =
+      step === "fix"
+        ? await forgivenRounds(deps.effects, {
+            ...{ threadKey, head: spentAt, rounds: rounds.fix.atHead, shadow },
+          })
+        : 0;
+    if (forgiven > 0) {
+      deps.log.event("limit.rounds-forgiven", { threadKey, head: spentAt, count: forgiven });
+    }
     const answers = await answersByHead(deps.effects, threadKey, fixes, shadow);
     const unknown = Object.values(answers).reduce((sum, answer) => sum + answer.unknown, 0);
     if (unknown > 0) {
@@ -299,7 +310,7 @@ export function storeGovernor(
     const state = {
       step,
       headSha,
-      roundsAtHead: rounds[step].atHead,
+      roundsAtHead: rounds[step].atHead - forgiven,
       roundsForPr: rounds[step].forPr,
       checks: {
         review: stages.internal === "off" ? null : rounds.review.forPr,
@@ -318,7 +329,7 @@ export function storeGovernor(
       now,
     };
     const { decision, uses } = decideWithGrants(state, limits, grants);
-    for (const [commentId, use] of uses) {
+    for (const [commentId, use] of question.onlyAsking === true ? [] : uses) {
       if (!(await deps.grants.use(threadKey, commentId, use))) {
         throw new TransientError("a limit extension was spent by another job");
       }
@@ -330,7 +341,7 @@ export function storeGovernor(
     if (decision.kind === "unmeasured") {
       throw new TransientError(`the size of the change is unknown (${decision.reason})`);
     }
-    if (decision.kind !== "continue") {
+    if (decision.kind !== "continue" && question.onlyAsking !== true) {
       const { limit, reached } = decision;
       deps.log.event("limit.reached", { threadKey, step, action: decision.kind, limit, reached });
     }

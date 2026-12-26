@@ -13,9 +13,10 @@ it("reads a report only from a regular file of a limited size", async () => {
   const dir = await temp.dir("files");
   const at = (name: string): string => path.join(dir, name);
   await writeFile(at("good"), REPORT);
-  assert.deepEqual(await readReport("junit", at("good")), [
-    { path: ["", "counts"], places: ["a.test.ts"], outcome: "passed" },
-  ]);
+  assert.deepEqual(await readReport("junit", at("good")), {
+    tests: [{ path: ["", "counts"], places: ["a.test.ts"], outcome: "passed" }],
+    otherFailures: false,
+  });
   assert.equal(await readReport("junit", at("none")), null);
   await mkdir(at("directory"));
   assert.equal(await readReport("junit", at("directory")), null);
@@ -41,9 +42,9 @@ it("loads nothing that a report names", async () => {
     file,
     `<?xml version="1.0"?><!DOCTYPE t [<!ENTITY x SYSTEM "secret">]><testsuite><testcase name="&x;"/></testsuite>`,
   );
-  const tests = await readReport("junit", file);
+  const report = await readReport("junit", file);
   assert.deepEqual(
-    tests?.map((test) => test.path.at(-1)),
+    report?.tests.map((test) => test.path.at(-1)),
     ["&x;"],
   );
   await rm(dir, { recursive: true });
