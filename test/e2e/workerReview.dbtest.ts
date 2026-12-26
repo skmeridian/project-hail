@@ -368,8 +368,8 @@ describe("hail worker with an agent, in shadow mode", () => {
       );
       const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
       assert.equal((await agentRuns()).length, 1, text);
-      // The review finds the repository gone before it posts, and gives the job back. The decision before
-      // a job (test/cli/compose/configNow.test.ts) ends it when it is taken again.
+      // The review finds the repository gone before it posts, and gives the job back. While the
+      // repository is gone it waits (test/cli/compose/ownedJobs.test.ts).
       assert.deepEqual(
         await jobs(),
         [
@@ -383,6 +383,13 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(effects.rows, [{ kind: "head-at" }, { kind: "size-measure" }]);
       assert.doesNotMatch(text, /"event":"effect\.would"/u);
       assertNothingWritten(text);
+
+      await writeFile(helper, runner);
+      await writeFile(configFile, good);
+      await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
+      const back = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      assert.equal((await jobs())[1]?.reason, "review-changes", back.text);
+      assertNothingWritten(back.text);
       return text;
     } finally {
       await writeFile(helper, runner);
@@ -390,7 +397,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     }
   }
 
-  it("a repository taken out of the file during its review is left alone from then on", async () => {
+  it("a repository taken out of the file during its review is left alone until it is back", async () => {
     await takenOutDuring("review");
   });
 
@@ -405,7 +412,8 @@ describe("hail worker with an agent, in shadow mode", () => {
       ["mode-changed"],
     );
     const runs = await scratch.db.query(
-      "SELECT state, ended FROM agent_run ORDER BY started_at DESC LIMIT 1",
+      // The newest one is of the return.
+      "SELECT state, ended FROM agent_run ORDER BY started_at DESC OFFSET 1 LIMIT 1",
     );
     assert.deepEqual(runs.rows, [{ state: "killed", ended: "stopped" }]);
   });

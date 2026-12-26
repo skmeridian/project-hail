@@ -12,6 +12,11 @@ import type { WorkerPresence } from "./workerPresence.js";
  */
 const WATCHED_KINDS = JOB_KINDS.filter((kind) => JOB_NEEDS[kind].length > 0 && kind !== "run.scan");
 
+/** How many notice jobs one step gets at most, when each of them fails for good. */
+const MAX_ANNOUNCEMENTS = 3;
+/** How long after a failed one the next is due. */
+const ANNOUNCE_AGAIN_AFTER = "6 hours";
+
 /** A step that nobody ever started, or that waits for a place in its agent's sign-in. */
 export interface UnstartedStep {
   readonly job: Job;
@@ -19,7 +24,7 @@ export interface UnstartedStep {
   readonly since: Date;
   /** True when workers do take it and find its agent's sign-in in use by other runs. */
   readonly accountBusy: boolean;
-  /** Whether a notice was already asked for because of it. */
+  /** True when no notice is due: one is on its way or arrived, or enough of them failed. */
   readonly told: boolean;
 }
 
@@ -37,8 +42,9 @@ export interface UnstartedStep {
  *   worker may start it before that one ends.
  * - A step merged with a newer request is due since that request, not since
  *   the first one.
- * - A notice names the step it announces by job id (`payload.waitingJobId`), so
- *   one job is announced once, whatever became of the notice.
+ * - A notice names the step it announces by job id (`payload.waitingJobId`).
+ *   A step is announced once. Only when that notice job failed for good is it
+ *   announced again, hours later and at most {@link MAX_ANNOUNCEMENTS} times.
  */
 export async function readUnstartedSteps(
   db: Queryable,
@@ -52,7 +58,10 @@ export async function readUnstartedSteps(
        SELECT ${JOB_COLUMNS}, COALESCE(wait_reason = $4, false) AS account_busy,
               CASE WHEN wait_reason = $4 THEN created_at
                    ELSE GREATEST(created_at, available_at) END AS since,
-              EXISTS (SELECT 1 FROM job told
+              (SELECT count(*) >= $5
+                      OR bool_or(told.state <> 'failed'
+                                 OR told.finished_at > now() - $6::interval) IS TRUE
+               FROM job told
                       WHERE told.thread_key = j.thread_key AND told.kind = 'run.notice'
                         AND told.payload->>'waitingJobId' = j.id::text) AS told
        FROM job j
@@ -64,7 +73,7 @@ export async function readUnstartedSteps(
      ) AS unstarted
      WHERE since <= $2::timestamptz
      ORDER BY told, since LIMIT $3`,
-    [WATCHED_KINDS, cutoff, limit, ACCOUNT_BUSY],
+    [WATCHED_KINDS, cutoff, limit, ACCOUNT_BUSY, MAX_ANNOUNCEMENTS, ANNOUNCE_AGAIN_AFTER],
   );
   return rows.flatMap((row) => {
     const job = rowToJob(row);

@@ -85,12 +85,21 @@ function editState(raw: Wire): EditState {
   return edited === undefined ? {} : { edited };
 }
 
+function timeOf(raw: Wire): { readonly createdAt?: string } {
+  const createdAt = asString(raw["created_on"]);
+  return createdAt === null ? {} : { createdAt };
+}
+
 function toThread(root: Wire, replies: readonly Wire[]): ReviewThread {
   const line = dig(root, "inline", "to") ?? dig(root, "inline", "from");
+  const resolution = asRecord(root["resolution"]);
   return {
     id: String(needId(root["id"], "comment.id")),
     // Resolved only when Bitbucket attached a resolution object; anything else is unresolved.
-    resolved: asRecord(root["resolution"]) !== null,
+    resolved: resolution !== null,
+    ...(resolution === null
+      ? {}
+      : { resolvedBy: toActorOrNull(resolution["user"], "comment.resolution.user") }),
     path: digString(root, "inline", "path"),
     line: typeof line === "number" ? line : null,
     author: toActorOrNull(root["user"], "comment.user"),
@@ -98,10 +107,12 @@ function toThread(root: Wire, replies: readonly Wire[]): ReviewThread {
     createdAt: asString(root["created_on"]),
     ...editState(root),
     replies: replies.map((reply) => ({
+      id: String(needId(reply["id"], "comment.id")),
       author: toActorOrNull(reply["user"], "comment.user"),
       body: digString(reply, "content", "raw") ?? "",
       // A pending comment is a draft only its author can see.
       published: reply["pending"] !== true,
+      ...timeOf(reply),
       ...editState(reply),
     })),
   };
