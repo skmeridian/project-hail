@@ -10,7 +10,11 @@ import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { READY_EFFECT } from "../../../src/pipeline/handlers/merge.js";
 import { BRANCH_DELETE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
+import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
+import { composeGate } from "../../../src/policy/compose.js";
+import { toRulePredicates } from "../../../src/policy/rules/index.js";
+import type { RuleFacts } from "../../../src/policy/rules/index.js";
 import type { MemoryEffectLedger } from "../../fakes/memoryEffectLedger.js";
 import type { RunReport } from "./harness.js";
 import { storeState } from "./parity.js";
@@ -84,6 +88,42 @@ function atTheEnd(change: (s: Scene) => unknown, config: Partial<MergeConfig> = 
 }
 
 describe("run.merge handler: the merge executor", () => {
+  for (const [what, onRelease] of [
+    [
+      "the changed files",
+      (s: Scene) => s.h.host.setFiles(s.pr.ref, [{ path: "package.json", status: "modified" }]),
+    ],
+    ["the scans", (s: Scene) => (s.h.world.secrets = "findings")],
+  ] as const) {
+    it(`goes back to the gate, which reads ${what} again, when the base changed since the plan`, async () => {
+      const s = scene();
+      s.h.world.baseBranches = ["release"];
+      s.h.composeRules = (facts) => {
+        const { required } = toRulePredicates({ "dependency-added-needs-approval": "required" }, {
+          ...facts,
+          bots: { ids: [], logins: [] },
+        } as RuleFacts);
+        const invariantIds = UNIVERSAL_PREDICATES.map(({ id }) => id);
+        return {
+          predicates: composeGate([...UNIVERSAL_PREDICATES, ...required], [], { invariantIds }),
+          advisories: () => [],
+          notice: (notice) => notice,
+        };
+      };
+      s.h.host.setFiles(s.pr.ref, [{ path: "README.md", status: "modified" }]);
+      betweenPlanAndWrite(s, () => {
+        s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+        onRelease(s);
+      });
+      const { job, queued } = await s.merge();
+      assert.equal(job.outcome?.reason, "base-changed");
+      assert.equal(s.sent("prs.merge"), 0);
+      assert.equal(merges(queued)[0]?.payload["execute"], undefined, "back to the gate");
+      const gate = await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }));
+      assert.notEqual(gate.job.outcome?.reason, "gate-pass");
+    });
+  }
+
   it("is reached from a gate pass, merges once at the expected head and deletes the branch", async () => {
     const s = scene();
     const gate = await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }));
