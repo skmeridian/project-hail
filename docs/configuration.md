@@ -640,8 +640,8 @@ Whom Hail mentions when it stops and needs an answer from a person. Nobody by de
 The mentions stand in one line at the end of the notice: `Needs an answer from: ...`. Only notices that wait for a person carry it, such as a stop, a park at a limit or a failed job. A budget warning, the message after a merge and other messages that only inform never do, with one exception: the comment about a [request for changes that does not block](merging.md#whose-request-blocks) ends with `Please look: ...`, because Hail goes on without an answer.
 
 - **Only the names listed here are ever mentioned.** An `@name` in anything else Hail posts is made harmless, so text from a pull request cannot notify anybody.
-- **One stop mentions people once.** A repeated job posts nothing new, and when a retry command ends in the same stop at the same commit, the new notice mentions nobody. A stop at a new commit is a new notice and does mention.
-- **Shadow mode mentions nobody,** because it posts nothing.
+- **People are mentioned once per pull request and reason.** When Hail stops for the same reason at a later commit, that commit gets its notice, but without a mention. Another reason mentions again; a failed job counts for each step. So does the same reason after a person took the pull request up again: with any command except `hold` and `off`, by opting it out and in again, or by closing and reopening it. It also does after an operator ended what had stopped it with `hail breaker clear` or `hail kill-switch off`. A push alone does not count.
+- **Shadow mode mentions nobody,** because it posts nothing. A stop in shadow mode does not count as a mention: the first one after going live mentions.
 
 Write names without the `@`:
 
