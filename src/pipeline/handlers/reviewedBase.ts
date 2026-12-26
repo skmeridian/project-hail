@@ -109,10 +109,10 @@ export function reviewedBaseOf(record: Pick<VerdictRecord, "detail">): ReviewedB
   if (typeof base !== "object" || base === null || Array.isArray(base)) return null;
   const text = (value: unknown): string | null =>
     typeof value === "string" && value !== "" ? value : null;
-  const { branch, diff, tip } = base as JsonObject;
+  const { branch, diff, tip, branchOnly } = base as JsonObject;
   return {
     ...{ branch: text(branch), diff: text(diff), tip: text(tip) },
-    ...(base["branchOnly"] === true ? { branchOnly: true as const } : {}),
+    ...(branchOnly === true ? { branchOnly: true as const } : {}),
   };
 }
 
