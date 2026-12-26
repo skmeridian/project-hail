@@ -686,6 +686,38 @@ export const budgetAvailable: Predicate = {
 };
 
 /**
+ * What a gate condition means for Hail's own success on the commit of a merge
+ * queue, where the queue merges without asking the gate again (ADR 0011).
+ *
+ * - `takes-back`: it must hold for a success, and a success goes back to
+ *   pending when it does not hold any more or cannot be read.
+ * - `needed`: it must hold for a new success, but takes no success back.
+ * - `reviews`: the check is about it (`reviewCheckState`).
+ * - `not-asked`: the check says nothing about it.
+ */
+export type QueueRole = "takes-back" | "needed" | "reviews" | "not-asked";
+
+/** The universal gate in evaluation order, each condition with its role on a queue's commit. The only list. */
+const UNIVERSAL: readonly (readonly [condition: Predicate, atQueue: QueueRole])[] = [
+  [trustedAuthor, "needed"],
+  [consent, "needed"],
+  [openAndReady, "not-asked"],
+  [hold, "takes-back"],
+  [noHumanChangesRequested, "not-asked"],
+  [budgetAvailable, "not-asked"],
+  [reviewPolicy, "not-asked"],
+  [reviewAtHead, "reviews"],
+  [noPendingInstruction, "not-asked"],
+  [externalReview, "reviews"],
+  [threadsResolved, "takes-back"],
+  [secretsClean, "not-asked"],
+  [vulnsWithinPolicy, "not-asked"],
+  [checksGreen, "not-asked"],
+  [hostRules, "not-asked"],
+  [mergeable, "not-asked"],
+];
+
+/**
  * The universal gate, in evaluation order: who may act, whether a human
  * allows it, what the reviews say, then the mechanical conditions. Every
  * predicate is evaluated again on a fresh snapshot at the merge point.
@@ -696,21 +728,9 @@ export const budgetAvailable: Predicate = {
  * never reports or a reviewer that never answers ends in a notice, not in
  * silence.
  */
-export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
-  trustedAuthor,
-  consent,
-  openAndReady,
-  hold,
-  noHumanChangesRequested,
-  budgetAvailable,
-  reviewPolicy,
-  reviewAtHead,
-  noPendingInstruction,
-  externalReview,
-  threadsResolved,
-  secretsClean,
-  vulnsWithinPolicy,
-  checksGreen,
-  hostRules,
-  mergeable,
-];
+export const UNIVERSAL_PREDICATES: readonly Predicate[] = UNIVERSAL.map(([condition]) => condition);
+
+/** The gate's conditions with `role` on the commit of a merge queue, in the gate's order. */
+export function conditionsAtQueue(role: QueueRole): readonly Predicate[] {
+  return UNIVERSAL.filter(([, atQueue]) => atQueue === role).map(([condition]) => condition);
+}

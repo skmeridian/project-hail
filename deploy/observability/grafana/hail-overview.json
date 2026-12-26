@@ -810,7 +810,7 @@
       "id": 22,
       "type": "timeseries",
       "title": "Gate blocks",
-      "description": "Merge gate evaluations that blocked in the last hour, by first blocking reason.",
+      "description": "Merge gate evaluations that blocked in the last hour, by first blocking reason, and how often Hail took its own check in a merge queue back.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -845,6 +845,15 @@
           },
           "expr": "sum by (reason) (increase(hail_gate_blocks_total[1h]))",
           "legendFormat": "{{reason}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (increase(hail_queue_checks_taken_back_total[1h]))",
+          "legendFormat": "check in the queue taken back: {{reason}}"
         }
       ]
     },

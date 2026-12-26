@@ -1,15 +1,22 @@
 import { isDeepStrictEqual } from "node:util";
 
-import type { HandlerContext } from "../../core/types.js";
+import { LeaseLostError } from "../../core/types.js";
+import type { HandlerContext, NewJob } from "../../core/types.js";
 import { RateLimited, currentChecks, isHostError } from "../../forge/types.js";
 import type { QueueLine } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import { noticeKey } from "../notices.js";
+import type { Notice } from "../types.js";
+import { NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
+import { isDone } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { QUEUE_POLL_MS, RECHECK_MS } from "./mergeRun.js";
-import { nothingStops, publishReviewCheck, reviewCheckState } from "./reviewCheck.js";
-import { standingState } from "./reviewCheck.js";
+import { blockNotice, blockWords, mayAct, queueBlocks } from "./queueBlock.js";
+import type { QueueBlock } from "./queueBlock.js";
+import { publishReviewCheck, reviewCheckState, standingState } from "./reviewCheck.js";
+import { stopJob } from "./stageKit.js";
 
 /** The job that looks at an entry, and the pull request it is about. */
 export interface QueueLook {
@@ -36,9 +43,28 @@ export function queueLookMs(scope: Scope, answered = false): number {
   return publishes(scope) && !answered ? RECHECK_MS : QUEUE_POLL_MS;
 }
 
+/** What a look at Hail's own check on the queue's commit found and did. */
+export interface AtQueue {
+  /** Whether that commit has its answer, so that the entry needs no early look. */
+  readonly answered: boolean;
+  /** Something that was read is in the way, and the check says pending because of it. */
+  readonly blocked: boolean;
+  /** Whether a success of Hail's stands there now, which only another look can take back. */
+  readonly success: boolean;
+  /** A notice says, or is about to say, that the entry waits for an open review thread. */
+  readonly explained: boolean;
+  /** That notice, until it was posted. */
+  readonly told: readonly NewJob[];
+}
+
+const NOTHING: AtQueue = {
+  ...{ answered: false, blocked: false, success: false, explained: false },
+  told: [],
+};
+
 /**
  * Publishes Hail's own check on the commit that a merge queue built for this
- * pull request, when it is due. Returns whether that commit has its answer.
+ * pull request, when it is due, or takes it back.
  *
  * The commit holds the base, this pull request and every one ahead of it in
  * the queue, and a queue may merge all of them on the last green commit. So
@@ -50,47 +76,51 @@ export function queueLookMs(scope: Scope, answered = false): number {
  *   conditions, and Hail's own check is a success at this head and at the
  *   head of every entry ahead. The reviews and the entries are read again
  *   right before the write; any difference publishes nothing.
- * - `success` also needs what the gate asks of a merge beside the reviews and
- *   a person can change at any time: consent, no hold, no open thread
- *   (`nothingStops`), and the kill switch off. The queue merges without asking
- *   the gate again. Once one of them no longer holds, or cannot be read, a
- *   success is taken back, also without consent (ADR 0011).
+ * - `success` also needs the opt-in, a trusted author, no hold, no open
+ *   thread and the kill switch off. The queue merges without asking the gate again.
+ * - A hold, an open thread or the kill switch takes a success back, also
+ *   without consent, and so does each of them that cannot be read (ADR 0011).
+ *   A withdrawn opt-in alone takes nothing back and publishes nothing new.
  * - A list of entries that came back cut off never leads to a success.
  * - A success that no longer holds, of this head or of one ahead, is taken
  *   back at the same commit. A new commit of the queue is decided anew; nothing is carried over.
- * - What cannot be read publishes nothing, and following the entry goes on.
+ * - Before a success is taken back, what is in the way is read once more.
+ * - Whatever is written, the queue's commit still stands for the head that was judged, read right before.
+ * - What the code host does not answer publishes nothing, and following the entry goes on.
  */
-export async function showAtQueue(look: QueueLook, facts: GateFacts): Promise<boolean> {
+export async function showAtQueue(look: QueueLook, facts: GateFacts): Promise<AtQueue> {
   const { ctx, scope } = look;
   const { pr } = facts.snapshot;
-  if (!publishes(scope) || (pr.ok && pr.value.state !== "open")) return true;
+  if (!publishes(scope) || (pr.ok && pr.value.state !== "open")) {
+    return { ...NOTHING, answered: true };
+  }
   try {
     return await show(look, facts);
   } catch (error) {
     if (!isHostFailure(error)) throw error;
     const reason = isHostError(error) ? error.kind : "rate-limited";
     ctx.log.event("checks.queue-unread", { repo: scope.repo.slug, reason });
-    return false;
+    return NOTHING;
   }
 }
 
 /**
- * Takes a success on the queue's commit back when this pull request may no
- * longer merge. For the ways a look at an entry ends without
+ * The same for the ways a look at an entry ends without
  * {@link showAtQueue}: a stop, a hold, or a gate that blocks. Reads no facts
- * unless such a success stands.
+ * unless Hail has answered on the queue's commit.
  *
  * Invariant: a failure is thrown, unlike there, because nobody may look at the entry again.
  *
- * @param facts Null when they could not be read, which counts as a stop. Absent: they are read here.
+ * @param facts Null when they could not be read, which counts as a block. Absent: they are read here.
  */
-export async function takeBackAtQueue(look: QueueLook, facts?: GateFacts | null): Promise<void> {
+export async function takeBackAtQueue(look: QueueLook, facts?: GateFacts | null): Promise<AtQueue> {
   const { deps, scope, threadKey } = look;
   const pr = facts?.snapshot.pr;
-  if (!publishes(scope) || (pr?.ok === true && pr.value.inMergeQueue === false)) return;
+  if (!publishes(scope) || (pr?.ok === true && pr.value.inMergeQueue === false)) return NOTHING;
+  if (facts !== undefined) return show(look, facts);
   const { commit = null } = (await scope.host.mergeQueue?.line?.(scope.pr)) ?? {};
-  if (commit === null || (await standingAt(scope, commit)) !== "success") return;
-  await show(look, facts === undefined ? await readGateFacts(deps, scope, threadKey) : facts);
+  if (commit === null || (await standingAt(scope, commit)) === null) return NOTHING;
+  return show(look, await readGateFacts(deps, scope, threadKey));
 }
 
 /** What Hail's own check says at a commit, read now. */
@@ -100,14 +130,46 @@ async function standingAt({ host, repo, settings }: Scope, sha: string) {
   return standingState(runs, settings.reviewCheck ?? "", source);
 }
 
-/** Whether this pull request may merge as far as people and operators decide it. */
-async function mayMerge(deps: GateDeps, { snapshot, inputs }: GateFacts): Promise<boolean> {
-  if (!nothingStops(snapshot, inputs)) return false;
-  // A kill switch that cannot be read is on.
-  return !(await deps.facts.killSwitch().catch(() => true));
+/** What is in the way now. The kill switch is read here, the rest comes from `facts`. */
+async function blocksOf({ facts: read }: GateDeps, facts: GateFacts | null): Promise<QueueBlock[]> {
+  return queueBlocks(facts, await read.killSwitch().catch(() => null));
 }
 
-async function show(look: QueueLook, facts: GateFacts | null): Promise<boolean> {
+/** The notice as a job, unless it was posted at this head. */
+export async function tellOnce(
+  { deps, scope }: Pick<QueueLook, "deps" | "scope">,
+  notice: Notice,
+): Promise<NewJob[]> {
+  const { threadKey, head } = notice;
+  const key = { threadKey, kind: NOTICE_EFFECT, key: noticeKey(notice), head };
+  return (await isDone(deps, scope, key)) ? [] : [stopJob(notice)];
+}
+
+/** What the pull request is told about an open thread that keeps it waiting in the queue. Nobody is told without consent. */
+async function tellWhy(
+  look: QueueLook,
+  head: string,
+  facts: GateFacts | null,
+  blocks: readonly QueueBlock[],
+): Promise<Pick<AtQueue, "explained" | "told">> {
+  const { scope, threadKey } = look;
+  const check = scope.settings.reviewCheck ?? "";
+  const notice = blockNotice(blocks, { threadKey, head, check });
+  if (notice === null || facts === null || !mayAct(facts)) return { explained: false, told: [] };
+  return { explained: true, told: await tellOnce(look, notice) };
+}
+
+/** The facts read again. Null: they could not be read. */
+async function readAgain({ deps, scope, threadKey }: QueueLook): Promise<GateFacts | null> {
+  try {
+    return await readGateFacts(deps, scope, threadKey);
+  } catch (error) {
+    if (error instanceof LeaseLostError) throw error;
+    return null;
+  }
+}
+
+async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> {
   const { deps, ctx, scope, threadKey } = look;
   const { host, repo } = scope;
   const read = (): Promise<QueueLine | null> =>
@@ -117,19 +179,45 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<boolean> 
   const headOf = ({ snapshot }: GateFacts) => (snapshot.pr.ok ? snapshot.pr.value.headSha : null);
 
   const line = await read();
-  if (line === null || line.commit === null) return false;
+  if (line === null || line.commit === null) return NOTHING;
   const { commit } = line;
-  if (facts === null || !(await mayMerge(deps, facts))) {
-    if ((await standingAt(scope, commit)) !== "success") return false;
-    await publishReviewCheck(deps, ctx, scope, {
-      ...{ threadKey, head: line.headSha, state: "pending", stopped: true },
-      queueCommit: commit,
-    });
-    return false;
+  const head = (facts === null ? null : headOf(facts)) ?? line.headSha;
+  if (line.headSha !== head) return NOTHING;
+  const sameHead = async (): Promise<boolean> => {
+    const now = await read();
+    return now?.commit === commit && now.headSha === head;
+  };
+  const stands = await standingAt(scope, commit);
+
+  let known = facts;
+  let blocks = await blocksOf(deps, known);
+  if (blocks.length > 0) {
+    if (stands !== "success" && stands !== "pending") return NOTHING;
+    if (stands === "success") {
+      // Once more, right before the write: a person may just have lifted it.
+      known = await readAgain(look);
+      blocks = await blocksOf(deps, known);
+      const moved = known !== null && (headOf(known) ?? head) !== head;
+      if (moved || blocks.length === 0) return { ...NOTHING, success: true };
+      const reason = blocks.map(({ what }) => what).join("+");
+      const result = await publishReviewCheck(deps, ctx, scope, {
+        ...{ threadKey, head, state: "pending", stopped: { reason, words: blockWords(blocks) } },
+        ...{ queueCommit: commit, still: sameHead },
+      });
+      if (result !== "stands") return { ...NOTHING, success: true };
+      for (const { what } of blocks) {
+        deps.metrics.inc("hail_queue_checks_taken_back_total", { reason: what });
+      }
+      ctx.log.event("checks.queue-taken-back", { repo: repo.slug, head, reason });
+    }
+    const blocked = blocks.some(({ detail }) => detail !== null);
+    return { ...NOTHING, blocked, ...(await tellWhy(look, head, known, blocks)) };
   }
+  // Without consent Hail does nothing new here. What stands was given for this very commit.
+  if (facts === null || !mayAct(facts)) return { ...NOTHING, success: stands === "success" };
+
   const state = stateOf(facts);
-  const head = headOf(facts);
-  if (state === null || line.headSha !== head) return false;
+  if (state === null) return NOTHING;
   const allPassed = async (): Promise<boolean> => {
     for (const sha of [head, ...line.ahead.map((entry) => entry.headSha)]) {
       if ((await standingAt(scope, sha)) !== "success") return false;
@@ -138,23 +226,23 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<boolean> 
   };
   // Without a success of everything in the commit, there is none for the commit.
   const due = state === "success" && !(await allPassed()) ? "pending" : state;
-  const stands = await standingAt(scope, commit);
-  if (stands === due) return due !== "pending";
-  if (due === "pending" && stands === null) return false;
+  const answer = { ...NOTHING, answered: due !== "pending", success: due === "success" };
+  if (stands === due) return answer;
+  if (due === "pending" && stands === null) return NOTHING;
   if (due === "success") {
     if (!line.complete) {
       ctx.log.event("checks.queue-incomplete", { repo: repo.slug, head });
-      return false;
+      return NOTHING;
     }
     // Everything once more, right before the write: all of it may have changed since.
-    if (!(await allPassed())) return false;
+    if (!(await allPassed())) return NOTHING;
     const now = await readGateFacts(deps, scope, threadKey);
-    if (stateOf(now) !== state || headOf(now) !== head) return false;
-    if (!(await mayMerge(deps, now)) || !isDeepStrictEqual(await read(), line)) return false;
+    if (stateOf(now) !== state || headOf(now) !== head || !mayAct(now)) return NOTHING;
+    if ((await blocksOf(deps, now)).length > 0) return NOTHING;
   }
   const result = await publishReviewCheck(deps, ctx, scope, {
-    ...{ threadKey, head, state: due },
-    queueCommit: commit,
+    ...{ threadKey, head, state: due, queueCommit: commit },
+    still: due === "success" ? async () => isDeepStrictEqual(await read(), line) : sameHead,
   });
-  return result !== "off" && due !== "pending";
+  return result === "off" ? { ...NOTHING, success: stands === "success" } : answer;
 }

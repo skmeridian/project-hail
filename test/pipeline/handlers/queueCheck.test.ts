@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import type { PullRequest } from "../../../src/forge/types.js";
 import { QUEUE_POLL_MS, RECHECK_MS } from "../../../src/pipeline/handlers/mergeRun.js";
+import { REVIEW_CHECK_EFFECT } from "../../../src/pipeline/handlers/reviewCheck.js";
 import { BOB } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -105,20 +106,61 @@ function between(s: Scene, change: () => unknown): () => boolean {
   return () => done;
 }
 
-/** What a person or an operator can do at any time to stop the merge. */
-const STOPS: Readonly<Record<string, (s: Scene) => unknown>> = {
-  "a hold": ({ h, pr }) =>
-    h.holds.place(
-      h.threadKey(pr.ref),
-      "comment:1",
-      "held by command",
-      { login: "mona", id: "u-mona" },
-      h.clock.now(),
-    ),
-  "the label removed": ({ h, pr }) => h.host.editPr(pr.ref, { labels: [] }),
-  "a new thread": ({ h, pr }) => h.host.addThread(pr.ref),
-  "the kill switch": ({ h }) => (h.world.killSwitch = true),
+/** What gets in the way of a queued merge, and what lifts it. */
+const BLOCKS: Readonly<
+  Record<
+    string,
+    {
+      stop: (s: Scene) => unknown;
+      lift: (s: Scene) => unknown;
+      words: RegExp;
+      /** The reason of the one notice about it. Null: an operator's stop is not told on every pull request. */
+      told: string | null;
+    }
+  >
+> = {
+  hold: {
+    stop: ({ h, pr }) => {
+      const by = { login: "mona", id: "u-mona" };
+      return h.holds.place(h.threadKey(pr.ref), "comment:1", "held", by, h.clock.now());
+    },
+    lift: ({ h, pr }) =>
+      h.holds.lift(h.threadKey(pr.ref), "comment:1", { login: "mona", id: "u-mona" }),
+    words: /A merge hold is in force\. Lift the hold\.$/u,
+    told: "hold",
+  },
+  "threads-resolved": {
+    stop: ({ h, pr }) => h.host.addThread(pr.ref),
+    lift: async ({ h, pr }) => {
+      const [thread] = h.host.peekThreads(pr.ref);
+      assert.ok(thread !== undefined);
+      await h.host.threads.reply(pr.ref, thread.id, "Declined: as designed. Spec: README.md");
+      await h.host.threads.setResolved?.(pr.ref, thread.id, true);
+    },
+    words: /A review thread is open, or was resolved without an answer\. Answer and resolve it\.$/u,
+    told: "queue-check-pending",
+  },
+  "kill-switch": {
+    stop: ({ h }) => (h.world.killSwitch = true),
+    lift: ({ h }) => (h.world.killSwitch = false),
+    words: /An operator stopped all merging\. It goes on when an operator allows merging again\.$/u,
+    told: null,
+  },
 };
+const unlabel = ({ h, pr }: Scene): unknown => h.host.editPr(pr.ref, { labels: [] });
+/** The notices of one run. */
+const notices = ({ queued: jobs }: RunReport) => jobs.filter(({ kind }) => kind === "run.notice");
+const takenBack = ({ h }: Scene): string[] =>
+  h.metrics.filter((line) => line.startsWith("hail_queue_checks_taken_back_total"));
+
+/** An entry somebody else made, with Hail's success on the queue's commit. */
+async function succeeded(by: "bob" | "hail" = "bob"): Promise<Scene> {
+  const s = await queued({ reviewCheck: NAME, by });
+  s.h.host.setQueueCommit(s.pr.ref, BUILT);
+  await s.look();
+  assert.deepEqual(s.atQueue(), ["success@built"]);
+  return s;
+}
 
 describe("Hail's own check on the commit of a merge queue", () => {
   it("is published once the queue has built it, and looked for every minute until then", async () => {
@@ -213,28 +255,59 @@ describe("Hail's own check on the commit of a merge queue", () => {
     assert.deepEqual(s.atQueue(), ["success@built", "failure@built"]);
   });
 
-  for (const [name, stop] of Object.entries(STOPS)) {
-    it(`is taken back, whoever queued it: ${name}`, async () => {
-      const s = await queued({ reviewCheck: NAME, by: "bob" });
-      s.h.host.setQueueCommit(s.pr.ref, BUILT);
-      await s.look();
+  for (const [reason, { stop, lift, words, told: expected }] of Object.entries(BLOCKS)) {
+    it(`${reason}: goes back to pending, is told once, and comes again on the same commit`, async () => {
+      const s = await succeeded();
       const before = s.h.host.writes().length;
       await stop(s);
-      await s.look();
+      const first = await s.look();
       assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
       const [check, ...others] = s.h.host.writes().slice(before);
       assert.deepEqual([check?.op, others.length], ["checks.publishOwn", 0], "the only write");
       const { summary } = check?.args[1] as { summary: string };
-      assert.match(
-        summary,
-        /^Something stops the merge of pull request #\d+ at commit .{7}: a hold,/u,
-      );
-      // Said once.
-      await s.look();
-      assert.equal(s.atQueue().length, 2);
+      assert.match(summary, /^Not ready to merge now: pull request #\d+ at commit .{7}\. /u);
+      assert.match(summary, words);
+      assert.deepEqual(takenBack(s), [`hail_queue_checks_taken_back_total{reason=${reason}}`]);
+      const [told, ...more] = notices(first);
+      assert.deepEqual([told?.payload["reason"] ?? null, more.length], [expected, 0]);
+      if (told !== undefined) {
+        const { kind, threadKey, dedupeKey, payload } = told;
+        await s.h.store.supersedeQueued(threadKey, "test", ["run.notice"]);
+        await s.h.run({ kind, threadKey, dedupeKey, payload });
+        assert.equal(s.h.host.peekComments({ kind: "pr", ...s.pr.ref }).length, 1);
+      }
+      // The entry is followed all the time, nothing is written twice, and nobody is told again.
+      const again = await s.look();
+      assert.equal(nextLook(s, again), RECHECK_MS);
+      assert.deepEqual([s.atQueue().length, notices(again).length], [2, 0]);
+      await lift(s);
+      assert.equal(nextLook(s, await s.look()), QUEUE_POLL_MS);
+      assert.deepEqual(s.atQueue(), ["success@built", "pending@built", "success@built"]);
     });
 
-    it(`is not published in the first place: ${name}`, async () => {
+    it(`${reason}: takes it back without the label too, and says nothing on the pull request`, async () => {
+      for (const labelFirst of [true, false]) {
+        const s = await succeeded();
+        if (labelFirst) {
+          await unlabel(s);
+          assert.equal(nextLook(s, await s.look()), QUEUE_POLL_MS);
+          assert.deepEqual(s.atQueue(), ["success@built"]);
+          await stop(s);
+        } else {
+          await stop(s);
+          await unlabel(s);
+        }
+        const { queued: jobs } = await s.look();
+        assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+        assert.deepEqual(jobs, [], "nothing is told, and nothing is left to do");
+        assert.equal(takenBack(s).length, 1);
+        await lift(s);
+        await s.look();
+        assert.equal(s.atQueue().length, 2, "no new success without the label");
+      }
+    });
+
+    it(`${reason}: keeps it from being published, also between the reads`, async () => {
       for (const late of [false, true]) {
         const s = await queued({ reviewCheck: NAME, by: "bob" });
         s.h.host.setQueueCommit(s.pr.ref, BUILT);
@@ -247,51 +320,128 @@ describe("Hail's own check on the commit of a merge queue", () => {
     });
   }
 
-  it("is taken back for an open thread on Hail's own entry, and comes again when it is resolved", async () => {
-    const s = await queued();
-    s.h.host.setQueueCommit(s.pr.ref, BUILT);
-    await s.look();
-    const thread = s.h.host.addThread(s.pr.ref);
-    assert.equal(nextLook(s, await s.look()), RECHECK_MS);
-    await s.h.host.threads.reply(s.pr.ref, thread.id, "Declined: as designed. Spec: README.md");
-    await s.h.host.threads.setResolved?.(s.pr.ref, thread.id, true);
-    await s.look();
-    assert.deepEqual(s.atQueue(), ["success@built", "pending@built", "success@built"]);
+  it("stays when only the label is gone, and nothing new is written", async () => {
+    const s = await succeeded();
+    const before = s.h.host.writes().length;
+    await unlabel(s);
+    assert.equal(nextLook(s, await s.look()), QUEUE_POLL_MS);
+    // A later commit of the queue gets nothing.
+    s.h.host.setQueueCommit(s.pr.ref, REBUILT);
+    assert.deepEqual((await s.look()).queued, []);
+    assert.equal(s.h.host.writes().length, before);
+    assert.deepEqual(takenBack(s), []);
   });
 
-  it("is taken back when a condition cannot be read", async () => {
-    const s = await queued();
-    s.h.host.setQueueCommit(s.pr.ref, BUILT);
-    await s.look();
-    s.h.host.fail("threads.list", "transient", { times: 9 });
+  it("is not touched when the queue's entry changes between the look and the write", async () => {
+    for (const change of [
+      ({ h, pr }: Scene) => h.host.setQueueCommit(pr.ref, REBUILT),
+      ({ h, pr }: Scene) => h.host.pushHead(pr.ref),
+    ]) {
+      const s = await succeeded();
+      await BLOCKS["threads-resolved"]?.stop(s);
+      const happened = between(s, () => change(s));
+      await s.look();
+      assert.deepEqual([happened(), s.atQueue()], [true, ["success@built"]]);
+      assert.deepEqual(takenBack(s), [], "and nothing says it was");
+    }
+  });
+
+  it("is not touched when what was in the way is lifted right before the write", async () => {
+    for (const { stop, lift } of Object.values(BLOCKS)) {
+      const s = await succeeded();
+      await stop(s);
+      const happened = between(s, () => lift(s));
+      assert.equal(nextLook(s, await s.look()), QUEUE_POLL_MS);
+      assert.deepEqual([happened(), s.atQueue()], [true, ["success@built"]]);
+      assert.deepEqual(takenBack(s), []);
+    }
+  });
+
+  it("is written once per commit, reason and turn, whichever job writes it", async () => {
+    const s = await succeeded();
+    const { stop, lift } = BLOCKS["kill-switch"] ?? {};
+    for (let turn = 0; turn < 2; turn += 1) {
+      await stop?.(s);
+      await s.look();
+      await s.look();
+      await lift?.(s);
+      await s.look();
+      await s.look();
+    }
+    assert.deepEqual(
+      s.atQueue().map((shown) => shown.split("@")[0]),
+      ["success", "pending", "success", "pending", "success"],
+    );
+    const key = s.h.threadKey(s.pr.ref);
+    for (const name of ["success:1", "success:2", "success:3", "kill-switch:1", "kill-switch:2"]) {
+      const row = await s.h.effects.get(key, REVIEW_CHECK_EFFECT, `${BUILT}:${name}`);
+      assert.equal(row?.state, "confirmed", name);
+    }
+  });
+
+  it("is still watched when the gate refuses for something that takes nothing back", async () => {
+    const s = await succeeded();
+    s.h.host.addReview(s.pr.ref, { state: "changes_requested", author: BOB });
+    assert.equal(nextLook(s, await s.look()), QUEUE_POLL_MS);
+    assert.deepEqual(s.atQueue(), ["success@built"]);
+    await BLOCKS["hold"]?.stop(s);
     await s.look();
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
   });
 
-  it("is taken back when Hail cannot take its own entry out", async () => {
-    const s = await queued();
-    s.h.host.setQueueCommit(s.pr.ref, BUILT);
-    await s.look();
-    s.h.host.editPr(s.pr.ref, { labels: [] });
+  it("names every cause, and one notice covers a hold and an open thread together", async () => {
+    const s = await succeeded();
+    await BLOCKS["hold"]?.stop(s);
+    await BLOCKS["threads-resolved"]?.stop(s);
+    const report = await s.look();
+    assert.deepEqual(
+      notices(report).map(({ payload }) => payload["reason"]),
+      ["queue-check-pending"],
+    );
+    const [, check] = s.h.host.callsTo("checks.publishOwn").slice(-2);
+    const { summary } = check?.args[1] as { summary: string };
+    assert.match(summary, /A merge hold is in force\..* A review thread is open/u);
+    assert.doesNotMatch(summary, /operator/u);
+  });
+
+  it("goes back for an open thread on Hail's own entry, which stays in the queue", async () => {
+    const s = await succeeded("hail");
+    await BLOCKS["threads-resolved"]?.stop(s);
+    const report = await s.look();
+    assert.equal(nextLook(s, report), RECHECK_MS);
+    assert.equal(notices(report).length, 1);
+    assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+    assert.deepEqual(s.h.host.callsTo("mergeQueue.dequeue"), []);
+  });
+
+  it("goes back when it cannot be read whether something is in the way, and nobody is told", async () => {
+    const s = await succeeded("hail");
+    s.h.host.fail("threads.list", "transient", { times: 9 });
+    assert.deepEqual(notices(await s.look()), []);
+    assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+  });
+
+  it("goes back for a hold when Hail cannot take its own entry out", async () => {
+    const s = await succeeded("hail");
+    await BLOCKS["hold"]?.stop(s);
     s.h.host.fail("mergeQueue.dequeue", "transient", { times: 9 });
     assert.equal(nextLook(s, await s.look()), RECHECK_MS);
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
   });
 
   it("is looked at soon after the event, also for an entry somebody else made", async () => {
-    const s = await queued({ reviewCheck: NAME, by: "bob" });
-    s.h.host.setQueueCommit(s.pr.ref, BUILT);
-    await s.look();
+    const s = await succeeded();
     // A new review: the look at the check comes at once, although no external review is required.
-    s.h.host.addThread(s.pr.ref);
+    await BLOCKS["threads-resolved"]?.stop(s);
     const { queued: looks } = await s.h.run(s.h.jobFor("review", s.pr.ref, {}, "review-1"));
     assert.ok(looks.some(({ kind }) => kind === "run.review-check"));
     await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test", ["run.review-check"]);
-    await s.h.run(s.h.jobFor("run.review-check", s.pr.ref, {}, "check-1"));
+    const checked = await s.h.run(s.h.jobFor("run.review-check", s.pr.ref, {}, "check-1"));
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
-    // The label goes: the planned look at the entry comes now.
-    s.h.host.editPr(s.pr.ref, { labels: [] });
-    const { queued: next } = await s.h.run(s.h.jobFor("pr.unlabeled", s.pr.ref, {}, "off-1"));
+    assert.equal(notices(checked).length, 1);
+    // A hold in the description: the planned look at the entry comes now.
+    s.h.host.editPr(s.pr.ref, { body: "bot:hold-merge" });
+    const { queued: next } = await s.h.run(s.h.jobFor("pr.edited", s.pr.ref, {}, "edit-1"));
     const [look] = next.filter(({ kind }) => kind === "run.merge");
     assert.ok(look !== undefined && look.availableAt.getTime() <= s.h.clock.now().getTime());
   });

@@ -10,6 +10,7 @@ import {
   evaluateGate,
   universalGate,
   boundStop,
+  conditionsAtQueue,
   createGate,
   recheckAtMerge,
 } from "../../../src/pipeline/gate/index.js";
@@ -631,6 +632,32 @@ describe("evaluation order", () => {
     );
     const ids = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
     assert.equal(new Set(ids).size, ids.length);
+  });
+
+  it("says for every condition what it means on the commit of a merge queue", () => {
+    // A new condition fails here until somebody has decided: does it take Hail's own success back?
+    const roles = (["takes-back", "needed", "reviews", "not-asked"] as const).map((role) => [
+      role,
+      conditionsAtQueue(role).map(({ id }) => id),
+    ]);
+    assert.deepEqual(Object.fromEntries(roles), {
+      "takes-back": ["hold", "threads-resolved"],
+      needed: ["trusted-author", "consent"],
+      reviews: ["approval-at-head", "external-review"],
+      "not-asked": [
+        "open",
+        "human-review",
+        "budget",
+        "review-policy",
+        "pending-instruction",
+        "secrets-clean",
+        "vulns-within-policy",
+        "checks-green",
+        "host-rules",
+        "mergeable",
+      ],
+    });
+    assert.equal(roles.flatMap(([, ids]) => ids).length, UNIVERSAL_PREDICATES.length);
   });
 
   it("names where a secret was found, when the scan says it", () => {

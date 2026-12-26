@@ -6,17 +6,19 @@ import type { HandlerContext } from "../../core/types.js";
 import { evaluateGate } from "../gate/evaluate.js";
 import { DEFAULT_GATE_CONFIG } from "../gate/inputs.js";
 import type { GateInputs } from "../gate/inputs.js";
-import { consent, externalReview, hold, reviewAtHead } from "../gate/predicates.js";
-import { threadsResolved, trustedAuthor } from "../gate/predicates.js";
+import { conditionsAtQueue } from "../gate/predicates.js";
 import type { Blocker, PrSnapshot } from "../types.js";
 import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
-import { effect } from "./effect.js";
+import { effect, isDone } from "./effect.js";
 import type { GateFacts } from "./gateFacts.js";
 import { readConsentOrRetry } from "./post.js";
 
-/** Effect kind of one published state: key `<commit>:<state>:<job>`, bound to the head that was reviewed. */
+/**
+ * Effect kind of one published state, bound to the head that was reviewed. Key: `<commit>:<state>:<job>`,
+ * and on the commit of a merge queue `<commit>:<state or reason>:<turn>` ({@link turnAtQueue}).
+ */
 export const REVIEW_CHECK_EFFECT = "review-check";
 
 /** What the check says on the code host. Fixed words: nothing from the pull request or a model is published. */
@@ -32,9 +34,7 @@ function queueSummary(
   pull: number,
 ): string {
   const of = `pull request #${String(pull)} at commit ${head.slice(0, 7)}`;
-  if (stopped === true) {
-    return `Something stops the merge of ${of}: a hold, an open review thread, a missing opt-in, or an operator who stopped all merging.`;
-  }
+  if (stopped !== undefined) return `Not ready to merge now: ${of}. ${stopped.words}`;
   if (state === "failure") return `A required review of ${of} asks for changes.`;
   if (state === "pending")
     return `The reviews of ${of}, or of one ahead of it in the queue, are not finished.`;
@@ -65,25 +65,11 @@ export function reviewCheckState(
     internalReview: "required",
     externalReview: stages.external,
   } as const;
-  const result = evaluateGate([reviewAtHead, externalReview], snapshot, { config, inputs });
+  const result = evaluateGate(conditionsAtQueue("reviews"), snapshot, { config, inputs });
   if (result.kind === "pass") return "success";
   const reasons = result.blockers.map((blocker) => blocker.reason.replace(/-expired$/u, ""));
   if (reasons.some((reason) => CHANGES.has(reason))) return "failure";
   return reasons.some((reason) => UNREAD.has(reason)) ? null : "pending";
-}
-
-/**
- * Whether nothing a person did stops the merge of this pull request: the
- * author is trusted, it is opted in, no hold is in force and every review
- * thread is resolved. The gate's own conditions, and what cannot be read does
- * not hold. For the commit of a merge queue only, where a success merges
- * without the gate being asked again. Pure.
- */
-export function nothingStops(snapshot: PrSnapshot, inputs: GateInputs): boolean {
-  const conditions = [trustedAuthor, consent, hold, threadsResolved];
-  return (
-    evaluateGate(conditions, snapshot, { config: DEFAULT_GATE_CONFIG, inputs }).kind === "pass"
-  );
 }
 
 /** The state of the check named `name` by producer `sourceId` among `runs`. Null: there is none. Pure. */
@@ -109,10 +95,13 @@ export interface ReviewCheck {
    */
   readonly queueCommit?: string;
   /**
-   * With `queueCommit` and `pending`: something stops the merge
-   * ({@link nothingStops}), so a success there is taken back.
+   * With `queueCommit` and `pending`: what is in the way of the merge, in
+   * fixed words (`blockWords`), and its short names for the ledger. A success
+   * there is taken back for it.
    */
-  readonly stopped?: true;
+  readonly stopped?: { readonly reason: string; readonly words: string };
+  /** Asked right before the write; false sends nothing. */
+  readonly still?: () => Promise<boolean>;
   /** The check results at the commit the check goes to, when the caller has just read them. */
   readonly runs?: readonly CheckRun[];
 }
@@ -125,6 +114,27 @@ export interface ReviewCheck {
 export type ReviewCheckResult = "stands" | "off" | "refused";
 
 /**
+ * The ledger key of the next write of `name` on the commit of a merge queue.
+ *
+ * Invariant: one write per commit, state or reason, and turn, whichever job
+ * makes it. A turn is over when its write is confirmed; the check then says
+ * otherwise only because something else was written since, such as the success
+ * after a hold was lifted, and the next turn begins.
+ */
+async function turnAtQueue(
+  deps: HandlerDeps,
+  scope: Scope,
+  { threadKey, head }: ReviewCheck,
+  name: string,
+): Promise<string> {
+  for (let turn = 1; ; turn += 1) {
+    const key = `${name}:${String(turn)}`;
+    const done = await isDone(deps, scope, { threadKey, kind: REVIEW_CHECK_EFFECT, key, head });
+    if (!done) return key;
+  }
+}
+
+/**
  * Publishes Hail's own check for the reviews of a commit
  * (`checks.publish`), when it does not say so already.
  *
@@ -135,8 +145,8 @@ export type ReviewCheckResult = "stands" | "off" | "refused";
  * - Consent is read again immediately before the write, and the write goes
  *   through {@link effect}, fenced by the job's lease and the ownership epoch.
  *   One write needs no consent (ADR 0011): a success that stands on the
- *   commit of a merge queue goes back to pending when something stops the
- *   merge, because the queue would merge on it.
+ *   commit of a merge queue goes back to pending when a hold, a review
+ *   thread or the kill switch is in the way, because the queue would merge on it.
  * - A refusal for want of permission is an answer and not a failure: it is
  *   logged, and the gate does not go on as if the check stood.
  */
@@ -147,7 +157,7 @@ export async function publishReviewCheck(
   check: ReviewCheck,
 ): Promise<ReviewCheckResult> {
   const { host, repo, settings } = scope;
-  const { threadKey, head, state, runs, queueCommit, stopped } = check;
+  const { threadKey, head, state, runs, queueCommit, stopped, still } = check;
   const name = settings.reviewCheck;
   if (name === undefined || writeModeOf(host, repo) !== "live") return "off";
   const { checks } = host;
@@ -161,13 +171,21 @@ export async function publishReviewCheck(
   }
   const publish = checks.publishOwn.bind(checks);
   const source = await checks.ownSource();
+  // Before the check is read: a write that another job finishes in between is then found by one of the two.
+  const key =
+    queueCommit === undefined
+      ? `${at}:${state}:${ctx.job.id}`
+      : await turnAtQueue(deps, scope, check, `${at}:${stopped?.reason ?? state}`);
   const read = async () => currentChecks(await checks.atCommit(repo, at), at);
   const standing = standingState(runs ?? (await read()), name, source);
   if (standing === state) return "stands";
   const takesBack =
-    stopped === true && queueCommit !== undefined && state === "pending" && standing === "success";
+    stopped !== undefined &&
+    queueCommit !== undefined &&
+    state === "pending" &&
+    standing === "success";
   if (!takesBack && !(await readConsentOrRetry(deps, scope.pr)).granted) return "off";
-  const key = `${at}:${state}:${ctx.job.id}`;
+  if (still !== undefined && !(await still())) return "off";
   const summary =
     queueCommit === undefined ? SUMMARIES[state] : queueSummary(check, scope.pr.number);
   try {

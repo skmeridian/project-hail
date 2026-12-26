@@ -97,7 +97,10 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
     const facts = await readGateFacts(deps, scope, threadKey);
     const shown = await showReviews(deps, ctx, scope, facts);
     // The queue may merge on the commit it built before the entry is looked at again.
-    if (pull.inMergeQueue !== false) await showAtQueue({ deps, ctx, scope, threadKey }, facts);
+    const told =
+      pull.inMergeQueue === false
+        ? []
+        : (await showAtQueue({ deps, ctx, scope, threadKey }, facts)).told;
     if (shown === "unread") {
       throw new TransientError("the reviews behind Hail's own check could not be read");
     }
@@ -105,6 +108,7 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
       kind: "done",
       reason: "review-check",
       summary: `the published answer was compared with the reviews (${shown})`,
+      ...(told.length === 0 ? {} : { followUps: told }),
     };
   };
 }
