@@ -70,13 +70,19 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
           .touch(request.runId, made)
           .catch((error: unknown) => rowFailed("heartbeat", error));
       });
+      let processLeft = false;
       const supervised: HostRunRequest = {
         ...request,
         onActivity: () => {
           progress.sign();
           request.onActivity?.();
         },
+        onProcessLeft: () => {
+          processLeft = true;
+          request.onProcessLeft?.();
+        },
         onEvent: (event) => progress.event(event),
+        openCallSince: () => progress.openSince,
       };
 
       let ending: RunEnding;
@@ -109,9 +115,10 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
         } catch (error) {
           ending = {
             ...notStarted(`the host failed while running the agent: ${describe(error)}`),
-            // Whatever was started is gone by now (the tracked spawn kills in `finally`), and it
-            // may have left paid work behind.
-            ...(started ? { interrupted: "aborted" as const } : {}),
+            // The tracked spawn has ended whatever was started, and it may have left paid work
+            // behind. A process it could not end may still write there, so nothing is taken over.
+            ...(started && !processLeft ? { interrupted: "aborted" as const } : {}),
+            ...(processLeft ? { processLeft: true as const } : {}),
           };
         }
       }
@@ -158,7 +165,7 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
       const usage = observer.usage(request.prompt.length, ending.finalMessage.length);
       const model =
         observer.model ?? reportedModel ?? request.model ?? runner.defaults.model ?? null;
-      if (transcript !== null) closeRunLog(transcript, ending, usage);
+      if (transcript !== null) await closeRunLog(deps, transcript, ending, usage);
       log.event("agent.done", {
         ok: ending.ok,
         failure: ending.failure.class,
@@ -193,6 +200,7 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
         idleKilled: ending.idleKilled,
         postFinalKilled: ending.postFinalKilled,
         usage,
+        ...(ending.processLeft === true ? { processLeft: true } : {}),
         ...(preservedWork === undefined ? {} : { preservedWork }),
         ...(ending.resultPath === undefined ? {} : { resultPath: ending.resultPath }),
         ...(request.headSha === undefined ? {} : { headSha: request.headSha }),

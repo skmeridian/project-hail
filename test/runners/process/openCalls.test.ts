@@ -23,6 +23,14 @@ describe("OpenCalls", () => {
     assert.deepEqual([left.oldest?.name, left.oldest?.since], ["bash", 1_000]);
   });
 
+  it("names the command inside a wrapper that does not say what it does", () => {
+    const command: AgentEvent = { kind: "tool", id: "b", name: "shell", input: "git fetch" };
+    const calls = follow(tool("exec", "a"), command);
+    assert.deepEqual([calls.oldest?.name, calls.oldest?.since], ["shell", 1_000]);
+    calls.observe({ kind: "tool-result", id: "b" }, new Date(2_000));
+    assert.equal(calls.oldest?.name, "exec");
+  });
+
   it("does not guess which of several calls a result without an id ends", () => {
     const calls = follow(tool("read", "a"), tool("bash", "b"), { kind: "tool-result" });
     assert.equal(calls.oldest?.name, "read");

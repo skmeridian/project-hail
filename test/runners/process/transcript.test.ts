@@ -10,7 +10,8 @@ function open(maxBytes?: number) {
     sink: { append: (text) => void chunks.push(text) },
     now: () => new Date((at += 1_000)),
     header: { runner: "widget-cli", role: "review", model: null },
-    ...(maxBytes === undefined ? {} : { maxBytes }),
+    maxBytes: maxBytes ?? 1024 ** 2,
+    scrub: (text) => text,
   });
   return { transcript, lines: () => chunks.join("").split("\n").slice(0, -1), chunks };
 }
@@ -26,7 +27,7 @@ describe("Transcript", () => {
     transcript.event({ kind: "init", model: "widget-large" });
     transcript.event({ kind: "text", text: "Looking at the diff.\nTwo files changed." });
     transcript.event({ kind: "tool", name: "read", input: { path: "src/a.ts" } });
-    transcript.event({ kind: "tool-result", ok: true, output: "42 lines" });
+    transcript.event({ kind: "tool-result", ok: true, exitCode: 0, output: "42 lines" });
     transcript.event({ kind: "usage", inputTokens: 10, outputTokens: 5, turns: 2 });
     transcript.event({ kind: "raw", stream: "stderr", line: "warning" });
     transcript.event({ kind: "final", text: "done" });
@@ -36,7 +37,7 @@ describe("Transcript", () => {
       "2026-01-01T00:00:02.000Z init        model=widget-large",
       "2026-01-01T00:00:03.000Z say         Looking at the diff.\\nTwo files changed.",
       '2026-01-01T00:00:04.000Z tool        read {"path":"src/a.ts"}',
-      "2026-01-01T00:00:05.000Z tool-result read after=1.0s ok=true 42 lines",
+      "2026-01-01T00:00:05.000Z tool-result read after=1.0s ok=true exit=0 bytes=8 42 lines",
       "2026-01-01T00:00:06.000Z usage       in=10 out=5 turns=2",
       "2026-01-01T00:00:07.000Z stderr      warning",
       "2026-01-01T00:00:08.000Z final       error=false done",
@@ -106,6 +107,12 @@ describe("Transcript", () => {
     assert.equal(text.split("\n").length, 4, "header, text, end");
   });
 
+  it("names a tool that was reported only when it had ended", () => {
+    const { transcript, lines } = open();
+    transcript.event({ kind: "tool-result", id: "a", name: "view_image" });
+    assert.match(lines().at(-1) ?? "", /tool-result view_image ok=unknown$/u);
+  });
+
   it("says how the run ended although a key block never did", () => {
     const { transcript, lines } = open();
     transcript.line("stdout", KEY_BEGIN);
@@ -113,18 +120,29 @@ describe("Transcript", () => {
     assert.match(lines().at(-1) ?? "", /# end ok=false ended=silent$/u);
   });
 
-  it("never throws when the sink fails", () => {
-    const transcript = new Transcript({
-      sink: {
-        append: () => {
-          throw new Error("disk full");
-        },
-      },
-      now: () => new Date(0),
-      header: {},
-    });
-    transcript.line("stdout", "text");
+  it("never throws when writing fails, and goes on with the header and the count when it works again", () => {
+    const written: string[] = [];
+    let full = true;
+    const append = (text: string): void => {
+      if (full) throw new Error("disk full");
+      written.push(text);
+    };
+    const options = { now: () => new Date(0), header: {}, maxBytes: 10_000 };
+    const transcript = new Transcript({ ...options, sink: { append }, scrub: (text) => text });
+    transcript.line("stdout", "one");
+    transcript.line("stdout", "two");
+    assert.deepEqual(written, []);
+    full = false;
+    transcript.line("stdout", "three");
+    full = true;
+    transcript.line("stdout", "four");
+    full = false;
     transcript.close("ok=true");
+    const T0 = "1970-01-01T00:00:00.000Z";
+    assert.deepEqual(written, [
+      `${T0} # hail transcript\n${T0} # lines missing here because they could not be written: 2\n${T0} stdout      three\n`,
+      `\n${T0} # lines missing here because they could not be written: 1\n${T0} # end ok=true\n`,
+    ]);
   });
 });
 

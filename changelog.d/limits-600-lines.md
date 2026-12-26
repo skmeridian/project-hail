@@ -1,0 +1,1 @@
+Changed: the default of `limits.pr.max_changed_lines` is 600 (was 1000). The action is still `stop`. A pull request over it stops with a notice; one that starts just below it leaves its fixes little room, so plan a split at about 450 lines. To keep the old limit, set `defaults.limits.pr.max_changed_lines: { max: 1000 }`.

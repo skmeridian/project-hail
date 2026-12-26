@@ -205,12 +205,14 @@ export interface ChangedFile {
   readonly patch?: string;
 }
 
-/** What a forge says about later changes to a text. */
+/** What a forge says about later changes to a text, and whether somebody hid it. */
 export interface EditState {
   /** Whether the text was changed after it was posted. Undefined: the forge does not tell. */
   readonly edited?: boolean;
   /** The account that changed it last, when the forge names one. Its absence never means "not edited". */
   readonly lastEditor?: Actor | null;
+  /** Hidden or collapsed on the forge (spam, outdated, resolved). Undefined: the forge does not tell. */
+  readonly minimized?: boolean;
 }
 
 /**
@@ -279,6 +281,14 @@ export function commandAuthors(comment: Comment): readonly Actor[] | null {
   return wasEdited(comment) === false ? [comment.author] : null;
 }
 
+/** The text of a submitted review as it is now, with who changed it, from one read. */
+export interface ReviewText extends EditState {
+  readonly reviewId: string;
+  readonly author: Actor | null;
+  /** Untrusted. */
+  readonly body: string;
+}
+
 /** A submitted review. */
 export interface Review {
   readonly id: string;
@@ -288,6 +298,17 @@ export interface Review {
   /** The head the review was submitted against, when the forge records it. */
   readonly commit?: Sha;
   readonly submittedAt: IsoTime;
+}
+
+/** One dismissal of a submitted review. */
+export interface ReviewDismissal {
+  readonly reviewId: string;
+  /** Who dismissed it, or null when the code host does not say. */
+  readonly by: Actor | null;
+  /** What the review said before; null when the code host does not say. */
+  readonly previous: "approved" | "changes_requested" | "commented" | null;
+  /** True when a new commit caused it: the code host did it by rule, whoever it names. */
+  readonly stale: boolean;
 }
 
 /** One reply in a review thread. `published: false` means only its author can see it. */

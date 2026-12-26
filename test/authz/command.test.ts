@@ -229,6 +229,32 @@ describe("authorizeCommand", () => {
     assert.equal(reasonOf({ comment: { ...note(alice), createdAt: "soon" } }), "bad-timestamp");
   });
 
+  it("counts what only stops, whenever it was written and whoever changed or hid it", () => {
+    for (const [action, tag] of [
+      ["hold", "bot:hold"],
+      ["consent.off", "bot:off"],
+    ] as const) {
+      const given = (optIn: CommandRequest["optIn"], author = alice): DenyReason | "allowed" =>
+        reasonOf({ action, tag, comment: note(author, tag), optIn });
+      for (const optIn of [ok(null), UNREADABLE, ok({ at: LATER }), ok({ at: AFTER })]) {
+        assert.equal(given(optIn), "allowed", `${action} ${JSON.stringify(optIn)}`);
+        assert.equal(given(optIn, mallory), "role-too-low");
+      }
+      const edits: EditState[] = [UNKNOWN, editedBy(mallory)];
+      for (const edit of edits) {
+        const comment = { ...note(alice, tag, edit), minimized: true };
+        assert.equal(reasonOf({ action, tag, comment }), "allowed");
+        assert.equal(
+          reasonOf({ action, tag, comment: { ...comment, author: hailBot } }),
+          "bot-actor",
+        );
+      }
+    }
+    for (const action of ["unhold", "retry", "extend", "approve-merge", "command.fix"] as const) {
+      assert.equal(reasonOf({ action, optIn: ok({ at: AFTER }) }), "before-opt-in", action);
+    }
+  });
+
   it("lets the command that starts consent come before any opt-in, but only from a maintainer", () => {
     const on = (author: Account): DenyReason | "allowed" =>
       reasonOf({
@@ -240,15 +266,6 @@ describe("authorizeCommand", () => {
     assert.equal(on(alice), "allowed");
     assert.equal(on(bob), "role-too-low");
     assert.equal(on(mallory), "role-too-low");
-    assert.equal(
-      reasonOf({
-        action: "consent.off",
-        tag: "bot:off",
-        optIn: ok(null),
-        comment: note(alice, "bot:off"),
-      }),
-      "not-opted-in",
-    );
   });
 
   it("says role-unreadable when the author's role rests on a source that could not be read", () => {

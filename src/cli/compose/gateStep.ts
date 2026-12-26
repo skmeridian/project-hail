@@ -23,13 +23,19 @@ import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
+import { listedBots, trustedPeopleIds } from "./access.js";
 import { RULES } from "../../policy/rules/index.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
 import { toCheckLogSettings } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
-import { failingQueueChecks, hiddenRules, requiredChecksOf } from "./requiredChecks.js";
+import {
+  failingQueueChecks,
+  hiddenRules,
+  requiredChecksOf,
+  unboundChecks,
+} from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -49,7 +55,7 @@ export interface GateStepInput {
   readonly clock: Clock;
   readonly log: Logger;
   /** Both scans of a pull request's head (`composeScans`). */
-  readonly scans: Pick<GateFactSources, "scans" | "runScans">;
+  readonly scans: Pick<GateFactSources, "scans" | "runScans" | "unpushedVulns">;
   /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
   /** Finds known credentials in the output of a check before a notice quotes it. */
@@ -121,12 +127,19 @@ export function checksInputOf(
   runs: Readable<readonly CheckRun[]>,
   host: Readable<RequiredChecks> | null = null,
 ): Omit<ChecksInput, "hostRules"> {
-  const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs, host);
+  const { head, verdict, reason, transient, absent } = requiredChecksOf(
+    repo,
+    pull.headSha,
+    runs,
+    host,
+  );
+  const unbound = reason === "required-unbound" ? unboundChecks(absent, runs, head) : null;
   const stated = host?.ok === true ? host.value : null;
   const unread = stated?.unread ?? null;
   const unevaluated = reason === "required-workflow" || reason === "unknown-rule";
   return {
     ...{ head, verdict, reason },
+    ...(unbound === null ? {} : { unbound }),
     ...(transient === true ? { transient } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
     ...(unevaluated ? { unevaluated: stated?.unevaluated ?? [] } : {}),
@@ -169,8 +182,8 @@ function hostRequirements(forges: ForgeRegistry, log: Logger) {
 
 /**
  * Trust of a pull request body by its last editor, with the holds written in
- * it. Pure. Nothing is on record about earlier versions of the body, so a
- * hold marker that somebody deleted is not remembered.
+ * it. Pure. A hold whose line is gone is not in here: the handlers add what the
+ * hold store has on record (`holds.ts`).
  */
 export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequest): BodyTrust {
   return trustOfBody(config, repo, pull);
@@ -244,7 +257,11 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     asksForApproval: (repo) => asksForApproval(config, listed(repo)),
-    trustedIds: (repo) => listed(repo).authz.roles.maintainer.users.map(({ id }) => id),
+    trustedIds: (repo) => trustedPeopleIds(config, listed(repo)),
+    bots: (repo) => {
+      const forge = config.forges[repo.forgeId];
+      return forge === undefined ? { ids: [], logins: [] } : listedBots(forge);
+    },
     queueChecks: (repo, commit, baseBranch) =>
       failingQueueChecks(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
     checkLog: (repo) => toCheckLogSettings(listed(repo), input.registry),

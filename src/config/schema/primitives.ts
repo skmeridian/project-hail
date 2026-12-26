@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { tryParseDuration } from "../../util/duration.js";
+import { isHostProgram } from "../../util/programPath.js";
 import { looksLikeSecret } from "../../util/redact.js";
 import { isValidForgeId } from "../../util/threadKey.js";
 
@@ -169,6 +170,16 @@ export const globs = z.array(glob);
 
 /** A command as an argument array. It is never joined into a shell command line. */
 export const argv = z.array(z.string().min(1)).min(1);
+
+/**
+ * A program Hail starts in a checkout without meaning one of the checkout's
+ * own files. A full path of either kind of system is accepted here, because a
+ * file is not always checked on the machine that uses it.
+ */
+export const hostProgram = text.refine(
+  (value) => isHostProgram(value, "linux") || isHostProgram(value, "win32"),
+  "must be a program name on PATH or a full path, not a relative one",
+);
 
 /** A command tag such as `bot:fix`: one word, because a tag must open a line of prose. */
 export const tag = z.string().regex(/^[^\s`<>]+$/u, "must be one word without whitespace");

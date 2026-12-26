@@ -1,10 +1,11 @@
 import path from "node:path";
 
+import { startWarnings } from "../../config/check.js";
 import { ConfigError, formatIssues } from "../../config/errors.js";
 import { loadConfig } from "../../config/load.js";
-import { unboundCheckWarnings } from "../../config/checks/unboundChecks.js";
 import { agentWorkerAdvice, stagesOf } from "../../config/stages.js";
 import type { JobNeed } from "../../core/types.js";
+import { SecretError } from "../../secrets/index.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 import { composeWorker } from "../compose/root.js";
@@ -57,7 +58,8 @@ export function runtimeOf(context: CliContext): HostRuntime {
 export function reportFailure(context: CliContext, command: string, error: unknown): number {
   if (error instanceof ConfigError) {
     context.stderr(`hail: ${formatIssues(error.issues)}\n`);
-  } else if (error instanceof ComposeError) {
+  } else if (error instanceof ComposeError || error instanceof SecretError) {
+    // Both are written to be printed: they name a setting or a declared secret, never a value.
     context.stderr(`hail: ${command} cannot start: ${error.message}\n`);
   } else {
     context.stderr(`hail: ${command} failed (${describeFailure(error)})\n`);
@@ -135,7 +137,7 @@ export const workerCommand: Command = {
           context.stderr(`hail: WARNING: this worker takes no agent jobs. ${advice}\n`);
         }
       }
-      for (const { path: setting, message } of unboundCheckWarnings(config)) {
+      for (const { path: setting, message } of startWarnings(config)) {
         context.stderr(`hail: WARNING: ${setting}: ${message}\n`);
       }
       const summary = await worker.run();
