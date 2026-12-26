@@ -256,6 +256,7 @@ export class MemoryJobStore implements JobStore {
     const row = this.held(lease);
     if (row === undefined) return Promise.resolve("lease-lost");
     this.requeue(row, options.availableAt);
+    if (options.uncounted === true) row.ageFrom = options.availableAt;
     row.attempts -= 1;
     if (options.reason === "runners-paused") this.agentsPaused.add(row.id);
     return Promise.resolve(row.state === "queued" ? "requeued" : "superseded");

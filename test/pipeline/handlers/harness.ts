@@ -291,6 +291,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         })(pr);
       },
       mayAct: () => Promise.resolve({ allowed: true, epoch: harness.epoch }),
+      modeHolds: () => Promise.resolve(true),
       settingsFor: () => harness.settings,
       stages: () => harness.stages,
       loopGovernor: (state) => Promise.resolve(harness.governor(state)),

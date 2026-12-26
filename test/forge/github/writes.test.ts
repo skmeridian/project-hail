@@ -40,6 +40,21 @@ describe("GitHub merge", () => {
     assert.equal(transport.requests.length, 1);
   });
 
+  it("sends the title and the body of the commit, and none for a rebase", async () => {
+    const message = { commitTitle: "Add a widget (#7)", commitBody: "Head commit: abc" };
+    for (const method of ["squash", "merge", "rebase"] as const) {
+      const { transport, host } = setup();
+      transport.on("PUT", `${R}/pulls/7/merge`, { json: { merged: true, sha: MERGE } });
+      await host.prs.merge(pr, { method, expectedHead: HEAD, ...message });
+      assert.deepEqual(transport.requests[0]?.body, {
+        ...{ sha: HEAD, merge_method: method },
+        ...(method === "rebase"
+          ? {}
+          : { commit_title: message.commitTitle, commit_message: message.commitBody }),
+      });
+    }
+  });
+
   it("refuses an abbreviated expected head before any request", async () => {
     const { transport, host } = setup();
     await assert.rejects(host.prs.merge(pr, { method: "merge", expectedHead: "abc1234" }), (err) =>
@@ -108,7 +123,10 @@ describe("GitHub merge", () => {
       .on("PUT", `${R}/pulls/7/merge`, merged)
       .on("GET", `${R}/pulls/7`, { json: pullJson() })
       .on("GET", /\/pulls\?.*base=feature%2Fwidget/u, { json: [] })
-      .on("DELETE", `${R}/git/refs/heads/feature/widget`, { status: 204 });
+      .onGraphql("repository(owner", () => ({ json: { data: { repository: { id: "R_1" } } } }))
+      .onGraphql("updateRefs", () => ({
+        json: { data: { updateRefs: { clientMutationId: null } } },
+      }));
     const options = { method: "squash", expectedHead: HEAD, deleteBranch: true } as const;
     assert.equal((await free.host.prs.merge(pr, options)).branchDeleted, true);
 
@@ -266,27 +284,46 @@ describe("GitHub comments, labels and reviews: writes", () => {
     assert.deepEqual(transport.requests[0]?.body, { reviewers: ["bob"] });
   });
 
-  it("deletes a branch idempotently and reports a refusal", async () => {
-    const gone = setup();
-    gone.transport
-      .on(
-        "DELETE",
-        `${R}/git/refs/heads/feature/widget`,
-        new HostError("validation", "no ref", 422),
-      )
-      .on("GET", `${R}/git/ref/heads/feature/widget`, new HostError("not_found", "no ref", 404));
-    await gone.host.repo.deleteBranch(repo, "feature/widget");
+  it("deletes a branch only at the expected commit, idempotently, and reports a refusal", async () => {
+    const tipIs = (sha: string | null) => {
+      const made = setup();
+      made.transport
+        .onGraphql("repository(owner", () => ({ json: { data: { repository: { id: "R_1" } } } }))
+        .onGraphql("updateRefs", () => ({
+          json: { data: null, errors: [{ type: "UNPROCESSABLE" }] },
+        }))
+        .on(
+          "GET",
+          `${R}/git/ref/heads/feature/widget`,
+          sha === null
+            ? new HostError("not_found", "no ref", 404)
+            : { json: { ref: "refs/heads/feature/widget", object: { sha } } },
+        );
+      return made;
+    };
+    const gone = tipIs(null);
+    await gone.host.repo.deleteBranch(repo, "feature/widget", HEAD);
+    const sent = gone.transport.writes.map(
+      ({ body }) => (body as { variables: unknown }).variables,
+    );
+    const name = "refs/heads/feature/widget";
+    assert.deepEqual(sent, [{ repo: "R_1", name, expected: HEAD, zero: "0".repeat(40) }]);
 
-    const refused = setup();
-    refused.transport
-      .on("DELETE", `${R}/git/refs/heads/main`, new HostError("validation", "refused", 422))
-      .on("GET", `${R}/git/ref/heads/main`, {
-        json: { ref: "refs/heads/main", object: { sha: BASE } },
-      });
-    await assert.rejects(refused.host.repo.deleteBranch(repo, "main"), (err) => {
-      assert.ok(err instanceof ProtectedBranchRefused);
-      assert.equal(err.kind, "protected_branch");
-      return true;
-    });
+    await assert.rejects(tipIs(BASE).host.repo.deleteBranch(repo, "feature/widget", HEAD), (err) =>
+      isHostError(err, "head_moved"),
+    );
+    await assert.rejects(
+      tipIs(HEAD).host.repo.deleteBranch(repo, "feature/widget", HEAD),
+      (err) => {
+        assert.ok(err instanceof ProtectedBranchRefused);
+        assert.equal(err.kind, "protected_branch");
+        return true;
+      },
+    );
+    const short = setup();
+    await assert.rejects(short.host.repo.deleteBranch(repo, "feature/widget", "abc"), (err) =>
+      isHostError(err, "validation"),
+    );
+    assert.deepEqual(short.transport.requests, []);
   });
 });
