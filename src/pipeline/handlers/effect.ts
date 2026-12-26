@@ -290,7 +290,10 @@ export async function recordFact(
 
 /**
  * Puts `detail` on an effect that `effect()` just settled, under the key that
- * stands in the current mode, flagged in shadow mode.
+ * stands in the current mode.
+ *
+ * Invariant: the flag stays as `effect()` left it. In shadow mode that may
+ * have settled a write that was sent for real before the mode changed.
  */
 export async function describeEffect(
   deps: HandlerDeps,
@@ -300,6 +303,8 @@ export async function describeEffect(
 ): Promise<void> {
   const shadow = writeModeOf(target.host, target.repo) === "shadow";
   const effectKey = shadow ? key.key : await liveKeyOf(deps, key);
-  const stored = shadow ? { ...detail, [SHADOW_FLAG]: true } : detail;
+  const row = await deps.effects.get(key.threadKey, key.kind, effectKey);
+  const sent = !shadow || (row?.state === "confirmed" && !isShadowRow(row));
+  const stored = sent ? detail : { ...detail, [SHADOW_FLAG]: true };
   await deps.effects.confirm(key.threadKey, key.kind, effectKey, stored);
 }

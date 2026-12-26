@@ -6,6 +6,7 @@ import type { Logger } from "../../core/types.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import { SHADOW_EFFECT_FLAG } from "../../forge/writeGuard.js";
 import { MERGE_EFFECT } from "../../pipeline/handlers/mergeIo.js";
+import { servedRepos } from "./startChecks.js";
 
 /** Pull requests of one repository that may still sit in a merge queue with nobody to take them out. */
 export interface LeftBehind {
@@ -51,20 +52,23 @@ export function leftBehind(
 }
 
 /**
- * Warns once per repository, when a worker starts, about pull requests that
- * Hail put into a merge queue before the repository was switched off or
- * removed from the configuration. Hail gave the repository up and may write
- * nothing there, so a person must take them out.
+ * Warns once per repository about pull requests that Hail put into a merge
+ * queue before the repository was switched off or removed from the
+ * configuration. Hail gave the repository up and may write nothing there, so
+ * a person must take them out. The repositories in `told` are left out.
  *
- * Invariant: reads the database and writes one log line; nothing is sent to
- * a code host. A failed read is logged and does not stop the worker.
+ * Invariant: reads the database and writes one log line for each; nothing is
+ * sent to a code host. A failed read is logged and does not stop the worker.
+ *
+ * @returns the repositories with such entries, or null when they could not be read.
  */
 export async function warnLeftBehind(
   db: Queryable,
   config: HailConfig,
   instanceId: string,
   log: Logger,
-): Promise<void> {
+  told: ReadonlySet<string> = new Set(),
+): Promise<ReadonlySet<string> | null> {
   try {
     const { rows } = await db.query<{ thread_key: string; repo_id: string | null }>(
       `SELECT DISTINCT e.thread_key, t.repo_id
@@ -74,14 +78,16 @@ export async function warnLeftBehind(
          AND (e.detail->>$2) IS DISTINCT FROM 'true'`,
       [MERGE_EFFECT, SHADOW_EFFECT_FLAG],
     );
-    if (rows.length === 0) return;
+    if (rows.length === 0) return new Set();
     const leases = await db.query<{ repo_id: string }>(
       "SELECT repo_id FROM repo_ownership WHERE expires_at > now() AND instance_id <> $1",
       [instanceId],
     );
     const followed = rows.map((row) => ({ threadKey: row.thread_key, repoId: row.repo_id }));
     const held = leases.rows.map((row) => row.repo_id);
-    for (const { repo, prs } of leftBehind(config, followed, held)) {
+    const found = leftBehind(config, followed, held);
+    for (const { repo, prs } of found) {
+      if (told.has(repo)) continue;
       log.event("merge.queue_left_behind.warn", {
         repo,
         prs: prs.join(", "),
@@ -91,9 +97,37 @@ export async function warnLeftBehind(
           "Next time set mode: shadow first, and mode: off when the entries are gone.",
       });
     }
+    return new Set(found.map(({ repo }) => repo));
   } catch (error) {
     log.event("merge.queue_left_behind.unreadable", {
       error: error instanceof Error ? error.name : "unknown",
     });
+    return null;
   }
+}
+
+/**
+ * {@link warnLeftBehind} for a worker whose configuration file may change:
+ * called with the configuration at start, and then with what the file says
+ * whenever somebody asked. It looks at start and again when a repository is
+ * no longer served, and names a repository once, until it was served again.
+ */
+export function leftBehindWatch(
+  db: Queryable,
+  instanceId: string,
+  log: Logger,
+): (now: HailConfig) => Promise<void> {
+  let served: readonly string[] | undefined;
+  let told: ReadonlySet<string> = new Set();
+  return async (now) => {
+    const before = served;
+    served = servedRepos(now);
+    const again = new Set(served.map((slug) => slug.toLowerCase()));
+    told = new Set([...told].filter((slug) => !again.has(slug.toLowerCase())));
+    if (before?.every((slug) => served?.includes(slug)) === true) return;
+    const found = await warnLeftBehind(db, now, instanceId, log, told);
+    // Not read: the next call looks again.
+    if (found === null) served = before;
+    else told = found;
+  };
 }

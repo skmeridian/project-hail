@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { createHandlerRegistry } from "../../src/core/handlers.js";
 import { splitOutcome } from "../../src/core/followUps.js";
 import { replanJobWith, runJob } from "../../src/core/jobRunner.js";
-import type { JobRunnerDeps } from "../../src/core/jobRunner.js";
+import type { JobEnd, JobRunnerDeps } from "../../src/core/jobRunner.js";
 import { OwnershipLostError } from "../../src/core/ownershipFence.js";
 import {
   LeaseLostError,
@@ -74,6 +74,14 @@ async function notices(r: Rig) {
   return r.store.list({ states: ["queued"], kinds: ["run.notice"] });
 }
 
+/** Claims a job of another thread, whatever still waits in the queue. */
+async function otherJob(r: Rig): Promise<ClaimedJob> {
+  const { jobId } = await r.store.enqueue(newJob("comment", 2));
+  const claimed = await r.store.claim({ workerId: WORKER });
+  assert.equal(claimed?.job.id, jobId);
+  return claimed;
+}
+
 async function row(r: Rig, id: string) {
   const job = await r.store.get(id);
   assert.ok(job !== null);
@@ -90,6 +98,30 @@ describe("runJob outcome mapping", () => {
     assert.deepEqual(job.outcome, { kind: "done", summary: "reviewed" });
     assert.deepEqual(r.log.names(), ["job.start", "job.done"]);
     assert.deepEqual(r.hookCalls, []);
+  });
+
+  it("tells the metrics hook about every run once, whatever came of it, and survives its throw", async () => {
+    let next: () => ReturnType<Handler> = () => Promise.resolve({ kind: "done", summary: "x" });
+    const r = rig(() => {
+      r.clock.advance(1500);
+      return next();
+    });
+    const ends: JobEnd[] = [];
+    const deps = r.deps({ onJobEnd: (end) => void ends.push(end) });
+    await runJob(deps, await r.claim());
+    next = () => Promise.reject(new TransientError("again"));
+    await runJob(deps, await r.claim());
+    assert.deepEqual(ends, [
+      { kind: "comment", result: "done", durationMs: 1500 },
+      { kind: "comment", result: "retry", durationMs: 1500 },
+    ]);
+
+    next = () => Promise.resolve({ kind: "done", summary: "x" });
+    const throws = () => {
+      throw new Error("invented");
+    };
+    assert.equal(await runJob(r.deps({ onJobEnd: throws }), await otherJob(r)), "done");
+    assert.ok(r.log.names().includes("job.end-hook.failed"));
   });
 
   it("records an ignored outcome without calling the failure hook", async () => {
@@ -636,6 +668,21 @@ describe("runJob retry budget per (thread, head, step)", () => {
     const again = await r.store.claim({ workerId: WORKER, includeKinds: ["run.fixer"] });
     assert.ok(again !== null);
     assert.equal(await runJob(r.deps(), again), "failed");
+  });
+
+  it("does not count waiting for a budget to open again", async () => {
+    let untilReset = true;
+    const r = rig(() => {
+      const opens = new Date(r.clock.now().getTime() + 60_000);
+      return Promise.reject(new RunnersPausedError("used up", opens, { untilReset }));
+    });
+    const budget = new MemoryRetryBudget();
+    await spendOn(r, budget, "aaa111");
+    assert.equal(await budget.read(scope("aaa111"), "not-now"), 0);
+    await r.store.supersedeQueued("octo-org/widgets#1", "test");
+    untilReset = false;
+    await spendOn(r, budget, "bbb222");
+    assert.equal(await budget.read(scope("bbb222"), "not-now"), 1, "another pause is counted");
   });
 
   it("bounds refunded re-queues by count", async () => {

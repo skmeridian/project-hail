@@ -125,6 +125,18 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
+/**
+ * Whether the message of a file tells of an error of the file itself, such as
+ * a hook that failed after the tests. Jest puts the errors of the failed tests
+ * there too, each under a bullet with the name of the test, and names an error
+ * of the file "Test suite failed to run". Vitest writes only the file's own.
+ */
+function hasOwnError(message: unknown): boolean {
+  if (typeof message !== "string") return false;
+  const plain = message.replace(/\p{Cc}\[[\d;]*m/gu, "").trim();
+  return plain !== "" && (!plain.startsWith("●") || plain.includes("● Test suite failed to run"));
+}
+
 function parseJestJson(text: string): TestReport | null {
   let root: unknown;
   try {
@@ -149,7 +161,9 @@ function parseJestJson(text: string): TestReport | null {
       return [{ path: places, places, outcome: "failed" }];
     }
     const failed = entries.some((entry) => isRecord(entry) && entry["status"] === "failed");
-    if (file["status"] === "failed" && !failed) otherFailures = true;
+    if ((file["status"] === "failed" && !failed) || hasOwnError(file["message"])) {
+      otherFailures = true;
+    }
     return entries.flatMap((entry): ReportedTest[] => {
       if (!isRecord(entry) || typeof entry["title"] !== "string") return [];
       const { status } = entry;

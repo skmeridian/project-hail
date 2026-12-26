@@ -3,7 +3,7 @@ import type { IngestResult } from "../core/types.js";
 import { HostError, deliveryOf, jobOf } from "../forge/types.js";
 import type { NormalisedEvent, WebhookSource } from "../forge/types.js";
 import { errorName, jsonResponse } from "./respond.js";
-import type { HandleWebhook, WebhookDeps, WebhookRequest } from "./types.js";
+import type { DeliveryResult, HandleWebhook, WebhookDeps, WebhookRequest } from "./types.js";
 
 /**
  * `/webhook/<forgeId>`, with an optional trailing slash. The forge id is
@@ -54,7 +54,16 @@ export function createWebhookHandler(deps: WebhookDeps): HandleWebhook {
       bytes: request.rawBody.byteLength,
     });
 
+    const ended = (result: DeliveryResult): void => {
+      if (forgeId === undefined || deps.sourceFor(forgeId) === undefined) return;
+      try {
+        deps.onDelivery?.(forgeId, result);
+      } catch (error) {
+        log.event("webhook.hook.failed", { error: errorName(error) });
+      }
+    };
     const reject = (status: number, reason: string, headers?: Record<string, string>) => {
+      ended(reason === "verification_failed" ? "unverified" : "refused");
       log.event("webhook.rejected", { status, reason });
       return jsonResponse(status, { status: "rejected", reason }, headers);
     };
@@ -80,11 +89,13 @@ export function createWebhookHandler(deps: WebhookDeps): HandleWebhook {
     try {
       event = source.parse(request.rawBody, request.headers);
     } catch (error) {
+      ended("malformed");
       const kind = error instanceof HostError ? error.kind : errorName(error);
       log.event("webhook.rejected", { status: 400, reason: "malformed", error: kind });
       return jsonResponse(400, { status: "rejected", reason: "malformed" });
     }
     if (event === null) {
+      ended("ignored");
       log.event("webhook.ignored");
       return jsonResponse(200, { status: "ignored" });
     }
@@ -92,6 +103,7 @@ export function createWebhookHandler(deps: WebhookDeps): HandleWebhook {
     let result: IngestResult;
     try {
       if (!(await deps.serves(event.repo))) {
+        ended("ignored");
         log.event("repo.unconfigured.warn", {
           repo: event.repo.slug,
           delivery: event.deliveryId,
@@ -104,6 +116,7 @@ export function createWebhookHandler(deps: WebhookDeps): HandleWebhook {
         [jobOf(event)],
       );
     } catch (error) {
+      ended("unavailable");
       log.event("webhook.store_unavailable", {
         delivery: event.deliveryId,
         error: errorName(error),
@@ -121,6 +134,7 @@ export function createWebhookHandler(deps: WebhookDeps): HandleWebhook {
       repo: event.repo.slug,
       ms: deps.clock.now().getTime() - started,
     };
+    ended(result.duplicate ? "duplicate" : "accepted");
     if (result.duplicate) {
       log.event("webhook.duplicate", fields);
       return jsonResponse(200, { status: "duplicate" });

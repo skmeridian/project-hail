@@ -1,0 +1,1 @@
+Fixed: Hail takes its own entry out of a merge queue also while its writes are paused after a rate limit. It waited until the pause ended, and the queue could merge meanwhile. While everything is paused, or the hourly limit is spent, it still waits.
