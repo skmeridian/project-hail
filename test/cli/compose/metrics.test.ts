@@ -291,9 +291,9 @@ describe("metrics for a scrape", () => {
       const usual = configOf({ exporter: "prometheus" });
       const config = { ...usual, notices: { ...usual.notices, stop_reminder: after } };
       const { reporting, opened } = setup({ exporter: "prometheus" }, { config });
-      const asked: unknown[][] = [];
+      const asked: (readonly unknown[])[] = [];
       reporting.start({
-        query: (text: string, values: unknown[] = []) => {
+        query: (text: string, values: readonly unknown[] = []) => {
           if (!text.includes("command_consent")) return Promise.resolve({ rows: [], rowCount: 0 });
           asked.push(values);
           return Promise.resolve({ rows: [{ count: 3 }], rowCount: 1 } as never);
