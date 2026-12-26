@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
-import { configFor, routeRepo } from "../../config/resolve.js";
+import { configFor } from "../../config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifacts.js";
 import { createBreakerStore } from "../../core/breakerStore.js";
@@ -13,6 +13,7 @@ import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../.
 import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
 import type { CodeHost, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
@@ -242,7 +243,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     return found === null ? null : toAgentRepoSettings(config, found, reviewer);
   };
   const assertShadow = (repo: RepoRef): void => {
-    if (routeRepo(config, repo.slug) !== "shadow") {
+    // The guard's own answer: a worker that started live may have been taken down to shadow.
+    if (writeModeOf(forges.get(repo.forgeId), repo) !== "shadow") {
       throw new AgentPortUnavailableError(
         "the fix role for a repository that is not in shadow mode",
       );

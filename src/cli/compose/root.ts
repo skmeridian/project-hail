@@ -19,7 +19,7 @@ import { createRepoOwnershipStore } from "../../core/ownershipPg.js";
 import { PgJobStore } from "../../core/queue.js";
 import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
-import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
+import type { Handler, HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
@@ -43,7 +43,7 @@ import { expiredWaitsSweep } from "./expiredWaits.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
-import { followRemovals } from "./configNow.js";
+import { followStops } from "./configNow.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
@@ -51,7 +51,7 @@ import { composeScans } from "./scans.js";
 import { assertRootIsolation, warnUncheckedFixes } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
-import { warnLeftBehind } from "./queueLeftBehind.js";
+import { leftBehindWatch } from "./queueLeftBehind.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
@@ -109,14 +109,18 @@ function loose(db: Queryable): {
   return { query: (text, values) => db.query(text, values as readonly SqlParam[]) };
 }
 
-/** Wraps a registry so that `after` runs when any handler ends, however it ends. */
-function flushingRegistry(after: () => Promise<void>): HandlerRegistry {
+/** A registry whose handlers run inside `around`, and after which `after` runs, however they end. */
+function jobRegistry(
+  around: (handler: Handler) => Handler,
+  after: () => Promise<void>,
+): HandlerRegistry {
   const inner = createHandlerRegistry();
   return {
     register: (kind, handler) => {
+      const run = around(handler);
       inner.register(kind, async (ctx) => {
         try {
-          return await handler(ctx);
+          return await run(ctx);
         } finally {
           await after();
         }
@@ -162,7 +166,15 @@ export async function composeWorker(
   await assertRootIsolation(config, options);
   warnUncheckedFixes(config, options);
 
-  const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
+  const { configOrigin: origin, warn } = options;
+  const { log, forges, modes, db, protect, secrets } = await composeBase(
+    config,
+    runtime,
+    options,
+    origin === undefined
+      ? undefined
+      : (logger) => followStops(config, { origin, files: runtime.files }, { log: logger, warn }),
+  );
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -192,13 +204,14 @@ export async function composeWorker(
     slug,
   }));
   const identities = repoIdentities(forges, repos, log);
-  const { configOrigin: origin, warn } = options;
-  const following =
-    origin === undefined
-      ? {}
-      : { configNow: followRemovals(config, { origin, files: runtime.files }, { log, warn }) };
+  const leftBehind = leftBehindWatch(db, instanceId, log);
+  const configNow = async (): Promise<HailConfig> => {
+    const now = await modes.current.reread();
+    await leftBehind(now);
+    return now;
+  };
   const decide = (repo: RepoRef): Promise<OwnershipDecision> =>
-    ownershipOf({ config, ...following, forges, ownership, identities, instanceId }, repo);
+    ownershipOf({ config, configNow, forges, ownership, identities, instanceId }, repo);
   const state = createStateStores(db, forges, fence);
   const effects = new PgEffectLedger(db, { fence });
   const closeAndThrow = async (error: unknown): Promise<never> => {
@@ -229,8 +242,7 @@ export async function composeWorker(
   const waits = new PgWaitStore(db, { fence });
   const runtimeConfig = new PgRuntimeConfigStore(db);
   const deps = composeHandlerDeps({
-    config,
-    ...following,
+    ...{ config, configNow, modes },
     forges,
     stores: {
       jobs,
@@ -264,7 +276,7 @@ export async function composeWorker(
       },
     },
   });
-  const registry = registerHandlers(deps, {}, flushingRegistry(flush));
+  const registry = registerHandlers(deps, {}, jobRegistry(modes.pinned, flush));
 
   const ttlMs = parseDuration(config.routing.lease_ttl);
   const lease = { instanceId, ttlMs };
@@ -291,7 +303,7 @@ export async function composeWorker(
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
         }
-        await warnLeftBehind(db, config, instanceId, log);
+        await leftBehind(config);
         // Renewal is a convenience, not a guard: every job and every write reads the lease again.
         const renew = (): void => {
           if (released) return;

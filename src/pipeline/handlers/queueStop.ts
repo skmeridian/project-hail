@@ -11,7 +11,7 @@ import { leaveQueueAfterStop, writeModeOf } from "../../forge/writeGuard.js";
 import type { QueueStop } from "../../forge/writeGuard.js";
 import { buildNotice } from "../notices.js";
 
-import { ownership } from "./common.js";
+import { ownership, ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import { liveKeyOf } from "./effect.js";
 import type { GateDeps } from "./gateFacts.js";
@@ -198,7 +198,7 @@ async function remove(
 ): Promise<"asked" | "not-owned"> {
   const { host, pr, repo, epoch } = scope;
   const head = row.head ?? row.key;
-  let lost = false;
+  let lost: "for-good" | "for-now" | null = null;
   try {
     const done = await deps.effects.once(
       ctx.job.threadKey,
@@ -207,7 +207,7 @@ async function remove(
       async () => {
         const grant = await ownership(deps, repo);
         if (!grant.allowed || grant.epoch !== epoch) {
-          lost = true;
+          lost = !grant.allowed && grant.notNow === true ? "for-now" : "for-good";
           throw new EffectNotSentError("the repository's ownership changed before the write");
         }
         if ((await readOwner(deps, scope, row)) !== "hail") {
@@ -223,7 +223,9 @@ async function remove(
     );
     if (!done.ran && done.leaseLost === true) throw new LeaseLostError();
   } catch (error) {
-    if (lost) return "not-owned";
+    // Ended here, the entry would have nobody to take it out.
+    if (lost === "for-now") throw ownershipLost();
+    if (lost === "for-good") return "not-owned";
     if (isLeaseNotHeld(error) || isHostError(error, "rate_limited")) throw error;
     ctx.log.event("merge.queue_leave_failed", { head, stop });
   }

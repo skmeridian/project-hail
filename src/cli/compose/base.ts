@@ -4,7 +4,10 @@ import { createLogger } from "../../core/log.js";
 import type { Logger } from "../../core/types.js";
 import type { ForgeRegistry } from "../../forge/types.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
+import { fixedConfig } from "./configNow.js";
+import type { ConfigNow } from "./configNow.js";
 import { composeForges } from "./forges.js";
+import { JobModes } from "./jobModes.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeSecrets } from "./secrets.js";
@@ -19,6 +22,8 @@ export interface ProcessBase {
   readonly log: Logger;
   /** The guarded code host of every forge a served repository lives on. */
   readonly forges: ForgeRegistry;
+  /** Where the guard of `forges` gets the write mode of a repository. */
+  readonly modes: JobModes;
   /** Checked: its schema is exactly the one this build ships. The caller closes it. */
   readonly db: Db;
   /** Registers one more value for redaction. */
@@ -109,6 +114,7 @@ export async function composeStore(
 /**
  * Builds what the worker and the scheduled commands share: secrets, the
  * logger, the guarded code hosts and a database whose schema was checked.
+ * With `follow`, the write mode follows the configuration file downwards.
  *
  * Invariants:
  * - The database URL and every declared secret are registered for redaction
@@ -121,16 +127,19 @@ export async function composeBase(
   config: HailConfig,
   runtime: HostRuntime,
   options: { readonly schema?: string } = {},
+  follow: (log: Logger) => ConfigNow = () => fixedConfig(config),
 ): Promise<ProcessBase> {
   const logging = composeLogging(config, runtime, options);
   const { log, secrets } = logging;
-  const forges = await composeForges(config, {
-    ...{ secrets, log },
-    ...{ fetch: runtime.fetch, clock: runtime.clock },
-  });
+  const modes = new JobModes(config, follow(log), log);
+  const forges = await composeForges(
+    config,
+    { secrets, log, fetch: runtime.fetch, clock: runtime.clock },
+    modes.of,
+  );
   const db = await logging.openDb();
   return {
-    ...{ log, forges, db },
+    ...{ log, forges, modes, db },
     secrets: secrets.registry,
     protect: (value) => {
       secrets.protect(value);

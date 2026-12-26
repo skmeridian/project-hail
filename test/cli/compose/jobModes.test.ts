@@ -1,0 +1,305 @@
+// A worker that started with a live repository, and the configuration file that takes the
+// repository down to shadow mode while the worker runs. The handlers, the write guard and the
+// mode source are the real ones; the code host, the stores and the agent are fakes.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { followStops } from "../../../src/cli/compose/configNow.js";
+import { composeForges } from "../../../src/cli/compose/forges.js";
+import { JobModes } from "../../../src/cli/compose/jobModes.js";
+import { composeSecrets } from "../../../src/cli/compose/secrets.js";
+import { parseConfig } from "../../../src/config/parse.js";
+import { splitOutcome } from "../../../src/core/followUps.js";
+import { RunnersPausedError } from "../../../src/core/types.js";
+import type { JobKind } from "../../../src/core/types.js";
+import type { HandlerDeps, OwnershipGrant } from "../../../src/pipeline/handlers/deps.js";
+import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
+import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
+import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
+import { REVIEW_POST_EFFECT } from "../../../src/pipeline/handlers/reviewPost.js";
+import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
+import { minimal } from "../../config/fixtures.js";
+import { FakeClock } from "../../fakes/clock.js";
+import { FakeConfigFiles } from "../../fakes/configFiles.js";
+import { MemoryLogger } from "../../fakes/logger.js";
+import { createStageHarness } from "../../pipeline/handlers/stageHarness.js";
+import { answer, THREAD, world } from "../../pipeline/handlers/support.js";
+import type { World } from "../../pipeline/handlers/support.js";
+import { memoryFetch } from "../support.js";
+
+const REPO = { forgeId: "main", slug: "octo-org/widgets" };
+const TOKEN = "invented-bot-credential-value";
+type Mode = "live" | "shadow" | "off";
+
+const fileOf = (mode: Mode): string =>
+  JSON.stringify(
+    minimal({
+      secrets: { bot: "env:HAIL_BOT_CREDENTIAL" },
+      forges: {
+        main: {
+          ...{ kind: "github", auth: { type: "token", token: "${secret:bot}" }, bot_id: "4000" },
+          webhook: { enabled: false },
+          polling: { enabled: true },
+        },
+      },
+      repos: { [REPO.slug]: { mode } },
+    }),
+  );
+
+/** The modes of a process that started with `first`, and the file a person edits. */
+function modesFrom(first: Mode) {
+  const file = { text: fileOf(first), reads: 0, onRead: (): void => undefined };
+  const log = new MemoryLogger();
+  const config = parseConfig(JSON.parse(file.text));
+  const readText = (): Promise<string> => {
+    file.reads += 1;
+    file.onRead();
+    return Promise.resolve(file.text);
+  };
+  const origin = { kind: "file", path: "hail.config.yaml", chosenBy: "option" } as const;
+  const warn = (): void => undefined;
+  const modes = new JobModes(
+    config,
+    followStops(config, { origin, files: { readText } }, { log, warn }),
+    log,
+  );
+  const set = (mode: Mode): void => void (file.text = fileOf(mode));
+  /** What composition answers while the lease is held. */
+  const mayAct = async (): Promise<OwnershipGrant> => {
+    await modes.current.reread();
+    return modes.outlived(REPO) ? { allowed: false, notNow: true } : { allowed: true, epoch: 1 };
+  };
+  return { modes, config, file, log, set, mayAct };
+}
+
+/** Lets a harness take its mode from `modes`, as the composed write guard does. */
+function follow(harness: { mode: string }, modes: JobModes): void {
+  Object.defineProperty(harness, "mode", { get: () => modes.of(REPO) });
+}
+
+const PASS = answer((request) => ({
+  ...{ verdict: "pass", head: request.headSha, summary: "Looks right.", findings: [] },
+}));
+
+function reviewing(first: Mode) {
+  const m = modesFrom(first);
+  const w: World = world();
+  follow(w.harness, m.modes);
+  const deps: HandlerDeps = { ...w.deps, mayAct: m.mayAct };
+  const run = (payload = {}) =>
+    m.modes.pinned(createReviewHandler(deps))(w.context("run.internal-review", payload));
+  const would = () => w.log.events.filter(({ name }) => name === "effect.would").length;
+  const posts = () => w.effects.get(THREAD, REVIEW_POST_EFFECT, w.head());
+  return { ...m, w, run, would, posts };
+}
+
+describe("live at the start, shadow in the file while a job runs", () => {
+  it("between a review and its posting: nothing is sent, and the job starts over in shadow mode", async () => {
+    const s = reviewing("live");
+    s.w.agents.script((runner, request) => {
+      s.set("shadow");
+      return PASS(runner, request);
+    }, PASS);
+    await assert.rejects(s.run(), RunnersPausedError);
+    assert.deepEqual([s.w.host.writes(), s.would()], [[], 0]);
+    assert.equal(await s.posts(), null, "nothing says that the review was posted");
+    assert.deepEqual(
+      s.log.events.filter(({ name }) => name === "repo.mode-changed").map(({ fields }) => fields),
+      [{ repo: REPO.slug, from: "live", to: "shadow" }],
+    );
+
+    await s.run();
+    assert.deepEqual(s.w.host.writes(), []);
+    assert.ok(s.would() > 0, "now it is a job of shadow mode");
+    assert.equal((await s.posts())?.detail?.["shadow"], true);
+  });
+
+  it("at any moment: nothing is sent after it, and only what was sent is on record as sent", async () => {
+    let moments = 0;
+    let sentFirst = 0;
+    for (let after = 1; after < 100; after += 1) {
+      const s = reviewing("live");
+      s.w.agents.script(PASS, PASS);
+      let sent: number | null = null;
+      s.file.onRead = () => {
+        if (s.file.reads !== after || sent !== null) return;
+        s.set("shadow");
+        sent = s.w.host.writes().length;
+      };
+      let ended = false;
+      await s.run().then(
+        () => (ended = true),
+        (error: unknown) => {
+          assert.ok(error instanceof RunnersPausedError, `${String(after)}: ${String(error)}`);
+        },
+      );
+      if (sent === null) break;
+      moments += 1;
+      assert.equal(s.w.host.writes().length, sent, `a write after read ${String(after)}`);
+      const row = await s.posts();
+      if (after === 1) {
+        // Changed before the job knew its mode: it is a job of shadow mode as a whole.
+        assert.deepEqual([ended, row?.detail?.["shadow"]], [true, true]);
+        continue;
+      }
+      assert.equal(s.would(), 0, "a job that was told live never pretends");
+      assert.equal(row?.state === "confirmed", s.w.posted().length === 1, String(after));
+      assert.notEqual(row?.detail?.["shadow"], true);
+      if (ended) sentFirst += 1;
+    }
+    assert.ok(moments >= 4, `only ${String(moments)} moments were tried`);
+    assert.ok(sentFirst < moments, "no moment stopped the job");
+  });
+
+  it("the check before a request stands alone, for a write nobody asked ownership for", async () => {
+    const m = modesFrom("live");
+    const net = memoryFetch();
+    const secrets = composeSecrets(m.config, {
+      ...{ env: { HAIL_BOT_CREDENTIAL: TOKEN }, files: new FakeConfigFiles() },
+      now: () => new Date(0),
+    });
+    const log = new MemoryLogger();
+    const clock = new FakeClock();
+    const forges = await composeForges(
+      m.config,
+      { secrets, fetch: net.fetch, clock, log },
+      m.modes.of,
+    );
+    const post = () =>
+      forges.get("main").comments.post({ kind: "pr", repo: REPO, number: 7 }, "hello");
+    const ctx = world().context("run.notice");
+    const job = m.modes.pinned(async () => {
+      assert.equal(m.modes.of(REPO), "live");
+      m.set("shadow");
+      await post();
+      return { kind: "done", summary: "posted" };
+    });
+    await assert.rejects(job(ctx), RunnersPausedError);
+    assert.deepEqual([net.seen, log.names().includes("effect.would")], [[], false]);
+    // Outside that job the same host is in shadow mode by now.
+    await post();
+    assert.deepEqual([net.seen, log.names().includes("effect.would")], [[], true]);
+  });
+});
+
+describe("from shadow back to live in one running worker", () => {
+  it("a job of shadow mode stays one; its commit is never taken for a pushed one", async () => {
+    const s = reviewing("live");
+    const commit = "c".repeat(40);
+    s.w.unpushedCheckouts.commits.set(commit, {
+      files: [{ path: "src/fixed.ts", status: "modified" }],
+      diff: "diff --git a/src/fixed.ts b/src/fixed.ts\n",
+    });
+    const remote = s.w.head();
+    const { payload } = unpushedReviewJob(THREAD, remote, commit);
+    s.set("shadow");
+    s.w.agents.script((runner, request) => {
+      s.set("live");
+      return PASS(runner, request);
+    }, PASS);
+    assert.equal((await s.run(payload)).reason, "shadow-to-gate");
+    assert.deepEqual(s.w.host.writes(), []);
+    assert.deepEqual(
+      s.w.verdicts.rows.map((row) => [row.headSha, row.detail["shadow"]]),
+      [[commit, true]],
+    );
+
+    // The next job is live: it leaves the commit behind and plans the real head.
+    const left = await s.run(payload);
+    assert.equal(left.reason, "unpushed-left");
+    assert.deepEqual(splitOutcome(left)?.followUps[0]?.payload, { headSha: remote });
+    assert.equal(s.w.agents.calls.length, 1, "nobody was asked about it again");
+
+    // And the pull request itself is reviewed and posted, as if there had been no shadow run.
+    assert.equal((await s.run()).reason, "review-pass");
+    assert.equal(s.w.agents.calls.at(-1)?.request.headSha, remote);
+    assert.equal(s.w.posted().length, 1);
+    assert.ok(!s.w.posted()[0]?.includes(commit));
+  });
+
+  it("a worker that started in shadow mode never becomes live", async () => {
+    const m = modesFrom("shadow");
+    m.set("live");
+    await m.modes.current.reread();
+    assert.equal(m.modes.of(REPO), "shadow");
+  });
+});
+
+describe("Hail's own entry in the merge queue when the file goes down to shadow", () => {
+  /** Hail queued a pull request a minute ago, in a worker that started live. */
+  async function queued() {
+    const m = modesFrom("live");
+    const off = { internal: "off", external: "off" } as const;
+    const h = createStageHarness(
+      { stages: off },
+      () => ({ mayAct: m.mayAct }),
+      (stage) => ({
+        "run.merge": () => m.modes.pinned(gateHandler(stage(), mergeHandler(stage()))),
+      }),
+    );
+    follow(h, m.modes);
+    h.mergeConfig = { ...h.mergeConfig, mode: "queue" };
+    const pr = h.addOptedInPr();
+    h.host.enableMergeQueue(pr.ref.repo, pr.baseBranch);
+    await h.run(h.jobFor("pr.labeled", pr.ref));
+    const key = h.threadKey(pr.ref);
+    const look = async () => {
+      const kinds: JobKind[] = ["run.merge", "run.notice"];
+      await h.store.supersedeQueued(key, "test", kinds);
+      const payload = { headSha: pr.headSha, execute: true };
+      return h.run(h.jobFor("run.merge", pr.ref, payload, "execute"));
+    };
+    assert.equal((await look()).job.outcome?.reason, "merge-enqueued");
+    h.clock.advance(60_000);
+    const inQueue = async () => (await h.host.need("mergeQueue").entry(pr.ref)) !== null;
+    const row = () => h.effects.get(key, MERGE_EFFECT, pr.headSha);
+    const before = h.host.writes().length;
+    const sent = () =>
+      h.host
+        .writes()
+        .slice(before)
+        .map(({ op }) => op);
+    return { ...m, h, look, inQueue, row, sent };
+  }
+
+  it("is taken out at the next look, and that is the only write", async () => {
+    const s = await queued();
+    s.set("shadow");
+    assert.equal((await s.look()).job.outcome?.reason, "shadow");
+    assert.deepEqual(
+      [await s.inQueue(), s.sent(), await s.row()],
+      [false, ["mergeQueue.dequeue"], null],
+    );
+  });
+
+  it("is taken out by the next job when the file changes in the middle of any other stop", async () => {
+    let handedBack = 0;
+    for (let after = 1; after < 60; after += 1) {
+      const s = await queued();
+      s.h.world.killSwitch = true;
+      const from = s.file.reads;
+      let changed = false;
+      s.file.onRead = () => {
+        if (changed || s.file.reads - from !== after) return;
+        changed = true;
+        s.set("shadow");
+      };
+      const { result, job } = await s.look();
+      if (!changed) break;
+      assert.notEqual(job.outcome?.reason, "not-owned", "nobody would look at the entry again");
+      if (result === "requeued") {
+        handedBack += 1;
+        assert.equal(await s.inQueue(), true);
+        s.h.clock.advance(60_000);
+        await s.look();
+      }
+      assert.deepEqual(
+        [await s.inQueue(), s.sent()],
+        [false, ["mergeQueue.dequeue"]],
+        String(after),
+      );
+    }
+    assert.ok(handedBack > 0, "no moment handed the job back");
+  });
+});
