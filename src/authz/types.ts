@@ -29,7 +29,7 @@ export type Readable<T> =
 export interface Account {
   /** The forge's immutable account id, as an opaque string. Compared exactly. */
   readonly id: string;
-  /** The current login. Display only; never compared. */
+  /** The current login. For display; it never grants anything. */
   readonly login: string;
   /** True when the forge marks the account as a bot, app or service account. */
   readonly isBot?: boolean;
@@ -129,6 +129,11 @@ export interface RoleSources {
    * forge marks as a bot is treated the same without being listed.
    */
   readonly botIds: readonly string[];
+  /**
+   * The logins of those accounts, where they are configured. The one use of a
+   * login here, and it only takes away: a match has no role.
+   */
+  readonly botLogins?: readonly string[];
   /** Role per forge permission level, or null when the forge permission is not a source. */
   readonly forgePermission: Readonly<Record<ForgePermission, Role>> | null;
   /** Teams or groups that grant a role. Empty: team membership is not a source. */

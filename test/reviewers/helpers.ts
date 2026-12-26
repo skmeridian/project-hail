@@ -2,6 +2,7 @@ import type {
   Actor,
   CodeHost,
   Comment,
+  EditState,
   ForgeIdentity,
   PrRef,
   Review,
@@ -127,13 +128,16 @@ export function account(login: string): ReviewerAccount {
 let seq = 0;
 const nextId = (): string => String(++seq);
 
+/** A comment as GitHub reports it: `updated` is when its own author changed it, if they did. */
 export function comment(login: string, body: string, minute: number, updated?: number): Comment {
   return {
     id: nextId(),
     author: actor(login),
     body,
     createdAt: at(minute),
-    ...(updated === undefined ? {} : { updatedAt: at(updated) }),
+    updatedAt: at(updated ?? minute),
+    edited: updated !== undefined,
+    lastEditor: updated === undefined ? null : actor(login),
   };
 }
 
@@ -141,14 +145,17 @@ export function review(
   login: string,
   state: Review["state"],
   minute: number,
-  extra: { body?: string; commit?: string } = {},
-): Review {
+  extra: { body?: string; commit?: string } & EditState = {},
+): Review & EditState {
   return {
     id: nextId(),
     author: actor(login),
     state,
     body: extra.body ?? "",
     submittedAt: at(minute),
+    edited: extra.edited ?? false,
+    ...(extra.lastEditor === undefined ? {} : { lastEditor: extra.lastEditor }),
+    ...(extra.minimized === undefined ? {} : { minimized: extra.minimized }),
     ...(extra.commit === undefined ? {} : { commit: extra.commit }),
   };
 }

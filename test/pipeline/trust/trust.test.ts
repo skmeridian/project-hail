@@ -12,6 +12,7 @@ import {
   readCommands,
 } from "../../../src/pipeline/trust.js";
 import type { Account, BodyProvenance, TrustPolicy } from "../../../src/pipeline/trust.js";
+import { assertLinear } from "../../util/growth.js";
 
 const policy: TrustPolicy = {
   trustedAuthors: [
@@ -287,6 +288,21 @@ describe("assessBody: parsing", () => {
       "see bot:hold-merge in the guide",
     ].join("\n");
     assert.deepEqual(assessBody(body(text), policy).holds, []);
+  });
+
+  it("reads several markers on a line, and none without an end", () => {
+    const evidence = (text: string): readonly string[] =>
+      assessBody(body(text, { lastEditor: bob }), policy).requiredEvidence;
+    const [a, b] = ["<!--bot:require-evidence a-->", '<!-- bot:require-evidence\tx "b" y -->'];
+    assert.deepEqual(evidence(`${a} and ${b}`), ["a", "b"]);
+    assert.deepEqual(evidence(`${a} <!-- bot:require-evidence c`), ["a"]);
+    assert.deepEqual(evidence("<!-- bot:require-evidence-of c -->"), []);
+  });
+
+  it("reads a description in time that grows with its length", () => {
+    const read = (text: string) => assessBody(body(text, { lastEditor: bob }), policy);
+    const tag = "bot:require-evidence";
+    assertLinear(read, [`<!-- ${tag} `, `<!-- ${tag} "`, `<!-- ${tag} a -->`, "<!-- ", "<!--\t"]);
   });
 
   it("reads required evidence and ignores empty requirements", () => {

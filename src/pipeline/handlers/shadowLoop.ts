@@ -8,7 +8,15 @@ import type { NewJob, VerdictRecord } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone, recordFact, SHADOW_FLAG, standingRow } from "./effect.js";
+import {
+  isDone,
+  markDone,
+  recordFact,
+  recordShadow,
+  SHADOW_FLAG,
+  shadowText,
+  standingRow,
+} from "./effect.js";
 import { WOULD_RESOLVE_EFFECT } from "./fixAfter.js";
 import type { Pushed } from "./fixPush.js";
 import { gateDepsOf } from "./gateFacts.js";
@@ -25,6 +33,9 @@ import { nextStageKind, stopNotice, stopWith } from "./shared.js";
  * head: `{ commit }`, where null is a commit that was too large to store.
  */
 export const FIX_SHADOWED_EFFECT = "fix-shadowed";
+
+/** The effect row with the fixer's summary of a round on a commit of shadow mode. Keyed by the commit it started from. */
+export const SHADOW_FIX_SUMMARY_EFFECT = "shadow-fix-summary";
 /** The record that a person's instruction covers every blocking finding of a commit, keyed by that commit. */
 const SHADOW_ACCEPTED_EFFECT = "shadow-accepted";
 /** What the secret scan of the whole change found at a commit, keyed by that commit: `{ outcome }`. */
@@ -224,6 +235,21 @@ const rowAt = (
 ) => ({
   ...{ threadKey, kind, key, head },
 });
+
+/**
+ * Keeps what the fixer said about `commit`. A live run would have posted it.
+ * Here nothing can be posted about a commit that nobody can see, not even as
+ * a write that is held back, so it has a row of its own.
+ */
+export async function keepFixSummary(
+  deps: AgentStepDeps,
+  scene: Scene,
+  commit: string,
+  summary: string,
+): Promise<void> {
+  const row = rowAt(scene, SHADOW_FIX_SUMMARY_EFFECT, commit);
+  await recordShadow(deps.kit, row, shadowText(summary));
+}
 
 /** Records that every blocking finding of the review of `commit` was declined on a trusted instruction. */
 export async function markAccepted(deps: AgentStepDeps, scene: Scene, commit: string) {
