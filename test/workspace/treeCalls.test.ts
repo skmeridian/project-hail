@@ -359,7 +359,10 @@ describe("host git in a tree with other repositories in it", () => {
       await quiet("an open conflict", async () => {
         const theirs = await root.git.text(["rev-parse", "main"], { cwd: origin.seed });
         const open = await rig.host.openConflict(ws, theirs);
-        assert.deepEqual(open.files, [{ path: "sub", text: null }]);
+        assert.deepEqual(
+          open.files.map(({ path: file, text }) => [file, text]),
+          [["sub", null]],
+        );
         const outcome = await rig.host.concludeMerge(ws);
         assert.ok(outcome.kind === "unresolved");
         assert.deepEqual([...outcome.reasons].sort(), ["not-text", "outside-conflict"]);
