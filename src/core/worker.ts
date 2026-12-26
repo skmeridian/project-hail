@@ -1,5 +1,5 @@
 import { claimableKinds } from "./handlers.js";
-import { DEFAULT_HEARTBEAT_MS, LOG_LOST, runJob } from "./jobRunner.js";
+import { DEFAULT_HEARTBEAT_MS, LogLostError, runJob } from "./jobRunner.js";
 import type { FailureNoticeOf, JobRunnerDeps } from "./jobRunner.js";
 import type { HeadReader, RetryBudgetStore } from "./retryBudget.js";
 import { errorText } from "./retry.js";
@@ -407,7 +407,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
     stop(stopOptions): void {
       loop.stop();
       if (stopOptions?.abortInFlight === true) {
-        shutdown.abort(stopOptions.logLost === true ? LOG_LOST : undefined);
+        shutdown.abort(stopOptions.logLost === true ? new LogLostError() : undefined);
       } else if (!ended && options.shutdownGraceMs !== undefined && graceTimer === undefined) {
         graceTimer = clock.setTimer(() => {
           shutdown.abort();

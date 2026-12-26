@@ -59,7 +59,13 @@ export {
 export type { FailureNoticeOf, FreshHead, HeadBoundFields, ReplanJobOf } from "./jobEndings.js";
 
 /** The reason of a shutdown signal whose worker stops because it cannot write its log. */
-export const LOG_LOST = "log-lost";
+export class LogLostError extends Error {
+  override readonly name = "LogLostError";
+
+  constructor() {
+    super("the worker cannot write its log");
+  }
+}
 
 /** Dependencies of {@link runJob}. */
 export interface JobRunnerDeps {
@@ -114,7 +120,7 @@ export interface JobRunnerDeps {
    * Aborted when in-flight work must stop because the worker is shutting
    * down. A job interrupted this way goes back to the queue with its attempt
    * refunded; being interrupted is not the job's fault. With the reason
-   * {@link LOG_LOST} that holds only {@link LOG_LOST_FREE} times.
+   * {@link LogLostError} that holds only {@link LOG_LOST_FREE} times.
    */
   readonly shutdown?: AbortSignal;
 }
@@ -427,7 +433,7 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
   const interrupted =
     deps.shutdown?.aborted === true && classifyError(cause).retryClass === "fatal";
   let lostLog: RetryScope | null = null;
-  if (interrupted && deps.shutdown?.reason === LOG_LOST) {
+  if (interrupted && deps.shutdown?.reason instanceof LogLostError) {
     // This one repeats by itself when a supervisor restarts the worker. What cannot be counted counts.
     const stops = await logLostScope(job, deps.headReader);
     let before = LOG_LOST_FREE;
