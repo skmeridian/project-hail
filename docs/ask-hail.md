@@ -57,6 +57,8 @@ Then ask, for example, "Where are we with the pull requests in Hail?" or "Why ha
 
 Tried once by hand on Linux on 2026-12-25, with the skill in the repository and an invented database: Claude Code 2.1.358, codex-cli 0.180.0 and Grok 1.0.116. Codex runs commands in a sandbox without a network, so it needs `sandbox_workspace_write.network_access = true` to reach the database.
 
+The fields `doing` and `worker` were tried on 2026-12-26 in the same way: Claude Code and Codex read them correctly. Grok gave no answer within the time limit of the trial (at most 165 seconds), so they are not confirmed for it.
+
 ### Why a skill and not an MCP server
 
 This is a choice. Hail has no MCP server today.
