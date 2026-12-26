@@ -14,7 +14,7 @@ import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
 import { stoppableStep } from "./runWatch.js";
-import { scanHandler } from "./scan.js";
+import { scanHandler } from "./scanStep.js";
 import { checksHandler } from "./wake.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
