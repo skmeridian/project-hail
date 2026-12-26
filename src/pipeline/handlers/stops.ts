@@ -16,6 +16,7 @@ import { commandFactsReader, commandsIn, judgeCommand } from "./commandRead.js";
 import type { CommandName } from "./commandRead.js";
 import { isAnswered, noteAnswer } from "./commandTime.js";
 import type { Scope } from "./common.js";
+import type { StandingOff } from "../consent/index.js";
 import type { HandlerDeps } from "./deps.js";
 
 /** The recorded reason of a stop whose author's role could not be read. */
@@ -131,7 +132,7 @@ export async function unansweredOffs(
   scope: Pick<Scope, "permissions" | "pr" | "repo" | "settings">,
   threadKey: string,
   comments: readonly Comment[],
-): Promise<{ readonly comment: Comment; readonly unsure: boolean }[]> {
+): Promise<(DueStop | StandingOff)[]> {
   const { consent, consentContext, optInByRole } = scope.settings;
   const due = await stopsDue(deps, scope, threadKey, comments);
   if (consent.mode !== "command") return due;
