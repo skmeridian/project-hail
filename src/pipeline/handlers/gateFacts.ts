@@ -18,6 +18,7 @@ import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
+import { readChangeRequests } from "./changeRequests.js";
 import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import type { Scope } from "./common.js";
 import { isDone } from "./effect.js";
@@ -323,6 +324,7 @@ export async function readGateFacts(
         consent,
         bodyTrust: none,
         approval: none,
+        changeRequests: none,
         approverRoles: none,
         mergeability: none,
         checks: none,
@@ -357,9 +359,10 @@ export async function readGateFacts(
   const since = await headSince(deps, scope, threadKey, head);
   // One read for the holds and for the reviewers.
   const listed = Promise.resolve().then(() => host.comments.list({ kind: "pr", ...ref }));
-  const [approval, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
+  const [approval, standing, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
+      attempt(() => readChangeRequests(deps, scope, threadKey)),
       attempt(() => host.prs.mergeability(ref)),
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
       attempt(() => host.threads.list(ref)),
@@ -380,6 +383,8 @@ export async function readGateFacts(
       }),
       attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
+  const clearTag = scope.settings.tags.clearReview;
+  const changeRequests = standing.ok ? readable({ standing: standing.value, clearTag }) : standing;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");
@@ -456,6 +461,7 @@ export async function readGateFacts(
       consent,
       bodyTrust,
       approval,
+      changeRequests,
       approverRoles: roles,
       mergeability,
       checks,
