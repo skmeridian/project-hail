@@ -34,6 +34,7 @@ import type { IgnoredSpecLines, Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
 import type { FixCheckout, FixCheckoutPort, FixSettings } from "./fixPorts.js";
+import type { SyncStepPorts } from "./syncPorts.js";
 
 /** The stage policy of a repository, with what happens to the findings of an advisory internal review. */
 export interface ReviewStagePolicy extends StagePolicy {
@@ -281,6 +282,8 @@ export interface AgentStepPorts {
   readonly unpushedCheckouts: UnpushedCheckoutPort;
   /** Checkouts for write-profile runs, which the host commits in and pushes from. */
   readonly fixCheckouts: FixCheckoutPort;
+  /** Checkouts in which the host brings a branch up to date with its base. No agent is involved. */
+  readonly sync: SyncStepPorts;
   /**
    * Whether one more fix round can still end before this process has to.
    * Asked before a correction inside a running job. Absent: the process has

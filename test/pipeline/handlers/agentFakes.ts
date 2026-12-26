@@ -641,6 +641,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       checkouts,
       unpushedCheckouts,
       fixCheckouts,
+      sync: { acquire: () => Promise.reject(new Error("no branch update is scripted")) },
       hostName: "test-host",
       transcriptFor: ({ threadKey, role }) => `/host/transcripts/${threadKey}/${role}.log`,
       newNonce: () => {

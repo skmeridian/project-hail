@@ -44,6 +44,7 @@ export function unavailableAgentStep(
     checkouts: { acquire: refuse("checkouts") },
     unpushedCheckouts: { acquire: refuse("checkouts"), acquireFix: refuse("checkouts") },
     fixCheckouts: { acquire: refuse("checkouts") },
+    sync: { acquire: refuse("checkouts") },
     hostName,
     transcriptFor: refuseNow("agent run logs"),
     newNonce: refuseNow("nonce"),
