@@ -163,7 +163,7 @@ async function clearReviews(a: Act): Promise<NewJob[]> {
   const { deps, scope, threadKey, pr, actor, comment } = a;
   const tag = scope.settings.tags.clearReview;
   const named = new Set(wordsAfterTag(comment.body, tag));
-  const standing = await readChangeRequests(deps, scope, threadKey);
+  const { standing } = await readChangeRequests(deps, scope, threadKey);
   const found = standing.filter(
     ({ reviewId, accountId, submittedAt }) =>
       named.has(reviewId) ||
