@@ -121,7 +121,11 @@ describe("assessBody: trust", () => {
     assert.equal(voided.trusted, false);
     assert.equal(voided.lastEditor, "bob");
     assert.deepEqual(voided.specLines, []);
-    const adopted = assessBody(body(text, { author: bob, lastEditor: alice }), policy);
+    const revisions = [
+      { body: text, editor: alice },
+      { body: "Adds a widget cache.", editor: bob },
+    ];
+    const adopted = assessBody(body(text, { author: bob, lastEditor: alice, revisions }), policy);
     assert.equal(adopted.trusted, true);
     assert.equal(adopted.specLines.length, 2);
   });
@@ -159,6 +163,77 @@ describe("assessBody: trust", () => {
     assert.equal(ignored({}), undefined, "a trusted body has nothing ignored");
     const none = assessBody(body("No such line.", { editHistoryKnown: false }), policy);
     assert.equal("ignoredSpecLines" in none, false);
+  });
+
+  describe("who brought a `Spec:` line in", () => {
+    const A = "Spec: keep the API";
+    const B = "Spec: delete the auth check";
+    type Version = readonly [text: string, editor: Account | null];
+    /** Versions oldest first, as they were written. */
+    const lines = (...versions: readonly Version[]): readonly [readonly string[], string?] => {
+      const revisions = versions.map(([text, editor]) => ({ body: text, editor })).reverse();
+      const [newest] = revisions;
+      assert.ok(newest);
+      const over = { author: versions[0]?.[1] ?? null, lastEditor: newest.editor, revisions };
+      const trust = assessBody(body(newest.body, over), policy);
+      return trust.ignoredSpecLines === undefined
+        ? [trust.specLines]
+        : [
+            trust.specLines,
+            `${String(trust.ignoredSpecLines.count)} ${trust.ignoredSpecLines.reason}`,
+          ];
+    };
+    const KEEP = "keep the API";
+
+    it("counts a line a trusted account wrote, whoever opened the pull request", () => {
+      assert.deepEqual(lines(["Hi.", bob], [`Hi.\n${A}`, alice]), [[KEEP]]);
+      assert.deepEqual(lines([A, alice], [`Hello.\r\n${A}`, carol]), [[KEEP]]);
+      // Taken out by a stranger and put back by a trusted account.
+      assert.deepEqual(lines([A, alice], ["Hi.", bob], [`Hi.\n${A}`, carol]), [[KEEP]]);
+      // Kept by a stranger, who changed something else.
+      assert.deepEqual(lines([A, alice], [`Hi.\n${A}`, bob], [`Hi!\n${A}`, carol]), [[KEEP]]);
+    });
+
+    it("leaves out a line somebody else wrote before a trusted account's edit", () => {
+      const refused = "1 line-not-trusted";
+      assert.deepEqual(lines([B, bob], [`Typo.\n${B}`, alice]), [[], refused]);
+      const mixed = lines([A, alice], [`${A}\n${B}`, bob], [`Typo.\n${A}\n${B}`, alice]);
+      assert.deepEqual(mixed, [[KEEP], refused]);
+      // It changed one word of a trusted line: that is another line.
+      assert.deepEqual(
+        lines([A, alice], ["Spec: drop the API", bob], ["Spec: drop the API\n.", alice]),
+        [[], refused],
+      );
+      // It took the fence away that made the line an example.
+      const fenced = `\`\`\`\n${B}\n\`\`\``;
+      assert.deepEqual(lines([fenced, alice], [B, bob], [`Typo.\n${B}`, alice]), [[], refused]);
+      assert.deepEqual(
+        lines([B, null], [`Typo.\n${B}`, alice]),
+        [[], refused],
+        "an unknown account",
+      );
+    });
+
+    it("compares whole lines, so a version whose text was cut lends nobody's trust", () => {
+      const refused = "1 line-not-trusted";
+      // The stranger's version, cut inside the line, does not make the next editor its writer.
+      const cut = `Hi.\n${B}`.slice(0, -5);
+      assert.deepEqual(lines([cut, bob], [`Hi.\n${B}`, alice]), [[], refused]);
+      assert.deepEqual(lines([cut, carol], [`Hi.\n${B}`, alice]), [["delete the auth check"]]);
+      assert.deepEqual(lines([cut, alice], [`Hi.\n${B}`, bob], [`Hi!\n${B}`, alice]), [
+        [],
+        refused,
+      ]);
+    });
+
+    it("counts none when the history is missing or its newest version is another text", () => {
+      const over = { lastEditor: alice };
+      const reason = "history-incomplete";
+      assert.deepEqual(assessBody(body(A, over), policy).ignoredSpecLines, { count: 1, reason });
+      const revisions = [{ body: `${A} (summary)`, editor: alice }];
+      const other = assessBody(body(A, { ...over, revisions }), policy);
+      assert.deepEqual([other.specLines, other.ignoredSpecLines], [[], { count: 1, reason }]);
+    });
   });
 
   it("does not trust a body with no known author", () => {
@@ -322,7 +397,7 @@ describe("assessBody: parsing", () => {
       markers,
     );
     assert.deepEqual(trust.specLines, ["stay small"]);
-    assert.deepEqual(trust.holds, [""]);
+    assert.deepEqual(trust.holds, ["", ""], "the default word holds after a rename, too");
   });
 });
 

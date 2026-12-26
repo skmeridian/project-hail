@@ -13,6 +13,9 @@ export const RUNTIME_KEY_KILL_SWITCH = "merge.kill_switch";
  */
 export const KILL_SWITCH_REASON = "kill-switch";
 
+/** The reason a merge ends with when the switch stayed unreadable through every try. */
+export const KILL_SWITCH_UNREAD = "kill-switch-unreadable";
+
 /** In the payload of the job that follows Hail's entry in a merge queue (`payload.waitsFor`). */
 export const FOLLOWS_QUEUE = "merge-queue";
 

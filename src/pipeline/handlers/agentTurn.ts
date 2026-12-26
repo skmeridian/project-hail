@@ -278,6 +278,7 @@ export async function runTicket(
     ended = await run.watch((signal) =>
       deps.agents.run(ticket.runner, {
         runId: ticket.runId,
+        jobId: input.jobId,
         threadKey: input.threadKey,
         role: input.role,
         profile: input.profile,
@@ -291,6 +292,7 @@ export async function runTicket(
         headSha: run.headSha,
         resultNonce: run.nonce,
         onActivity: run.onActivity,
+        onProcessLeft: run.onProcessLeft,
         signal,
         ...(settings.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: settings.idleTimeoutMs }),
         ...(ticket.model === undefined ? {} : { model: ticket.model }),

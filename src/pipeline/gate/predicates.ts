@@ -7,14 +7,47 @@ import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
 
+import { describeChangeRequests } from "./changeRequests.js";
 import { hostRules, unreadRules } from "./hostRules.js";
-import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
+import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
 import { block, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 
 export type { Predicate } from "./predicateKit.js";
 
 const MAX_PLACES = 5;
+
+/** Text from the code host for a notice: every character outside a plain set becomes `?`. */
+function plain(text: string, set = /[^A-Za-z0-9._/+-]/gu): string {
+  return text.replace(set, "?").slice(0, 160);
+}
+
+/** The checks that name no producer, and the ids that reported them, for a notice. Pure. */
+function unboundText(checks: readonly UnboundCheck[]): string {
+  const quoted = (text: string): string => `\`${plain(text, /[^A-Za-z0-9 ._/+:*-]/gu)}\``;
+  const some = (texts: readonly string[]): string => {
+    const more = texts.length - MAX_PLACES;
+    return [...texts.slice(0, MAX_PLACES), ...(more > 0 ? [`${String(more)} more`] : [])].join(
+      ", ",
+    );
+  };
+  const lines = checks
+    .slice(0, MAX_PLACES)
+    .map(({ name, reportedBy }) =>
+      reportedBy.length === 0
+        ? `${quoted(name)}: nothing with an id has reported it at this commit.`
+        : `${quoted(name)}: reported at this commit by ${some(reportedBy.map(quoted))}.`,
+    );
+  const more = checks.length - lines.length;
+  const known = checks.some(({ reportedBy }) => reportedBy.length > 0);
+  return [
+    ...lines,
+    ...(more > 0 ? [`${String(more)} more.`] : []),
+    ...(known
+      ? ["Anyone who can post a check can choose its name, so look at who that is first."]
+      : []),
+  ].join(" ");
+}
 
 /**
  * Where the threads are, as `file:line`, for a notice. Pure.
@@ -25,8 +58,7 @@ const MAX_PLACES = 5;
 function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): string {
   const places = threads.slice(0, MAX_PLACES).map(({ path, line }) => {
     if (path === null) return "one not tied to a file";
-    const safe = path.replace(/[^A-Za-z0-9._/+-]/gu, "?").slice(0, 160);
-    return `\`${safe}${line === null ? "" : `:${String(line)}`}\``;
+    return `\`${plain(path)}${line === null ? "" : `:${String(line)}`}\``;
   });
   const more = threads.length - places.length;
   return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
@@ -112,19 +144,19 @@ export const hold: Predicate = {
 };
 
 /**
- * No human has requested changes. A person's request outranks every
- * automated approval. Bot accounts' reviews are judged by the review
- * predicates, not here.
+ * No person's request for changes stands. It outranks every automated
+ * approval, and it stands across new commits (`standingReviews`). Bot
+ * accounts' reviews are judged by the review predicates, not here.
  */
 export const noHumanChangesRequested: Predicate = {
   id: "human-review",
-  inputs: ["approval"],
-  check: (snapshot) =>
-    need(snapshot.approval).approvers.some(
-      (record) => record.state === "changes_requested" && record.approver.isBot !== true,
-    )
-      ? block("human-review", "changes-requested", "A human reviewer requested changes.", "refuse")
-      : "pass",
+  inputs: ["changeRequests"],
+  check: (snapshot) => {
+    const requests = need(snapshot.changeRequests);
+    return requests.standing.length === 0
+      ? "pass"
+      : block("human-review", "changes-requested", describeChangeRequests(requests), "refuse");
+  },
   onUnreadable: "wait",
   onFail: "refuse",
   recheckAtMerge: true,
@@ -265,7 +297,7 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
-const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,40})\b/iu;
+const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,64})\b/iu;
 const NAMES_TEST = /\btests?\s*:\s*\S/iu;
 
 /** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
@@ -337,6 +369,9 @@ export const threadsResolved: Predicate = {
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
     const { botId, trustedIds, bots, verifiedFixes, settledThreads } = context.inputs.replyAuthors;
+    // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
+    const { internalReview: internal, externalReview: external } = context.config;
+    const reviewed = internal === "required" || external === "required";
     const known = (id: string | undefined): id is string => id !== undefined && id !== "";
     const answers = (
       thread: string,
@@ -348,8 +383,17 @@ export const threadsResolved: Predicate = {
         bots !== undefined && reply.author !== null && isListedBot(reply.author, bots);
       if (trustedIds.includes(id) && !listedBot) return true;
       const settled = settledThreads?.includes(thread) === true;
+      const verified = (verifiedFixes ?? []).filter(
+        (fix) => fix.thread === thread && (fix.at === "measured" || reviewed),
+      );
       return (
-        id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], settled, reply.published)
+        id === botId &&
+        isCanonicalReply(
+          reply.body,
+          verified.map(({ sha }) => sha),
+          settled,
+          reply.published,
+        )
       );
     };
     const open = threads.filter((thread) => !thread.resolved);
@@ -380,8 +424,9 @@ export const threadsResolved: Predicate = {
 };
 
 /**
- * No trusted instruction is newer than the review, and no fix work is
- * queued. Merging past one would skip work a human asked for.
+ * No trusted instruction is newer than the review: no fix work is queued,
+ * and every comment that could change the decision was handled. Merging past
+ * one would skip work a human asked for, or a command to stop.
  */
 export const noPendingInstruction: Predicate = {
   id: "pending-instruction",
@@ -395,13 +440,21 @@ export const noPendingInstruction: Predicate = {
         "Could not determine whether an instruction is pending.",
       );
     }
-    return pending.value
-      ? route(
-          "pending-instruction",
-          "instruction-pending",
-          "A trusted instruction is newer than the review.",
-          "run.fixer",
-        )
+    if (pending.value) {
+      return route(
+        "pending-instruction",
+        "instruction-pending",
+        "A trusted instruction is newer than the review.",
+        "run.fixer",
+      );
+    }
+    const { newComments } = context.inputs;
+    if (!newComments.ok) {
+      const message = "Could not determine whether a comment holds a new command.";
+      return unread("pending-instruction", newComments, message);
+    }
+    return newComments.value
+      ? block("pending-instruction", "new-comments", "Hail is reading new comments.", "wait")
       : "pass";
   },
   onUnreadable: "wait",
@@ -480,7 +533,10 @@ export const checksGreen: Predicate = {
           return block(
             id,
             "required-unbound",
-            "A required check does not name the system that must produce it, so no result can be accepted for it.",
+            [
+              "A required check does not name the system that must produce it, so no result can be accepted for it.",
+              ...(checks.unbound === undefined ? [] : [unboundText(checks.unbound)]),
+            ].join(" "),
             "refuse",
           );
         }

@@ -70,6 +70,8 @@ describe("hail worker with an agent, in shadow mode", () => {
   let queueEntry: Record<string, unknown> | null = null;
   /** What git must send; undefined while the repository is public. */
   let gitPassword: string | undefined;
+  /** How many requests the code host says are left; undefined: nearly all. */
+  let requestsLeft: number | undefined;
 
   before(async () => {
     root = await makeTempRoot();
@@ -109,6 +111,9 @@ describe("hail worker with an agent, in shadow mode", () => {
       gitDir: origin.url,
       get gitPassword() {
         return gitPassword;
+      },
+      get requestsLeft() {
+        return requestsLeft;
       },
       rest: (requested, accept) =>
         ({
@@ -298,6 +303,24 @@ describe("hail worker with an agent, in shadow mode", () => {
     } finally {
       await writeFile(configFile, good);
     }
+  });
+
+  it("polls a repository that is held for confirmation once, and then leaves it alone", async () => {
+    const lease = (id: string): string => `${new URL(github.apiUrl).origin}#id:${id}`;
+    const key = `repository.id:main:${SLUG}`;
+    await scratch.db.query(
+      "INSERT INTO runtime_config (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+      [key, JSON.stringify({ agreed: lease("10"), seen: lease("11") })],
+    );
+    try {
+      assert.match((await hail("poll", "--once")).text, /"poll\.repo\.done"/u);
+      const held = await hail("poll", "--once");
+      assert.match(held.text, /"poll\.repo\.held"/u);
+      assert.doesNotMatch(held.text, /"poll\.repo\.done"/u);
+    } finally {
+      await scratch.db.query("DELETE FROM runtime_config WHERE key = $1", [key]);
+    }
+    assert.match((await hail("poll", "--once")).text, /"poll\.repo\.done"/u);
   });
 
   it("reviews a labelled pull request once and posts nothing", async () => {
@@ -492,6 +515,30 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(await agentRuns(), []);
       assertNothingWritten(text);
     });
+  });
+
+  it("starts no review and no poll while few requests of the hour are left", async () => {
+    assert.equal((await hail("poll", "--once")).code, 0);
+    requestsLeft = 200;
+    try {
+      const { code, text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      assert.equal(code, 0, text);
+      assert.deepEqual(await jobs(), [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+      ]);
+      const wait = await scratch.db.query(
+        "SELECT available_at > now() + interval '20 minutes' AS long FROM job WHERE state = 'queued'",
+      );
+      assert.deepEqual(wait.rows, [{ long: true }]);
+      assert.match(text, /"event":"forge\.budget-low\.warn"/u);
+      github.seen.splice(0);
+      await hail("poll", "--once");
+      assert.ok(!github.seen.some(({ path: asked }) => asked.endsWith("/pulls")));
+      assert.deepEqual(await agentRuns(), []);
+    } finally {
+      requestsLeft = undefined;
+    }
   });
 
   it("leaves what needs a checkout in the queue while the disk is too full, and says so once", async () => {

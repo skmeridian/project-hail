@@ -1,5 +1,5 @@
 import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
-import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import { KILL_SWITCH_REASON, KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import type { Handler, HandlerContext } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { planMerge } from "../merge/plan.js";
@@ -7,12 +7,13 @@ import { interpretMergeResult, resumeMerge } from "../merge/result.js";
 import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
-import { ignore, isOutcome, ownership, ownershipLost, scopeOf } from "./common.js";
+import { ignore, isOutcome, ownership, ownershipLost, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
+import { NEW_COMMENTS, readNewComments } from "./newComments.js";
 import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
@@ -27,8 +28,9 @@ import { leaveQueueWhenHeld } from "./queueHold.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shadowDecision.js";
 import { stepJob } from "./stages.js";
-import { consentStop, gateMissing, stopJob, writesOff } from "./stageKit.js";
+import { consentStop, gateMissing, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
+import { tellUncounted } from "./uncounted.js";
 
 const EVENT = "merge.skipped";
 /** Effect kind of the comment that marks a pull request ready for a person to merge: key = the head. */
@@ -42,9 +44,9 @@ const MAX_READS = 3;
  * and nobody would look at the entry any more.
  */
 async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
-  const { deps, scope, threadKey, head } = run;
+  const { deps, ctx, scope, threadKey, head } = run;
   try {
-    return await readGateFacts(deps, scope, threadKey);
+    return await readGateFacts(deps, ctx, scope);
   } catch (error) {
     if (error instanceof LeaseLostError) throw error;
     const merge = { threadKey, kind: MERGE_EFFECT, key: head, head };
@@ -120,7 +122,7 @@ async function mergeHead(
   const fresh = await factsOrFollow({ deps, ctx, scope, threadKey, head });
   if ("kind" in fresh) return fresh;
   const setup = deps.gateFor(scope.repo, fresh.rules);
-  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
+  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head, scope.settings.tags.retry);
   const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
   const liveKey = await liveKeyOf(deps, key);
   const open = (await deps.effects.get(threadKey, MERGE_EFFECT, liveKey))?.state === "attempted";
@@ -154,6 +156,11 @@ async function mergeHead(
 
   const left = await foreignEntryLeft(run, fresh);
   if (left !== null) return left;
+  const { changeRequests } = fresh.snapshot;
+  if (changeRequests.ok) {
+    // One that came after the gate passed: people are told before the merge, or nothing is merged.
+    await tellUncounted(deps, ctx, scope, threadKey, changeRequests.value.uncounted);
+  }
   const plan = await decide(run, fresh);
   if (plan.kind !== "plan") return plan;
   if (plan.mode === "dry-run") {
@@ -225,7 +232,7 @@ async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | 
  */
 async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | StageOutcome> {
   const { deps, ctx, scope, threadKey, head } = run;
-  const plan = await decide(run, await readGateFacts(deps, scope, threadKey, earlier));
+  const plan = await decide(run, await readGateFacts(deps, ctx, scope, earlier));
   if (plan.kind !== "plan") return plan;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
@@ -235,9 +242,14 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
   if (withheld !== null) return withheld;
   // The description is read again for this: a hold may have been written since the facts were read.
-  const holds = await holdsInForce(deps, scope, threadKey, await scope.host.prs.get(scope.pr));
+  // The comments too, once for both: a command that nobody handled yet must not be overtaken.
+  const pull = await scope.host.prs.get(scope.pr);
+  const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
+  const holds = await holdsInForce(deps, scope, threadKey, pull, Promise.resolve(comments));
   // The gate owns the notice of a hold, so the head goes back to it.
   if (holds.byCommand.length + holds.inBody.length > 0) return replan(run, head, "hold");
+  const news = await readNewComments(deps, scope, threadKey, head, comments);
+  if (news.waits) return replan(run, head, NEW_COMMENTS);
   return plan;
 }
 
@@ -401,7 +413,9 @@ async function refused(
   if (reason === "already-queued") return followForeign(run, reason);
   if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
   if (stop === "retry") {
-    throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason });
+    // Out of tries, the notice names the switch that could not be read.
+    const spent = predicate === KILL_SWITCH_REASON ? { spentReason: KILL_SWITCH_UNREAD } : {};
+    throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason }, spent);
   }
   if (byGate) return replan(run, run.head, reason, RECHECK_MS);
   const said = noticeOf(

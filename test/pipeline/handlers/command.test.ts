@@ -245,6 +245,26 @@ describe("command handler", () => {
     assert.equal((await s.harness.holds.active(s.threadKey)).length, 1);
   });
 
+  it("renamed words: the default words still hold, and only the new word lifts", async () => {
+    const s = await setup();
+    assert.ok(s.harness.settings !== null);
+    const { tags } = s.harness.settings;
+    s.harness.settings = {
+      ...s.harness.settings,
+      holdMarker: "own:wait",
+      tags: { ...tags, unhold: "own:go" },
+    };
+    const holds = async () => (await s.harness.holds.active(s.threadKey)).length;
+    for (const word of ["own:wait", "bot:hold", "bot:hold-merge"]) {
+      await s.say(MONA, word);
+      assert.equal(await holds(), 1, word);
+      await s.say(MONA, "bot:unhold");
+      assert.equal(await holds(), 1, "another bot's word lifts nothing");
+      await s.say(MONA, "own:go");
+      assert.equal(await holds(), 0, word);
+    }
+  });
+
   it("retry voids the notice at this head and re-drives the thread", async () => {
     const s = await setup();
     const head = s.pr.headSha;
@@ -534,6 +554,8 @@ describe("command handler", () => {
     assert.deepEqual(kinds(on), ["run.internal-review"]);
     assert.notEqual(await harness.optIns.get(threadKey), null);
     assert.equal(harness.optIns.openedBy.get(threadKey), MONA.id, "the opt-in names who gave it");
+    const said = harness.log.events.find(({ name }) => name === "consent.opted-in");
+    assert.equal(said?.fields["by"], MONA.id);
     const off = await say("bot:off\nbot:fix");
     assert.deepEqual(off.queued, [], "off wins and ends the comment; queued work is stood down");
     assert.equal(await harness.optIns.get(threadKey), null);

@@ -119,6 +119,8 @@ export interface Checkout {
   readonly cwd: string;
   /** A registered per-job directory the agent may write to. */
   readonly scratchDir: string;
+  /** Whether a commit is in the history of the head the checkout was made at. The id is untrusted. */
+  contains(sha: string): Promise<boolean>;
   /** The checkout's row in the resource ledger. A process that runs in it is registered as depending on it. */
   readonly workspaceId: string;
   /**
@@ -199,6 +201,12 @@ export interface AgentStepPorts {
   settingsFor(repo: RepoRef): AgentRepoSettings | null;
   /** The fix step's settings, or null when the repository has no fixer: nothing is run, and open findings go to a person. */
   fixSettingsFor(repo: RepoRef): FixSettings | null;
+  /**
+   * True when the repository has a fixer that this version of Hail may not
+   * run in the repository's write mode. The fix step then stops with a notice
+   * before anything runs, and `fixSettingsFor` may throw.
+   */
+  fixUnsupported(repo: RepoRef): boolean;
   /** Reads what may instruct the agent for this pull request. Text of the pull request itself is never among it unless trusted. */
   instructionsFor(pull: PullRequest): Promise<TrustedInstructions>;
   readonly steps: StepLedger;

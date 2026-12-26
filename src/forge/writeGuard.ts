@@ -10,6 +10,7 @@ import type {
 import type { JsonValue, OnceOptions, OnceResult } from "../core/types.js";
 import { redact } from "../util/redact.js";
 import { assertMaySend } from "../util/sendCheck.js";
+import { storable } from "../util/storable.js";
 import { prRefFromThreadKey } from "./types.js";
 import type { CodeHost, PrRef, RepoRef } from "./types.js";
 import { FORGE_METHOD_ACCESS, WRITE_SPECS } from "./writeOps.js";
@@ -254,6 +255,14 @@ export type GuardedOnceResult<T> = OnceResult<T> | { readonly ran: false; readon
 /** The field on an effect row that was recorded in shadow mode: no write was sent for it. */
 export const SHADOW_EFFECT_FLAG = "shadow";
 
+/** The field of a shadow row that holds the text that was not sent, for a person. No decision reads it. */
+export const SHADOW_EFFECT_TEXT = "text";
+
+/** {@link SHADOW_EFFECT_TEXT} for a row: without secrets, and with no character Postgres refuses. */
+export function shadowText(text: string): { readonly [SHADOW_EFFECT_TEXT]: string } {
+  return { [SHADOW_EFFECT_TEXT]: storable(redact(text)) };
+}
+
 /** Appended to an effect key when the plain key holds a shadow row, so the live effect runs once for real. */
 export const LIVE_KEY_SUFFIX = ":live";
 
@@ -286,8 +295,9 @@ function ledgerOf(effects: Effects): LedgerSteps | null {
  *   repository goes live.
  * - `shadow`: `effects.once` too (the guard holds the forge writes of `fn`
  *   back and logs them), but the effect is recorded as confirmed with
- *   `{ shadow: true }` and the caller's `head`, and nothing else: no forge id,
- *   no result. A repeat in shadow answers `confirmed`, as it would live.
+ *   `{ shadow: true }`, the caller's `head` and, for a write that is a text,
+ *   that whole text ({@link SHADOW_EFFECT_TEXT}), so that a person can judge
+ *   its wording. Nothing else: no forge id, no result. A repeat in shadow answers `confirmed`, as it would live.
  * - `off`: {@link WriteRefusedError}; `fn` does not run.
  *
  * The mode may change at any moment. A shadow row is written only when it is
@@ -306,7 +316,12 @@ function ledgerOf(effects: Effects): LedgerSteps | null {
  */
 export async function onceWhenLive<T>(
   target: { readonly host: CodeHost; readonly repo: RepoRef; readonly effects: Effects },
-  effect: { readonly threadKey: string; readonly kind: string; readonly key: string },
+  effect: {
+    readonly threadKey: string;
+    readonly kind: string;
+    readonly key: string;
+    readonly text?: string;
+  },
   fn: () => Promise<T>,
   options?: OnceOptions<T>,
 ): Promise<GuardedOnceResult<T>> {
@@ -356,7 +371,8 @@ export async function onceWhenLive<T>(
   if (ledger !== null) {
     const taken = await ledger.reserve(threadKey, kind, key, options?.head);
     if (taken.reserved) {
-      await ledger.confirm(threadKey, kind, key, { [SHADOW_EFFECT_FLAG]: true });
+      const text = effect.text === undefined ? {} : shadowText(effect.text);
+      await ledger.confirm(threadKey, kind, key, { ...text, [SHADOW_EFFECT_FLAG]: true });
     } else if (taken.existing.state !== "confirmed") {
       // Another worker took the key in the meantime, perhaps to write for real: not ours to overwrite.
       return { ran: false, state: taken.existing.state };
