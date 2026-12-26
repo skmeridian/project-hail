@@ -102,16 +102,20 @@ export async function ownershipOf(
   if (settings === undefined || !input.forges.ids().includes(repo.forgeId)) {
     return { allowed: false, reason: "not-listed" };
   }
-  let { mode } = settings;
-  if (input.configNow !== undefined && settings.owned && mode !== "off") {
+  let { mode, owned } = settings;
+  if (input.configNow !== undefined && owned && mode !== "off") {
     const now = listedRepo(await input.configNow(), repo);
-    if (now?.owned !== true || now.mode === "off") return { allowed: false, reason: "dropped" };
+    // Routed to another instance is not dropped: the work is that instance's.
+    if (now === undefined || (now.owned && now.mode === "off")) {
+      return { allowed: false, reason: "dropped" };
+    }
     mode = stricterMode(mode, now.mode);
+    ({ owned } = now);
   }
   const key = input.identities.leaseKeyOf(repo);
   return mayActOn(key, await readOwnership(input.ownership, key), {
     instanceId: input.instanceId,
-    repo: { mode, owned: settings.owned },
+    repo: { mode, owned },
   });
 }
 

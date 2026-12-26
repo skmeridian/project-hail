@@ -141,6 +141,14 @@ describe("a configuration file that changes while hail worker runs", () => {
     assert.equal(await decide(), "shadow");
   });
 
+  it("a repository routed to another instance is that one's work, not a dropped one", async () => {
+    const repos = { "octo-org/widgets": { mode: "shadow" }, "octo-org/gadgets": {} };
+    const { file, decide } = deciding(shadow(repos));
+    const routing = { instance_id: "hail-a", owned_repos: ["octo-org/gadgets"] };
+    file.text = JSON.stringify(minimal({ repos, routing }));
+    assert.equal(await decide(), "not-routed-here");
+  });
+
   it("only ever stops: a new repository and a new mode wait for the next start", async () => {
     const { file, decide } = deciding(shadow({ "octo-org/widgets": { mode: "shadow" } }));
     file.text = JSON.stringify(shadow({ "octo-org/widgets": {}, "octo-org/gadgets": {} }));
