@@ -105,9 +105,9 @@ defaults:
   The App ID on an app's own page is another number. With it, Hail does not know the bot, and nothing says so.
 
 - **Name the reviewer that the other bot asks,** if you have one; otherwise leave `reviewers` and `external_review` out. Hail waits for its answer to the current commit and uses it, whoever asked. [reviewers.md](reviewers.md) describes the other types of reviewer.
-- **Hail does not recognise the requests that the other bot posts, only the reviewer's answers.** A comment such as `@reviewer review` by an account in `foreign_bots` is no command, no request of Hail's and no answer. In shadow mode nothing more is needed. In live mode Hail first looks whether the reviewer has already judged the current commit, and asks only if not. So while an answer is still on its way, both bots can ask, and you pay for two reviews. **Before you switch Hail to live mode, let only one of the two bots ask for the external review:** switch it off in the other bot, or set `auto_reviews_on_push: true` for the reviewer in Hail.
-- **A push of the other bot is a new commit, and Hail reviews it** like any other. That costs tokens. A decision about the commit before is then `outdated`.
-- **Open review threads of the other bot count.** A merge needs every thread resolved, whoever opened it.
+- **Hail does not recognise the requests that the other bot posts, only the reviewer's answers.** A comment such as `@reviewer review` by an account in `foreign_bots` is no command, no request of Hail's and no answer. In shadow mode nothing more is needed. In live mode Hail asks unless the reviewer has already judged the current commit. So while an answer is still on its way, both bots can ask, and you pay for two reviews. **Before you switch Hail to live mode, [let only one of the two bots ask](#what-words-of-its-own-do-not-separate).**
+- **Hail leaves pull requests alone that the other bot opened.** The author must be a maintainer listed in the configuration, and an account in `foreign_bots` never counts as one. So where the other bot opens most pull requests, a trial in shadow mode shows little.
+- **A push of the other bot is a new commit, and Hail reviews it.** That costs tokens, and a decision about the commit before is then `outdated`. Pushes, review threads and `Spec:` lines are [shared by both bots](#what-words-of-its-own-do-not-separate).
 
 **If the reviewer gives its all-clear in a comment** and not in a review, describe it by its wording. Replace the reviewer above by this:
 
