@@ -1,0 +1,1 @@
+Added: The result of an agent run says when it is certain that the model never started: the process was not started, or the provider turned the request away before any output. A lost reply, a run the host ended and a runner that reports no figure count as started. Nothing uses it yet; it is meant for tries that are given back.
