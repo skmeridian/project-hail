@@ -304,11 +304,11 @@ export async function composeWorker(
           ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
           : undefined;
         let stops = 0;
-        let started: Worker | undefined;
+        let stopWorker: Worker["stop"] = () => undefined;
         // The first request lets in-flight jobs finish; a second one interrupts them.
         const pass = (): void => {
           const logLost = runtime.logOutput?.logLost() ?? false;
-          started?.stop(stops > 1 ? { abortInFlight: true, logLost } : {});
+          stopWorker(stops > 1 ? { abortInFlight: true, logLost } : {});
         };
         removeStop = runtime.onStop(() => {
           stops += 1;
@@ -370,7 +370,9 @@ export async function composeWorker(
               : { shutdownGraceMs: options.shutdownGraceMs }),
           },
         );
-        started = worker;
+        stopWorker = (how) => {
+          worker.stop(how);
+        };
         // A request that came while the worker was starting.
         if (stops > 0) pass();
         const endDueWork = workerDueWork({
