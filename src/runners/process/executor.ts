@@ -77,6 +77,7 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
           request.onActivity?.();
         },
         onEvent: (event) => progress.event(event),
+        openCallSince: () => progress.openSince,
       };
 
       let ending: RunEnding;
