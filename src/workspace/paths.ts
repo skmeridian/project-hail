@@ -88,7 +88,7 @@ export function safeDirName(prefix: string, text: string): string {
   const readable = text
     .toLowerCase()
     .replace(/[^a-z0-9-]+/gu, "_")
-    .replace(/^[_-]+|[_-]+$/gu, "")
+    .replace(/^[_-]+/u, "")
     .slice(0, 32)
     .replace(/[_-]+$/u, "");
   const hash = createHash("sha256").update(text, "utf8").digest("hex").slice(0, 12);
