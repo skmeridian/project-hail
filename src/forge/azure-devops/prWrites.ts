@@ -5,6 +5,7 @@ import type { AdoPullRequestReads } from "./prReads.js";
 import { prApiPath, refOfBranch, repoApiPath } from "./slug.js";
 import { pullRequestSchema } from "./wire.js";
 import type { WirePullRequest } from "./wire.js";
+import { readAccepted, unconfirmed } from "../accepted.js";
 
 /** The service's name for each merge method. `merge` is a two-parent merge that leaves the source branch unchanged. */
 export const MERGE_STRATEGY: Readonly<Record<MergeMethod, string>> = {
@@ -114,7 +115,7 @@ export class AdoPullRequestWrites {
    *    refuse a stale request as well.
    * 3. Read back until the pull request is completed, refused, or still
    *    queued after the polling budget (then `transient`, and the retry starts
-   *    again at step 1).
+   *    again at step 1). A read that fails here is `transient` too.
    */
   async merge(pr: PrRef, options: MergeOptions): Promise<{ mergeCommit?: Sha }> {
     const expected = options.expectedHead.toLowerCase();
@@ -132,6 +133,8 @@ export class AdoPullRequestWrites {
       });
     } catch (err) {
       if (!isHostError(err, "conflict") && !isHostError(err, "validation")) throw err;
+      // Without a status it is no answer of the service: the answer came and could not be read.
+      if (err.status === undefined) throw unconfirmed(err);
       // A refusal is explained by reading: a moved head is `head_moved`, anything else is policy.
       const now = await this.reads.wire(pr);
       const raced = completedAt(now, expected);
@@ -156,7 +159,7 @@ export class AdoPullRequestWrites {
         throw new HostError("transient", "the pull request completion is still queued");
       }
       await this.sleep(this.polling.intervalMs);
-      after = await this.reads.wire(pr);
+      after = await readAccepted(() => this.reads.wire(pr));
     }
   }
 
