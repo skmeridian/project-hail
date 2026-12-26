@@ -4,7 +4,11 @@ import { describe, it } from "node:test";
 import { HostError, RateLimited } from "../../../src/forge/types.js";
 import type { Comment, ConsentGrant, ConsentPolicy } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
-import { createConsentReader, refreshCommandConsent } from "../../../src/pipeline/consent/index.js";
+import {
+  createConsentReader,
+  refreshCommandConsent,
+  standingOff,
+} from "../../../src/pipeline/consent/index.js";
 import { withConsent } from "../../../src/pipeline/consent/index.js";
 import type { OptInByRole } from "../../../src/pipeline/consent/index.js";
 import { MemoryCommandConsentStore } from "../../fakes/commandConsentStore.js";
@@ -329,6 +333,39 @@ describe("opting in by a role on the code host", () => {
     assert.equal(await after([on, takenBack], false), "off");
     assert.equal(await after([on, takenBack], gone), "off");
     assert.equal(await after([on, takenBack], true), "on");
+  });
+
+  it("finds the off that stands, and is unsure where a role that cannot be read decides", async () => {
+    const at = (made: Comment, hour: number): Comment => ({
+      ...{ ...made, id: `c${String(hour)}`, createdAt: `2026-01-01T0${String(hour)}:00:00Z` },
+    });
+    const on = [comment("alice", "bot:on"), byCarol("bot:on")] as const;
+    const off = [comment("alice", "bot:off"), byCarol("bot:off")] as const;
+    const down = new HostError("transient", "bad gateway", 502);
+    const gone = new HostError("not_found", "no such account", 404);
+    const cases: readonly [Comment, Comment, boolean | Error, boolean | null][] = [
+      // Whoever says it last decides, with or without a list.
+      [on[0], off[1], true, false],
+      [off[0], on[1], true, null],
+      [on[0], off[1], false, null],
+      [off[0], on[1], false, false],
+      // Unread: the off counts, the on does not.
+      [on[0], off[1], down, true],
+      [on[0], off[1], gone, true],
+      [off[0], on[1], down, true],
+      [off[1], on[1], down, true],
+      // A listed person's word decides here, whatever the role of the other is.
+      [off[1], on[0], down, null],
+      [on[1], off[0], down, false],
+    ];
+    for (const [first, second, role, expected] of cases) {
+      const { optInByRole } = asked(role);
+      const comments = [at(first, 1), at(second, 2)];
+      const found = await standingOff({ ...ctx, optInByRole }, command, ref, THREAD, comments);
+      const what = `${first.author.login} ${first.body}, ${second.author.login} ${second.body}`;
+      assert.equal(found === null ? null : found.unsure, expected, what);
+      if (found !== null) assert.equal(found.comment.body, "bot:off", what);
+    }
   });
 
   it("an account that cannot be read blocks nobody's opt-in, but its opt-out keeps consent closed", async () => {
