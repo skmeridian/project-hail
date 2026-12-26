@@ -152,8 +152,9 @@ const DELETE_REF = `mutation($repo: ID!, $name: GitRefname!, $expected: GitObjec
  * Deleting is idempotent: a branch that is already gone is success. A refusal
  * and an unknown outcome are settled by reading: another commit is
  * `head_moved`. At the same commit a refusal is {@link ProtectedBranchRefused},
- * and an unknown outcome stays unknown, also when that read fails. The caller has already checked that no open
- * pull request targets the branch; this function does not re-check.
+ * and an unknown outcome stays unknown, also when that read fails. The caller
+ * has already checked that no open pull request targets the branch; this
+ * function does not re-check.
  */
 export function createDeleteBranch(
   api: GitHubApi,

@@ -1,5 +1,5 @@
 import { HostError, isHostError } from "../types.js";
-import type { PrRef, PullRequests, RepoRef, Sha } from "../types.js";
+import type { MergeOptions, PrRef, PullRequests, RepoRef, Sha } from "../types.js";
 import { isFullCommitId } from "../../util/commitId.js";
 import { repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
@@ -32,6 +32,15 @@ const READY = `mutation($id: ID!) {
 const TO_DRAFT = `mutation($id: ID!) {
   convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } }
 }`;
+
+/** The commit message in GitHub's names. A rebase writes no commit of its own, so it gets none. */
+function messageOf({ method, commitTitle, commitBody }: MergeOptions): Record<string, string> {
+  if (method === "rebase") return {};
+  return {
+    ...(commitTitle === undefined ? {} : { commit_title: commitTitle }),
+    ...(commitBody === undefined ? {} : { commit_message: commitBody }),
+  };
+}
 
 /**
  * Builds the pull request writes.
@@ -129,7 +138,7 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
             method: "PUT",
             path: `${pullPath(pr)}/merge`,
             repo: pr.repo,
-            body: { sha: expectedHead, merge_method: options.method },
+            body: { sha: expectedHead, merge_method: options.method, ...messageOf(options) },
           }),
         );
         if (optBool(json, "merged", "GitHub response") !== true) {
