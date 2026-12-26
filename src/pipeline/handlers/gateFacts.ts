@@ -2,6 +2,7 @@ import { TransientError } from "../../core/types.js";
 import type { BudgetStatus } from "../../core/types.js";
 import { RateLimited, currentChecks, isHostError } from "../../forge/types.js";
 import type {
+  BotAccounts,
   ChangedFile,
   CheckRun,
   PullRequest,
@@ -112,6 +113,8 @@ export interface GateFactSources {
   asksForApproval?(repo: RepoRef): boolean;
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
+  /** Hail and the other bots the installation lists. None of them counts as a person. */
+  bots(repo: RepoRef): BotAccounts;
   /**
    * Whether the host verified the fix claim that named commit `sha` (lower
    * case): the fix handler's effect record. A failed read throws, and the job
@@ -286,7 +289,9 @@ export async function readGateFacts(
   const consent = toReadableConsent(decision);
   const botId = deps.self(repo.forgeId).accountIds.find((id) => id !== "") ?? null;
   const selfIds = deps.self(repo.forgeId).accountIds.filter((id) => id !== "");
-  const replyAuthors = { botId, selfIds, trustedIds: deps.facts.trustedIds(repo) };
+  const { facts } = deps;
+  const people = { trustedIds: facts.trustedIds(repo), bots: facts.bots(repo) };
+  const replyAuthors = { botId, selfIds, ...people };
   const budget = await attempt(() => deps.facts.budget(threadKey));
   const budgetInput = { stopped: !budget.ok || budget.value.stopped };
   const budgets: Readable<readonly BudgetStatus[]> = budget.ok

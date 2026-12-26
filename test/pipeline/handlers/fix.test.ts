@@ -203,6 +203,18 @@ test("consent revoked during the run: nothing is pushed and nothing is posted", 
   assert.equal(w.fixCheckouts.released, 1);
 });
 
+test("a run whose process could not be ended: nothing is taken from its checkout", async () => {
+  const w = await ready();
+  w.agents.script(() => ({
+    ...{ ok: false, failure: { class: "failed" }, finalMessage: "", processLeft: true },
+  }));
+  await run(w);
+
+  assert.equal(w.agents.calls.length, 1);
+  assert.deepEqual(w.fixCheckouts.calls, []);
+  assert.equal(w.fixCheckouts.released, 1);
+});
+
 test("a head that moved during the run: nothing is pushed, the work is preserved, the thread is planned again", async () => {
   const w = await ready();
   w.agents.script((runner, request) => {
