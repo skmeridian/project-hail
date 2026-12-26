@@ -28,7 +28,7 @@ import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
 import { describeHolds, holdsInForce } from "./holds.js";
-import { readNewComments } from "./newComments.js";
+import { pendingOf, readNewComments } from "./newComments.js";
 import type { NewComments } from "./newComments.js";
 import { readScans } from "./scan.js";
 import type { ScanFacts, ScanReading } from "./scan.js";
@@ -477,7 +477,7 @@ export async function readGateFacts(
       vulnerabilities: scans.vulnerabilities,
       budget: budgetInput,
       pendingInstruction,
-      newComments: news.ok ? readable(news.value?.waits === true) : news,
+      newComments: news.ok ? readable(pendingOf(news.value)) : news,
       waitingSince: null,
       replyAuthors: {
         ...replyAuthors,
