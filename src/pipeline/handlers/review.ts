@@ -5,19 +5,16 @@
  * the posted result into a verdict bound to the commit the run started on.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import type { HandlerContext, VerdictRecord } from "../../core/types.js";
-import type { RunResult } from "../../runners/types.js";
+import type { HandlerContext } from "../../core/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { aiSkippedEvent, shouldReview } from "../aiSkip.js";
 import { reviewUnusableNotice } from "../notices.js";
-import { parseReviewResult } from "../protocol/parse.js";
 import { decideRetry } from "../stepBudget.js";
 import type { RenderedPrompt } from "../prompts.js";
-import type { ParsedResult, ReviewResult } from "../types.js";
 import { coverageSummary, decideVerdict } from "../verdict.js";
 import type { VerdictDecision } from "../verdict.js";
-import { openTicket, runTurn } from "./agentTurn.js";
-import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
+import { openTicket } from "./agentTurn.js";
+import type { TurnInput } from "./agentTurn.js";
 import { readPr } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
@@ -25,13 +22,12 @@ import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
 import { waitNotices } from "./pausedNotice.js";
 import { finishLostRound } from "./fixRecovery.js";
-import type { AgentStepDeps, BaseChanges, StepHandler, TakenName } from "./ports.js";
+import type { BaseChanges, StepHandler, TakenName } from "./ports.js";
 import { logRepoInstructions, withRepoInstructionsNote } from "./repoInstructions.js";
 import { publish } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
 import {
   renderReviewPrompt,
-  repairPrompt,
   storedFindings,
   storedSummary,
   verdictDetail,
@@ -49,11 +45,8 @@ import {
   withAdvice,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
-import { isAnswered, isStillNeeded } from "./stillNeeded.js";
+import { isAnswered } from "./stillNeeded.js";
 import {
-  answeredBefore,
-  questionId,
-  settleSuperseded,
   stillNeededDetail,
   supersededBefore,
   withBaseChangeNote,
@@ -67,142 +60,12 @@ import { readReviewedBase, reviewedBaseOf } from "./reviewedBase.js";
 import { leftBehind, openSubject, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
 import { afterShadowReview, toShadowGate, unpushedReviewJob } from "./shadowLoop.js";
 import type { ReviewSubject } from "./reviewSubject.js";
-import { watchRuns } from "./runWatch.js";
+import { runReview } from "./reviewRun.js";
 
 /** The step name under which unusable review results are counted per head. */
 export const REVIEW_STEP = "review";
 
 const REVIEW_KIND = "run.internal-review";
-
-/**
- * Opens the checkout and reads from it what the base did to the same files.
- * `baseChanges` is null when there is nothing to ask: no such file, or an
- * earlier review among `history` or a person has answered the same.
- * `baseUnknown` when git cannot tell: then nothing is asked either, and the
- * review has to say so.
- */
-async function openMaterial(
-  deps: AgentStepDeps,
-  { ctx, scope, threadKey, settings }: Scene,
-  subject: ReviewSubject,
-  history: readonly VerdictRecord[],
-) {
-  const checkout = await subject.checkout();
-  try {
-    const limits = settings.baseChanges;
-    if (limits === null) return { checkout, baseChanges: null, baseUnknown: false, taken: [] };
-    const taken = await checkout.takenNames();
-    if (taken.length > 0) {
-      ctx.log.event("review.names-taken", { head: subject.headSha, files: taken.length });
-    }
-    const found = await checkout.baseChanges(limits);
-    if (found === "unknown") {
-      ctx.log.event("review.no-common-commit", { head: subject.headSha });
-      return { checkout, baseChanges: null, baseUnknown: true, taken };
-    }
-    if (found === null) return { checkout, baseChanges: null, baseUnknown: false, taken };
-    const { baseTip: base, files } = found;
-    const asked =
-      !answeredBefore(history, found) &&
-      !(await isStillNeeded(deps.kit, scope, threadKey, questionId(found)));
-    const shown = files.filter(({ diff }) => diff !== null).length;
-    const fields = { head: subject.headSha, base, files: files.length, shown, asked };
-    ctx.log.event("review.base-changed", fields);
-    return { checkout, baseChanges: asked ? found : null, baseUnknown: false, taken };
-  } catch (error) {
-    await checkout.release();
-    throw error;
-  }
-}
-
-/** Runs the review turn in a checkout and parses its result, with at most one repair turn. */
-async function runReview(
-  deps: AgentStepDeps,
-  scene: Scene,
-  turn: TurnInput,
-  ticket: Ticket,
-  subject: ReviewSubject,
-  history: readonly VerdictRecord[],
-  render: (baseChanges: BaseChanges | null, taken: readonly TakenName[]) => RenderedPrompt,
-  nonce: string,
-): Promise<
-  | {
-      readonly parsed: ParsedResult<ReviewResult>;
-      readonly result: RunResult;
-      readonly ticket: Ticket;
-      readonly rendered: RenderedPrompt;
-      readonly baseChanges: BaseChanges | null;
-      readonly baseUnknown: boolean;
-      readonly taken: readonly TakenName[];
-    }
-  | TicketRefusal
-> {
-  const { ctx } = scene;
-  let material;
-  try {
-    material = await openMaterial(deps, scene, subject, history);
-  } catch (error) {
-    // Nothing ran: the reservation must not stand and the run's row must not stay open.
-    await deps.budget.release(ticket.reservationId);
-    await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
-    throw error;
-  }
-  const { checkout, baseChanges, baseUnknown, taken } = material;
-  let processLeft = false;
-  try {
-    await ctx.heartbeat();
-    const rendered = render(baseChanges, taken);
-    const run = {
-      prompt: rendered.text,
-      nonce,
-      cwd: checkout.cwd,
-      scratchDir: checkout.scratchDir,
-      workspaceId: checkout.workspaceId,
-      headSha: subject.headSha,
-      watch: watchRuns(deps.kit, ctx),
-      onActivity: () => ctx.activity(),
-      onProcessLeft: () => {
-        processLeft = true;
-      },
-    };
-    const first = await runTurn(deps, turn, run, ticket);
-    if (first.kind !== "ran") return first;
-    const unfinished: ParsedResult<ReviewResult> = {
-      ok: false,
-      why: "missing",
-      detail: "the run did not reach a final answer",
-    };
-    let { result } = first;
-    if (result.ok) {
-      // Counted before the answer is judged: a run that cannot be used was paid for all the same.
-      const { headSha } = subject;
-      const round = { threadKey: scene.threadKey, headSha, step: ROUND_STEPS.review };
-      await deps.steps.spend(round);
-    }
-    let used = first.ticket;
-    let parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
-    if (!parsed.ok && result.ok) {
-      // One bounded repair turn: the validation error goes back, the reviewed material does not.
-      ctx.log.event("review.repair", { why: parsed.why });
-      const repair = await runTurn(deps, turn, {
-        ...run,
-        prompt: repairPrompt(parsed, nonce, result.finalMessage),
-      });
-      if (repair.kind === "ran") {
-        result = repair.result;
-        used = repair.ticket;
-        parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
-      }
-    }
-    if (parsed.ok) {
-      const findings = settleSuperseded(parsed.value.findings, baseChanges !== null);
-      parsed = { ok: true, value: { ...parsed.value, findings } };
-    }
-    return { parsed, result, ticket: used, rendered, baseChanges, baseUnknown, taken };
-  } finally {
-    await checkout.release({ processLeft });
-  }
-}
 
 /**
  * Builds the handler for `run.internal-review`.
@@ -419,7 +282,14 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
       return refusalStop(ticket, at);
     }
-    const ran = await runReview(deps, scene, turn, ticket, subject, internal, render, nonce);
+    const ran = await runReview(deps, ctx, turn, ticket, {
+      ...{ scope, headSha, render, nonce, history: internal, baseLimits: settings.baseChanges },
+      checkout: () => subject.checkout(),
+      // Counted before the answer is judged: a run that cannot be used was paid for all the same.
+      onAnswer: async () => {
+        await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.review });
+      },
+    });
     if ("kind" in ran) return refusalStop(ran, at);
     const { rendered, baseChanges, taken } = ran;
 

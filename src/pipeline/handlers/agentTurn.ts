@@ -55,6 +55,13 @@ export interface TurnInput {
 }
 
 /**
+ * Every agent of the role is paused, at a limit or out of budget. The other
+ * pauses (a busy account, checkouts to clean up, a run that was stopped) say
+ * nothing about the agents and are not this error.
+ */
+export class NoAgentNowError extends RunnersPausedError {}
+
+/**
  * How many checkouts one pull request may leave on a machine. Each one is a
  * whole copy of the repository, and every later run would add another.
  */
@@ -201,7 +208,7 @@ export async function openTicket(
       }
       refusals += 1;
       if (refusals <= deps.runners.ids().length) continue;
-      throw new RunnersPausedError("no runner for the role has budget left");
+      throw new NoAgentNowError("no runner for the role has budget left");
     }
     return {
       runId: row.id,
@@ -262,7 +269,7 @@ async function decide(
     // A budget of the operator opens again by itself, however long that takes.
     const untilReset =
       ends && held?.some(({ reason, until }) => reason === BUDGET_PAUSE && until !== null) === true;
-    throw new RunnersPausedError(decision.reason, retryAt, { untilReset });
+    throw new NoAgentNowError(decision.reason, retryAt, { untilReset });
   }
   return decision;
 }
@@ -387,5 +394,5 @@ export async function runTurn(
     }
     return { kind: "ran", ticket, result, started };
   }
-  throw new RunnersPausedError("every runner for the role reported exhaustion");
+  throw new NoAgentNowError("every runner for the role reported exhaustion");
 }

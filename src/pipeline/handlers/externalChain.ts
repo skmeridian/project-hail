@@ -38,7 +38,7 @@ export const SUMMON_ABSENT_EFFECT = "external-summon-absent";
 export const EXTERNAL_RETRY_EFFECT = "external-retry";
 
 /** How many extra rounds of asking a trusted person granted at `head`. */
-async function retriesGranted(
+export async function retriesGranted(
   effects: EffectLedger,
   threadKey: string,
   head: string,
@@ -68,7 +68,7 @@ export async function retryExternal(
 }
 
 /** The reviewer's policy with the requests a trusted person granted at this head added. Pure. */
-function grantedPolicy(reviewer: ExternalReviewer, retries: number): ReviewerPolicy {
+export function grantedPolicy(reviewer: ExternalReviewer, retries: number): ReviewerPolicy {
   const { policy } = reviewer;
   return { ...policy, maxSummonsPerHead: policy.maxSummonsPerHead * (1 + retries) };
 }
@@ -273,6 +273,8 @@ export interface ChainReading {
   readonly due: readonly string[];
   /** Keys of the summons that ended without a verdict: refused, or silent past the limit. */
   readonly unanswered: readonly string[];
+  /** Reviews asked of a local agent that have no recorded result: a job has to run each of them. */
+  readonly toRun: readonly { readonly reviewerId: string; readonly attempt: number }[];
   /** Reviewer ids that shadow mode kept from being asked and that have no answer at the head. */
   readonly unasked: readonly string[];
   /** Reviewer ids with an answer at the head although Hail, in shadow mode, never asked them. */
@@ -316,6 +318,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const summoned: string[] = [];
   const due: string[] = [];
   const unanswered: string[] = [];
+  const toRun: { reviewerId: string; attempt: number }[] = [];
   const unasked: string[] = [];
   const unrequested: string[] = [];
   const uncounted: string[] = [];
@@ -329,8 +332,10 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     const policy = grantedPolicy(reviewer, retries);
     const summons = await readSummons(deps, target, threadKey, reviewer.id, policy, head);
     let receipts = summons.receipts;
-    // Shadow mode sent this reviewer nothing, and it does not review by itself.
-    const heldBack = shadow && !summons.sent && !policy.autoReviewsOnPush;
+    const runHere = setup.agents?.has(id) === true;
+    // Shadow mode sent this reviewer nothing, and it does not review by itself. A local agent is
+    // no such reviewer: Hail runs it in shadow mode too, and holds back only the comment.
+    const heldBack = shadow && !summons.sent && !policy.autoReviewsOnPush && !runHere;
     // A reviewer that reviews every push by itself is timed from the first sighting of the head.
     const implicit: SummonReceipt = { head, attempt: 0, at: run.headSince.toISOString() };
     const newest = (): SummonReceipt | null =>
@@ -384,6 +389,11 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     if (heldBack && isAnswer(state.verdict)) unrequested.push(id);
     else if (heldBack && receipts.length > 0) unasked.push(id);
 
+    const request = receipts.at(-1);
+    if (runHere && request !== undefined && state.verdict.kind === "none" && !state.silent) {
+      toRun.push({ reviewerId: id, attempt: request.attempt });
+    }
+
     const asked = newest();
     const minutes = reviewer.policy.silenceMinutes;
     const waiting = state.verdict.kind === "none" || state.verdict.kind === "pending";
@@ -394,14 +404,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   }
   const verdict = evaluateChain(setup.chain, members, head);
   return {
-    verdict,
-    members,
-    summoned,
-    due,
-    unanswered,
-    unasked,
-    unrequested,
-    uncounted,
+    ...{ verdict, members, summoned, due, unanswered, toRun, unasked, unrequested, uncounted },
     nextSilenceAt,
   };
 }
