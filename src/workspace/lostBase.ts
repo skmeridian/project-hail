@@ -4,7 +4,14 @@ import type { GitRunner, GitRunOptions } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
 import { mergeTrees } from "./treeMerge.js";
 
-const HOW = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative"];
+/** How two commits are compared: nothing a repository configures has a say. */
+export const HOW = [
+  "--no-renames",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--no-color",
+  "--no-relative",
+];
 /** The author of commits that exist only to be compared and are never on a branch. */
 const NOBODY = { name: "hail", email: "hail@localhost" };
 
@@ -140,7 +147,7 @@ export async function compareSides(
 }
 
 /** Mode, type and id of what is at `path`; empty when nothing is. */
-async function entryAt(
+export async function entryAt(
   git: GitRunner,
   at: GitRunOptions,
   commit: string,

@@ -64,6 +64,7 @@
 | `inspect.ts`          | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                  |
 | `lostBase.ts`         | Files in which a change of the base branch is missing after the run merged it                                                        |
 | `baseMerges.ts`       | The same for every merge of the base that is in a head already, whoever made it; nothing calls it yet                                |
+| `plainlyGone.ts`      | Tells a lost change of the base that is plainly gone from one that can have been moved or rewritten                                  |
 | `ownChange.ts`        | What a push is compared with (less what a merge of the base brought in), and what it does to the tests                               |
 | `testChanges.ts`      | Pure: tells new tests from changes to existing ones, and finds the files test scripts name                                           |
 | `imports.ts`          | Pure: reads what a JavaScript or TypeScript file imports                                                                             |
