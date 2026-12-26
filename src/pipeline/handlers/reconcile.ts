@@ -18,7 +18,7 @@ import { WORK_KINDS } from "./carried.js";
 import type { HandlerDeps } from "./deps.js";
 import { factOf, isDone, recordFact, standingRow } from "./effect.js";
 import type { EffectKey } from "./effect.js";
-import { finishedAt } from "./finished.js";
+import { RECONCILE_EFFECT, finishedAt } from "./finished.js";
 import { DESCRIPTION, holdsInForce } from "./holds.js";
 import { finishOffJob, unfinishedOff } from "./offCommand.js";
 import type { HandlerFactory } from "./registry.js";
@@ -41,13 +41,6 @@ export const LOST_AGAIN_EVENT = "reconcile.lost-again";
 export const IDLE_EVENT = "reconcile.idle";
 /** Log event of an `off` whose work was lost and is finished now. */
 export const OFF_RESUMED_EVENT = "reconcile.off-resumed";
-/**
- * What this handler did about a head, each `{ at, jobId }`: planned it again
- * (key: the head), told that the work was lost twice (`<head>:told`), saw it
- * idle after a step (`<head>:idle:<step>`) and told that (`<head>:idle-told`).
- */
-export const RECONCILE_EFFECT = "reconcile-planned";
-
 /**
  * Most pull requests one run plans or reports; the rest waits for the next
  * run. After a lost database, a long time off or the end of shadow mode every

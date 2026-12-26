@@ -8,9 +8,14 @@ import { noteOptedIn } from "../../../src/pipeline/handlers/offCommand.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import type { HandlerDeps } from "../../../src/pipeline/handlers/deps.js";
-import { FINISHED_EFFECT, markFinished } from "../../../src/pipeline/handlers/finished.js";
+import {
+  FINISHED_EFFECT,
+  RECONCILE_EFFECT,
+  markFinished,
+} from "../../../src/pipeline/handlers/finished.js";
 import { MERGE_EFFECT, READY_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
-import { RECONCILE_EFFECT, RECONCILE_PER_RUN } from "../../../src/pipeline/handlers/reconcile.js";
+import { RECONCILE_PER_RUN } from "../../../src/pipeline/handlers/reconcile.js";
+import { voidStops } from "../../../src/pipeline/handlers/startOver.js";
 import { createReconcileTask } from "../../../src/pipeline/reconcileTask.js";
 import { createHarness } from "./harness.js";
 import type { Harness, HarnessOptions, RunReport } from "./harness.js";
@@ -117,6 +122,20 @@ describe("reconcile.repo", () => {
     h.host.pushHead(pr.ref);
     h.clock.advance(5 * MINUTE);
     assert.deepEqual(kinds(await look()), ["pr.synchronize"], "and so does a new commit");
+  });
+
+  it("starts afresh where the pull request starts over at its commit, as at another base branch", async () => {
+    const { h, pr, key, look, lose } = scene();
+    await look();
+    await lose();
+    await voidStops(h.deps, key, pr.headSha, false);
+    assert.deepEqual(kinds(await look()), ["pr.synchronize"], "a first plan, and no second loss");
+    await lose();
+    const forge = h.deps.forges.get("main");
+    await markFinished(h.deps, { host: forge, repo: pr.ref.repo }, key, pr.headSha);
+    assert.deepEqual((await look()).queued, []);
+    await voidStops(h.deps, key, pr.headSha, false);
+    assert.deepEqual(kinds(await look()), ["pr.synchronize"], "no longer finished");
   });
 
   it("records the second loss in shadow mode and posts nothing", async () => {

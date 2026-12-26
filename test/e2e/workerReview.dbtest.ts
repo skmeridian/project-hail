@@ -483,7 +483,11 @@ describe("hail worker with an agent, in shadow mode", () => {
       );
       // What it had noted before the agent started, and nothing of the review.
       const effects = await scratch.db.query("SELECT kind FROM effect ORDER BY kind");
-      assert.deepEqual(effects.rows, [{ kind: "head-at" }, { kind: "size-measure" }]);
+      const noted = ["base-seen", "head-at", "size-measure"];
+      assert.deepEqual(
+        effects.rows,
+        noted.map((kind) => ({ kind })),
+      );
       assert.doesNotMatch(text, /"event":"effect\.would"/u);
       assertNothingWritten(text);
 

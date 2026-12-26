@@ -7,6 +7,13 @@ import { MERGE_EFFECT, READY_EFFECT } from "./mergeIo.js";
 export const FINISHED_EFFECT = "loop-finished";
 
 /**
+ * What `reconcile.repo` did about a head, each `{ at, jobId }`: planned it again
+ * (key: the head), told that the work was lost twice (`<head>:told`), saw it
+ * idle after a step (`<head>:idle:<step>`) and told that (`<head>:idle-told`).
+ */
+export const RECONCILE_EFFECT = "reconcile-planned";
+
+/**
  * Records that the loop ended at `head` although the pull request is still
  * open, no notice was due and nothing is waited for. Every ending that leaves
  * no job, no wait, no notice and no merge record must call it, or

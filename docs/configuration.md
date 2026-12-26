@@ -814,7 +814,7 @@ The optional rules of the repository: host-computed conditions that need no mode
 
 Each key is a rule id. Its value is a mode (`off`, `advisory` or `required`) or a mapping with `mode` and the rule's parameters. An unknown rule id or parameter stops loading.
 
-`hail worker` checks all of them except `commit-signoff`: while that one is `required` it refuses every merge, and as `advisory` it reports nothing. `hail config check` warns about both.
+`hail worker` checks all of them on GitHub. On another code host it cannot check `commit-signoff` yet: while that one is `required` it refuses every merge, and as `advisory` it reports nothing. `hail config check` warns about both.
 
 | Key                               | Parameters                         |
 | --------------------------------- | ---------------------------------- |
