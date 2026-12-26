@@ -71,6 +71,32 @@ describe("GitHost: what is looked at before a push", () => {
     }
   });
 
+  it("refuses a merge of the base branch that leaves out what the base changed", async () => {
+    await origin.commit("main", { "src/kept.txt": "one\n" }, "base has a file");
+    const topic = await freshBranch({ "src/topic.txt": "topic\n" });
+    const tip = await origin.commit("main", { "src/kept.txt": "two\n" }, "base changes it");
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      const options = { cwd: ws.path, identity: TEST_IDENTITY };
+      await root.git.run(["fetch", "--quiet", origin.url, "main"], options);
+      const merge = ["merge", "--quiet", "--strategy=ours", "-m", "merge base", tip];
+      await root.git.run(merge, options);
+      const outcome = await rig.host.push(ws, {
+        ...{ auth, host: liveHost },
+        baseTip: () => rig.host.baseTip(ws, "main", auth),
+      });
+      assert.ok(outcome.kind === "refused");
+      assert.deepEqual(
+        outcome.violations.map(({ rule, path: file }) => [rule, file]),
+        [["base-change-lost", "src/kept.txt"]],
+      );
+      assert.equal(await remoteSha(topic.name), topic.sha);
+    } finally {
+      await lease.release();
+    }
+  });
+
   it("does not take a merge of some other commit for the base branch", async () => {
     await origin.commit("main", { "test/other.test.js": "one();\n" }, "base has a test");
     const topic = await freshBranch({ "src/topic.txt": "topic\n" });

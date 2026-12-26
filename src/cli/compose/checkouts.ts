@@ -141,6 +141,7 @@ function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
             violations: outcome.violations.map(
               ({ rule, action, path, basis, data, importedBy }) => ({
                 ...{ rule, action },
+                ...(rule === "base-change-lost" && path !== undefined ? { basePath: path } : {}),
                 // Paths are untrusted text: they go on only where the notice needs them.
                 ...(path === undefined || basis === undefined || data === undefined
                   ? {}

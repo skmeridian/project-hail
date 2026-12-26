@@ -739,6 +739,11 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 
 **Files of git-lfs.** Hail runs no filter, so in its checkouts such a file is the small pointer, and what the fixer writes there is committed as it is, not as a pointer. Put the paths of git-lfs files into `protected_paths`: then a fix that touches one is not pushed.
 
+**When the fixer merges the base branch.** Before the push Hail merges the base's changes into the new commit once more. A file in which that adds something lacks a change of the base, and nothing is pushed (`base-change-lost`): one notice names the files, and a person decides. This holds for every merge of the base branch in what is pushed.
+
+- A file in which both sides changed the same place was settled by hand. It is refused only when it still has exactly the content the branch had before. When only a part of the base's change is missing there, Hail does not see it; the review of the new commit has to.
+- A file that the fixer moved or reordered can be named although nothing is missing. The same goes for a change of the base that was taken back on purpose.
+
 **How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.
 
 - A new test in an existing file is recognised in JavaScript and TypeScript, when it is a whole `it`, `test` or `describe` call outside every existing test. Anything else, such as an import, a hook, a mock or a line inside a test, counts as a change to the existing tests. In other languages any change to an existing test file does.

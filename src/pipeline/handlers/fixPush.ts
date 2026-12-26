@@ -90,6 +90,24 @@ function helperText(
   );
 }
 
+/** How many files a notice names. */
+const NAMED_FILES = 5;
+
+/** Which changes of the merged base branch were not found. */
+function lostBaseText(
+  violations: Extract<FixPushOutcome, { kind: "refused" }>["violations"],
+): string {
+  const lost = violations.filter(({ rule }) => rule === "base-change-lost");
+  if (lost.length === 0) return "";
+  const files = lost.flatMap(({ basePath }) => (basePath === undefined ? [] : [basePath]));
+  if (files.length === 0) {
+    return " Hail could not check whether the new commit holds the changes of the base branch it merged.";
+  }
+  const more = files.length - NAMED_FILES;
+  const named = files.slice(0, NAMED_FILES).map(shownPath).join(", ");
+  return ` Hail could not find these changes of the base branch in the new commit: ${named}${more > 0 ? ` and ${String(more)} more` : ""}.`;
+}
+
 /** What a pushed fix leaves for the outward writes that follow the checkout. */
 export interface Pushed {
   /** The head the round ended at: the pushed head, the local head of a dry run, or the unchanged head. */
@@ -467,7 +485,8 @@ export async function finishInCheckout(
           (rules.some((rule) => JUDGED_BY.has(rule))
             ? " A fixer may not change the tests that judge its work, so these findings are yours to settle."
             : "") +
-          helperText(push.violations),
+          helperText(push.violations) +
+          lostBaseText(push.violations),
       );
       return stopWith(notice, "the push policy refused the change");
     }
