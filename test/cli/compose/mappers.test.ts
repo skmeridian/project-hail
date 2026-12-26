@@ -205,6 +205,10 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.ok(auto);
     assert.deepEqual(toConsentPolicy(auto, caps(true)), { mode: "label", label: "hail-go" });
     assert.deepEqual(toConsentPolicy(auto, caps(false)), { mode: "reviewer" });
+    const bare = { ...caps(false), reviewerRequest: false };
+    const words = { on: "own:on", off: "own:off" };
+    const own = { ...auto, consent: { ...auto.consent, ...words } };
+    assert.deepEqual(toConsentPolicy(own, bare), { mode: "command", ...words });
   });
 
   it("maps checks strictly", () => {

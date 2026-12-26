@@ -1,0 +1,1 @@
+Added: `consent.on` and `consent.off` name the words that start and stop Hail in every kind of consent, not only with `command`. Fixed: `hail config check` no longer fails for a repository with consent by branch next to another bot.
