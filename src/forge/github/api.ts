@@ -1,3 +1,4 @@
+import { pauseEnd, resetOnOwnClock } from "../rateBudget.js";
 import { HostError, RateLimited } from "../types.js";
 import type { ForgeIdentity, HttpMethod, HttpResponse, HttpTransport, RepoRef } from "../types.js";
 import { isRecord, reqArray, reqRecord } from "./json.js";
@@ -281,14 +282,14 @@ export class GitHubApi {
     // headers say which limit it was and when to come back.
     const retryAfter = Number(response.headers["retry-after"]);
     if (Number.isFinite(retryAfter) && retryAfter > 0) {
-      const resetAt = new Date(this.now().getTime() + retryAfter * 1000);
+      const resetAt = pauseEnd(this.now().getTime() + retryAfter * 1000, this.now());
       return new RateLimited(summary, "secondary", resetAt);
     }
     if (types.includes("RATE_LIMITED") || response.headers["x-ratelimit-remaining"] === "0") {
       const reset = Number(response.headers["x-ratelimit-reset"]);
       const resetAt =
         Number.isFinite(reset) && reset > 0
-          ? new Date(reset * 1000)
+          ? resetOnOwnClock(reset, response.headers, this.now())
           : new Date(this.now().getTime() + 60_000);
       return new RateLimited(summary, "primary", resetAt);
     }

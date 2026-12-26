@@ -1,4 +1,5 @@
-import type { Actor, ApprovalSummary, PullRequest } from "../../forge/types.js";
+import { isListedBot } from "../../forge/types.js";
+import type { Actor, ApprovalSummary, BotAccounts, PullRequest } from "../../forge/types.js";
 import type { RulesLeftToHost, UnreadRules } from "../../forge/types.js";
 import type { Readable, StrictBlocker } from "../types.js";
 import type { GateConfig, GateContext, HostRules } from "./inputs.js";
@@ -6,6 +7,8 @@ import { block, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 
 const ID = "host-rules";
+
+const NO_BOTS: BotAccounts = { ids: [], logins: [] };
 
 /** How many unsigned commits a notice names. */
 const MAX_COMMITS = 5;
@@ -21,6 +24,8 @@ export interface ApprovalFacts {
   readonly pull: Pick<PullRequest, "headSha" | "author">;
   /** Stable account ids that are Hail itself. */
   readonly selfIds: readonly string[];
+  /** Every bot the installation lists, for bots the host does not flag. */
+  readonly bots?: BotAccounts | undefined;
   readonly lastPusher: Actor;
 }
 
@@ -33,11 +38,12 @@ const known = (id: string | undefined): id is string => id !== undefined && id !
  *
  * Counted once per person, by their latest record: approved, at the current
  * head, by an account the host says may approve here. Never counted: Hail,
- * any other bot, the author, whoever pushed last, and an account without a
+ * any other bot (flagged by the host or listed), the author, whoever pushed last, and an account without a
  * stable id. An author or a pusher without an id counts nobody, because it
  * could be any of them.
  */
-export function strictApprovals({ approval, pull, selfIds, lastPusher }: ApprovalFacts): number {
+export function strictApprovals(facts: ApprovalFacts): number {
+  const { approval, pull, selfIds, bots = NO_BOTS, lastPusher } = facts;
   if (!known(pull.author.id) || !known(lastPusher.id)) return 0;
   const excluded = new Set([...selfIds, pull.author.id, lastPusher.id]);
   const latest = new Map<string, ApprovalSummary["approvers"][number]>();
@@ -53,7 +59,8 @@ export function strictApprovals({ approval, pull, selfIds, lastPusher }: Approva
       record.state === "approved" &&
       record.commit === pull.headSha &&
       record.canApprove === true &&
-      record.approver.isBot === false,
+      record.approver.isBot === false &&
+      !isListedBot(record.approver, bots),
   ).length;
 }
 
@@ -153,6 +160,39 @@ function rebaseBlocker(
     }`,
     "refuse",
   );
+}
+
+/**
+ * The refusal that holds for every pull request into a branch, whatever is in
+ * it: a rule Hail cannot prove and may be able to bypass, rules it was not
+ * shown, or a planned merge the rules do not allow. Null: none of these. Pure.
+ *
+ * Invariant: the gate and `hail config check --online` both ask here, so the
+ * check cannot promise a merge that the gate refuses for good.
+ */
+export function standingRefusal(
+  host: Pick<ReadRules, "sources" | "hidden"> & {
+    /** Whether this code host tells which commits are signed. */
+    readonly seesSignatures: boolean;
+  },
+  plan: GateConfig["plannedMerge"],
+): StrictBlocker | null {
+  const { sources, hidden, seesSignatures } = host;
+  const unprovable = sources
+    .filter((source) => !isBound(source))
+    .map((source) => ({
+      ...source,
+      rules: [
+        ...source.rules,
+        ...(source.terms?.signed === true && !seesSignatures ? ["signed commits"] : []),
+        ...(source.terms?.codeOwners === true ? ["code owner review"] : []),
+      ],
+    }))
+    .filter((source) => source.rules.length > 0);
+  if (unprovable.length > 0) {
+    return block(ID, "host-rules-bypass", bypassText(unprovable), "refuse");
+  }
+  return hidden === null ? planBlocker(sources, plan) : unreadRules(ID, hidden);
 }
 
 /** Whether the rules ask for signed commits, whoever is held by them. The one place that decides it. */
@@ -316,30 +356,20 @@ export const hostRules: Predicate = {
       return unread(ID, host.cause, "Could not read what the code host requires for a merge.");
     }
     const { sources } = host;
-    const unprovable = sources
-      .filter((source) => !isBound(source))
-      .map((source) => ({
-        ...source,
-        rules: [
-          ...source.rules,
-          ...(source.terms?.signed === true && host.unsigned === null ? ["signed commits"] : []),
-          ...(source.terms?.codeOwners === true ? ["code owner review"] : []),
-        ],
-      }))
-      .filter((source) => source.rules.length > 0);
-    if (unprovable.length > 0) {
-      return block(ID, "host-rules-bypass", bypassText(unprovable), "refuse");
-    }
-    if (host.hidden !== null) return unreadRules(ID, host.hidden);
+    const refusal = standingRefusal(
+      { sources, hidden: host.hidden, seesSignatures: host.unsigned !== null },
+      context.config.plannedMerge,
+    );
+    if (refusal !== null) return refusal;
     const pull = need(snapshot.pr);
-    const { selfIds, botId } = context.inputs.replyAuthors;
+    const { selfIds, botId, bots } = context.inputs.replyAuthors;
     const facts = {
       approval: need(snapshot.approval),
       pull,
       selfIds: selfIds ?? (botId === null ? [] : [botId]),
+      bots,
     };
     return (
-      planBlocker(sources, context.config.plannedMerge) ??
       signatureBlocker(sources, host, pull.headSha) ??
       approvalBlocker(sources, host, facts, pull.headIsFork) ??
       "pass"
