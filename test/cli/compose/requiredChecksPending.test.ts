@@ -117,7 +117,8 @@ describe("a result that ran with another version of the workflow file", () => {
   const source = `${CI}:workflow:${PATH}`;
   /** GitHub shows such a result without a source. */
   const other = (more: Partial<OtherWorkflow> = {}, patch: Partial<CheckRun> = {}): CheckRun => {
-    const { sourceId: _withheld, ...rest } = run("build", patch);
+    const { sourceId, ...rest } = run("build", patch);
+    assert.equal(sourceId, CI, "taken away here");
     const otherWorkflow = { withheldSourceId: source, path: PATH, branch: "main", ...more };
     return { ...rest, otherWorkflow };
   };
