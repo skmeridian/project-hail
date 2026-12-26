@@ -44,7 +44,8 @@ export function carries(job: Pick<Job, "kind" | "payload">): boolean {
 /**
  * What carries a thread at `head` beside the job `own`: a job, a wait or the
  * notice of a stop, else `uncovered`. `planned` are jobs the caller stores
- * with its own ending. Reads the stores only, never the code host.
+ * with its own ending; one of another thread carries nothing here. Reads the
+ * stores only, never the code host.
  */
 export async function coverageOf(
   deps: HandlerDeps,
@@ -56,7 +57,9 @@ export async function coverageOf(
   const { threadKey, head } = at;
   const jobs = [
     ...(await otherLiveJobs(deps, own)).filter(carries),
-    ...planned.map(() => ({ threadKey, state: "queued" as const })),
+    ...planned
+      .filter((job) => job.threadKey === threadKey)
+      .map(() => ({ threadKey, state: "queued" as const })),
   ];
   const stop = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
   const terminal = await isDone(deps, scope, stop);

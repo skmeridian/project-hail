@@ -1,6 +1,6 @@
 import { KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import { LeaseLostError, TransientError } from "../../core/types.js";
-import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
+import type { HandlerContext, JsonObject, NewJob, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { HOLD_REMINDER, INFORMATIONAL_NOTICES, buildNotice, usualActions } from "../notices.js";
@@ -13,6 +13,7 @@ import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, recordShadow, standingRow } from "./effect.js";
 import { gateDepsOf } from "./gateFacts.js";
 import { remindOfHold } from "./holdReminder.js";
+import { leaveLine } from "./mergeTurn.js";
 import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
@@ -211,7 +212,10 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   if (result === "no-consent") {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
   }
+  let followUps: NewJob[] = [];
   if (!informational) {
+    // A person has the next move, so it holds nobody back in the merge line.
+    followUps = await leaveLine(deps, threadKey);
     let lost = false;
     try {
       await recordStop({ deps: gateDepsOf(deps), ctx, scope, threadKey, head }, notice);
@@ -233,6 +237,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
       kind: "done",
       summary: "shadow mode: the notice was logged, not posted",
       reason: result,
+      followUps,
     };
   }
   if (result === "posted") deps.metrics.inc("hail_notices_total", { kind: notice.kind });
@@ -246,5 +251,6 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     summary:
       result === "posted" ? `posted the ${notice.kind} notice` : "the notice was already posted",
     reason: result,
+    followUps,
   };
 };
