@@ -15,11 +15,15 @@ const SETTINGS_FILES = [
   ...[".npmrc", ".pnpmfile.cjs", ".pnpmfile.mjs", "pnpmfile.js", "package.json5"],
   ...[".yarnrc", "**/.yarn/**", "yarn.config.cjs", ".corepack.env", ".env", ".env.*"],
   "bunfig.toml",
+  // Version managers: the operator's program can be a shim that asks these which one to start.
+  ...[".tool-versions", ".nvmrc", ".node-version", ".ruby-version", ".java-version"],
+  ...["mise.toml", ".mise.toml", "mise.*.toml", ".mise.*.toml", "mise.lock"],
+  ...["**/.mise/**", "**/.config/mise/**", "**/mise/config.toml", "**/mise/config.*.toml"],
   // Python
   ...["uv.toml", "poetry.toml", ".python-version", ".python-versions", "setup.py"],
-  // Rust, .NET, Ruby, Gradle
+  // Rust, .NET (its project files are programs), Ruby, Gradle
   ...["**/.cargo/config", "**/.cargo/config.toml", "rust-toolchain", "rust-toolchain.toml"],
-  "nuget.config",
+  ...["nuget.config", "global.json", "*.csproj", "*.fsproj", "*.vbproj", "*.props", "*.targets"],
   ...["**/.bundle/**", "Gemfile", "gems.rb", "*.gemspec"],
   ...["**/gradle/wrapper/**", "gradlew", "gradlew.bat", "gradle.properties"],
   ...["*.gradle", "*.gradle.kts"],
@@ -84,8 +88,19 @@ function workspaceSettings(text: string): Settings {
   return settings;
 }
 
+/** The program versions Volta's shims start. They may come from another manifest, which is compared too. */
+function voltaSettings(manifest: Settings): Settings {
+  const volta = asMap(manifest["volta"]);
+  const from = volta["extends"];
+  if (from !== undefined && !/(?:^|\/)package\.json$/u.test(String(from))) {
+    throw new Error("settings from another file");
+  }
+  return volta;
+}
+
 function manifestSettings(manifest: Settings): unknown {
   return [
+    voltaSettings(manifest),
     only(manifest, new Set(MANIFEST_KEYS)),
     without(asMap(manifest["pnpm"]), DATA_KEYS),
     asMap(manifest["engines"])["runtime"],
