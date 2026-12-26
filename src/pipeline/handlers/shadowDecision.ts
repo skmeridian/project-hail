@@ -135,6 +135,7 @@ export async function recordDecision(at: DecisionTarget, judged: Judgement): Pro
     because: judged.because ?? [],
     onlyIf: withReviewers(at, judged.onlyIf ?? []),
     ...{ review: judged.review ?? null, external: judged.external ?? null },
+    ...(judged.vulnerabilities === undefined ? {} : { vulnerabilities: judged.vulnerabilities }),
     resolvedByFix: judged.resolvedByFix ?? 0,
     notice: judged.notice == null ? null : unposted(judged.notice),
   };
