@@ -446,7 +446,7 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     {
       attempt,
       agentStep: LONG_KINDS.has(job.kind),
-      createdAt: job.createdAt,
+      ageFrom: job.ageFrom ?? job.createdAt,
       now: clock.now(),
       ...(notNowCount === undefined ? {} : { notNowCount }),
     },

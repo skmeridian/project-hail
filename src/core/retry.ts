@@ -27,7 +27,7 @@ export interface RetryPolicy {
   /** A "not now" re-queue is never later than this; the condition is simply checked again. */
   readonly maxNotNowDelaySeconds: number;
   /**
-   * How long after its creation a job may keep being re-queued without
+   * How long after its creation, or after a wait that is not counted, a job may keep being re-queued without
    * spending an attempt. Past this age "not now" spends attempts like a
    * transient failure, so no job can be refunded forever.
    */
@@ -138,8 +138,11 @@ export interface ErrorDecisionInput {
   readonly notNowCount?: number;
   /** True when the step runs an agent; it is then bounded by `maxAgentAttempts`. */
   readonly agentStep?: boolean;
-  /** When the job row was created; bounds how long attempts are refunded. */
-  readonly createdAt: Date;
+  /**
+   * When the job row was created, or the end of its last wait that is not
+   * counted (`Job.ageFrom`); bounds how long attempts are refunded.
+   */
+  readonly ageFrom: Date;
   readonly now: Date;
 }
 
@@ -258,7 +261,7 @@ export function decideAfterError(
       if (isUncounted(classified, input.now)) {
         return { action: "requeue", availableAt, reason, error, uncounted: true };
       }
-      const ageSeconds = (nowMs - input.createdAt.getTime()) / 1000;
+      const ageSeconds = (nowMs - input.ageFrom.getTime()) / 1000;
       const overCount =
         input.notNowCount !== undefined && input.notNowCount > policy.maxNotNowRequeues;
       if (overCount || ageSeconds >= policy.notNowBudgetSeconds) {

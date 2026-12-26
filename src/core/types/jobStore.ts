@@ -57,7 +57,7 @@ export interface RequeueOptions {
   readonly availableAt: Date;
   /** Stable lowercase reason code for logs, such as `rate-limited` or `runners-paused`. */
   readonly reason: string;
-  /** The wait says nothing about the job: it does not count as a deferral, and the bound on them does not end it. */
+  /** The wait says nothing about the job: it does not count as a deferral, and the bound on them does not end it. The job's age starts again at `availableAt`. */
   readonly uncounted?: boolean;
 }
 

@@ -8,6 +8,7 @@ import { OwnershipLostError } from "../../src/core/ownershipFence.js";
 import {
   LeaseLostError,
   RateLimitedError,
+  RepositoryNotListedError,
   RunnersPausedError,
   SupersededError,
   TransientError,
@@ -262,6 +263,40 @@ describe("runJob outcome mapping", () => {
     assert.equal(job.attempts, 0);
     assert.equal(job.availableAt.getTime(), resetAt.getTime());
     assert.deepEqual(r.hookCalls, []);
+  });
+
+  it("measures the age of a job from the end of a wait that is not counted", async () => {
+    const minutes = (count: number) => count * 60_000;
+    let gone = true;
+    const r: Rig = rig(() => {
+      const now = r.clock.now().getTime();
+      return Promise.reject(
+        gone
+          ? new RepositoryNotListedError(
+              new Date(now + minutes(5)),
+              new Date(now + minutes(14 * 24 * 60)),
+            )
+          : new RateLimitedError("slow down", new Date(now + minutes(60))),
+      );
+    });
+    const claimed = await r.claim();
+    const again = async () => {
+      const next = await r.store.claim({ workerId: WORKER, includeKinds: ["comment"] });
+      assert.ok(next !== null);
+      const result = await runJob(r.deps(), next);
+      return [result, (await row(r, next.job.id)).attempts];
+    };
+    assert.equal(await runJob(r.deps(), claimed), "requeued");
+    r.clock.advance(minutes(3 * 24 * 60));
+    assert.deepEqual(await again(), ["requeued", 0], "still gone after three days");
+    gone = false;
+    // The first rate limit after the return, and those of the next day.
+    for (let hour = 0; hour < 24; hour += 1) {
+      r.clock.advance(minutes(60));
+      assert.deepEqual(await again(), ["requeued", 0], `hour ${String(hour)}`);
+    }
+    r.clock.advance(minutes(60));
+    assert.deepEqual(await again(), ["retry", 1], "older than a day again");
   });
 
   it("re-queues a paused job for 30 minutes without a notice", async () => {

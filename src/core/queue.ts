@@ -375,6 +375,7 @@ export class PgJobStore implements JobStoreExt {
            SET state = 'queued', attempts = GREATEST(attempts - 1, 0),
                requeues = requeues + CASE WHEN $7::boolean THEN 0 ELSE 1 END,
                error = $4, wait_reason = $4, available_at = $5::timestamptz,
+               age_from = CASE WHEN $7::boolean THEN $5::timestamptz ELSE age_from END,
                updated_at = now()
            WHERE ${FENCE} AND ($7::boolean OR requeues < $6)`),
           [...fence, reason, options.availableAt, this.maxRequeues, options.uncounted === true],
