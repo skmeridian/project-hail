@@ -1,5 +1,6 @@
 import { EffectNotSentError, TransientError } from "../../core/types.js";
 import type { EffectRecord, JsonObject } from "../../core/types.js";
+import { isHostError } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { decideBranchDeletion, forecastBranchDeletion } from "../merge/plan.js";
 import { nextQueueStep } from "../merge/queue.js";
@@ -34,30 +35,43 @@ async function unmoved(run: MergeRun, branch: string): Promise<boolean> {
 async function deleteHeadBranch(run: MergeRun): Promise<void> {
   const { deps, ctx, scope, setup, threadKey, head } = run;
   const { host, repo } = scope;
-  const read = () => attempt(() => host.prs.get(scope.pr));
-  const first = await read();
-  const branch = first.ok ? first.value.headBranch : null;
-  const still = branch !== null && (await unmoved(run, branch));
   const { granted } = await readConsentOrRetry(deps, scope.pr);
-  // Next to last: that the pull request IS merged. A record of a merge is no proof of one.
-  const now = await read();
-  // Last: that nothing else uses the branch. Another pull request can be pointed at it at any time.
-  const use = now.ok ? await attempt(() => readBranchUse(host, now.value)) : now;
-  const facts = now.ok ? readable(prFacts(now.value)) : now;
-  const decided = decideBranchDeletion(facts, head, use, setup.merge);
-  const same = still && now.ok && now.value.headBranch === branch;
-  const remove = decided.delete && same && granted;
-  const kept = !decided.delete ? decided.reason : same ? "no-consent" : "branch-moved";
+  // That the pull request IS merged. A record of a merge is no proof of one.
+  const now = await attempt(() => host.prs.get(scope.pr));
+  if (!now.ok) {
+    ctx.log.event("merge.branch", { head, delete: false, reason: "pull-request-unreadable" });
+    return;
+  }
+  const branch = now.value.headBranch;
+  // Last, because both can change at any time: that nobody pushed to the branch, and that nothing
+  // else uses it. The deletion names the commit too, but not every code host compares it itself.
+  const [still, use] = await Promise.all([
+    unmoved(run, branch),
+    attempt(() => readBranchUse(host, now.value)),
+  ]);
+  const decided = decideBranchDeletion(readable(prFacts(now.value)), head, use, setup.merge);
+  const remove = decided.delete && still && granted;
+  const kept = !decided.delete ? decided.reason : still ? "no-consent" : "branch-moved";
   ctx.log.event("merge.branch", { head, delete: remove, reason: remove ? "safe" : kept });
   if (!remove) return;
-  await effect(
-    deps,
-    ctx,
-    scope,
-    { threadKey, kind: BRANCH_DELETE_EFFECT, key: head, head },
-    () => host.repo.deleteBranch(repo, branch),
-    async () => ({ happened: (await host.repo.branchHead(repo, branch)) === null }),
-  );
+  try {
+    await effect(
+      deps,
+      ctx,
+      scope,
+      { threadKey, kind: BRANCH_DELETE_EFFECT, key: head, head },
+      // The commit goes with the request: somebody may push until it arrives.
+      () =>
+        host.repo.deleteBranch(repo, branch, head).catch((error: unknown) => {
+          if (!isHostError(error, "head_moved")) throw error;
+          throw new EffectNotSentError("the branch moved before its deletion");
+        }),
+      async () => ({ happened: (await host.repo.branchHead(repo, branch)) === null }),
+    );
+  } catch (error) {
+    if (!(error instanceof EffectNotSentError)) throw error;
+    ctx.log.event("merge.branch", { head, delete: false, reason: "branch-moved" });
+  }
 }
 
 /**

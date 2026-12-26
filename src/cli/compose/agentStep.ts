@@ -41,6 +41,7 @@ import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
+import { assertAgentReading } from "./agentReading.js";
 import { toTrustPolicy } from "./access.js";
 import { smallestRunOf, toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
 import type { BudgetedRole } from "./agentSettings.js";
@@ -59,6 +60,7 @@ import { readRepoInstructions } from "./repoInstructions.js";
 import { failingChecksAt } from "./requiredChecks.js";
 import { runLogPath } from "./runLogs.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
+import { versionProbe } from "./versionProbe.js";
 
 const HOUR_MS = 3_600_000;
 
@@ -212,6 +214,8 @@ function fencedBudget(input: AgentStepInput, ttlMs: number): HailBudgetLedger {
  *   its settings and its checkouts refuse, so the job fails with its one
  *   notice. The mode is read at each call. Null settings mean only that the
  *   repository wants no fixer.
+ * - Branch updates run in shadow mode only too: for a live repository their
+ *   checkout refuses.
  * - Every push goes through the repository's own push policy
  *   (`toPushPolicy`); a repository that is not configured has none and
  *   refuses.
@@ -228,8 +232,15 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     configDir: input.configDir,
     platform: input.platform,
     processHost: host,
+    probe: versionProbe(host, layout.hostRoot, env, input.platform),
   });
   agentKeyValues(config, env, runners.tokenEnv).forEach(input.protect);
+  await assertAgentReading(
+    { config, registry: runners.registry, platform: input.platform, forges },
+    ({ path, message }) => {
+      log.event("agents.reading.accepted", { path, message });
+    },
+  );
   const readPrompt = input.readPrompt ?? readBundledPrompt;
   const reviewer = await readPrompt(PROMPT_FILES.reviewer);
   const fixer = await readPrompt(PROMPT_FILES.fixer);
@@ -254,12 +265,10 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   };
   // The second line of defence behind `fixUnsupported` below, which ends the step with a notice.
   // Whoever lets the fixer run in live mode changes both in the same pull request.
-  const assertShadow = (repo: RepoRef): void => {
+  const assertShadow = (repo: RepoRef, what: string): void => {
     // The guard's own answer: a worker that started live may have been taken down to shadow.
     if (writeModeOf(forges.get(repo.forgeId), repo) !== "shadow") {
-      throw new AgentPortUnavailableError(
-        "the fix role for a repository that is not in shadow mode",
-      );
+      throw new AgentPortUnavailableError(`${what} for a repository that is not in shadow mode`);
     }
   };
   const fixSettingsOf = (repo: RepoConfig): FixSettings | null =>
@@ -270,7 +279,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const fixSettingsFor: AgentStepPorts["fixSettingsFor"] = (repo) => {
     const found = repoOf(repo);
     const settings = found === null ? null : fixSettingsOf(found);
-    if (settings !== null) assertShadow(repo);
+    if (settings !== null) assertShadow(repo, "the fix role");
     return settings;
   };
   // Settings that cannot be honoured stop the worker here, not the first fix job.
@@ -361,7 +370,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   });
   const fixCheckouts: FixCheckoutPort = {
     acquire: async (request) => {
-      assertShadow(request.pull.ref.repo);
+      assertShadow(request.pull.ref.repo, "the fix role");
       return composed.fixCheckouts.acquire(request);
     },
   };
@@ -415,15 +424,21 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     checkouts: composed.checkouts,
     unpushedCheckouts: {
       acquire: async (request) => {
-        assertShadow(request.pull.ref.repo);
+        assertShadow(request.pull.ref.repo, "the fix role");
         return composed.unpushedCheckouts.acquire(request);
       },
       acquireFix: async (request) => {
-        assertShadow(request.pull.ref.repo);
+        assertShadow(request.pull.ref.repo, "the fix role");
         return composed.unpushedCheckouts.acquireFix(request);
       },
     },
     fixCheckouts,
+    sync: {
+      acquire: async (request) => {
+        assertShadow(request.pull.ref.repo, "branch updates");
+        return composed.syncCheckouts.acquire(request);
+      },
+    },
     hostName: hostname,
     transcriptFor: (run) => runLogPath(layout.transcripts, run, clock.now(), randomUUID()),
     newNonce: () => randomBytes(24).toString("base64url"),

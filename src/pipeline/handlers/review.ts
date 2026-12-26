@@ -25,7 +25,7 @@ import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
 import { waitNotices } from "./pausedNotice.js";
 import { finishLostRound } from "./fixRecovery.js";
-import type { AgentStepDeps, BaseChanges, StepHandler } from "./ports.js";
+import type { AgentStepDeps, BaseChanges, StepHandler, TakenName } from "./ports.js";
 import { logRepoInstructions, withRepoInstructionsNote } from "./repoInstructions.js";
 import { publish } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
@@ -49,13 +49,17 @@ import {
   withAdvice,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
+import { isAnswered, isStillNeeded } from "./stillNeeded.js";
 import {
   answeredBefore,
+  questionId,
   settleSuperseded,
   stillNeededDetail,
+  supersededBefore,
   withBaseChangeNote,
   withUnknownBaseNote,
 } from "./superseded.js";
+import { takenNamesFindings } from "./takenNames.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
 import { baseDetail, baseLeft, presentBase } from "./reviewedBase.js";
@@ -72,30 +76,39 @@ const REVIEW_KIND = "run.internal-review";
 
 /**
  * Opens the checkout and reads from it what the base did to the same files.
- * Null when there is nothing to ask: no such file, or an earlier review
- * among `history` answered the same. `baseUnknown` when git cannot tell: then
- * nothing is asked either, and the review has to say so.
+ * `baseChanges` is null when there is nothing to ask: no such file, or an
+ * earlier review among `history` or a person has answered the same.
+ * `baseUnknown` when git cannot tell: then nothing is asked either, and the
+ * review has to say so.
  */
 async function openMaterial(
-  { ctx, settings }: Scene,
+  deps: AgentStepDeps,
+  { ctx, scope, threadKey, settings }: Scene,
   subject: ReviewSubject,
   history: readonly VerdictRecord[],
 ) {
   const checkout = await subject.checkout();
   try {
     const limits = settings.baseChanges;
-    const found = limits === null ? null : await checkout.baseChanges(limits);
-    if (found === "unknown") {
-      ctx.log.event("review.base-unknown", { head: subject.headSha });
-      return { checkout, baseChanges: null, baseUnknown: true };
+    if (limits === null) return { checkout, baseChanges: null, baseUnknown: false, taken: [] };
+    const taken = await checkout.takenNames();
+    if (taken.length > 0) {
+      ctx.log.event("review.names-taken", { head: subject.headSha, files: taken.length });
     }
-    if (found === null) return { checkout, baseChanges: null, baseUnknown: false };
+    const found = await checkout.baseChanges(limits);
+    if (found === "unknown") {
+      ctx.log.event("review.no-common-commit", { head: subject.headSha });
+      return { checkout, baseChanges: null, baseUnknown: true, taken };
+    }
+    if (found === null) return { checkout, baseChanges: null, baseUnknown: false, taken };
     const { baseTip: base, files } = found;
-    const asked = !answeredBefore(history, found);
+    const asked =
+      !answeredBefore(history, found) &&
+      !(await isStillNeeded(deps.kit, scope, threadKey, questionId(found)));
     const shown = files.filter(({ diff }) => diff !== null).length;
     const fields = { head: subject.headSha, base, files: files.length, shown, asked };
     ctx.log.event("review.base-changed", fields);
-    return { checkout, baseChanges: asked ? found : null, baseUnknown: false };
+    return { checkout, baseChanges: asked ? found : null, baseUnknown: false, taken };
   } catch (error) {
     await checkout.release();
     throw error;
@@ -110,7 +123,7 @@ async function runReview(
   ticket: Ticket,
   subject: ReviewSubject,
   history: readonly VerdictRecord[],
-  render: (baseChanges: BaseChanges | null) => RenderedPrompt,
+  render: (baseChanges: BaseChanges | null, taken: readonly TakenName[]) => RenderedPrompt,
   nonce: string,
 ): Promise<
   | {
@@ -120,24 +133,25 @@ async function runReview(
       readonly rendered: RenderedPrompt;
       readonly baseChanges: BaseChanges | null;
       readonly baseUnknown: boolean;
+      readonly taken: readonly TakenName[];
     }
   | TicketRefusal
 > {
   const { ctx } = scene;
   let material;
   try {
-    material = await openMaterial(scene, subject, history);
+    material = await openMaterial(deps, scene, subject, history);
   } catch (error) {
     // Nothing ran: the reservation must not stand and the run's row must not stay open.
     await deps.budget.release(ticket.reservationId);
     await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
     throw error;
   }
-  const { checkout, baseChanges, baseUnknown } = material;
+  const { checkout, baseChanges, baseUnknown, taken } = material;
   let processLeft = false;
   try {
     await ctx.heartbeat();
-    const rendered = render(baseChanges);
+    const rendered = render(baseChanges, taken);
     const run = {
       prompt: rendered.text,
       nonce,
@@ -184,7 +198,7 @@ async function runReview(
       const findings = settleSuperseded(parsed.value.findings, baseChanges !== null);
       parsed = { ok: true, value: { ...parsed.value, findings } };
     }
-    return { parsed, result, ticket: used, rendered, baseChanges, baseUnknown };
+    return { parsed, result, ticket: used, rendered, baseChanges, baseUnknown, taken };
   } finally {
     await checkout.release({ processLeft });
   }
@@ -288,7 +302,10 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       ? unpushedReviewJob(threadKey, pull.headSha, headSha)
       : stepJob(REVIEW_KIND, threadKey, headSha);
     const present = unpushed ? null : await presentBase(scope, pull, history);
-    const recorded = present === null ? undefined : internalAt(history, headSha, present).at(-1);
+    const newest = present === null ? undefined : internalAt(history, headSha, present).at(-1);
+    // A person has said that the change is still needed: this commit is reviewed once more, without the question.
+    const answered = await isAnswered(kit, scope, threadKey, newest);
+    const recorded = answered ? undefined : newest;
     const files = await subject.files();
     const changed = files.map((file) => file.path);
     const needed = shouldReview({
@@ -314,6 +331,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
           recorded.verdict,
           storedSummary(recorded),
           storedFindings(recorded),
+          supersededBefore(history, headSha, recorded),
         );
       }
       const { reason } = needed;
@@ -368,7 +386,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     logIgnoredSpec(log, instructions, headSha);
     logRepoInstructions(log, instructions, headSha);
     const prior = [...internal].reverse().find((record) => record.verdict === "changes");
-    const render = (baseChanges: BaseChanges | null): RenderedPrompt =>
+    const render = (baseChanges: BaseChanges | null, taken: readonly TakenName[]): RenderedPrompt =>
       renderReviewPrompt({
         pull,
         headSha,
@@ -376,7 +394,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
         diff,
         priorFindings: prior === undefined ? [] : storedFindings(prior),
         instructions,
-        baseChanges,
+        ...{ baseChanges, taken },
         settings: review,
         nonce,
       });
@@ -403,7 +421,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     }
     const ran = await runReview(deps, scene, turn, ticket, subject, internal, render, nonce);
     if ("kind" in ran) return refusalStop(ran, at);
-    const { rendered, baseChanges } = ran;
+    const { rendered, baseChanges, taken } = ran;
 
     // A review binds to a commit: the head is read again before the result may count.
     const fresh = await host.prs.get(pr);
@@ -470,7 +488,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       instructions,
       files,
     );
-    const findings = [...decision.blocking, ...decision.minor];
+    const reported = [...decision.blocking, ...decision.minor];
+    // The host's own finding comes after the verdict was decided, so it cannot turn one.
+    const findings = [...reported, ...takenNamesFindings(taken, reported)];
     // The diff of a commit of shadow mode is made here, so only the branch can differ.
     const rebased = unpushed ? retargeted : await baseLeft(scope, pull, fresh, base);
     // That the base does the work already is true of this branch only, whatever the diff is elsewhere.
@@ -508,7 +528,15 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     if (unpushed) {
       return afterShadowReview(scene, pull, { headSha, verdict: decision.verdict, detail });
     }
-    return publish(deps, scene, { headSha, base: madeOn }, decision.verdict, summary, findings);
+    return publish(
+      deps,
+      scene,
+      { headSha, base: madeOn },
+      decision.verdict,
+      summary,
+      findings,
+      supersededBefore(history, headSha),
+    );
   };
   return async (ctx) => {
     let held: ReviewSubject | undefined;

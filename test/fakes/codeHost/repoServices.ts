@@ -116,8 +116,9 @@ export function fakeLabels(world: World): Labels {
  */
 export function fakeChecks(world: World): Checks {
   const checks: Checks = {
-    atCommit: (repo, sha) => {
-      world.enter("checks.atCommit", repo, sha);
+    atCommit: (repo, sha, options) => {
+      const { baseBranch } = options ?? {};
+      world.enter("checks.atCommit", repo, sha, ...(baseBranch === undefined ? [] : [baseBranch]));
       return Promise.resolve(copy(world.repo(repo).checks.get(sha) ?? []));
     },
     annotations: (repo, id) => {
@@ -145,6 +146,10 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
         world.enter("repo.stableId", repo);
         return Promise.resolve(world.repo(repo).id);
       },
+      isPublic: (repo) => {
+        world.enter("repo.isPublic", repo);
+        return Promise.resolve(world.repo(repo).isPublic);
+      },
       defaultBranch: (repo) => {
         world.enter("repo.defaultBranch", repo);
         return Promise.resolve(world.repo(repo).defaultBranch);
@@ -162,8 +167,12 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
           bytes > maxBytes ? { kind: "too-large", bytes } : { kind: "text", text, bytes },
         );
       },
-      deleteBranch: (repo, branch) => {
-        world.enter("repo.deleteBranch", repo, branch);
+      deleteBranch: (repo, branch, expectedHead) => {
+        world.enter("repo.deleteBranch", repo, branch, expectedHead);
+        const tip = world.repo(repo).branches.get(branch);
+        if (tip !== undefined && tip !== expectedHead) {
+          throw new HostError("head_moved", "the branch moved", 409);
+        }
         if (!world.repo(repo).branches.delete(branch)) {
           throw new HostError("not_found", `no branch ${branch}`, 404);
         }

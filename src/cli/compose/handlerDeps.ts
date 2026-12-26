@@ -8,6 +8,7 @@ import { holdWords } from "../../util/holdTag.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "../../pipeline/handlers/deps.js";
+import { parseDuration } from "../../util/duration.js";
 import { activeStops } from "../../pipeline/handlers/stops.js";
 import {
   externalReviewerIds,
@@ -52,8 +53,8 @@ export interface HandlerDepsInput {
    * `config`. Absent: a repository is served as `config` says until the process ends.
    */
   readonly configNow?: () => Promise<HailConfig>;
-  /** The mode source the write guard of `forges` asks, when a mode can change while a job runs. */
-  readonly modes?: Pick<JobModes, "outlived" | "isLast">;
+  /** The mode source the write guard of `forges` asks. Required: without it a running agent would never hear of a stop. */
+  readonly modes: Pick<JobModes, "outlived" | "isLast" | "holds">;
   /** Repositories given up before the start, of which only the merge-queue entries are still taken out. */
   readonly ending?: Pick<EndingRepos, "settingsOf">;
   readonly ownership: Pick<RepoOwnershipStore, "owner">;
@@ -148,11 +149,10 @@ export async function grantOf(
   repo: RepoRef,
 ): Promise<OwnershipGrant> {
   const { modes } = input;
-  const decision =
-    modes?.isLast(repo) === true
-      ? await ownershipAtStart(input, repo)
-      : await ownershipOf(input, repo);
-  if (modes?.outlived(repo) === true) return { allowed: false, notNow: true };
+  const decision = modes.isLast(repo)
+    ? await ownershipAtStart(input, repo)
+    : await ownershipOf(input, repo);
+  if (modes.outlived(repo)) return { allowed: false, notNow: true };
   if (decision.allowed) return { allowed: true, epoch: decision.epoch };
   // The same line as the worker's preflight draws: nobody here will ever do work that is not listed or off.
   return { allowed: false, notNow: !["not-listed", "off"].includes(decision.reason) };
@@ -222,6 +222,14 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       requestsFrom: settings.approval.change_requests,
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,
+      reconcile: {
+        settleMs: parseDuration(config.reconcile.settle),
+        lookbackMs: parseDuration(config.reconcile.lookback),
+      },
+      namedBranches: {
+        baseBranches: settings.merge.base_branches,
+        protectedBranches: settings.merge.protected_branches,
+      },
     };
   };
 
@@ -256,6 +264,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       })(pr);
     },
     mayAct: (repo) => grantOf(input, repo),
+    modeHolds: (repo) => input.modes.holds(repo),
     settingsFor,
     stages: (repo) => {
       const stages = toReviewStages(config, repo.slug);

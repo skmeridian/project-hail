@@ -19,6 +19,7 @@ import type {
   OptInByRole,
 } from "../consent/index.js";
 import type { RequestsFrom } from "../gate/changeRequests.js";
+import type { NamedBranches } from "../merge/ownBranch.js";
 
 /**
  * Whether a review stage runs for a repository. `required`: it runs and its
@@ -288,6 +289,17 @@ export interface RepoSettings {
   readonly markerNamespace: string | null;
   /** Who is mentioned when a notice waits for a person, as the operator wrote the names. Empty lists: nobody. */
   readonly mentions: { readonly people: readonly string[]; readonly teams: readonly string[] };
+  readonly reconcile: ReconcileSettings;
+  /** The branches Hail never pushes to as the branch of a pull request, besides the default branch. */
+  readonly namedBranches: NamedBranches;
+}
+
+/** How `reconcile.repo` tells lost work from work that is only late. */
+export interface ReconcileSettings {
+  /** A pull request that changed less than this long ago is left alone: its event may be on the way. */
+  readonly settleMs: number;
+  /** A pull request Hail has never seen is looked at only when it changed within this time. */
+  readonly lookbackMs: number;
 }
 
 /**
@@ -315,8 +327,12 @@ export interface HandlerDeps {
    * fact a handler acts on is read from it, fresh.
    */
   readonly forges: ForgeRegistry;
-  /** Queue reads and the supersede of queued work; never `enqueue` (see above). */
-  readonly jobs: Pick<JobStore, "list" | "get" | "supersedeQueued">;
+  /**
+   * Queue reads and the supersede of queued work; never `enqueue` (see above).
+   * `enqueueIfIdle` is for `reconcile.repo` alone, which must know whether the
+   * job was taken, and stores with it that the commit was planned.
+   */
+  readonly jobs: Pick<JobStore, "list" | "get" | "supersedeQueued" | "enqueueIfIdle">;
   readonly threads: ThreadStore;
   /** Idempotency of every side effect. Forge writes go through `effect()`, never `effects.once` directly. */
   readonly effects: EffectLedger;
@@ -341,6 +357,12 @@ export interface HandlerDeps {
    * effect; a rejection, a throw or a changed epoch is "not allowed".
    */
   mayAct(repo: RepoRef): Promise<OwnershipGrant>;
+  /**
+   * Whether the repository's mode, read now, still allows what the running
+   * job was told when it began. False after a person switched the repository
+   * off, took it out of the configuration file or down to shadow mode.
+   */
+  modeHolds(repo: RepoRef): Promise<boolean>;
   /** The resolved settings of a repository, or null when it is not configured (nothing is done). */
   settingsFor(repo: RepoRef): RepoSettings | null;
   /** Which review stages the repository runs. */

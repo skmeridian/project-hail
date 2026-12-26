@@ -45,7 +45,7 @@ export type FakeOp =
   | "checks.atCommit"
   | "checks.annotations"
   | "checks.requiredFor"
-  | `repo.${"stableId" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
+  | `repo.${"stableId" | "isPublic" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
   | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
@@ -134,6 +134,8 @@ export interface RepoRecord {
   /** The immutable id, invented when the repository is added. */
   readonly id: string;
   readonly slug: string;
+  /** True until a test makes the repository private. */
+  isPublic: boolean;
   defaultBranch: string;
   readonly branches: Map<string, Sha>;
   /** Texts by `<commit>:<path>`. */
@@ -166,6 +168,8 @@ export interface WorldConfig {
   readonly bot: Actor;
   readonly operator: Actor;
   readonly webhookSecret: string;
+  /** Ids of the accounts the host says may approve. For any other it does not say. */
+  readonly mayApprove: readonly string[];
 }
 
 /**
@@ -402,6 +406,7 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
   return {
     id: `id-of-${slug.toLowerCase()}`,
     slug,
+    isPublic: true,
     defaultBranch,
     branches: new Map([[defaultBranch, head]]),
     files: new Map(),

@@ -532,6 +532,7 @@ export class GitHost implements HostGit {
       ...(check.commit === undefined ? {} : { commit: check.commit }),
       ...(check.baseTip === undefined ? {} : { baseTip: check.baseTip }),
       expected: check.expectedRemoteHead ?? workspace.headSha,
+      ...(check.mergedBase === undefined ? {} : { mergedBase: check.mergedBase }),
       ...(signal === undefined ? {} : { signal }),
     });
     if ("kind" in ready) return ready;
@@ -545,6 +546,7 @@ export class GitHost implements HostGit {
       readonly host: CodeHost;
       readonly remoteUrl: string;
       readonly expected: string;
+      readonly mergedBase?: string;
       readonly commit?: string;
       readonly baseTip?: () => Promise<string>;
       readonly signal?: AbortSignal;
@@ -558,6 +560,7 @@ export class GitHost implements HostGit {
     assertWritable(host, repo, PUSH_OP);
     assertPlainRemote(request.remoteUrl, repo.slug);
     assertFullSha(expected, "the expected remote head");
+    if (request.mergedBase !== undefined) assertFullSha(request.mergedBase, "the merged base");
     const refuse = (violations: PushViolation[]): PushOutcome => {
       log.event("workspace.push.refused", {
         thread: workspace.threadKey,
@@ -606,6 +609,21 @@ export class GitHost implements HostGit {
         },
       ]);
     }
+    let { baseTip } = request;
+    if (request.mergedBase !== undefined && agent.sha !== expected) {
+      const parents = await git.text(["rev-list", "--parents", "-n", "1", agent.sha], local);
+      if (parents !== [agent.sha, expected, request.mergedBase].join(" ")) {
+        return refuse([
+          {
+            rule: "history-rewritten",
+            action: "refuse",
+            detail: "the commit is not the one merge of the base branch that was asked for",
+          },
+        ]);
+      }
+      const { mergedBase } = request;
+      baseTip = () => Promise.resolve(mergedBase);
+    }
     const facts = await readPushFacts(git, {
       ...local,
       expectedBranch: workspace.branch,
@@ -615,7 +633,7 @@ export class GitHost implements HostGit {
       newHead: agent.sha,
       isTest: pathMatcher(pushPolicy.testPaths),
       support: pushPolicy.harnessPaths.length > 0,
-      ...(request.baseTip === undefined ? {} : { baseTip: request.baseTip }),
+      ...(baseTip === undefined ? {} : { baseTip }),
     });
     if (facts.newHead === expected) return { kind: "nothing-to-push", head: expected };
     const violations = evaluatePushPolicy(facts, pushPolicy);
@@ -645,6 +663,7 @@ export class GitHost implements HostGit {
     const expected = request.expectedRemoteHead ?? workspace.headSha;
     const facts = await this.inspectPush(workspace, {
       ...{ host, expected, remoteUrl: request.auth.url },
+      ...(request.mergedBase === undefined ? {} : { mergedBase: request.mergedBase }),
       ...(request.commit === undefined ? {} : { commit: request.commit }),
       ...(request.baseTip === undefined ? {} : { baseTip: request.baseTip }),
       ...(signal === undefined ? {} : { signal }),

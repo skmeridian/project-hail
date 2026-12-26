@@ -78,6 +78,7 @@ export const FORGE_METHOD_ACCESS = {
   checks: { atCommit: "read", requiredFor: "read", annotations: "read" },
   repo: {
     stableId: "read",
+    isPublic: "read",
     defaultBranch: "read",
     branchHead: "read",
     fileAt: "read",
@@ -240,7 +241,11 @@ export const WRITE_SPECS: WriteSpecs = {
   },
   checks: {},
   repo: {
-    deleteBranch: (repo, branch) => ({ repo, target: repo.slug, detail: { branch } }),
+    deleteBranch: (repo, branch, expectedHead) => ({
+      repo,
+      target: repo.slug,
+      detail: { branch, expectedHead },
+    }),
   },
   identity: {
     // The stand-in's password is a shadow id: it opens nothing, and a push refuses it.

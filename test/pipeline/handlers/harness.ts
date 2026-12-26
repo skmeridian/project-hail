@@ -140,7 +140,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const now = (): Date => clock.now();
   const log = new MemoryLogger();
   const host = new FakeCodeHost({ now, botId: BOT_ID, ...options.host });
-  const store = new MemoryJobStore(clock);
+  const store = new MemoryJobStore(clock, {}, () => harness.effects);
   const commandConsent = new MemoryCommandConsentStore();
   const permissions = new FakePermissionLookup();
   const metrics: string[] = [];
@@ -196,6 +196,8 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       requestsFrom: "writers",
       markerNamespace: "hail",
       mentions: { people: [], teams: [] },
+      reconcile: { settleMs: 2 * 60_000, lookbackMs: 24 * 60 * 60_000 },
+      namedBranches: { baseBranches: [], protectedBranches: [] },
       ...options.settings,
     },
     threadKey,
@@ -289,6 +291,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         })(pr);
       },
       mayAct: () => Promise.resolve({ allowed: true, epoch: harness.epoch }),
+      modeHolds: () => Promise.resolve(true),
       settingsFor: () => harness.settings,
       stages: () => harness.stages,
       loopGovernor: (state) => Promise.resolve(harness.governor(state)),
