@@ -208,6 +208,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       // Consent itself was refreshed from the comments above; this only starts the loop when it now stands.
       if (!(await deps.readConsent(scope.pr)).granted) return [];
       await deps.optIns.open(threadKey, comment.createdAt, actor.id === "" ? undefined : actor.id);
+      ctx.log.event("consent.opted-in", { by: actor.id === "" ? "unknown" : actor.id });
       return tryAgain(a);
     }
     case "off":
@@ -299,6 +300,7 @@ async function runComment(
     await refreshCommandConsent(
       {
         ...settings.consentContext,
+        ...(settings.optInByRole === undefined ? {} : { optInByRole: settings.optInByRole }),
         policy: settings.consent,
         store: deps.commandConsent,
         listComments: (of) => host.comments.list(of),
