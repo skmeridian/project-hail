@@ -140,7 +140,7 @@ describe("mentions in a notice", () => {
   });
 
   it("do not come again for a hold, or for a command without the role", async () => {
-    const s = setup({ settings: { denialNotice: "never" } });
+    const s = setup({ settings: { denialNotice: "silent" } });
     await s.stop();
     assert.equal(await s.command("bot:hold"), "done");
     assert.equal(await s.command("bot:retry", BOB), "ignored");
