@@ -333,19 +333,19 @@ Windows use a fixed UTC offset, not a named time zone, so they do not follow day
 
 These are the keys the logic expects. The configuration loader is a separate module and may not exist yet.
 
-| Key                             | Meaning                                                         |
-| ------------------------------- | --------------------------------------------------------------- |
-| `merge.mode`                    | `direct`, `auto-merge`, `queue`, `manual` or `dry-run`.         |
-| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward`.                  |
-| `merge.base_branches`           | Branches merged into besides the default branch.                |
-| `merge.delete_branch`           | Delete the head branch after a merge, where safe.               |
-| `merge.protected_branches`      | Names or globs of branches never deleted. `*` also matches `/`. |
-| `merge.title_template`          | Commit title template.                                          |
-| `merge.body_template`           | Commit body template.                                           |
-| `merge.trailers`                | Trailer lines appended to the commit body.                      |
-| `merge.sync.policy`             | `merge-base`, `require-human` or `never`.                       |
-| `merge.sync.require_up_to_date` | Whether the head must contain the base before merging.          |
-| `merge.windows`                 | Weekly merge windows.                                           |
-| `merge.freeze`                  | Freeze periods.                                                 |
-| `merge.mergeability_wait`       | Quiet wait on "mergeability unknown" before a person is told.   |
-| `merge.queue_stuck_after`       | Age at which a queue entry is reported as stuck.                |
+| Key                             | Meaning                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------- |
+| `merge.mode`                    | `direct`, `auto-merge`, `queue`, `manual` or `dry-run`.                      |
+| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward`.                               |
+| `merge.base_branches`           | Branches merged into besides the default branch.                             |
+| `merge.delete_branch`           | Delete the head branch after a merge, where safe.                            |
+| `merge.protected_branches`      | Names or globs of branches never deleted or pushed to. `*` also matches `/`. |
+| `merge.title_template`          | Commit title template.                                                       |
+| `merge.body_template`           | Commit body template.                                                        |
+| `merge.trailers`                | Trailer lines appended to the commit body.                                   |
+| `merge.sync.policy`             | `merge-base`, `require-human` or `never`.                                    |
+| `merge.sync.require_up_to_date` | Whether the head must contain the base before merging.                       |
+| `merge.windows`                 | Weekly merge windows.                                                        |
+| `merge.freeze`                  | Freeze periods.                                                              |
+| `merge.mergeability_wait`       | Quiet wait on "mergeability unknown" before a person is told.                |
+| `merge.queue_stuck_after`       | Age at which a queue entry is reported as stuck.                             |

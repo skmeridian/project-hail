@@ -1,5 +1,5 @@
-import { matchesAny } from "../checks/glob.js";
 import { renderCommitMessage } from "./commitMessage.js";
+import { sharedBranch } from "./ownBranch.js";
 import { mergeEligibility } from "./preconditions.js";
 import type {
   BranchDeletion,
@@ -33,11 +33,9 @@ export function forecastBranchDeletion(
   const keep = (reason: string): BranchForecast => ({ wouldDelete: false, reason });
   if (!config.deleteBranch) return keep("not-configured");
   if (pr.headIsFork) return keep("fork-branch");
-  if (pr.headBranch === pr.baseBranch) return keep("is-base-branch");
-  if (config.baseBranches.includes(pr.headBranch)) return keep("listed-base-branch");
-  if (matchesAny(config.protectedBranches, pr.headBranch)) return keep("protected-branch");
+  const shared = sharedBranch(pr, use.ok && use.value.isDefault, config);
+  if (shared !== null) return keep(shared);
   if (!use.ok) return keep("branch-use-unreadable");
-  if (use.value.isDefault) return keep("is-default-branch");
   if (use.value.openInto !== 0) return keep("has-dependent-pull-requests");
   if (use.value.openFrom !== 0) return keep("has-other-pull-requests");
   return { wouldDelete: true, reason: "safe" };
