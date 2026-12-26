@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { RunnersPausedError } from "../../../src/core/types.js";
-import { FIX_AUTHOR_EFFECT } from "../../../src/pipeline/handlers/fixAuthor.js";
+import { FIX_AUTHOR_EFFECT, startOfOwnPush } from "../../../src/pipeline/handlers/fixAuthor.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { answer, fails, fakeRunner, notices, THREAD, world } from "./support.js";
@@ -80,6 +80,21 @@ test("an agent that began the fix before a failover counts as an author too", as
   const row = await w.effects.get(THREAD, FIX_AUTHOR_EFFECT, w.head());
   assert.deepEqual(row?.detail?.["runners"], ["alpha", "beta"]);
   assert.equal((await review(w)).reason, "no-usable-runner");
+});
+
+test("the push is on record with the commit the fix began at, and only once it is certain", async () => {
+  const w = world({ runners: TWO, roleRunners: ["alpha"] });
+  const before = w.head();
+  w.agents.script(reviewed("changes"));
+  w.agents.script(fixed);
+  await review(w);
+  await fix(w);
+  assert.notEqual(w.head(), before);
+  assert.equal(await startOfOwnPush(w.effects, THREAD, w.head()), before);
+  assert.equal(await startOfOwnPush(w.effects, THREAD, before), null, "somebody else's commit");
+  const other = "f".repeat(40);
+  await w.effects.reserve(THREAD, FIX_AUTHOR_EFFECT, other);
+  assert.equal(await startOfOwnPush(w.effects, THREAD, other), null, "never confirmed");
 });
 
 test("an agent that only ran the repair turn counts as an author too", async () => {
