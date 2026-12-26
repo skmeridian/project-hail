@@ -87,7 +87,12 @@ export interface ConflictCheckout extends SyncCheckout {
   openConflict(): Promise<LaidOutConflict>;
   /** Makes the merge commit from the files. After it `push` pushes that commit and no other. */
   conclude(): Promise<ConcludedMerge>;
-  /** Runs the configured checks on a clean copy of the commit `conclude` made. `signal` ends them. */
+  /**
+   * Runs the configured checks on a clean copy of the commit `conclude` made.
+   * Only a command that fails is run on the merged commit of the base branch
+   * too, so "without the fix" in the answer means "on the base branch".
+   * `signal` ends the commands.
+   */
   runChecks(commit: string, signal: AbortSignal): Promise<CheckRun>;
   /** Idempotent; never throws. With `processLeft`, a process may still run in it. */
   release(options?: { readonly processLeft?: boolean }): Promise<void>;

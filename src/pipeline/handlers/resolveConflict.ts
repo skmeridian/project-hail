@@ -10,6 +10,8 @@ import { parseResult } from "../protocol/parse.js";
 import type { ResolveResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput, TurnOutcome, TurnRun } from "./agentTurn.js";
+import { beyondAnAgent, judgeSettled, UNDECIDED } from "./conflictJudgement.js";
+import type { Unsettled } from "./conflictJudgement.js";
 import type { ConflictTry, HandlerDeps } from "./deps.js";
 import { mergeCheckFailure } from "./fixCheckStop.js";
 import { markDone, standingRow } from "./effect.js";
@@ -23,13 +25,7 @@ import { renderResolvePrompt } from "./resolvePrompt.js";
 import { repairPrompt } from "./reviewPrompt.js";
 import { watchRuns } from "./runWatch.js";
 import { governRound, refusalStop, stopNotice, stopWith, withoutConsent } from "./shared.js";
-import type {
-  ConflictCheckout,
-  LaidOutConflict,
-  ResolvePorts,
-  SyncSettings,
-  UnresolvedReason,
-} from "./syncPorts.js";
+import type { ConflictCheckout, LaidOutConflict, ResolvePorts, SyncSettings } from "./syncPorts.js";
 import {
   alreadyShadowed,
   barred,
@@ -49,29 +45,10 @@ import { enter } from "./updateBranch.js";
  */
 export const RESOLVE_ENDED_EFFECT = "resolve-ended";
 
-/** A failure in the host's words. Nothing an agent wrote is in it. */
-interface Failure {
-  readonly reason: string;
-  readonly why: string;
-}
-
-const WHY: Readonly<Record<UnresolvedReason, string>> = {
-  "markers-left": "The agent left conflict markers in a file.",
-  "outside-conflict": "The agent changed files that did not conflict.",
-  "not-text":
-    "A conflicted file is not text (binary, a link or a submodule), so there are no two sides to combine.",
-  lockfile: "A lockfile that both sides changed could not be regenerated.",
-};
-
-const UNDECIDED: Failure = {
-  reason: "undecided",
-  why: "The agent did not settle the conflict: somebody has to decide between the two sides.",
-};
-
 /** The one notice of a conflict that stays open. */
 function unsettled(
   { threadKey, headSha, target }: Update,
-  { reason, why }: Failure,
+  { reason, why }: Unsettled,
 ): OutcomeWithFollowUps {
   const notice = stopNotice(
     "conflict-unresolved",
@@ -171,9 +148,10 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
         });
       }
       const conflict = await checkout.openConflict();
-      const impossible = beyondAnAgent(conflict, checkout.regenerates, (path) =>
-        resolver.isProtected(path),
-      );
+      const impossible = beyondAnAgent(conflict, {
+        regenerates: checkout.regenerates,
+        isProtected: (path) => resolver.isProtected(path),
+      });
       if (impossible !== null) return unsettled(update, impossible);
       const conflictFiles = conflict.files.map(({ path }) => ({ path }));
       const asking = { ...question, conflict: true, conflictFiles };
@@ -212,49 +190,17 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
   };
 }
 
-const NO_RESULT: Failure = {
+const NO_RESULT: Unsettled = {
   reason: "no-result",
   why: "The agent handed back no usable result.",
 };
-
-/** Why no agent may or can settle this conflict; null when one may try. Asked before anything is spent. */
-function beyondAnAgent(
-  { files, lockfiles }: LaidOutConflict,
-  regenerates: boolean,
-  isProtected: (path: string) => boolean,
-): Failure | null {
-  if ([...files.map(({ path }) => path), ...lockfiles].some(isProtected)) {
-    return {
-      reason: "conflict-protected",
-      why: "A file that only a person may change is in conflict with the base branch.",
-    };
-  }
-  // With a lockfile alone, its regeneration was tried by the merge and failed.
-  if (lockfiles.length > 0 && (!regenerates || files.length === 0)) {
-    return { reason: "lockfile", why: WHY.lockfile };
-  }
-  if (files.some(({ text }) => text === null)) {
-    return { reason: "not-text", why: WHY["not-text"] };
-  }
-  return null;
-}
 
 /** The host's judgement of the files: the merge commit it made, or why there is none to push. */
 async function conclude(
   checkout: ConflictCheckout,
   result: ResolveResult,
-): Promise<{ readonly head: string } | Failure> {
-  if (!result.resolved) return UNDECIDED;
-  const done = await checkout.conclude();
-  if (done.kind === "unresolved") {
-    const why = done.reasons.map((reason) => WHY[reason]).join(" ");
-    return { reason: done.reasons[0] ?? "no-result", why };
-  }
-  // Nobody touched such a file, so only a stated choice tells a decision from an oversight.
-  const kept = new Set(
-    result.choices.filter(({ choice }) => choice === "keep").map(({ path }) => path),
-  );
-  return done.untouched.every((path) => kept.has(path)) ? { head: done.head } : UNDECIDED;
+): Promise<{ readonly head: string } | Unsettled> {
+  return result.resolved ? judgeSettled(result, await checkout.conclude()) : UNDECIDED;
 }
 
 /**
@@ -266,7 +212,7 @@ async function check(
   settings: SyncSettings,
   checkout: ConflictCheckout,
   head: string,
-): Promise<{ readonly head: string } | Failure | { readonly outcome: OutcomeWithFollowUps }> {
+): Promise<{ readonly head: string } | Unsettled | { readonly outcome: OutcomeWithFollowUps }> {
   const { kit, ctx, headSha } = update;
   const outcome = await noLongerWanted(update, settings);
   if (outcome !== null) return { outcome };
