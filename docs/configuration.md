@@ -462,9 +462,11 @@ Structured JSON lines on stdout always work and are the default. Everything else
 | `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference. **No effect yet.**                             |
 | `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1. **No effect yet.**                               |
 
+A header whose name says that it carries a credential (`authorization`, `x-api-key` and the like) must be a secret reference. Text in its place stops loading.
+
 Log sinks: `file` takes `path`, `max_size` (default `50MB`) and `max_files` (default `5`) and rotates; `otlp` takes `endpoint` and `headers`.
 
-Metrics exporters: `prometheus` takes `path` (default `/metrics`); `otlp` takes `endpoint`, `headers` and `interval` (default `60s`); `statsd` takes `host` (default `127.0.0.1`), `port` (default `8125`), `dialect` (`statsd` or `dogstatsd`) and `prefix` (default `hail`).
+Metrics exporters: `prometheus` takes `host` (default `127.0.0.1`; the endpoint has no login), `port` (default `9464`) and `path` (default `/metrics`); `otlp` takes `endpoint`, `headers` and `interval` (default `60s`); `statsd` takes `host` (default `127.0.0.1`), `port` (default `8125`), `dialect` (`statsd` or `dogstatsd`) and `prefix` (default `hail`).
 
 ## `policy`
 

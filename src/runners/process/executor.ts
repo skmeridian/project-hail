@@ -165,7 +165,7 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
       const usage = observer.usage(request.prompt.length, ending.finalMessage.length);
       const model =
         observer.model ?? reportedModel ?? request.model ?? runner.defaults.model ?? null;
-      if (transcript !== null) closeRunLog(transcript, ending, usage);
+      if (transcript !== null) await closeRunLog(deps, transcript, ending, usage);
       log.event("agent.done", {
         ok: ending.ok,
         failure: ending.failure.class,

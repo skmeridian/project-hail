@@ -225,6 +225,7 @@ export async function composeWorker(
       query: (text, values) => db.query(text, values as readonly SqlParam[]),
     }),
     leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
+    shadowCommits: state.shadowCommits,
     // Only a worker that claims `run.scan` has a workspace; the others read what it stored.
     ...(options.capabilities.has("workspace") && workRoot !== undefined && hostRoot !== undefined
       ? { roots: { workRoot, hostRoot } }
