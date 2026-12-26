@@ -32,10 +32,18 @@ export interface LostInMerge {
   readonly gone: readonly string[];
 }
 
+/** A merge of the base branch. */
+export interface BaseMerge {
+  readonly merge: string;
+  readonly parents: readonly string[];
+  /** Those of the parents that are in the base branch now. */
+  readonly fromBase: readonly string[];
+}
+
 /** What the merges of the base in one head did. */
 export interface BaseMerges {
-  /** Every merge of the base in the head, newest first, with what it merged: equal lists give equal answers. */
-  readonly merges: readonly { readonly merge: string; readonly parents: readonly string[] }[];
+  /** Every merge of the base in the head, newest first. */
+  readonly merges: readonly BaseMerge[];
   /** Merges with something lost or gone. One with neither is not listed. */
   readonly found: readonly LostInMerge[];
   readonly unjudged: readonly { readonly merge: string; readonly because: UnjudgedCause }[];
@@ -45,13 +53,35 @@ export interface BaseMergesInput {
   readonly head: string;
   /** The tip of the base branch, read from the remote. */
   readonly baseTip: string;
-  /** Merges that need no look, such as those Hail compared when it pushed them. */
-  readonly skip?: ReadonlySet<string>;
   /** Files that no side's lines are expected in, such as lockfiles. */
   readonly ignore?: (path: string) => boolean;
   /** Milliseconds, from any start. */
   readonly now: () => number;
   readonly limits?: { readonly merges: number; readonly ms: number };
+}
+
+/**
+ * Every merge in `head` that has a parent in the base branch and is not in
+ * the base itself, newest first. What {@link readBaseMerges} finds in a head
+ * depends on this list alone, so equal lists for two tips of the base have
+ * equal answers.
+ */
+export async function listBaseMerges(
+  git: GitRunner,
+  local: Pick<GitRunOptions, "cwd" | "gitDir" | "signal">,
+  { head, baseTip }: Pick<BaseMergesInput, "head" | "baseTip">,
+): Promise<readonly BaseMerge[]> {
+  assertFullSha(head, "the head commit");
+  assertFullSha(baseTip, "the tip of the base branch");
+  const range = ["--topo-order", "--parents", head, "--not", baseTip];
+  const listed = splitOutput((await git.run(["rev-list", ...range], local)).stdout, "line");
+  const commits = listed.map((line) => line.split(" "));
+  // Everything the head has and the base has not. A parent that is not among them is in the base.
+  const own = new Set(commits.map(([commit]) => commit));
+  return commits.flatMap(([merge = "", ...parents]) => {
+    const fromBase = parents.filter((parent) => !own.has(parent));
+    return parents.length > 1 && fromBase.length > 0 ? [{ merge, parents, fromBase }] : [];
+  });
 }
 
 const sorted = (paths: ReadonlySet<string>): string[] =>
@@ -79,25 +109,13 @@ export async function readBaseMerges(
   input: BaseMergesInput,
 ): Promise<BaseMerges> {
   const { head, baseTip, now, limits = BASE_MERGE_LIMITS } = input;
-  assertFullSha(head, "the head commit");
-  assertFullSha(baseTip, "the tip of the base branch");
   const at: GitRunOptions = { ...local, env: { GIT_LITERAL_PATHSPECS: "1" } };
-  const range = ["--topo-order", "--parents", head, "--not", baseTip];
-  const listed = splitOutput((await git.run(["rev-list", ...range], at)).stdout, "line");
-  const commits = listed.map((line) => line.split(" "));
-  // Everything the head has and the base has not. A parent that is not among them is in the base.
-  const own = new Set(commits.map(([commit]) => commit));
   const start = now();
-  const merges: { merge: string; parents: string[] }[] = [];
+  const merges = await listBaseMerges(git, local, { head, baseTip });
   const found: LostInMerge[] = [];
   const unjudged: { merge: string; because: UnjudgedCause }[] = [];
   let looked = 0;
-  for (const [merge = "", ...parents] of commits) {
-    if (parents.length < 2) continue;
-    const fromBase = parents.filter((parent) => !own.has(parent));
-    if (fromBase.length === 0) continue;
-    merges.push({ merge, parents });
-    if (input.skip?.has(merge) === true) continue;
+  for (const { merge, parents, fromBase } of merges) {
     if (looked >= limits.merges) unjudged.push({ merge, because: "too-many-merges" });
     else if (now() - start >= limits.ms) unjudged.push({ merge, because: "too-long" });
     else {
@@ -114,11 +132,7 @@ export async function readBaseMerges(
   return { merges, found, unjudged };
 }
 
-interface OneMerge {
-  readonly merge: string;
-  readonly parents: readonly string[];
-  /** Those of the parents that are in the base branch. */
-  readonly fromBase: readonly string[];
+interface OneMerge extends BaseMerge {
   readonly head: string;
 }
 

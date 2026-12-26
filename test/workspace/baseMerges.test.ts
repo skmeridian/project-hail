@@ -63,7 +63,7 @@ describe("readBaseMerges", () => {
     assert.deepEqual(await read(branch, base), { merges: [], found: [], unjudged: [] });
     const merge = await commit({ a: both }, branch, base);
     assert.deepEqual(await read(merge, base), {
-      merges: [{ merge, parents: [branch, base] }],
+      merges: [{ merge, parents: [branch, base], fromBase: [base] }],
       found: [],
       unjudged: [],
     });
@@ -147,13 +147,12 @@ describe("readBaseMerges", () => {
     assert.deepEqual((await read(merge, base)).found, [{ merge, lost: [], gone: ["a"] }]);
   });
 
-  it("leaves out ignored files and skipped merges, but lists every merge", async () => {
+  it("leaves out ignored files, but lists the merge", async () => {
     const { branch, base } = await start();
     const merge = await commit({ a: ours }, branch, base);
-    const listed = [{ merge, parents: [branch, base] }];
+    const listed = [{ merge, parents: [branch, base], fromBase: [base] }];
     const nothing = { merges: listed, found: [], unjudged: [] };
     assert.deepEqual(await read(merge, base, { ignore: (name) => name === "a" }), nothing);
-    assert.deepEqual(await read(merge, base, { skip: new Set([merge]) }), nothing);
   });
 
   it("does not judge sides without a commit in common", async () => {
@@ -179,9 +178,6 @@ describe("readBaseMerges", () => {
       limits: { merges: 9, ms: 1000 },
     });
     assert.deepEqual(slow.unjudged, [{ merge: first, because: "too-long" }]);
-    // A merge that needs no look does not use up the number.
-    const skipped = { skip: new Set([second]), limits: { merges: 1, ms: 1000 } };
-    assert.deepEqual((await read(second, tip, skipped)).unjudged, []);
   });
 
   it("throws when git cannot read a commit", async () => {
