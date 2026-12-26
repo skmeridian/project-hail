@@ -12,6 +12,7 @@ import { scopeKey } from "../../pipeline/budget.js";
 import type { ParsedArgs } from "../args.js";
 import type { Command } from "../commands.js";
 import { EXIT_OK, EXIT_USAGE } from "../commands.js";
+import { safeJson } from "../untrustedText.js";
 import { SCHEMA, withDb } from "./breaker.js";
 import { ENV_DATABASE_URL } from "./migrate.js";
 
@@ -40,9 +41,11 @@ export function parseSince(text: string, now: Date): Date | null {
 }
 
 /** Text from the database, made safe for a terminal: no control, direction or other invisible character. */
-const plain = (text: string): string => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?");
-const time = (at: Date): string => `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-const short = (sha: string | null): string => (sha === null ? "-" : sha.slice(0, 12));
+export const plain = (text: string): string => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?");
+/** A time to the minute, in UTC. */
+export const time = (at: Date): string => `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+/** The beginning of a commit, enough to tell it by. */
+export const short = (sha: string | null): string => (sha === null ? "-" : sha.slice(0, 12));
 
 function named({ condition, reason, names }: ShadowReason): string {
   const who = names === undefined || names.length === 0 ? "" : ` (${names.join(", ")})`;
@@ -55,8 +58,14 @@ function dueText(due: Due): string {
       return due.paused === true
         ? `next is ${due.job}, agents are paused, looks again ${time(due.at)}`
         : `next is ${due.job}, due ${time(due.at)}`;
+    case "running":
+      return due.silent
+        ? `a worker took ${due.job} at ${time(due.since)} and gives NO SIGN OF LIFE since ${time(due.lastSign)}; another takes it when jobs.lease is over (5 minutes, unless configured)`
+        : `${due.job} runs since ${time(due.since)}`;
     case "wait":
       return `waits: ${due.reason}${due.until === null ? "" : `, until ${time(due.until)}`}`;
+    case "overdue":
+      return `WAIT IS OVER${due.until === null ? "" : ` since ${time(due.until)}`}: ${due.reason}`;
     case "ended":
       return `left: ${due.reason}`;
     case "nothing":
@@ -69,6 +78,19 @@ const isStoredFix = ({ headSha, commitSha }: StoredShadowDecision): boolean =>
   commitSha !== headSha;
 const judged = (decision: StoredShadowDecision): string =>
   isStoredFix(decision) ? `stored fix ${short(decision.commitSha)}` : "pushed head";
+
+/** True when all that is open is the merge itself, which `merge.mode: manual` leaves to a person. */
+const onlyAPersonMissing = ({ outcome, onlyIf }: StoredShadowDecision): boolean =>
+  outcome === "would-merge-if" &&
+  onlyIf.length > 0 &&
+  onlyIf.every(({ condition, reason }) => condition === "merge-mode" && reason === "manual");
+
+/** When a decision was made, and since when the pull request has been closed. */
+const when = (decidedAt: Date | null, { closedAt }: ShadowListEntry): string =>
+  [
+    ...(decidedAt === null ? [] : [time(decidedAt)]),
+    ...(closedAt === null ? [] : [`closed ${time(closedAt)}`]),
+  ].join(", ");
 
 /**
  * The columns of one line. Pure.
@@ -87,38 +109,59 @@ export function columnsOf(entry: ShadowListEntry): string[] {
       ...(onlyIf.length > 0 ? [`open: ${onlyIf.map(named).join(", ")}`] : []),
     ].join(", ");
     const { outcome } = decision;
-    const said = outcome === "would-merge-if" ? `${outcome} ${NO_YES}` : outcome;
-    return [pr, short(decision.headSha), judged(decision), said, why, time(decision.decidedAt)];
+    const byHand = onlyAPersonMissing(decision);
+    const note = byHand ? "(a person merges)" : NO_YES;
+    const said = outcome === "would-merge-if" ? `${outcome} ${note}` : outcome;
+    return [
+      pr,
+      short(decision.headSha),
+      judged(decision),
+      said,
+      byHand ? "everything passed; merge.mode is manual" : why,
+      when(decision.decidedAt, entry),
+    ];
   }
   const line = [pr, short(currentHead), "-"];
-  if (outdated === null) return [...line, "no decision yet", next, ""];
+  if (outdated === null) return [...line, "no decision yet", next, when(null, entry)];
   const was = `${outdated.outcome} was for ${short(outdated.headSha)} (${judged(outdated)})`;
   const state = currentHead === null ? "head unknown" : "outdated";
-  return [...line, state, `${next}; ${was}`, time(outdated.decidedAt)];
+  return [...line, state, `${next}; ${was}`, when(outdated.decidedAt, entry)];
 }
 
-function jsonDecision(decision: StoredShadowDecision): Record<string, unknown> {
+/** A decision in `--json`, of this command and of `hail decisions show`. Pure. */
+export function jsonDecision(decision: StoredShadowDecision): Record<string, unknown> {
   const { because, onlyIf, resolvedByFix, review, external, notice, outcome } = decision;
+  const { vulnerabilities = null } = decision;
   return {
     ...{ head: decision.headSha, commit: decision.commitSha },
     /** `pushed-head`, or `stored-fix`: `commit` was never on the code host. */
     judged: isStoredFix(decision) ? "stored-fix" : "pushed-head",
     ...{ outcome, because, onlyIf },
-    ...{ resolvedByFix, review, external, notice, firstAt: decision.firstAt },
+    ...{ resolvedByFix, review, external, vulnerabilities, notice, firstAt: decision.firstAt },
     ...{ decidedAt: decision.decidedAt, decisions: decision.decisions },
   };
 }
 
 const NO_DECISION = {
   ...{ commit: null, judged: null, outcome: null, because: [], onlyIf: [], resolvedByFix: 0 },
-  ...{ review: null, external: null, notice: null, firstAt: null, decidedAt: null, decisions: 0 },
+  ...{
+    review: null,
+    external: null,
+    vulnerabilities: null,
+    notice: null,
+    firstAt: null,
+    decidedAt: null,
+    decisions: 0,
+  },
 };
 
 /** One entry of `--json`. Pure. The shape is a contract with scripts. */
 export function jsonOf(entry: ShadowListEntry): Record<string, unknown> {
-  const { threadKey, repo, number, currentHead, decision, outdated, due } = entry;
+  const { threadKey, repo, number, currentHead, closedAt, decision, outdated, due } = entry;
   return {
     ...{ thread: threadKey, repo, number },
+    /** Hail does not know whether it was merged or only closed. */
+    closedAt,
     ...(decision === null ? { head: currentHead, ...NO_DECISION } : jsonDecision(decision)),
     /**
      * The newest decision at an earlier head, or any one while `head` is null
@@ -126,15 +169,18 @@ export function jsonOf(entry: ShadowListEntry): Record<string, unknown> {
      * which speaks of the current head only.
      */
     outdated: outdated === null ? null : jsonDecision(outdated),
-    /** `job`, `wait`, `ended`, or `nothing` for one that is stuck; null when the current head has its decision. */
+    /** `job`, `running`, `wait`, `ended`, or for one that is stuck `overdue` (a wait that is over) or `nothing`; null when the current head has its decision. */
     due,
   };
 }
 
-/** The last line: how many of each outcome at the current head, and the rest apart. Pure. */
+/**
+ * The last line: how many of each outcome at the current head, and the rest
+ * apart, over all pull requests and not only those a filter found. Pure.
+ */
 export function countsOf(list: ShadowList): string {
   return [
-    `${String(list.total)} pull request(s)`,
+    `${String(list.total)} pull request(s)${list.matching === list.total ? "" : ` (${String(list.matching)} found by the filter)`}`,
     ...OUTCOMES.map((name) => {
       const count = `${String(list.outcomes[name])} ${name}`;
       return name === "would-merge-if" ? `${count} ${NO_YES}` : count;
@@ -142,7 +188,7 @@ export function countsOf(list: ShadowList): string {
     `${String(list.outdated)} outdated`,
     `${String(list.headUnknown)} with an unknown head`,
     `${String(list.undecidedYet)} without a decision`,
-    `${String(list.stuck)} where nothing is due`,
+    `${String(list.stuck)} stuck`,
   ].join(", ");
 }
 
@@ -162,8 +208,8 @@ export function pausesOf(open: readonly BreakerRecord[], repo?: string): string 
 }
 
 /** Says that the limit left lines out, or nothing. Pure. */
-export function leftOut({ total, entries }: ShadowList): string {
-  const rest = total - entries.length;
+export function leftOut({ matching, entries }: ShadowList): string {
+  const rest = matching - entries.length;
   return rest === 0
     ? ""
     : `${String(rest)} older one(s) not shown; use --limit, --repo or --since to see them\n`;
@@ -192,7 +238,7 @@ function filtersOf(flags: ParsedArgs["flags"], now: Date) {
   const limit = typeof most === "string" && /^[1-9]\d{0,5}$/u.test(most) ? Number(most) : null;
   if (limit === null) return "--limit takes a number from 1 to 999999";
   return {
-    ...{ missing, since, limit },
+    ...{ missing, since, limit, now },
     ...(outcome === undefined ? {} : { outcome }),
     ...(typeof repo === "string" ? { repo } : {}),
   };
@@ -205,8 +251,8 @@ function filtersOf(flags: ParsedArgs["flags"], now: Date) {
  * Exit codes: 0 whatever the decisions are, 1 when the database could not be
  * read, 2 for a wrong option.
  *
- * Invariants: it changes nothing and asks no code host; and every text of a
- * line is cleaned for a terminal.
+ * Invariants: it changes nothing and asks no code host; and every text is made
+ * safe for a terminal, in the lines and in the JSON.
  */
 export const decisionsCommand: Command = {
   path: ["decisions"],
@@ -247,7 +293,7 @@ export const decisionsCommand: Command = {
       const breakers = createBreakerStore(looselyTyped(db), () => clock.now());
       const pauses = pausesOf(await breakers.listOpen(clock.now()), filters.repo);
       if (args.flags["json"] === true) {
-        context.stdout(`${JSON.stringify(list.entries.map(jsonOf), null, 2)}\n`);
+        context.stdout(`${safeJson(list.entries.map(jsonOf))}\n`);
         context.stderr(`${leftOut(list)}${pauses}`);
         return EXIT_OK;
       }

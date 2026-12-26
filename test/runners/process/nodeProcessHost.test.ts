@@ -173,6 +173,49 @@ describe("node process host", () => {
     assert.equal(chattyExit.timedOut, true);
   });
 
+  it("lets a silent child go on while a process under it works, and ends it afterwards", async () => {
+    const startedAt = Date.now();
+    let root = 0;
+    let looks = 0;
+    // The table is invented: under the real child, a process that works during ten looks.
+    const list: TreeKiller["list"] = () => {
+      looks += 1;
+      const own = { pid: root, ppid: 1, startedAtMs: startedAt, name: "agent" };
+      const cpuMs = Math.min(looks, 10) * 5_000;
+      return Promise.resolve([
+        own,
+        { pid: 999_999_999, ppid: root, startedAtMs: startedAt, cpuMs, name: "tests" },
+      ]);
+    };
+    const invented = { ...killer, list, killPids: () => Promise.resolve() };
+    const working = createNodeProcessHost({ killer: invented, trackIntervalMs: 100 });
+    let signs = 0;
+    const spec = { ...childSpec("sleep", { limits: { idleMs: 500 } }), onWork: () => (signs += 1) };
+    const child = working.spawn(spec);
+    root = note(child.pid);
+    const exit = await child.exited;
+    assert.equal(exit.idleKilled, true);
+    assert.equal(signs, 10);
+    assert.deepEqual(exit.processes, [
+      { name: "agent", cpuMs: null, depth: 0 },
+      { name: "tests", cpuMs: 50_000, depth: 1 },
+    ]);
+    assert.ok(exit.durationMs >= 1_400, `ended after ${String(exit.durationMs)} ms`);
+  });
+
+  it("goes by the open tool call where the process table cannot be read", async () => {
+    const blind = { ...killer, list: () => Promise.resolve(null) };
+    const host = createNodeProcessHost({ killer: blind, trackIntervalMs: 50 });
+    const limits = { idleMs: 300, wallClockMs: 1_500 };
+    const child = host.spawn({
+      ...childSpec("sleep", { limits }),
+      openCallSince: () => Date.now(),
+    });
+    note(child.pid);
+    const exit = await child.exited;
+    assert.deepEqual([exit.killReason, exit.processes], ["timeout", undefined]);
+  });
+
   it("lets a run that keeps printing go on past 30 minutes, and ends it at the wall clock", async () => {
     // The configured defaults, on a manual clock, with a real child that never stops printing.
     const { timeout, idle_timeout } = parseConfig(minimal()).agents["helper"] ?? assert.fail();

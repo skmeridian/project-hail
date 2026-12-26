@@ -50,6 +50,8 @@ export function satisfiesEnforcement(actual: Enforcement, required: Enforcement)
 export interface RunRequest {
   /** The agent run id (the `agent_run` row), used for the ledger, the transcript and usage. */
   readonly runId: string;
+  /** The job the run belongs to, for its log. */
+  readonly jobId?: string;
   readonly threadKey: string;
   /** Free-form role id from configuration, such as `review` or `fix`. */
   readonly role: string;
@@ -64,6 +66,12 @@ export interface RunRequest {
    * inspects the resulting commits and applies its checks before any push.
    */
   readonly cwd: string;
+  /**
+   * The ledger's row of the workspace `cwd` is in. The process is registered
+   * as depending on it, so the workspace is not removed before the process is
+   * gone. Every run in a checkout names it.
+   */
+  readonly workspaceId?: string;
   readonly prompt: string;
   /** Resolved by the host from configuration. Model ids are never hard-coded. */
   readonly model?: string;
@@ -83,6 +91,12 @@ export interface RunRequest {
   readonly priorWork?: PreservedWork;
   /** Called on every sign of life, to feed the job's activity heartbeat. */
   readonly onActivity?: () => void;
+  /**
+   * Called when a process of the run could not be ended, before the run
+   * returns or throws. It may still write to the checkout, so that must not be
+   * removed. `RunResult.processLeft` says the same for a run that returns.
+   */
+  readonly onProcessLeft?: () => void;
   readonly signal?: AbortSignal;
   /**
    * The head commit the run was planned on. Before the host pushes anything
@@ -121,7 +135,11 @@ export type AgentEvent =
   | {
       readonly kind: "tool-result";
       readonly id?: string;
+      /** The tool, for an agent that reports some calls only when they have ended. */
+      readonly name?: string;
       readonly ok?: boolean;
+      /** The exit code of the command the tool ran, when the agent reports it. */
+      readonly exitCode?: number;
       readonly output?: unknown;
     }
   | ({ readonly kind: "usage" } & UsageReport)
@@ -175,6 +193,11 @@ export interface RunResult {
   readonly postFinalKilled: boolean;
   /** Always present: reported figures, or an estimate marked `estimated: true`. */
   readonly usage: UsageAmount;
+  /**
+   * True when the agent's process could not be ended. It may still write to
+   * the checkout, so nothing may be taken over from there.
+   */
+  readonly processLeft?: true;
   /** Set when the run was interrupted and the host captured its uncommitted work. */
   readonly preservedWork?: PreservedWork;
   /** The result file the run was asked to write, echoed from {@link RunRequest.resultPath}. Its content is untrusted. */

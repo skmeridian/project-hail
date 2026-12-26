@@ -54,9 +54,12 @@ export type Classification =
 /** A failure that is expected to pass on its own: network trouble, a 5xx, a busy database. */
 export class TransientError extends Error implements ClassifiedError {
   readonly retryClass = "transient" as const;
-  constructor(message: string, options?: ErrorOptions) {
+  /** The reason code a job ends with when this error used up its last attempt. Absent: the general one. */
+  readonly spentReason?: string;
+  constructor(message: string, options?: ErrorOptions & { readonly spentReason?: string }) {
     super(message, options);
     this.name = "TransientError";
+    if (options?.spentReason !== undefined) this.spentReason = options.spentReason;
   }
 }
 
@@ -109,6 +112,21 @@ export class AccountBusyError extends RunnersPausedError {
   constructor(message: string, retryAt: Date, options?: ErrorOptions) {
     super(message, retryAt, options);
     this.name = "AccountBusyError";
+  }
+}
+
+/** The `wait_reason` of a job that waits for the cleanup of its pull request's checkouts. */
+export const CHECKOUTS_LEFT = "checkouts-left";
+
+/**
+ * Too many checkouts of the pull request are still on this machine. The job
+ * goes on by itself once the cleanup has removed one.
+ */
+export class CheckoutsLeftError extends RunnersPausedError {
+  readonly waitReason = CHECKOUTS_LEFT;
+  constructor(message: string, retryAt: Date, options?: ErrorOptions) {
+    super(message, retryAt, options);
+    this.name = "CheckoutsLeftError";
   }
 }
 

@@ -96,13 +96,26 @@ export interface Actor {
   readonly isBot?: boolean;
 }
 
+const hasId = ({ id }: Actor): boolean => id !== undefined && id !== "";
+
 /**
- * True when two actors are the same account: by stable id when both carry
- * one, otherwise by login. Never true on a login match that the ids contradict.
+ * True when two actors are known to be the same account: both carry a stable
+ * id, and it is the same one. For everything that GRANTS something, such as
+ * taking an edited comment for its author's own words. A login proves
+ * nothing: it can be renamed, and registered again by somebody else.
  */
-export function sameAccount(a: Actor, b: Actor): boolean {
-  if (a.id !== undefined && b.id !== undefined) return a.id === b.id;
-  return a.login === b.login;
+export function surelySameAccount(a: Actor, b: Actor): boolean {
+  return hasId(a) && a.id === b.id;
+}
+
+/**
+ * True unless two actors are known to be different accounts: by stable id
+ * when both carry one, otherwise by login in any case. For everything that
+ * STOPS something, such as the rule that nobody approves an own pull request.
+ */
+export function maybeSameAccount(a: Actor, b: Actor): boolean {
+  if (hasId(a) && hasId(b)) return a.id === b.id;
+  return a.login.toLowerCase() === b.login.toLowerCase();
 }
 
 /** Pull request lifecycle state. */
@@ -205,12 +218,14 @@ export interface ChangedFile {
   readonly patch?: string;
 }
 
-/** What a forge says about later changes to a text. */
+/** What a forge says about later changes to a text, and whether somebody hid it. */
 export interface EditState {
   /** Whether the text was changed after it was posted. Undefined: the forge does not tell. */
   readonly edited?: boolean;
   /** The account that changed it last, when the forge names one. Its absence never means "not edited". */
   readonly lastEditor?: Actor | null;
+  /** Hidden or collapsed on the forge (spam, outdated, resolved). Undefined: the forge does not tell. */
+  readonly minimized?: boolean;
 }
 
 /**
@@ -225,6 +240,13 @@ export function wasEdited(text: {
   if (text.edited !== undefined) return text.edited;
   if (!text.createdAt || !text.updatedAt) return undefined;
   return text.updatedAt !== text.createdAt;
+}
+
+/** The account that all of `actors` are, told by its id where it has one; null when they differ or one has no name. */
+export function sameActor(actors: readonly (Actor | null)[]): Actor | null {
+  const [first = null] = actors;
+  const key = (actor: Actor | null): string | undefined => actor?.id ?? actor?.login;
+  return actors.every((actor) => actor !== null && key(actor) === key(first)) ? first : null;
 }
 
 /** A conversation comment. `body` is untrusted. */
@@ -265,18 +287,27 @@ export interface Comment {
  * Fail closed: the edit state comes from `edited` when the forge reports it
  * and from the timestamps otherwise, never from the absence of an editor. A
  * trusted author's comment edited by anyone else, or by nobody the forge can
- * name, is data, not instruction.
+ * name, is data, not instruction. An editor without an account id is somebody
+ * else, whatever the login.
  */
 export function commandAuthors(comment: Comment): readonly Actor[] | null {
   if (comment.minimized === true) return null;
   const editor = comment.lastEditor;
   if (editor !== undefined && editor !== null) {
-    return sameAccount(editor, comment.author) ? [comment.author] : [comment.author, editor];
+    return surelySameAccount(editor, comment.author) ? [comment.author] : [comment.author, editor];
   }
   // No editor is named. Only a comment KNOWN to be unedited can be a command:
   // the forge says so, or it reports both timestamps and they agree. When it
   // reports neither, the edit state is unknown and unknown is not "unedited".
   return wasEdited(comment) === false ? [comment.author] : null;
+}
+
+/** The text of a submitted review as it is now, with who changed it, from one read. */
+export interface ReviewText extends EditState {
+  readonly reviewId: string;
+  readonly author: Actor | null;
+  /** Untrusted. */
+  readonly body: string;
 }
 
 /** A submitted review. */
@@ -290,11 +321,26 @@ export interface Review {
   readonly submittedAt: IsoTime;
 }
 
+/** One dismissal of a submitted review. */
+export interface ReviewDismissal {
+  readonly reviewId: string;
+  /** Who dismissed it, or null when the code host does not say. */
+  readonly by: Actor | null;
+  /** What the review said before; null when the code host does not say. */
+  readonly previous: "approved" | "changes_requested" | "commented" | null;
+  /** True when a new commit caused it: the code host did it by rule, whoever it names. */
+  readonly stale: boolean;
+}
+
 /** One reply in a review thread. `published: false` means only its author can see it. */
 export interface ThreadReply extends EditState {
+  /** Tells this reply from every other one on the pull request. Absent only when the forge gave none. */
+  readonly id?: string;
   readonly author: Actor | null;
   readonly body: string;
   readonly published: boolean;
+  /** Undefined when the forge gave no time. */
+  readonly createdAt?: IsoTime;
 }
 
 /**
@@ -305,6 +351,11 @@ export interface ThreadReply extends EditState {
 export interface ReviewThread extends EditState {
   readonly id: string;
   readonly resolved: boolean;
+  /**
+   * Who resolved it last. Null when the forge names nobody (an app, a deleted
+   * account). Undefined on an unresolved thread, and where the forge never says.
+   */
+  readonly resolvedBy?: Actor | null;
   /** The anchored code has since changed. Undefined: the forge does not report it. */
   readonly outdated?: boolean;
   readonly path: string | null;

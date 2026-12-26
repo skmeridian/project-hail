@@ -134,13 +134,92 @@ describe("hail decisions against Postgres", () => {
     assert.equal(code, EXIT_OK, "a stuck pull request is a finding, not a failed command");
     assert.match(
       text,
-      /^5 pull request.*1 outdated, 0 with an unknown head, 4 without a decision, 2 where nothing is due\n$/mu,
+      /^6 pull request\(s\) \(5 found by the filter\), 1 would-merge, .*1 outdated, 0 with an unknown head, 4 without a decision, 2 stuck\n$/mu,
     );
     assert.match(
       text,
       /2b2b2b2b2b2b +- +outdated +NOTHING IS DUE .*; would-not-merge was for 1a1a1a1a1a1a/u,
     );
     assert.deepEqual(await numbers("--outcome", "would-not-merge"), [], "not of the current head");
+  });
+
+  it("a wait that is over is no wait: the pull request is stuck, unless something else goes on", async () => {
+    const wait = (key: string, reason: string, until: string) =>
+      scratch.db.query(
+        "INSERT INTO thread_wait (thread_key, head, reason, expires_at) VALUES ($1, $2, $3, $4)",
+        [key, NEW, reason, until],
+      );
+    const [over, both, taken] = [await thread(1), await thread(2), await thread(3)];
+    const [past, future] = ["2031-03-04T11:59:00Z", "2031-03-04T12:01:00Z"];
+    for (const key of [over, both, taken]) await wait(key, "external-pending", past);
+    await wait(both, "checks-pending", future);
+    await job(taken, "queued");
+    const due: unknown = Object.fromEntries(
+      (await json()).map((row) => [row["number"], row["due"]]),
+    );
+    assert.deepEqual(due, {
+      1: { kind: "overdue", reason: "external-pending", until: "2031-03-04T11:59:00.000Z" },
+      2: { kind: "wait", reason: "checks-pending", until: "2031-03-04T12:01:00.000Z" },
+      3: { kind: "job", job: "run.merge", at: "2031-03-04T13:00:00.000Z" },
+    });
+    const { text } = await hail();
+    assert.match(text, /WAIT IS OVER since 2031-03-04 11:59 UTC: external-pending$/mu);
+    assert.match(text, /, 1 stuck$/mu);
+  });
+
+  it("says that a job runs, and since when its worker is silent", async () => {
+    const taken = (key: string, heartbeat: string) =>
+      scratch.db.query(
+        `INSERT INTO job (kind, dedupe_key, thread_key, state, claimed_at, heartbeat_at)
+         VALUES ('run.fixer', $1, $1, 'claimed', '2031-03-04T11:50:00Z', $2)`,
+        [key, heartbeat],
+      );
+    await taken(await thread(1), "2031-03-04T11:59:40Z");
+    await taken(await thread(2), "2031-03-04T11:56:00Z");
+    const { text } = await hail();
+    assert.match(text, /#1 .*run\.fixer runs since 2031-03-04 11:50 UTC$/mu);
+    assert.match(text, /#2 .*took run\.fixer at .* NO SIGN OF LIFE since 2031-03-04 11:56 UTC; /mu);
+    assert.match(text, /, 0 stuck$/mu, "it is taken back by itself");
+  });
+
+  it("counts all pull requests, whatever a filter finds", async () => {
+    await decide(await thread(1), NEW, "would-merge", "2031-03-04T10:00:00Z");
+    await decide(await thread(2), OLD, "would-merge", "2031-03-04T10:00:00Z");
+    await thread(3);
+    const rest = "1 outdated, 0 with an unknown head, 1 without a decision, 2 stuck";
+    for (const [filter, found] of [
+      [["--outcome", "would-merge"], 1],
+      [["--outcome", "undecided"], 0],
+      [["--missing"], 2],
+    ] as const) {
+      const { lines } = await hail(...filter);
+      const last = lines.at(-1) ?? "";
+      assert.equal(lines.length, found + 1);
+      assert.ok(
+        last.startsWith(`3 pull request(s) (${String(found)} found by the filter), 1 w`),
+        last,
+      );
+      assert.ok(last.endsWith(rest), last);
+    }
+    assert.match((await hail()).lines.at(-1) ?? "", /^3 pull request\(s\), /u);
+  });
+
+  it("a closed pull request left Hail, also when a job is still queued for it", async () => {
+    const [decided, never] = [await thread(1), await thread(2)];
+    await decide(decided, NEW, "would-merge", "2031-03-04T10:00:00Z");
+    await job(never, "queued");
+    await scratch.db.query("UPDATE thread SET closed_at = '2031-03-04T11:00:00Z'");
+    const rows = await json();
+    assert.deepEqual(
+      rows.map(({ number, closedAt, due }) => [number, closedAt, due]),
+      [
+        [1, "2031-03-04T11:00:00.000Z", null],
+        [2, "2031-03-04T11:00:00.000Z", { kind: "ended", reason: "closed" }],
+      ],
+    );
+    const { text } = await hail();
+    assert.match(text, /would-merge +2031-03-04 10:00 UTC, closed 2031-03-04 11:00 UTC$/mu);
+    assert.match(text, /0 stuck$/mu);
   });
 
   it("says that the head is unknown, and counts such a decision under no outcome", async () => {
@@ -190,6 +269,10 @@ describe("hail decisions against Postgres", () => {
     const { text } = await hail();
     assert.doesNotMatch(text.replaceAll("\n", ""), /\p{C}/u);
     assert.equal(text.split("\n").length, 3);
+    const { out } = await hail("--json");
+    assert.doesNotMatch(out.replaceAll("\n", ""), /[\p{C}\p{Zl}\p{Zp}]/u);
+    const [row] = JSON.parse(out) as Record<string, unknown>[];
+    assert.equal(row?.["repo"], "octo-org/wid\u001b[2Jgets", "a parser reads the same value");
   });
 
   it("fails only when the database cannot be read, and then says no more than the kind", async () => {
