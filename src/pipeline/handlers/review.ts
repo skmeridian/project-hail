@@ -88,7 +88,8 @@ const REVIEW_KIND = "run.internal-review";
  *   spends only the retry brake.
  * - The verdict comes only from one valid result block carrying this run's
  *   nonce, and binds to the head and the base the run started on. When the
- *   head moved during the run the result is discarded, when the base branch
+ *   head moved during the run the result is discarded, when the pull request
+ *   was merged or closed it is discarded as closed, when the base branch
  *   changed it counts for the reviewed diff only, and the review runs again.
  * - With `distinctFromFixer: require`, no agent that worked on a head Hail's fixer
  *   pushed reviews it, on failover and repair turns included. When that
@@ -301,13 +302,22 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     if (unpushed && fresh.state === "open" && !stillUnpushed(scene, fresh, pull.headSha)) {
       return leftBehind(scene, fresh);
     }
-    if (fresh.state !== "open" || fresh.headSha !== pull.headSha) {
+    if (fresh.state !== "open") {
+      log.event("review.discarded", { reason: "pr-closed", head: headSha });
+      return {
+        kind: "superseded",
+        reason: "pr-closed",
+        summary: `the pull request is ${fresh.state}`,
+        followUps: [],
+      };
+    }
+    if (fresh.headSha !== pull.headSha) {
       log.event("review.discarded", { reason: "head-moved", head: headSha });
       return {
         kind: "superseded",
         reason: "head-moved",
         summary: "the head moved during the review; its result was discarded",
-        followUps: fresh.state === "open" ? [stepJob(REVIEW_KIND, threadKey, fresh.headSha)] : [],
+        followUps: [stepJob(REVIEW_KIND, threadKey, fresh.headSha)],
       };
     }
 
