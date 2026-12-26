@@ -540,7 +540,9 @@ test("rules decide before the model is called", async (t) => {
   await t.test("a branch others work from is never pushed to: one notice, no run", async () => {
     const list = { baseBranches: ["develop"], protectedBranches: ["release/*"] };
     for (const branch of ["main", "develop", "release/2.0"]) {
-      const w = await ready({ head: { branch, sha: "c".repeat(40) } });
+      const w = await ready({
+        head: { branch, sha: "c".repeat(40), cloneUrl: "https://git.example.test/w.git" },
+      });
       const { settings } = w.harness;
       assert.ok(settings !== null);
       w.harness.settings = { ...settings, namedBranches: list };
