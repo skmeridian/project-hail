@@ -23,6 +23,7 @@ import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import { readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
+import { baseChange } from "./baseSeen.js";
 import { requestsThatStart } from "./requestStart.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
@@ -410,6 +411,7 @@ export async function readGateFacts(
       threadKey,
       activity: activity.value,
       headSince: since,
+      baseChange: await baseChange(deps, scope, threadKey, pull),
     });
     // Nobody was asked yet: that is "no review on record", which routes to the stage, not a wait.
     return reading.verdict.kind === "waiting" && reading.due.length > 0 ? null : reading.verdict;
