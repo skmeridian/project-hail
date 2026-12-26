@@ -170,6 +170,9 @@ describe("statusOf", () => {
       short({ shadow: true, decision: value }).slice(0, 2);
     assert.deepEqual(at(decision("would-merge")), ["ready", "nobody"]);
     assert.deepEqual(at(decision("would-merge-if", "manual")), ["ready", "maintainer"]);
+    const unchecked = "unchecked-on-this-forge";
+    assert.deepEqual(at(decision("would-merge-if", "manual", unchecked)), ["ready", "maintainer"]);
+    assert.deepEqual(at(decision("would-merge-if", unchecked)), ["waiting", "maintainer"]);
     assert.deepEqual(at(decision("would-merge-if", "checks-pending", "manual")), [
       "waiting",
       "nobody",
