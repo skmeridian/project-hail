@@ -43,6 +43,8 @@ export type FakeOp =
   | `reviews.${"list" | "texts" | "dismissals" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
+  | "checks.ownSource"
+  | "checks.publishOwn"
   | "checks.annotations"
   | "checks.requiredFor"
   | `repo.${"stableId" | "isPublic" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
@@ -52,7 +54,7 @@ export type FakeOp =
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
   | `ci.${"list" | "failedLog" | "brokenOff"}`
   | "ciReruns.rerun"
-  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval"}`
+  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval" | "line"}`
   | `editHistory.${"lastEditors" | "bodyHistory" | "labelAddedAt" | "labelAppliedBy"}`;
 
 /** Operations that change forge state. Everything else is a read. */
@@ -62,6 +64,7 @@ export const WRITE_OPS: ReadonlySet<FakeOp> = new Set<FakeOp>([
   "prs.setDraft",
   "prs.merge",
   "comments.post",
+  "checks.publishOwn",
   "labels.add",
   "labels.remove",
   "labels.ensure",
@@ -114,6 +117,8 @@ export interface PrRecord {
   dismissals: ReviewDismissal[];
   threads: ReviewThread[];
   queue: MergeQueueEntry | null;
+  /** The commit the queue built for the entry; null while there is none. */
+  queueCommit: Sha | null;
   /** What `mergeQueue.lastRemoval` answers; set it with the test. */
   queueRemoval: QueueRemoval | null;
   /** Every version of the body, newest first; the last one is the author's. */
@@ -161,6 +166,10 @@ export interface RepoRecord {
   readonly pipelineLogs: Map<string, string>;
   readonly brokenOffJobs: Map<string, readonly BrokenOffJob[]>;
   readonly queueBranches: Set<string>;
+  /** The pull requests in the queue, in order. */
+  readonly queueOrder: number[];
+  /** The list of entries comes back cut off. */
+  queueCut: boolean;
   nextNumber: number;
 }
 
@@ -398,6 +407,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     dismissals: [],
     threads: [],
     queue: null,
+    queueCommit: null,
     queueRemoval: null,
     bodies: [{ body: pr.body, editor: pr.author, editedAt: at }],
     titleEditor: pr.author,
@@ -430,6 +440,8 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
     pipelineLogs: new Map(),
     brokenOffJobs: new Map(),
     queueBranches: new Set(),
+    queueOrder: [],
+    queueCut: false,
     nextNumber: 1,
   };
 }

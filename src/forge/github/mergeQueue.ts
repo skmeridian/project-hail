@@ -1,9 +1,9 @@
 import { HostError, isHostError } from "../types.js";
 import type { MergeQueue, MergeQueueEntry, PrRef, QueueRemoval } from "../types.js";
-import type { QueueRemovalReason, RepoRef, Sha } from "../types.js";
+import type { QueueLine, QueueRemovalReason, QueuedOther, RepoRef, Sha } from "../types.js";
 import { ownerAndName } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { at, isRecord, optSha, optString, reqArray, reqSha, reqString } from "./json.js";
+import { at, isRecord, optSha, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
 import { withoutUndefined } from "./json.js";
 import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 import type { WritePacer } from "./pacing.js";
@@ -45,6 +45,59 @@ const REMOVED_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   }
 }`;
 
+const LINE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid
+      mergeQueueEntry {
+        id position headCommit { oid }
+        mergeQueue {
+          entries(first: 100) {
+            pageInfo { hasNextPage }
+            nodes { id position headCommit { oid } pullRequest { number headRefOid } }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+/**
+ * Reads the answer of {@link LINE_QUERY}. Pure.
+ *
+ * Invariant: `complete` only when GitHub says that there is no further page,
+ * every entry has its place and its pull request, and the entry itself is in
+ * the list. The next page is not read: it would be another moment.
+ */
+function lineOf(pr: PrRef, pull: Record<string, unknown>): QueueLine | null {
+  const entry = pull["mergeQueueEntry"];
+  if (!isRecord(entry)) return null;
+  const id = reqString(entry, "id", WHAT);
+  const position = reqInt(entry, "position", WHAT);
+  const ahead: QueuedOther[] = [];
+  const behind: QueuedOther[] = [];
+  let complete = at(entry, "mergeQueue.entries.pageInfo.hasNextPage") === false;
+  let listed = false;
+  for (const node of reqArray(entry, "mergeQueue.entries.nodes", WHAT)) {
+    if (!isRecord(node) || !isRecord(node["pullRequest"])) {
+      complete = false;
+      continue;
+    }
+    if (node["id"] === id) {
+      listed = true;
+      continue;
+    }
+    const number = reqInt(node, "pullRequest.number", WHAT);
+    const headSha = reqSha(node, "pullRequest.headRefOid", WHAT);
+    const commit = optSha(node, "headCommit.oid", WHAT) ?? null;
+    const other = { pr: { repo: pr.repo, number }, headSha, commit };
+    (reqInt(node, "position", WHAT) > position ? behind : ahead).push(other);
+  }
+  const headSha = reqSha(pull, "headRefOid", WHAT);
+  const commit = optSha(entry, "headCommit.oid", WHAT) ?? null;
+  return { id, headSha, commit, ahead, behind, complete: complete && listed };
+}
+
 /**
  * GitHub documents `reason` only as a string. These are the values seen in
  * public repositories; anything else is `unknown`.
@@ -73,6 +126,8 @@ const STATES: Readonly<Record<string, MergeQueueEntry["state"]>> = {
  *   refusal for any other reason is `not_mergeable`.
  * - `lastRemoval` reads the pull request's timeline. `beforeCommit` is the
  *   commit the queue had built, which is where the checks of the batch ran.
+ * - `line` reads the entry with everything ahead of it in one query, because
+ *   the queue changes all the time.
  * - `enqueue` and `dequeue` are idempotent: a pull request already in the
  *   queue at that head, or already out of it, is left alone.
  * - `dequeue` goes out during a pause of writes, because the queue may merge
@@ -151,6 +206,11 @@ export function createMergeQueue(api: GitHubApi, pacer: WritePacer): Required<Me
         () => api.graphql(DEQUEUE, { id: before.id }, { repo: pr.repo, ...past }),
         past,
       );
+    },
+
+    async line(pr: PrRef): Promise<QueueLine | null> {
+      const data = await api.graphql(LINE_QUERY, pullVariables(pr), { repo: pr.repo });
+      return lineOf(pr, pullNode(data));
     },
 
     async lastRemoval(pr: PrRef): Promise<QueueRemoval | null> {

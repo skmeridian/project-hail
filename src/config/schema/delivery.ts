@@ -16,12 +16,11 @@ import {
 /** With less, everybody in front would lose the turn at once, with a comment each. */
 const SHORTEST_TURN_MS = 60_000;
 
-/** Check names Hail publishes on a pull request, so branch protection can require them. */
+/** The check Hail publishes for its reviews, so that branch protection can require it. */
 const publish = z
   .strictObject({
-    enabled: z.boolean().default(true),
+    enabled: z.boolean().default(false),
     review: text.default("hail/review"),
-    gate: text.default("hail/gate"),
   })
   .prefault({});
 

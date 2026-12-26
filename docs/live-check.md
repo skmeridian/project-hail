@@ -74,7 +74,7 @@ HAIL_LIVE_CHECK_WRITE=yes pnpm exec tsx scripts/live-check/main.ts octo-org/widg
 
 A read-only run exits 0 when the reads passed. It lists the write steps and does not try them; that is not a failure. It exits 1 when a read failed. With `--write`, the exit code is 0 when every step is as expected, and 1 when a step is not, was not tried, or a gate refused a request. The exit code is 2 when nothing was checked.
 
-A step whose verdict is `not tried` makes the exit code 1. That is what the merge-queue steps do when `live-check-rules` has no merge queue, which is the case on a repository that is not a public repository of an organisation, or a repository of an organisation on GitHub Enterprise Cloud. The four `not tried` lines at the bottom of the table (`reviews.requestReview`, `ciReruns.rerun`, `issues.create`, `issues.update`) are always printed and do not change the exit code.
+A step whose verdict is `not tried` makes the exit code 1. That is what the merge-queue steps do when `live-check-rules` has no merge queue, which is the case on a repository that is not a public repository of an organisation, or a repository of an organisation on GitHub Enterprise Cloud. The five `not tried` lines at the bottom of the table (`checks.publishOwn`, `reviews.requestReview`, `ciReruns.rerun`, `issues.create`, `issues.update`) are always printed and do not change the exit code.
 
 ## Read the result
 

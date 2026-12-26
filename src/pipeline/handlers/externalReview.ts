@@ -15,6 +15,7 @@ import type { ChainReading } from "./externalChain.js";
 import { seated } from "./externalSeat.js";
 import { leaveLine } from "./mergeTurn.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
+import { publishReviewCheck, withdrawReviewCheck } from "./reviewCheck.js";
 import { answerDetail, baseDetail, readReviewedBase } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
 import { baseChange, noteBase } from "./baseSeen.js";
@@ -221,6 +222,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     }
 
     const rebased = await noteBase(deps, target, threadKey, pr, async (askAgain) => {
+      if (askAgain) await withdrawReviewCheck(deps, ctx, target, threadKey, head);
       await voidStops(deps, threadKey, head, askAgain);
     });
     if (rebased) {
@@ -313,6 +315,8 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         return done(`approved by ${verdict.by.join(", ")}`, toGate);
       case "changes": {
         if (mode === "advisory") return done("findings recorded (advisory)", toGate);
+        // This may go to the fixer without the gate, and an earlier pass must not stand meanwhile.
+        await publishReviewCheck(deps, ctx, target, { threadKey, head, state: "failure" });
         const limited = await govern("fix");
         if (limited !== null) return limited;
         const fix = stepJob("run.fixer", threadKey, head);

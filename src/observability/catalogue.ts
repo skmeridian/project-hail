@@ -181,6 +181,13 @@ export const METRIC_CATALOGUE = [
     labels: ["reason"],
   },
   {
+    name: "hail_queue_checks_taken_back_total",
+    type: "counter",
+    unit: "count",
+    help: "Times Hail set its own check on a merge queue's commit from success back to pending, by what was in the way.",
+    labels: ["reason"],
+  },
+  {
     name: "hail_time_to_merge_seconds",
     type: "histogram",
     unit: "seconds",
