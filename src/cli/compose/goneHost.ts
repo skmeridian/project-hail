@@ -28,14 +28,14 @@ export async function runHostGone(
   options: { readonly gone: string; readonly dryRun: boolean; readonly schema?: string },
 ): Promise<GoneHostReport> {
   const { gone, dryRun } = options;
-  const { hostname: host, clock } = runtime;
+  const { hostname: host } = runtime;
   const { db, log } = await composeStore(config, runtime, options);
   try {
     const result = await db.transaction((tx) =>
       forgetHost(
         { query: (text, values = []) => tx.query(text, values as readonly SqlParam[]) },
         { host, gone },
-        { now: clock.now(), silentMs: hostSilentMs(toJanitorPolicy(config)), dryRun },
+        { silentMs: hostSilentMs(toJanitorPolicy(config)), dryRun },
       ),
     );
     if (result.kind === "refused") throw new ComposeError(`${result.why}. Nothing was changed`);

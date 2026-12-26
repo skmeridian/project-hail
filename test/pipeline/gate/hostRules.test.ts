@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import type {
@@ -325,12 +326,39 @@ describe("the merge Hail plans, held against the code host's rules", () => {
   }
 });
 
+/** Whether source text calls, or takes out, the operation that approves a pull request. */
+const callsApprove = (source: string): boolean =>
+  /\breviews\s*(?:\??\.\s*approve\b|(?:\?\.)?\s*\[\s*["'`]approve)/u.test(source) ||
+  /\{[^{}]*\bapprove\b[^{}]*\}\s*=\s*[^;]*\breviews\b/u.test(source);
+
 describe("what is known of the code host's rules", () => {
   const at = (rules: HostRules): unknown => {
     const checks: ChecksInput = { head: HEAD, verdict: "green", hostRules: rules };
     const found = hostRules.check(passingSnapshot(), context({ checks }));
     return found === "pass" || !("stop" in found) ? found : [found.reason, found.stop];
   };
+
+  it("nothing in src approves a pull request, because a bound host would count that approval", () => {
+    // `approvals-missing` trusts the host's own review decision where the account is bound. That
+    // decision counts every approval, so one by Hail would let Hail meet the rule by itself.
+    const src = new URL("../../../src/", import.meta.url);
+    const calls = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .map((file) => file.replaceAll("\\", "/"))
+      // The adapters offer the call; here it is about who makes it.
+      .filter((file) => file.endsWith(".ts") && !file.startsWith("forge/"))
+      .filter((file) => callsApprove(readFileSync(new URL(file, src), "utf8")));
+    assert.deepEqual(calls, []);
+    for (const call of [
+      "await host.reviews.approve(pr.ref, body)",
+      "const { approve } = scope.host.reviews;",
+      "host.reviews\n  .approve(pr)",
+      'host.reviews["approve"](pr)',
+      "const { reviews } = host; await reviews?.approve(pr)",
+    ]) {
+      assert.equal(callsApprove(call), true, call);
+    }
+    assert.equal(callsApprove("approve: settings.commands.approve,"), false);
+  });
 
   it("passes when there are none, or when the host has no way to tell them", () => {
     assert.equal(at(NO_HOST_RULES), "pass");

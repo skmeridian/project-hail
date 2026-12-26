@@ -384,6 +384,13 @@ export interface HostGit {
    */
   commitLeftovers(workspace: Workspace, message: string, signal?: AbortSignal): Promise<boolean>;
   /**
+   * Puts the workspace back to the commit it was checked out at, before an
+   * agent worked in it: the tree, ignored files aside, and the agent's whole
+   * repository with its head, index, configuration and hooks. Resolves false
+   * when that did not succeed; the workspace must not be used then.
+   */
+  startOver(workspace: Workspace, signal?: AbortSignal): Promise<boolean>;
+  /**
    * What each new commit adds, from the commit the workspace was checked out
    * at to the local head, as `readHistory` prints it: every commit leaves the
    * host with a push, also one whose content a later commit removes.

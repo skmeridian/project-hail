@@ -193,7 +193,7 @@ describe("riskyChangePredicate", () => {
       answer === "pass" ? answer : [answer.reason, answer.stop];
     assert.deepEqual(reasonOf(by(readable(rolesOf(["bob"], "no")))), [
       "risky-change-unapproved",
-      "refuse",
+      "park",
     ]);
     for (const roles of [rolesOf(["bob"], "unread"), []]) {
       const answer = by(readable(roles));
