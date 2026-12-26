@@ -4,6 +4,6 @@
   "wired": "yes",
   "date": "2026-12-25",
   "evidence": ["test/pipeline/handlers/scan.test.ts", "test/e2e/workerReview.dbtest.ts"],
-  "limits": "The end-to-end test runs it through a real queue in shadow mode: a scan that wakes the gate, a worker without a workspace that leaves the scan queued and ends in one notice, and a scan job that uses up its attempts. The later tries, the retry command, a base that moves faster than the scans and a worker that dies during a scan are tested in memory only.",
+  "limits": "The end-to-end test runs it through a real queue in shadow mode: a scan that wakes the gate, a worker without a workspace that leaves the scan queued and ends in one notice, and a scan job that uses up its attempts. The later tries, the retry command, the message that the scans finished after all, a base that moves faster than the scans and a worker that dies during a scan are tested in memory only.",
   "covers": ["job:run.scan"]
 }

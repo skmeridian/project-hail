@@ -40,7 +40,7 @@ const LIMITED_KINDS = JOB_KINDS.filter((kind) => claimLane(kind) !== "short")
  *   from one to the next in the `job_queued_repo_kind` index, so its cost
  *   grows with the number of repositories, not with the length of a backlog.
  * - The first job of a kind that is due and whose thread is free is read
- *   from the same index.
+ *   from that index, or from `job_queued_due` when many wait for a later time.
  * - `running` counts the claimed jobs of every worker. A lane at its limit
  *   gets no turn, which leaves its jobs where they are in the queue. The
  *   claim lock is what makes the count and the claim one step.

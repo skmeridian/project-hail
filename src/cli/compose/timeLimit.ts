@@ -52,7 +52,9 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
       const checks = total(setup) + total(commands) + rechecked;
       // After the checks, one claimed test with the fix and without it.
       const claimed = tests.length === 0 ? 0 : 2 * (total(setup) + longest(tests));
-      return agentTime(config, repo.roles.fix) + checks + claimed;
+      // And the setup in the agent's own checkout, before it starts.
+      const prepared = repo.fix.verify_checks ? total(setup) : 0;
+      return agentTime(config, repo.roles.fix) + prepared + checks + claimed;
     }
     case "run.scan":
       // Every audit runs on the head and on the commit the branch started from.

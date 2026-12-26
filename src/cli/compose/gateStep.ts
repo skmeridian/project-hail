@@ -1,9 +1,9 @@
-import { UNREAD_RULES, unreadableRefusals } from "../../config/checks/noEffect.js";
+import { unreadableRefusals, unreadRules } from "../../config/checks/noEffect.js";
 import { configFor } from "../../config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
 import { killSwitchOn } from "../../core/killSwitch.js";
-import type { Clock, Logger, RuntimeConfigStore } from "../../core/types.js";
+import type { Clock, EffectLedger, Logger, RuntimeConfigStore } from "../../core/types.js";
 import { createUsageLedger } from "../../core/usageStore.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -22,6 +22,7 @@ import { signaturesAsked } from "../../pipeline/gate/hostRules.js";
 import { DEFAULT_GATE_CONFIG } from "../../pipeline/gate/inputs.js";
 import type { ChecksInput, HostRules } from "../../pipeline/gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
+import { startOfOwnPush } from "../../pipeline/handlers/fixAuthor.js";
 import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
@@ -36,6 +37,7 @@ import { gateRules, rulesRead } from "./gateRules.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
 import { hiddenRules, queueChecksAt, requiredChecksOf, unboundChecks } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
+import { ruleCommits } from "./ruleCommits.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
 export class GatePartUnavailableError extends Error {
@@ -51,6 +53,8 @@ export interface GateStepInput {
   /** The guarded hosts, the same objects the handlers get. */
   readonly forges: ForgeRegistry;
   readonly db: Db;
+  /** Where Hail recorded its own pushes. */
+  readonly effects: Pick<EffectLedger, "get">;
   readonly clock: Clock;
   readonly log: Logger;
   /** The scans of a pull request's head (`composeScans`). */
@@ -67,7 +71,7 @@ export interface GateStepInput {
  */
 export function uncomposedConditions(config: HailConfig, repo: RepoConfig): string[] {
   const required = Object.entries(repo.rules)
-    .filter(([id]) => UNREAD_RULES.includes(id))
+    .filter(([id]) => unreadRules(repo, config).includes(id))
     .filter(([, rule]) => (typeof rule === "string" ? rule : rule?.mode) === "required")
     .map(([id]) => `rules.${id}`);
   return [
@@ -210,8 +214,8 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  *
  * Invariants:
  * - A fact is read now or reported as unreadable. A configured condition
- *   that is not composed (a policy plugin, a rule about commits) blocks
- *   with a notice that names the setting.
+ *   that is not composed (a policy plugin, a rule about commits on a code
+ *   host whose commits are not read) blocks with a notice that names it.
  * - The optional rules judge the facts read for this one decision, after
  *   every condition that is always on.
  * - The external reviewers are built here, so a definition that cannot work
@@ -285,7 +289,15 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     asksForApproval: (repo) => asksForApproval(config, listed(repo)),
-    rulesReadFiles: (repo) => rulesRead(listed(repo), "files"),
+    rulesRead: (repo, need) => rulesRead(listed(repo), need),
+    ruleCommits: async (pull, threadKey) => {
+      const { prs } = forges.get(pull.ref.repo.forgeId);
+      if (prs.commits === undefined) {
+        throw new GatePartUnavailableError("the commits of a pull request on this code host");
+      }
+      const start = (head: string) => startOfOwnPush(input.effects, threadKey, head);
+      return ruleCommits(await prs.commits(pull), start);
+    },
     baseBranches: (repo) => listed(repo).merge.base_branches,
     trustedIds: (repo) => trustedPeopleIds(config, listed(repo)),
     bots,
