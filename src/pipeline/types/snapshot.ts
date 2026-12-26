@@ -130,6 +130,8 @@ export interface VoidedApprovals {
   readonly to: string;
   /** Whether the change is on record. Until then the thread is about to start over, so nothing is told yet. */
   readonly noted: boolean;
+  /** When Hail saw the change. Tells one change from the next. */
+  readonly at: string;
   /** All approvals as the code host gave them. */
   readonly before: ApprovalSummary;
 }

@@ -215,6 +215,38 @@ describe("waiting for the approval a rule asks for", () => {
       assert.equal(posts(s).length, 2, "both reasons are told");
     });
 
+    it("comes again when a change of the base voids the approval, once per change", async () => {
+      const s = scene("human-approvals");
+      const event = async () => {
+        await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test");
+        await s.h.run(s.h.jobFor("pr.edited", s.pr.ref));
+      };
+      const minute = () => s.h.clock.advance(60_000);
+      s.h.world.baseBranches = ["release"];
+      await event();
+      await s.gate();
+      assert.equal(posts(s).length, 1);
+      for (const [told, baseBranch] of [
+        [2, "release"],
+        [3, "main"],
+        [4, "release"],
+      ] as const) {
+        minute();
+        s.approve(MONA);
+        assert.equal(await s.gate(), "gate-pass");
+        minute();
+        s.h.host.editPr(s.pr.ref, { baseBranch });
+        minute();
+        assert.equal(await s.gate(), "rule-human-approvals");
+        assert.equal(posts(s).length, told - 1, "not before the change is on record");
+        await event();
+        await s.gate();
+        await s.gate();
+        assert.equal(posts(s).length, told);
+        assert.match(posts(s).at(-1) ?? "", /after the approval\. Please approve again\./u);
+      }
+    });
+
     it("stays away while anything else is missing or a scan has no result", async () => {
       const s = scene("human-approvals");
       s.h.world.checks = "pending";

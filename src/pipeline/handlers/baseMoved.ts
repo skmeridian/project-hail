@@ -89,7 +89,7 @@ export function afterMove(
     ({ state, at }) => state !== "approved" || Date.parse(at) > limit,
   );
   if (approvers.length === before.approvers.length) return { approval };
-  const { from, to, noted } = move;
-  const voided: VoidedApprovals = { from, to, noted, before };
+  const { from, to, noted, at } = move;
+  const voided: VoidedApprovals = { from, to, noted, at, before };
   return { approval: readable({ ...before, approvers }), voided };
 }
