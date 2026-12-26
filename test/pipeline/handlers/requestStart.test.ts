@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
+import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
 import type { JsonObject } from "../../../src/core/types.js";
 import type { Actor } from "../../../src/forge/types.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { fails } from "./agentFakes.js";
 import { BOB, MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import { THREAD, answer, followUpKinds, listReviewer, notices, world } from "./support.js";
@@ -41,11 +43,12 @@ async function reviewed(w: World): Promise<void> {
 const ask = (w: World, author: Actor = MONA, body = "Handle zero.") =>
   w.host.addReview(w.pr, { author, state: "changes_requested", body });
 
-/** Runs one fixer job. `during` happens while the model works. */
+/** Runs one fixer job. `during` happens while the model works. `ctx`: a job that comes back. */
 async function run(
   w: World,
   payload: JsonObject = BY_GATE,
   during: () => void | Promise<void> = () => undefined,
+  ctx = w.context("run.fixer", payload),
 ): Promise<{ readonly outcome: OutcomeWithFollowUps; readonly prompts: string[] }> {
   const before = w.agents.calls.length;
   const reply = answer((asked) => ({
@@ -56,7 +59,7 @@ async function run(
     await during();
     return reply(...asked);
   });
-  const outcome = await createFixHandler(w.deps)(w.context("run.fixer", payload));
+  const outcome = await createFixHandler(w.deps)(ctx);
   return {
     outcome,
     prompts: w.agents.calls.slice(before).map(({ request }) => request.prompt),
@@ -114,6 +117,46 @@ describe("fix.on_change_request", () => {
     assert.equal((await run(w)).prompts.length, 0);
     assert.equal((await run(w, BY_COMMAND)).prompts.length, 1);
   });
+
+  const failures: readonly [string, new (...args: never[]) => Error, (w: World) => () => void][] = [
+    [
+      "no checkout could be made",
+      TransientError,
+      (w) => {
+        const acquire = w.fixCheckouts.acquire.bind(w.fixCheckouts);
+        w.fixCheckouts.acquire = () => Promise.reject(new TransientError("no room"));
+        return () => {
+          w.fixCheckouts.acquire = acquire;
+        };
+      },
+    ],
+    [
+      "every runner is used up",
+      RunnersPausedError,
+      (w) => {
+        w.agents.script(fails("usage-exhausted", new Date(w.clock.now().getTime() + 60_000)));
+        return () => {
+          w.clock.advance(120_000);
+        };
+      },
+    ],
+  ];
+  for (const [name, thrown, breakIt] of failures) {
+    it(`the job goes on when it comes back because ${name}, and no other job starts one`, async () => {
+      const w = await passed();
+      ask(w);
+      const ctx = w.context("run.fixer", BY_GATE);
+      const repair = breakIt(w);
+      await assert.rejects(createFixHandler(w.deps)(ctx), thrown);
+      repair();
+      assert.equal((await run(w)).prompts.length, 0, "another job");
+      const head = w.head();
+      assert.equal((await run(w, BY_GATE, undefined, ctx)).prompts.length, 1);
+      assert.ok(pushed(w, head));
+      await reviewed(w);
+      assert.equal((await run(w, BY_GATE, undefined, ctx)).prompts.length, 0, "it was answered");
+    });
+  }
 
   it("a review that a round for something else was given starts none of its own", async () => {
     const w = await passed();

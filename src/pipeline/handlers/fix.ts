@@ -208,13 +208,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
       failingChecks: fix === null ? null : () => fix.failingChecks(pull),
     });
+    const asking = { jobId: job.id, steps: deps.steps };
     // Only a job the gate sent for a request may be started by one, and only when nothing else is open.
     const startedBy =
       fix !== null &&
       work.findings.length === 0 &&
       job.payload["reason"] === CHANGES_REQUESTED &&
       consent.authorTrusted
-        ? await requestsThatStart(kit, scope, threadKey, pull)
+        ? await requestsThatStart(kit, scope, threadKey, pull, asking)
         : [];
     const wanted = (): Promise<boolean> => stillRequested(kit, scope, threadKey, startedBy);
     const requestGone: OutcomeWithFollowUps = {
@@ -415,6 +416,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       scope,
       threadKey,
       new Set([...startedBy, ...requested.map((item) => item.reviewId)]),
+      headSha,
+      asking,
     );
     const ended = await runFixRound(deps, scene, promptInput, turn, ticket, () =>
       deps.fixCheckouts.acquire({
