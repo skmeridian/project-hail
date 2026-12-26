@@ -105,6 +105,7 @@ describe("composeCheckouts", () => {
       identity: TEST_IDENTITY,
       sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: ["**/*.gen.txt"] }),
       pushPolicyFor: () => TEST_POLICY,
+      lockfilesFor: () => [],
       maxPatchBytes: 100_000,
       exec,
       fixChecks: {

@@ -59,7 +59,7 @@ import { createOnExhaustion } from "./exhaustion.js";
 import type { OnExhaustionOptions } from "./exhaustion.js";
 import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
-import { toLoopLimits } from "./limits.js";
+import { toLockfileRules, toLoopLimits } from "./limits.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { readRepoInstructions } from "./repoInstructions.js";
 import { failingChecksAt } from "./requiredChecks.js";
@@ -369,6 +369,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       const found = repoOf(repo);
       if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");
       return toPushPolicy(found);
+    },
+    lockfilesFor: (repo) => {
+      const found = repoOf(repo);
+      if (found === null) throw new AgentPortUnavailableError("lockfiles for this repository");
+      return toLockfileRules(found);
     },
     sizeExclusionsFor: (repo) => {
       const found = repoOf(repo);

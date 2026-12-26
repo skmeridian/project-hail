@@ -3,10 +3,24 @@ import type { LoopLimitsConfig } from "../../pipeline/limits/loopTypes.js";
 import { DEFAULT_NO_PROGRESS } from "../../pipeline/limits/progress.js";
 import { DEFAULT_LOCKFILES } from "../../pipeline/limits/sizeTypes.js";
 import { parseDuration } from "../../util/duration.js";
+import type { LockfileRegeneration } from "../../workspace/types.js";
 
 /** The lower of the limit and its older spelling, when the older spelling is set. An alias can only tighten. */
 function tighter<T extends { readonly max: number }>(limit: T, older: number | undefined): T {
   return older === undefined ? limit : { ...limit, max: Math.min(limit.max, older) };
+}
+
+/**
+ * The lockfiles of a repository: those of `sync.lockfiles`, those of
+ * `limits.lockfiles`, and every file Hail knows to be one. An agent merges
+ * none of them as text. No command is mapped yet, so a person is asked.
+ */
+export function toLockfileRules({ sync, limits }: RepoConfig): LockfileRegeneration[] {
+  const known = [...(limits.lockfiles ?? []), ...DEFAULT_LOCKFILES];
+  return [
+    ...sync.lockfiles.map(({ path }) => ({ lockfile: path })),
+    ...known.map(({ lockfile }) => ({ lockfile })),
+  ];
 }
 
 /**

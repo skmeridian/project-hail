@@ -98,6 +98,7 @@ describe("a worker that lost its job to another one", () => {
         hostEnv: process.env,
         sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: [] }),
         pushPolicyFor: () => TEST_POLICY,
+        lockfilesFor: () => [],
         maxPatchBytes: 100_000,
       },
       fixChecks: {

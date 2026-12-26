@@ -101,6 +101,7 @@ export function checkRig() {
       ...{
         sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: [] }),
         pushPolicyFor: () => TEST_POLICY,
+        lockfilesFor: () => [],
         maxPatchBytes: 100_000,
       },
       fixChecks: {
