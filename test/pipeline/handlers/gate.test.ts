@@ -667,7 +667,10 @@ describe("run.merge handler: the gate", () => {
     } as const;
     const s = scene();
     s.h.composeRules = (facts) => {
-      const built = toRulePredicates(rules, { ...facts, botLogins: [BOT.login] } as RuleFacts);
+      const built = toRulePredicates(rules, {
+        ...facts,
+        bots: { ids: [], logins: [BOT.login] },
+      } as RuleFacts);
       const invariantIds = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
       return {
         predicates: composeGate(

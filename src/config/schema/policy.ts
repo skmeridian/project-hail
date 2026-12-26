@@ -155,8 +155,11 @@ export const fix = z
     auto_retry: count.default(1),
     /** Run the repository's check commands on the host before pushing, and refuse the push when they fail. */
     verify_checks: z.boolean().default(true),
-    /** Paths a fixer commit may never touch; a commit that does is not pushed. */
-    protected_paths: globs.default([]),
+    /**
+     * Paths a fixer commit may never touch; a commit that does is not pushed. The default is what
+     * tells git how to read, compare and merge the other files. A list of your own replaces it.
+     */
+    protected_paths: globs.default([".gitattributes", ".gitmodules"]),
     /** Where tests live. A fixer commit that deletes one, disables one or removes lines from one is not pushed; a human decides. */
     test_paths: globs.default([...DEFAULT_TEST_PATHS]),
     /** What decides which tests run and how. A fixer commit that touches it is not pushed; a human decides. */

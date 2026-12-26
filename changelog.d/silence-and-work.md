@@ -1,0 +1,2 @@
+Changed: A run is no longer ended for silence while a process under the agent is working, such as a long quiet test. Where Hail cannot see the processes, an open tool call counts as alive for up to 60 minutes. `agents.<id>.timeout` still ends every run, and after its final answer an agent still gets 2 minutes.
+Fixed: The container image contains `ps`, so that a worker in a container sees the processes an agent started.

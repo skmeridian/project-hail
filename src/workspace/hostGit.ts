@@ -22,7 +22,7 @@ import {
   writeAgentRepo,
 } from "./agentRepo.js";
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
-import { splitOutput } from "./git.js";
+import { GitError, splitOutput } from "./git.js";
 import { pathMatcher } from "./glob.js";
 import { readHistory } from "./history.js";
 import { readPushFacts } from "./inspect.js";
@@ -30,6 +30,7 @@ import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
 import { importAgentCommit } from "./quarantine.js";
 import { assertFullSha, assertSafeBranchName } from "./refs.js";
+import { countNewlyIgnored, stageTree } from "./stage.js";
 import { mergeTrees, moveTree, takeFiles } from "./treeMerge.js";
 import type {
   HostGit,
@@ -70,6 +71,11 @@ export class GitHost implements HostGit {
    * host looks; a workspace not seen yet must be at the head it was made at.
    */
   private readonly placed = new Map<string, string>();
+  /**
+   * Git directories whose working tree holds a merge that is not committed.
+   * What is taken from such a tree would look like the agent's own work.
+   */
+  private readonly unfinished = new Set<string>();
 
   constructor(options: GitHostOptions) {
     this.options = options;
@@ -134,6 +140,9 @@ export class GitHost implements HostGit {
     agent: AgentHead,
     signal?: AbortSignal,
   ): Promise<string> {
+    if (this.unfinished.has(workspace.gitDir)) {
+      throw new Error("a merge in this workspace was neither finished nor put back");
+    }
     const headFile = path.join(workspace.gitDir, "HEAD");
     const info = await lstat(headFile).catch(() => null);
     const text = info?.isFile() === true ? await readFile(headFile, "utf8") : "";
@@ -378,31 +387,50 @@ export class GitHost implements HostGit {
     if (start === null) return conflict(false);
 
     const target = inTree(workspace, options.signal);
-    await moveTree(git, target, ours, start);
-    for (const { file, command } of rebuild) {
-      const ok = await regenerate?.({ workspace, lockfile: file, command });
-      // Named on standard input, so git reads this one file and walks nothing.
-      await git.run(["update-index", "--add", "--remove", "-z", "--stdin"], {
-        ...target,
-        stdin: `${file}\0`,
+    /** Stages files by name on standard input, so git reads these and walks nothing. */
+    const stage = (files: readonly string[], place: typeof target): Promise<unknown> =>
+      git.run(["update-index", "--add", "--remove", "-z", "--stdin"], {
+        ...place,
+        stdin: files.map((file) => `${file}\0`).join(""),
       });
-      if (ok !== true) {
-        await moveTree(git, target, await git.text(["write-tree"], local), ours);
-        log.event("workspace.lockfile.regenerate-failed", {
-          thread: workspace.threadKey,
-        });
+    await moveTree(git, target, ours, start);
+    // From here until the commit is on the branch, the tree is ahead of it.
+    this.unfinished.add(workspace.gitDir);
+    /** Back to the commit the branch is on. Also after an abort, so without its signal. */
+    const putBack = async (): Promise<void> => {
+      const place = inTree(workspace);
+      await stage(
+        rebuild.map(({ file }) => file),
+        place,
+      );
+      const now = await git.text(["write-tree"], at(workspace));
+      await moveTree(git, place, now, ours);
+      this.unfinished.delete(workspace.gitDir);
+    };
+    try {
+      for (const { file, command } of rebuild) {
+        const ok = await regenerate?.({ workspace, lockfile: file, command });
+        await stage([file], target);
+        if (ok === true) continue;
+        await putBack();
+        log.event("workspace.lockfile.regenerate-failed", { thread: workspace.threadKey });
         return conflict(true);
       }
+      const commit = await git.text(
+        [
+          ...["commit-tree", "-p", ours, "-p", theirs],
+          ...["-m", `Merge commit '${theirs}' into ${workspace.branch}`],
+          await git.text(["write-tree"], local),
+        ],
+        { ...local, identity },
+      );
+      await git.run(["update-ref", "HEAD", commit, ours], local);
+      this.unfinished.delete(workspace.gitDir);
+    } catch (error) {
+      // When it cannot be put back either, the workspace stays unusable, and the first error counts.
+      if (this.unfinished.has(workspace.gitDir)) await putBack().catch(() => undefined);
+      throw error;
     }
-    const commit = await git.text(
-      [
-        ...["commit-tree", "-p", ours, "-p", theirs],
-        ...["-m", `Merge commit '${theirs}' into ${workspace.branch}`],
-        await git.text(["write-tree"], local),
-      ],
-      { ...local, identity },
-    );
-    await git.run(["update-ref", "HEAD", commit, ours], local);
     const head = await this.publishToAgent(workspace, options.signal);
     return {
       kind: "merged",
@@ -417,16 +445,34 @@ export class GitHost implements HostGit {
     message: string,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const { git, identity } = this.options;
+    const { git, identity, log } = this.options;
     await assertSealed(workspace.gitDir, workspace.gitDirSeal);
     const agent = await this.adoptAgentHead(workspace, signal);
     if (agent.sha === null || agent.branch !== workspace.branch) return false;
+    const local = at(workspace, signal);
     // From an index the host just made: only the working tree is the agent's.
     await this.rebuildIndex(workspace, agent.sha, signal);
     const tree = inTree(workspace, signal);
-    await git.run(["add", "--all"], tree);
-    if (await git.test(["diff", "--cached", "--quiet", "--no-ext-diff"], tree)) return false;
-    await git.run(["commit", "--no-verify", "--quiet", "-m", message], { ...tree, identity });
+    const staged = await stageTree(git, tree);
+    // Only told, never judged by: a count git cannot give must not cost the work.
+    const hidden = await countNewlyIgnored(git, tree, workspace.headSha).catch((error: unknown) => {
+      if (error instanceof GitError) return "unknown";
+      throw error;
+    });
+    // Said whether or not anything is left to commit: these files stay behind.
+    if (hidden !== 0 || staged.nested > 0) {
+      log.event("workspace.leftovers.skipped", {
+        thread: workspace.threadKey,
+        ignored_by_new_rules: hidden,
+        nested_repositories: staged.nested,
+      });
+    }
+    if (staged.after === staged.before) return false;
+    const commit = await git.text(["commit-tree", "-p", agent.sha, "-m", message, staged.after], {
+      ...local,
+      identity,
+    });
+    await git.run(["update-ref", "HEAD", commit, agent.sha], local);
     await this.publishToAgent(workspace, signal);
     return true;
   }
@@ -477,8 +523,7 @@ export class GitHost implements HostGit {
     return read.exitCode === 0 && read.stdout.trim() === "blob";
   }
 
-  /** The full id of a commit named by an untrusted, possibly abbreviated id; null when it names none. */
-  private async resolveCommit(
+  async resolveCommit(
     workspace: Workspace,
     sha: string,
     signal?: AbortSignal,
