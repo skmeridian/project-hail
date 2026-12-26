@@ -22,10 +22,14 @@ import {
 import type { Update } from "./syncPush.js";
 import type { SyncSettings } from "./syncPorts.js";
 
-/** The pull request read fresh and the settings, or the outcome that ends the job before any work. */
-async function enter(
+/**
+ * The pull request read fresh and the settings, or the outcome that ends the
+ * job before any work. `own` is what the step adds to every {@link Update}.
+ */
+export async function enter(
   kit: HandlerDeps,
   ctx: HandlerContext,
+  own: Pick<Update, "tries"> = {},
 ): Promise<{ readonly update: Update; readonly settings: SyncSettings } | OutcomeWithFollowUps> {
   const target = await openStage(kit, ctx, UPDATE_SKIPPED_EVENT);
   if (isOutcome(target)) return target;
@@ -40,7 +44,7 @@ async function enter(
   if (withdrawn !== null) return withdrawn;
   const { headSha } = target.pull;
   const asked = payload["headSha"];
-  const update: Update = { kit, ctx, target, threadKey, headSha };
+  const update: Update = { kit, ctx, target, threadKey, headSha, ...own };
   if (typeof asked === "string" && asked !== headSha) return headChanged(update, asked, headSha);
   return { update, settings };
 }
