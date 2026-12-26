@@ -12,6 +12,7 @@ export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = [
   "limit-warning",
   "merged",
   "resumed",
+  "work-lost",
   "step-waiting",
 ];
 
@@ -134,6 +135,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "config-invalid": "Configuration invalid",
   "job-failed": "Job failed",
   "wait-expired": "Waiting ended without an answer",
+  "work-lost": "Work on this pull request was lost",
   merged: "Merged",
   resumed: "Work resumed",
   "step-waiting": "A step waits for a worker",

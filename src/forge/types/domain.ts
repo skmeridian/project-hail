@@ -554,3 +554,9 @@ export function prRefFromThreadKey(threadKey: string, defaultForgeId: string): P
     number: parsed.number,
   };
 }
+
+/** Whether a thread key names a pull request of `repo`: the same slug on the same forge. A key that does not parse does not. */
+export function isThreadOf(repo: RepoRef, threadKey: string, defaultForgeId: string): boolean {
+  const of = prRefFromThreadKey(threadKey, defaultForgeId)?.repo;
+  return of?.slug === repo.slug && of.forgeId === repo.forgeId;
+}

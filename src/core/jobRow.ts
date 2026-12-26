@@ -7,7 +7,7 @@ import type { OutcomeBlocker } from "./types.js";
 export const JOB_COLUMNS = `
   id::text AS id, kind, dedupe_key, thread_key, payload, state, attempts, lease_token,
   available_at, claimed_by, claimed_at, heartbeat_at, last_activity_at, finished_at,
-  error, outcome, delivery_id, created_at`;
+  error, outcome, delivery_id, created_at, age_from`;
 
 /** A job row as the driver returns it for {@link JOB_COLUMNS}. */
 export interface JobRow {
@@ -31,6 +31,7 @@ export interface JobRow {
   readonly outcome: unknown;
   readonly delivery_id: string | null;
   readonly created_at: Date;
+  readonly age_from: Date | null;
 }
 
 const OUTCOME_KINDS: readonly string[] = ["done", "failed", "superseded", "ignored"];
@@ -104,6 +105,7 @@ export function rowToJob(row: JobRow): Job | null {
     outcome: parseOutcome(row.outcome),
     deliveryId: row.delivery_id,
     createdAt: row.created_at,
+    ...(row.age_from === null ? {} : { ageFrom: row.age_from }),
   };
 }
 

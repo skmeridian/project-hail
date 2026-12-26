@@ -27,7 +27,7 @@ import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
-import { listedBots, trustedPeopleIds } from "./access.js";
+import { listedBots, trustedPeople, trustedPeopleIds } from "./access.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
 import { parseDuration } from "../../util/duration.js";
 import { toCheckLogSettings } from "./agentSettings.js";
@@ -290,6 +290,15 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
       return { stopped, statuses };
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
+    titleTrusted: async (pull) => {
+      // Absent where the code host does not say who changed a title: then nobody is trusted with it.
+      const editors = await forges.get(pull.ref.repo.forgeId).editHistory?.lastEditors({
+        kind: "pr",
+        ...pull.ref,
+      });
+      const editor = editors?.title ?? null;
+      return editor !== null && trustedPeople(config, listed(pull.ref.repo))(editor);
+    },
     asksForApproval: (repo) => asksForApproval(config, listed(repo)),
     rulesRead: (repo, need) => rulesRead(listed(repo), need),
     ruleCommits: async (pull, threadKey) => {
