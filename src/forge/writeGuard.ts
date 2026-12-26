@@ -296,8 +296,9 @@ function ledgerOf(effects: Effects): LedgerSteps | null {
  * and the result carries no mark, the outcome is unknown: the effect stays
  * `attempted` and a {@link TransientError} asks for a retry. An `attempted`
  * effect is settled in either mode by `options.probe` (a read of the forge)
- * and, without a probe, is answered as `attempted` and left alone. So a flip
- * in the middle of a write neither loses it nor sends it twice.
+ * and, without a probe, is answered as `attempted` and left alone. That
+ * includes one under `<key>:live`, whose plain key holds a shadow row. So a
+ * flip in the middle of a write neither loses it nor sends it twice.
  *
  * Telling a shadow row from a real one needs the ledger's `get`. With a
  * store that has only `once`/`has`/`record`, shadow records NOTHING: a row
@@ -314,9 +315,17 @@ export async function onceWhenLive<T>(
   const mode = modeNow();
   if (mode === "off") throw new WriteRefusedError(kind, target.repo.slug, "writes are off");
   const ledger = ledgerOf(target.effects);
-  const row = mode === "live" && ledger !== null ? await ledger.get(threadKey, kind, key) : null;
+  const row = ledger === null ? null : await ledger.get(threadKey, kind, key);
   const shadowRow = row?.detail?.[SHADOW_EFFECT_FLAG] === true;
-  const usedKey = shadowRow ? `${key}${LIVE_KEY_SUFFIX}` : key;
+  const liveKey = shadowRow ? `${key}${LIVE_KEY_SUFFIX}` : key;
+  const usedKey = mode === "live" ? liveKey : key;
+  if (usedKey !== liveKey && ledger !== null && options?.probe !== undefined) {
+    // Nothing else in shadow mode looks at this row, so its answer is read now.
+    if ((await ledger.get(threadKey, kind, liveKey))?.state === "attempted") {
+      if ((await options.probe()).happened) await ledger.confirm(threadKey, kind, liveKey);
+      else await ledger.release(threadKey, kind, liveKey, true);
+    }
+  }
 
   let heldBack = false;
   const send = async (): Promise<T> => {
