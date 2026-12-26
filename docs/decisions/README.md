@@ -29,6 +29,7 @@ Write an ADR when a choice is expensive to reverse, constrains many later choice
 | [0008](0008-issue-to-pull-request-builder.md)        | A builder: from an issue to a pull request      | Proposed |
 | [0009](0009-fair-claims-under-one-lock.md)           | Fair claims, decided in Postgres under one lock | Accepted |
 | [0010](0010-leaving-the-merge-queue-after-a-stop.md) | Leaving the merge queue after a stop            | Accepted |
+| [0014](0014-a-review-binds-to-its-base-branch.md)    | A review binds to its base branch as well       | Accepted |
 
 ## Template
 

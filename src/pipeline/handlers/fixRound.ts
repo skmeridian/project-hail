@@ -16,7 +16,7 @@ import type { Ticket, TurnInput } from "./agentTurn.js";
 import { LOG_NOT_AVAILABLE } from "./checkLogs.js";
 import { markDone } from "./effect.js";
 import { FIX_CLAIMS_EFFECT, fixClaimsKey } from "./fixClaims.js";
-import type { FixCheckout, FixSettings } from "./fixPorts.js";
+import type { CommandTests, FixCheckout, FixSettings } from "./fixPorts.js";
 import { answerable, finishInCheckout } from "./fixPush.js";
 import type { ChecksFailed, FixScene, Pushed } from "./fixPush.js";
 import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
@@ -249,7 +249,10 @@ export async function runFixRound(
   }
   if (!("newHead" in ended)) return ended;
 
-  const { newHead, result, judged, mode, checks: { unstable = [], old = [] } = {} } = ended;
+  const { newHead, result, judged, mode, checks: notes = {} } = ended;
+  const { unstable = [], old = [], unreliable = [] } = notes;
+  const counts = (tests: readonly CommandTests[]) =>
+    tests.map(({ command, count }) => ({ command, count }));
   const { unanswered } = dispositionCoverage(answerable(scene), result);
   log.event("fix.claims", {
     head: newHead,
@@ -271,8 +274,9 @@ export async function runFixRound(
   const record = { threadKey, kind: FIX_CLAIMS_EFFECT, key, head: headSha };
   await markDone(deps.kit, scope, record, {
     claims,
+    ...(unreliable.length === 0 ? {} : { unreliable: counts(unreliable) }),
     ...(unstable.length === 0 ? {} : { unstable: [...unstable] }),
-    ...(old.length === 0 ? {} : { old: old.map(({ command, count }) => ({ command, count })) }),
+    ...(old.length === 0 ? {} : { old: counts(old) }),
   });
   return { ...ended, unanswered };
 }
