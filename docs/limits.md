@@ -195,6 +195,8 @@ Every notice about a limit names what lifts it:
 - **The fixes and the updates of the whole pull request, and the attempts at one file:** the command helps, and so does doing the work by hand. A fix that a person pushes is reviewed as long as a review round is left. Once the branch is up to date, no update is needed.
 - **Every other limit of the whole pull request** (reviews, external reviews, requests without an answer, time, not converging): only the command resumes the loop. A new commit does not, because these counts go on with the pull request.
 
+No other notice recommends `retry` at a commit where a limit would stop the retry at once. It then says which limit that is and what lifts it. `extend` also tries again, so one command is enough.
+
 Time alone lifts no limit. When `park_timeout` has passed, the wait ends, and the limit is still reached.
 
 A command does **not** raise a limit to its ceiling, and it does not remove a limit. A second command is needed for a second step.

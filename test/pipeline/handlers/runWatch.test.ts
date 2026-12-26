@@ -119,7 +119,7 @@ describe("a running agent", () => {
         w.clock.advance(1_000);
         return w.host.addComment(target, who, "bot:off");
       };
-      return { w, off, lists: () => w.host.callsTo("comments.list").length };
+      return { w, target, on, off, lists: () => w.host.callsTo("comments.list").length };
     };
 
     it("is ended by an off, whose own job waits behind the run", async () => {
@@ -132,6 +132,21 @@ describe("a running agent", () => {
       assert.equal((await review(w)).reason, "no-consent");
       assert.equal(run.stopped, true);
       assert.deepEqual(w.verdicts.rows, []);
+    });
+
+    it("goes on when the on was edited out and stands again at the next look", async () => {
+      const { w, on, target } = await byCommand();
+      const run = script(w, async () => {
+        w.clock.advance(1_000);
+        w.host.editComment(target, on.id, { body: "one moment", editor: MONA });
+        await event(w, "comment", { commentId: on.id, authorId: "u-mona" }, on.id);
+        await later(w, RUN_LOOK_MS);
+        w.host.editComment(target, on.id, { body: "bot:on", editor: MONA });
+        for (let i = 0; i < 3; i += 1) await later(w, RUN_LOOK_MS);
+      });
+      assert.notEqual((await review(w)).reason, "no-consent");
+      assert.equal(run.stopped, false);
+      assert.equal((await w.deps.readConsent(w.pr)).granted, true);
     });
 
     it("is ended by an off whose first look failed, and a failing host is asked once a minute", async () => {

@@ -30,6 +30,7 @@ import { createPullRequestWrites } from "./pullWrites.js";
 import type { GitHubPullRequestWrites } from "./pullWrites.js";
 import { createPullRequestReads } from "./pulls.js";
 import type { GitHubPullRequestReads } from "./pulls.js";
+import type { MayWriteContents } from "./requiredChecks.js";
 import { DEFAULT_WEB_URL, createDeleteBranch, createRepoReads } from "./repo.js";
 import { createReviewReads, createReviewWrites } from "./reviews.js";
 import type { GitHubReviewReads, GitHubReviewWrites } from "./reviews.js";
@@ -58,6 +59,11 @@ export interface GitHubCodeHostOptions {
   readonly ciRerunTransport?: HttpTransport;
   /** Credentials for host-side `git`. API calls get theirs from the transport. */
   readonly tokens: TokenProvider;
+  /**
+   * For a GitHub App: whether its installation grants to write contents. The
+   * default asks GitHub with the writing credential, which fits a personal token.
+   */
+  readonly mayWriteContents?: MayWriteContents;
   /** For fetching only; must really be read-only. See `GitHubIdentityOptions.fetchTokens`. */
   readonly fetchTokens?: TokenProvider;
   /** For pushing only. Defaults to `tokens`. */
@@ -193,7 +199,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
         : {}),
     },
     threads: createReviewThreads(api, pacer),
-    checks: createChecks(api),
+    checks: createChecks(api, options.mayWriteContents),
     repo: { ...repoReads, deleteBranch },
     identity: createIdentity({
       api,

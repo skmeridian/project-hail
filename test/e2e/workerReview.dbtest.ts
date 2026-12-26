@@ -651,6 +651,31 @@ describe("hail worker with an agent, in shadow mode", () => {
     });
   });
 
+  it("near the end of its time limit it leaves a review in the queue, and a later worker runs it", async () => {
+    const drain = async (startedMinutesAgo: number) => {
+      const { context, out, err } = contextOf();
+      const startedAt = new Date(Date.now() - startedMinutesAgo * 60_000);
+      const argv = ["worker", "--mode", "drain", "--capabilities", "agent", "--time-limit", "24h"];
+      const where = ["--config", configFile, "--schema", scratch.schema];
+      const code = await runCli([...argv, ...where], { ...context, startedAt });
+      return { code, text: out() + err() };
+    };
+    assert.equal((await hail("poll", "--once")).code, 0);
+    const ending = await drain(24 * 60 - 10);
+    assert.equal(ending.code, 0, ending.text);
+    assert.deepEqual(await jobs(), [
+      { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+      { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+    ]);
+    assert.match(ending.text, /"event":"worker\.claim\.closing".*run\.internal-review/u);
+    assert.deepEqual(await agentRuns(), []);
+    const held = await scratch.db.query("SELECT 1 FROM job WHERE state = 'claimed'");
+    assert.equal(held.rowCount, 0);
+
+    const next = await drain(0);
+    assert.equal((await agentRuns()).length, 1, next.text);
+  });
+
   describe("a private repository", () => {
     const review = async (): Promise<string> => {
       gitPassword = READER;
@@ -716,7 +741,8 @@ describe("hail worker with an agent, in shadow mode", () => {
 
   it("leaves what needs a checkout in the queue while the disk is too full, and says so once", async () => {
     const good = await readFile(configFile, "utf8");
-    const drain = () => hail("worker", "--mode", "drain", "--capabilities", "agent");
+    const drain = (...more: string[]) =>
+      hail("worker", "--mode", "drain", "--capabilities", "agent", ...more);
     try {
       await writeFile(configFile, good.replace('"min_free_disk":"1B"', '"min_free_disk":"8000TB"'));
       assert.equal((await hail("poll", "--once")).code, 0);
@@ -726,7 +752,8 @@ describe("hail worker with an agent, in shadow mode", () => {
         { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
         { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
       ]);
-      const again = await drain();
+      const again = await drain("--time-limit", "24h");
+      assert.equal(again.code, 0, again.text);
       const blocked = eventsOf(full.text + again.text).filter(
         (line) => line["event"] === "disk.blocked",
       );

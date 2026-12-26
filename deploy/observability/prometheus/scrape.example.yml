@@ -1,6 +1,7 @@
 # Example scrape configuration for Project Hail. Merge the job into your own
-# prometheus.yml. Host names and the port are placeholders: no Hail command
-# serves /metrics yet, and the port is not decided.
+# prometheus.yml. The host names are placeholders. 9464 is the default of
+# observability.metrics.port, and Hail listens on 127.0.0.1 unless
+# observability.metrics.host says otherwise.
 scrape_configs:
   - job_name: hail
     metrics_path: /metrics

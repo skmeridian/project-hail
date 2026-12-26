@@ -45,8 +45,9 @@ const CONSENT_EVENTS: readonly JobKind[] = ["comment", "pr.edited", "pr.labeled"
  * Reads consent as the code host has it now. Under consent by command that is
  * the whole list of comments, not only what an earlier event left in the store.
  *
- * Invariant: the store is written only when the comments no longer opt in, and
- * then from the list that was just read. A refresh marks the store as stale
+ * Invariant: the store is written only when the comments no longer opt in, or
+ * opt in again after a look that wrote down that they do not, and then from
+ * the list that was just read. A refresh marks the store as stale
  * first; one that failed here, with no event queued to repeat it, would leave
  * consent closed for everybody after this look. So who may opt in by role is
  * asked before that, and the refresh works with those answers.
@@ -63,7 +64,8 @@ async function consentNow(
     const listed = await comments.list({ kind: "pr", ...pr });
     const { record: before } = await deps.commandConsent.get(threadKey);
     const ctx = await withCommanders(consentContext, optInByRole, policy, pr, listed, before);
-    if (deriveCommandConsent(policy, threadKey, listed, ctx).record?.state !== "on") {
+    const { record: found } = deriveCommandConsent(policy, threadKey, listed, ctx);
+    if (found?.state !== "on" || before?.state !== "on") {
       await refreshCommandConsent(
         {
           ...{ ...ctx, policy, store: deps.commandConsent },
