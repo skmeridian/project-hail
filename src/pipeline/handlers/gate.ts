@@ -35,6 +35,7 @@ import { decideUnpushed } from "./shadowGate.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK } from "./stages.js";
 import { gateMissing, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
+import { tellUncounted } from "./uncounted.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
 export const GATE_WAIT_EFFECT = "gate-wait";
@@ -185,8 +186,9 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * - A quiet stop's expiry is measured from the first time it was seen at
  *   this head and is never extended; evaluated past it, the stop comes back
  *   as a refusal and posts one notice.
- * - The gate's only write to the code host is an advisory rule's comment,
- *   once per (reason, head). Follow-ups are stored with the job's ending in
+ * - The gate writes two things to the code host: an advisory rule's comment,
+ *   once per (reason, head), and the comment about a request for changes that
+ *   does not block, once per account (`tellUncounted`). Follow-ups are stored with the job's ending in
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
@@ -250,6 +252,11 @@ async function evaluate(
   // One event per scan: a field named after secrets would be redacted.
   for (const scan of ["secrets", "vulnerabilities"] as const) {
     ctx.log.event("gate.scan", { head, scan, outcome: facts.inputs[scan].outcome });
+  }
+  if (decision.kind !== "skip" && facts.snapshot.changeRequests.ok) {
+    // Before the merge is queued: a comment that cannot be posted fails the job, and nothing is merged.
+    const { uncounted } = facts.snapshot.changeRequests.value;
+    await tellUncounted(deps, ctx, target, threadKey, uncounted);
   }
   if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
   let said: Notice | null = null;

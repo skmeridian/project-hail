@@ -28,6 +28,26 @@ Another bot here means any other automation that comments, labels, pushes or mer
 - **Do not share a consent label, command words or marker prefix** with the other system. Hail acts only on a pull request that carries its own opt-in; a label both systems read opts a pull request into both.
 - The other bot does not take part in Hail's lease. Nothing in Hail can stop it from acting; keeping it off Hail's repositories is done in that bot's own configuration.
 
+### One hold for both bots, or one each
+
+`bot:hold` in a comment, and `bot:hold-merge` in a comment or the description, hold for Hail also when `commands.hold` names another word. So a hold that somebody writes for the other bot stops Hail too. That is the safe choice, and the default. Lifting is separate: only Hail's own `unhold` word lifts a hold for Hail.
+
+Give Hail holds of its own only when both bots are meant to work on the same pull requests and a hold for one must not stop the other, for example to compare the two:
+
+```yaml
+defaults:
+  commands:
+    hold: "hail:hold-merge"
+    unhold: "hail:unhold"
+    default_hold_words: false
+```
+
+**What you give up:** somebody who knows `bot:hold` from the documentation or from the other bot writes it, and Hail goes on. In live mode it may then merge a pull request that this person believes is on hold. Hail does not say that it left the word unread. So tell everybody who may hold a pull request to write both words, and leave the setting alone where Hail is the only bot that merges.
+
+A hold that Hail recorded before you switched the words off stays until the `unhold` word lifts it.
+
+**`bot:on` and `bot:off`** can have words of their own only with `consent: { mode: command }`. With a label, a comment with `bot:off` does not stop Hail yet: take Hail's label off.
+
 ## Two Hail instances
 
 Two instances may run against the same database on purpose (two hosts for capacity) or by accident (a copied configuration file, a host that was meant to be retired). For job claiming that is fine: a job is claimed by one worker. The lease covers what job claiming does not: scheduled work, reconciliation and anything else an instance starts on its own for "its" repositories.
@@ -122,8 +142,18 @@ octo-org/widgets#8   e19a6b30f7d2  -                        outdated            
 - `--json` prints an array with every field of the row. `judged` is `pushed-head` or `stored-fix`. `outcome` and `judged` are null when the current head has no decision; an earlier one is then in `outdated`, and `due` has the `kind` `job`, `running`, `wait`, `overdue`, `ended` or `nothing`. The line about `--limit` goes to standard error, and the counts are not printed.
 - The command ends with 0 whatever it finds, and not with 0 only when the database cannot be read or an option is wrong.
 
-**One pull request in full:** `hail decisions show octo-org/widgets#10` prints, for the current commit, the decision in plain words, each review with all its findings, each fix with its files, and the whole text of every comment Hail would have posted.
+**One pull request in full:** `hail decisions show octo-org/widgets#10` prints, for the current commit, the decision in plain words, each review with all its findings, each fix with its files, and the whole text of every comment Hail would have posted. One line names what else it would have done, such as a push or a merge.
 
+- `--json` prints the same as one JSON document, for a script that compares Hail with something else. It always holds every commit on the code host that Hail worked on, the current one first.
+  - `version` is 1. It goes up when a field goes or changes its meaning, not when one is added. `closedAt` and `due` are as in `hail decisions --json`.
+  - Each of `heads` has `head`, `current`, `decision` (as in `hail decisions --json`), `reviews` with `findings`, `fixes` with `commit`, `files` and `fileCount`, `comments` with `kind`, `at` and `text`, and `writes`.
+  - **`writes` is what Hail would have done on the code host besides posting a comment,** in the order of time, each with `kind`, `at` and `target`. `push` has the commit as its `target`, and `ask-reviewer` the configured name of the reviewer. For `answer-thread`, `resolve-thread`, `merge`, `enqueue` and `dequeue` (the merge queue) and `delete-branch` the `target` is null. The text of an `answer-thread`, and of a request that is a comment, is in `comments` too.
+  - Hail sets no label and no check itself, so there is no kind for them. Taking its own entry out of the merge queue after a stop is not in the list, because Hail [really does that](decisions/0010-leaving-the-merge-queue-after-a-stop.md) in shadow mode too.
+  - Each write stands once, in the entry of its commit, with the time when it was first due. A `merge` stays in the list when a later decision about the same commit is another one. `bot:retry` clears some of them for the current commit, so that they can be due again.
+  - A few comments name no commit, such as the refusal of a command. They are shown with the current commit, although they may be older than it.
+  - **Texts of agents and of people are values, whole and unchanged.** Treat them as untrusted in your script.
+  - The patch is not in it. `patchCommand` names the command that writes it.
+  - A comment that a version before the stored texts held back is missing, so do not count comments across that change.
 - `--fix <file>` writes the stored fix to a new file, as a patch against the pushed commit. It holds every fix since then. It never touches an existing file, follows no link and applies nothing. The patch is written as it is; when the secret scan finds something in it, that is said first.
 - `--all` also shows the earlier commits of the pull request.
 - Text of an agent and of comments stands behind ` |`, and characters nobody can see are shown as codes such as `\u202e`. No line of Hail itself begins with that mark.
@@ -144,7 +174,7 @@ Put the lines beside what the other bot, or a person, did with the same pull req
 1. **The commit.** A decision holds for the head it names. If the other bot merged a later one, there is nothing to compare.
 2. **The time.** Hail reads the pull request when it decides. A hold that a person lifted afterwards explains the difference.
 3. **`because` and `notice`** in `--json`: is each reason true? A true reason means that the other bot let something through; a false one is a fault of Hail or of its configuration.
-4. **`onlyIf`.** `would-merge-if` is neither a yes nor a no. After a fix that shadow mode stored it always names the checks and the external review, because nobody could run them for that commit.
+4. **`onlyIf`.** `would-merge-if` is neither a yes nor a no. After a fix that shadow mode stored it names the checks and the external review, when the repository requires them, because nobody could run them for that commit.
 
 Shadow mode asks no reviewer: a request to one is a write, so it is held back. Hail uses an answer that somebody else asked for; without one, a required external review stays open.
 
@@ -157,8 +187,9 @@ A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps 
 - Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post.
 - If the pull request gets a new head, or the repository leaves shadow mode, the stored commit is left behind and the pull request itself is reviewed.
 - When the review asks for nothing more, the merge gate decides at the stored commit, and the decision is the row of the pull request in the table above: `commit_sha` names the stored commit, `head_sha` the pushed head it was built on. Nothing follows it.
-  - **What cannot be known is named, never passed.** `onlyIf` lists the required checks and the external review as `not-available-for-an-unpushed-commit`, with the reviewers a live run would ask, and the vulnerability check as `not-run-for-an-unpushed-commit-yet`. So such a decision is never `would-merge`. Shadow mode asks no external reviewer about a stored commit, and a verdict about the pushed head is not carried over.
+  - **What cannot be known is named, never passed.** `onlyIf` lists the required checks and the external review as `not-available-for-an-unpushed-commit`, with the reviewers a live run would ask. So such a decision is `would-merge` only where the repository requires neither checks nor an external review, and everything else has been looked at. Shadow mode asks no external reviewer about a stored commit, and a verdict about the pushed head is not carried over.
   - **At the stored commit:** the internal review, and the secret scan of its whole change. The scan reads the change as one, not each commit of it. A credential found in the pushed commits counts as well.
+  - **The vulnerability check** runs on Hail's own host, so it has a result for a stored commit too ([how](security-gate.md#a-fix-that-shadow-mode-stored)). `vulnerabilities` in the decision names the commit that was really checked and the result. When the check did not complete, `onlyIf` has it as `vulnerability-check-failed`.
   - **Read from the pull request at that time:** consent, holds, people's reviews, threads, budgets, an instruction that waits, the kill switch. Conflicts and a base that moved are those of the pushed head.
   - **Threads:** one that a live run would have answered and resolved itself is counted in `resolvedByFix` and does not stand in the way. Any other open thread does.
   - A merge window or a merge queue is not looked at for a stored commit.

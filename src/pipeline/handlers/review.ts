@@ -57,9 +57,11 @@ import {
 } from "./superseded.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
+import { baseDetail, readReviewedBase } from "./reviewedBase.js";
 import { leftBehind, openSubject, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
 import { afterShadowReview, toShadowGate, unpushedReviewJob } from "./shadowLoop.js";
 import type { ReviewSubject } from "./reviewSubject.js";
+import { watchRuns } from "./runWatch.js";
 
 /** The step name under which unusable review results are counted per head. */
 export const REVIEW_STEP = "review";
@@ -138,7 +140,7 @@ async function runReview(
       scratchDir: checkout.scratchDir,
       workspaceId: checkout.workspaceId,
       headSha: subject.headSha,
-      signal: ctx.signal,
+      watch: watchRuns(deps.kit, ctx),
       onActivity: () => ctx.activity(),
       onProcessLeft: () => {
         processLeft = true;
@@ -359,6 +361,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const authors =
       settings.distinctFromFixer === "off" ? [] : await authorsOf(deps, threadKey, headSha);
     const nonce = deps.newNonce();
+    const base = unpushed ? null : await readReviewedBase(scope, pull, log);
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
     const prior = [...internal].reverse().find((record) => record.verdict === "changes");
@@ -451,6 +454,8 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const detail = {
       ...verdictDetail(summary, findings, advisory),
       ...stillNeededDetail(baseChanges, findings),
+      // After a change of the base branch during the run it is not certain which one was compared.
+      ...baseDetail(fresh.baseBranch === pull.baseBranch ? base : null),
       ...(unpushed ? { [SHADOW_FLAG]: true, builtOn: pull.headSha } : {}),
     };
     await deps.verdicts.record({

@@ -5,6 +5,7 @@ import type { Job, JobKind, NewJob } from "../../../src/core/types.js";
 import { TransientError } from "../../../src/core/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
+import { holdWords } from "../../../src/util/holdTag.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { THREAD_SETTLED_EFFECT } from "../../../src/pipeline/handlers/fixAfter.js";
 import { executeJob, gateHandler, PARK_LOOK_MS } from "../../../src/pipeline/handlers/gate.js";
@@ -437,18 +438,19 @@ describe("run.merge handler: the gate", () => {
   it("refuse: the plain configured tag on a line of the description never merges", async () => {
     for (const [tag, body] of [
       ["bot:hold-merge", "Adds a widget.\n\nbot:hold-merge"],
+      ["loop:wait", "Adds a widget.\n\nbot:hold-merge"],
       ["loop:wait", "Adds a widget.\r\n\r\n* LOOP:WAIT \r\n"],
       ["bot:hold-merge", "Adds a widget.\n\n**bot:hold-merge**: waiting for the release"],
     ] as const) {
       const s = scene();
       assert.ok(s.h.settings !== null);
-      s.h.settings = { ...s.h.settings, holdMarker: tag };
+      s.h.settings = { ...s.h.settings, holdMarkers: holdWords(tag, true) };
       s.h.host.editPr(s.pr.ref, { body }, { login: "mallory", id: "u-mallory" });
       const { queued } = await s.run();
       assert.deepEqual(kinds(queued), ["run.notice"]);
       const [notice] = notices(queued);
       assert.equal(notice?.payload["reason"], "hold");
-      assert.match(JSON.stringify(notice?.payload), new RegExp(`\`${tag}\` on line 3`, "u"));
+      assert.match(JSON.stringify(notice?.payload), new RegExp(`with \`${tag}\`.* on line 3`, "u"));
     }
   });
 

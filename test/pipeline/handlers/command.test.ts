@@ -240,9 +240,29 @@ describe("command handler", () => {
     }
     const s = await setup();
     assert.ok(s.harness.settings !== null);
-    s.harness.settings = { ...s.harness.settings, holdMarker: "loop:wait" };
+    s.harness.settings = { ...s.harness.settings, holdMarkers: ["loop:wait", "bot:hold-merge"] };
     await s.say(MONA, "Loop:Wait");
     assert.equal((await s.harness.holds.active(s.threadKey)).length, 1);
+  });
+
+  it("renamed words: the default words still hold, and only the new word lifts", async () => {
+    const s = await setup();
+    assert.ok(s.harness.settings !== null);
+    const { tags } = s.harness.settings;
+    s.harness.settings = {
+      ...s.harness.settings,
+      holdMarkers: ["own:wait", "bot:hold-merge"],
+      tags: { ...tags, unhold: "own:go" },
+    };
+    const holds = async () => (await s.harness.holds.active(s.threadKey)).length;
+    for (const word of ["own:wait", "bot:hold", "bot:hold-merge"]) {
+      await s.say(MONA, word);
+      assert.equal(await holds(), 1, word);
+      await s.say(MONA, "bot:unhold");
+      assert.equal(await holds(), 1, "another bot's word lifts nothing");
+      await s.say(MONA, "own:go");
+      assert.equal(await holds(), 0, word);
+    }
   });
 
   it("retry voids the notice at this head and re-drives the thread", async () => {
@@ -540,6 +560,15 @@ describe("command handler", () => {
     assert.deepEqual(off.queued, [], "off wins and ends the comment; queued work is stood down");
     assert.equal(await harness.optIns.get(threadKey), null);
     assert.equal((await harness.deps.readConsent(pr.ref)).granted, false);
+  });
+
+  it("under label consent, on starts nothing and records nothing", async () => {
+    const s = await setup();
+    const report = await s.say(MONA, "bot:on");
+    assert.equal(report.job.outcome?.reason, "not-a-command");
+    assert.deepEqual(report.queued, []);
+    const both = await s.say(MONA, "bot:on\nbot:fix");
+    assert.deepEqual(kinds(both), ["run.fixer"], "another command beside it still runs");
   });
 
   it("does nothing more when consent is withdrawn while the command job runs", async () => {
