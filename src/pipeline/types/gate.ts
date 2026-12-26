@@ -37,6 +37,23 @@ export interface Blocker {
    * nothing about the pull request, so there is nothing to tell a person.
    */
   readonly retryAt?: Date;
+  /** The base branch this is about, its name cleaned, and the open pull request it waits for. */
+  readonly base?: { readonly branch: string; readonly stackedOn: number | null };
+  /**
+   * What people are asked to approve, where only Hail asks for it and the
+   * code host shows nothing about it. The gate then says so once.
+   */
+  readonly asks?: readonly ApprovalAsk[];
+}
+
+/** One reason why Hail, and not the code host, needs the approval of a person. */
+export interface ApprovalAsk {
+  /** Names the reason within a pull request, whatever the commit: the rule. */
+  readonly id: string;
+  /** The operator's own name of the rule, where the paths need one to be told apart. */
+  readonly rule?: string;
+  /** Changed paths behind it. Untrusted: quote and bound them before posting. */
+  readonly paths?: readonly string[];
 }
 
 /**

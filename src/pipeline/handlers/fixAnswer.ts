@@ -1,5 +1,5 @@
 /** The answer to a person who asked for a fix when there is nothing to fix. */
-import type { HandlerContext, NewJob } from "../../core/types.js";
+import type { HandlerContext, Job, NewJob } from "../../core/types.js";
 import { findMarker, formatMarker } from "../../util/markers.js";
 import { tagHint } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
@@ -14,6 +14,12 @@ export const FIX_ANSWER_EFFECT = "command.fix-answer";
 /** The fix job of a command, which names the comment that asked. */
 export function askedFor(job: NewJob, commentId: string): NewJob {
   return { ...job, payload: { ...job.payload, askedIn: commentId } };
+}
+
+/** Whether a person's command asked for this fix job. */
+export function answerIsAsked({ payload }: Pick<Job, "payload">): boolean {
+  const { askedIn } = payload;
+  return typeof askedIn === "string" && askedIn !== "";
 }
 
 /**

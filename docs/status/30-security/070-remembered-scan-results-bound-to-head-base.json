@@ -1,0 +1,12 @@
+{
+  "item": "Remembered scan results (bound to head, base and settings; maximum age)",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/core/scanResultsPg.dbtest.ts",
+    "test/security/outcome.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Used by `composeScans` only."
+}

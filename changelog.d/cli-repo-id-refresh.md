@@ -1,0 +1,1 @@
+Fixed: a worker notices when a repository's name is given to another repository while it runs. A pull request read from GitHub now names its repository by id, which is compared with the leased one; the worker reads the id again at the next lease renewal once they differ, and every ten minutes in any case. A restart is no longer needed.

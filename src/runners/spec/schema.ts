@@ -40,13 +40,31 @@ const profileSchema = z.strictObject({
   env: z.record(envName, z.string()).default({}),
 });
 
+/** One plain command line, fit to be shown to a person: no quoting, no shell syntax. */
+const shownCommand = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9 ._=-]{0,99}$/u, "not a plain command");
+
 const authModeSchema = z.strictObject({
   /** Arguments spliced in where the argument list says `{auth}`. */
   args: z.array(z.string()).default([]),
   /** Extra variable names the child inherits in this mode. */
   inherit: z.array(envName).default([]),
+  /**
+   * The one variable that holds this CLI's own sign-in token in this mode.
+   * Only a name given here reaches the child although it looks like a
+   * credential, and only the child of this adapter. A code-host credential
+   * and a host secret stay refused whatever is named.
+   */
+  token_env: envName.optional(),
   /** Fixed child environment values in this mode. `{scratch}` and `{scratch:<path>}` expand. */
   set: z.record(envName, z.string()).default({}),
+  /**
+   * True when the CLI renews its sign-in in a file and a second run at the
+   * same moment can spoil it. Runs that share the sign-in then go one at a
+   * time, unless the operator says otherwise (`accounts.<name>.max_runs`).
+   */
+  renews_sign_in: z.boolean().default(false),
   /** Point `config_home_env` at a throwaway directory under the scratch directory. */
   isolate_config_home: z.boolean().default(false),
   /**
@@ -56,6 +74,14 @@ const authModeSchema = z.strictObject({
    * pull request whose content is not trusted.
    */
   requires_trusted_repo_config: z.boolean().default(false),
+  /**
+   * How a person signs this CLI in again. Shown in the notice of a paused
+   * agent; never run by Hail. `token_command` makes a new token, for a CLI
+   * that can take its sign-in from a variable.
+   */
+  sign_in: z
+    .strictObject({ command: shownCommand, token_command: shownCommand.optional() })
+    .optional(),
 });
 
 /** Event kinds a rule can emit. `error` records text for failure classification; `ignore` drops the event. */
@@ -134,6 +160,8 @@ const failureRuleSchema = z
      */
     self_exited_only: z.boolean().default(false),
     exit_codes: z.array(z.number().int()).optional(),
+    /** What a person reads instead of the matched text, when that text does not say what to do. */
+    detail: z.string().min(1).max(400).optional(),
     /** Reads the provider's reset time: capture group 1 of `pattern`, in the stated form. */
     reset: z.strictObject({ pattern, as: z.enum(["iso", "epoch-seconds", "epoch-ms"]) }).optional(),
   })

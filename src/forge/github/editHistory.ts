@@ -2,7 +2,7 @@ import { HostError } from "../types.js";
 import type { Actor, ConsentGrant, EditHistory, Target } from "../types.js";
 import { ownerAndName } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { readBodyEditor } from "./bodyEditor.js";
+import { readBodyHistory } from "./bodyHistory.js";
 import { at, isRecord, optString, reqArray, reqString } from "./json.js";
 import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 
@@ -94,7 +94,7 @@ export function createEditHistory(api: GitHubApi): Required<EditHistory> {
       };
     },
 
-    bodyEditor: (pull) => readBodyEditor(api, pull),
+    bodyHistory: (pull, options) => readBodyHistory(api, pull, options),
 
     async labelAddedAt(target: Target, label: string): Promise<string | null> {
       return (await lastApplication(api, target, label))?.at ?? null;

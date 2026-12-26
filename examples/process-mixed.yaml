@@ -45,6 +45,19 @@ budgets:
     - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
     - { scope: global, window: per_day, unit: agent_runs, limit: 60 }
 
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
+
 defaults:
   trust:
     maintainers:
@@ -64,16 +77,23 @@ defaults:
   checks:
     # Name what must be green, and which app must have reported it.
     required:
-      - { name: build, source: example-ci }
-      - { name: test, source: example-ci }
+      - { name: build, source: "app:4242" }
+      - { name: test, source: "app:4242" }
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   # Every stage, and Hail merges.
-  octo-org/widgets: {}
+  octo-org/widgets: { mode: shadow }
   # No external review: nobody outside is asked or waited for.
   octo-org/gadgets:
+    mode: shadow
     review: { external: "off" }
   # Only the fixer: no review by an agent, so a person merges.
   octo-org/gears:
+    mode: shadow
     review: { internal: "off", external: "off" }
     merge: { mode: manual }

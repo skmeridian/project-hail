@@ -3,7 +3,7 @@ import { redact } from "../util/redact.js";
 import { etagCacheKey } from "./etagCache.js";
 import type { EtagCache } from "./etagCache.js";
 import { DEFAULT_BUCKET, headerRatePolicy } from "./rateBudget.js";
-import type { RateBudgetTracker, RatePolicy } from "./rateBudget.js";
+import type { RateBudgetTracker, RatePolicy, RequestEffect } from "./rateBudget.js";
 import { HostError, RateLimited } from "./types.js";
 import type { AccessToken, HostErrorKind, HttpRequest } from "./types.js";
 import type { HttpResponse, HttpTransport, TokenProvider } from "./types.js";
@@ -13,6 +13,8 @@ export interface FetchResponse {
   readonly status: number;
   readonly headers: { forEach(callback: (value: string, name: string) => void): void };
   text(): Promise<string>;
+  /** The body as it arrives. Absent: `text()` is read whole. */
+  readonly body?: AsyncIterable<Uint8Array> | null;
 }
 
 /** The part of `fetch` the transport calls. Injected, so tests never open a socket. */
@@ -23,7 +25,7 @@ export type FetchFn = (
     headers: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
-    redirect: "follow";
+    redirect: "follow" | "manual";
   },
 ) => Promise<FetchResponse>;
 
@@ -49,8 +51,18 @@ export interface FetchTransportOptions {
   readonly extraOrigins?: readonly string[];
   /** How the forge reports rate limits. Defaults to the `x-ratelimit-*` headers. */
   readonly ratePolicy?: RatePolicy;
-  /** When set, a request to an exhausted bucket is refused locally instead of sent. */
-  readonly budget?: RateBudgetTracker;
+  /**
+   * The budget a request draws from. When set, a request to an exhausted one
+   * is refused locally instead of sent. Transports that spend from the same
+   * account share the tracker.
+   */
+  readonly budgetFor?: (request: HttpRequest) => RateBudgetTracker;
+  /**
+   * What a request does. Defaults to its method: a `GET` reads and all else
+   * writes. A transport that carries only reads says so here, because a
+   * GraphQL query is a `POST`.
+   */
+  readonly effectOf?: (request: HttpRequest) => RequestEffect;
   /** Which bucket a request draws from, for the local refusal. Defaults to one shared bucket. */
   readonly bucketOf?: (request: HttpRequest) => string;
   /** When set, `GET`s without an explicit `etag` are made conditional transparently. */
@@ -109,16 +121,41 @@ function authorization(token: AccessToken): string {
   return `${token.scheme === "bearer" ? "Bearer" : "token"} ${token.value}`;
 }
 
+/**
+ * The last `max` bytes of a body. Invariant: about `max` bytes are held at
+ * any time, however long the body is; what falls out is not kept anywhere.
+ */
+async function readTail(
+  response: FetchResponse,
+  max: number,
+): Promise<{ readonly text: string; readonly truncated: boolean }> {
+  const kept: Uint8Array[] = [];
+  let size = 0;
+  let truncated = false;
+  const parts = response.body ?? [Buffer.from(await response.text(), "utf8")];
+  for await (const part of parts) {
+    kept.push(part);
+    size += part.length;
+    for (let first = kept[0]; first !== undefined && size - first.length >= max; first = kept[0]) {
+      kept.shift();
+      size -= first.length;
+      truncated ||= first.length > 0;
+    }
+  }
+  const bytes = Buffer.concat(kept);
+  const cut = Math.max(0, bytes.length - max);
+  return { text: bytes.subarray(cut).toString("utf8"), truncated: truncated || cut > 0 };
+}
+
 function parseJson(text: string, contentType: string | undefined, status: number): unknown {
   if (text === "") return undefined;
   const declaredJson = contentType !== undefined && /[/+]json\b/iu.test(contentType);
   try {
     return JSON.parse(text) as unknown;
-  } catch (cause) {
+  } catch {
     if (!declaredJson) return undefined;
-    throw new HostError("transient", "the forge sent a JSON body that was cut off", status, {
-      cause,
-    });
+    // The parser's own error quotes the body, and an answer may hold a credential: it stops here.
+    throw new HostError("transient", "the forge sent a JSON body that was cut off", status);
   }
 }
 
@@ -234,9 +271,16 @@ export class FetchTransport implements HttpTransport {
   }
 
   private async once(request: HttpRequest, url: URL, token: AccessToken): Promise<HttpResponse> {
-    const { clock, budget, etagCache } = this.options;
+    const { clock, etagCache } = this.options;
+    const budget = this.options.budgetFor?.(request);
+    await budget?.refresh();
+    const effect =
+      this.options.effectOf?.(request) ?? (request.method === "GET" ? "read" : "write");
     const bucket = this.options.bucketOf?.(request) ?? DEFAULT_BUCKET;
-    const block = budget?.blocked(bucket, clock.now());
+    const paused = budget?.blocked(bucket, clock.now(), effect);
+    const past = effect === "write" && request.pastWritePause === true;
+    // A pause of writes lets reads through, and with them this one kind of write.
+    const block = past ? budget?.blocked(bucket, clock.now(), "read") : paused;
     if (block !== undefined && block !== null) {
       throw new RateLimited(
         `not sending ${request.method} ${url.pathname}: the ${block.scope} rate limit is in force`,
@@ -253,7 +297,10 @@ export class FetchTransport implements HttpTransport {
       if (typeof request.body !== "string") headers["content-type"] ??= "application/json";
     }
     const cacheKey =
-      etagCache !== undefined && request.method === "GET" && request.etag === undefined
+      etagCache !== undefined &&
+      request.method === "GET" &&
+      request.etag === undefined &&
+      request.tailBytes === undefined
         ? etagCacheKey({
             identity: request.identity ?? "bot",
             scope: request.repo?.slug ?? "",
@@ -266,7 +313,7 @@ export class FetchTransport implements HttpTransport {
     if (validator !== undefined) headers["if-none-match"] = validator;
 
     const raw = await this.send(request, url, headers, body);
-    budget?.observe(this.policy.budgetOf(raw.headers));
+    budget?.observe(this.policy.budgetOf(raw.headers, clock.now()));
 
     if (raw.status === 304) {
       if (cached !== undefined) {
@@ -281,6 +328,7 @@ export class FetchTransport implements HttpTransport {
       return { ...raw, json: undefined, notModified: true };
     }
     if (raw.status >= 200 && raw.status < 300) {
+      if (request.tailBytes !== undefined) return { ...raw, json: undefined, notModified: false };
       const json = parseJson(raw.text, raw.headers["content-type"], raw.status);
       const etag = raw.headers["etag"];
       if (cacheKey !== undefined && etag !== undefined && raw.status === 200) {
@@ -292,7 +340,10 @@ export class FetchTransport implements HttpTransport {
     const limit = this.policy.limitOf(raw.status, raw.headers, raw.text, clock.now());
     const what = `${request.method} ${url.pathname} answered ${String(raw.status)}`;
     if (limit !== null) {
-      budget?.block(limit);
+      // Refused although writes were paused: the code host wants quiet, so nothing more is sent.
+      const met = past && paused !== undefined && paused !== null ? "read" : effect;
+      budget?.block(limit, met, clock.now());
+      await budget?.share();
       throw new RateLimited(`${what}: ${limit.scope} rate limit`, limit.scope, limit.resetAt);
     }
     const detail = describeBody(raw.text);
@@ -309,7 +360,12 @@ export class FetchTransport implements HttpTransport {
     url: URL,
     headers: Record<string, string>,
     body: string | undefined,
-  ): Promise<{ status: number; headers: Record<string, string>; text: string }> {
+  ): Promise<{
+    status: number;
+    headers: Record<string, string>;
+    text: string;
+    truncated?: boolean;
+  }> {
     const timeout = new AbortController();
     const timer =
       this.options.timeoutMs === undefined
@@ -336,12 +392,15 @@ export class FetchTransport implements HttpTransport {
         signal,
         redirect: "follow",
       });
-      const text = await response.text();
+      const read =
+        request.tailBytes === undefined
+          ? { text: await response.text() }
+          : await readTail(response, request.tailBytes);
       const responseHeaders: Record<string, string> = {};
       response.headers.forEach((value, name) => {
         responseHeaders[name.toLowerCase()] = value;
       });
-      return { status: response.status, headers: responseHeaders, text };
+      return { status: response.status, headers: responseHeaders, ...read };
     } catch (cause) {
       if (request.signal?.aborted === true) {
         // The caller gave up on a read: hand back its own reason untouched.

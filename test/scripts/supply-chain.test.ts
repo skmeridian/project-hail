@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   MIN_RELEASE_AGE_MINUTES,
+  checkAction,
   checkCommands,
   checkCompose,
   checkDockerfile,
@@ -45,7 +46,7 @@ const goodWorkflow = lines(
   "      db:",
   `        image: postgres:17@${DIGEST}`,
   "    steps:",
-  `      - uses: octo-org/checkout@${SHA} # v1.2.3`,
+  `      - uses: actions/checkout@${SHA} # v1.2.3`,
   "      - uses: ./.github/actions/local",
   "      - run: pnpm install --frozen-lockfile",
   "        env:",
@@ -74,11 +75,54 @@ describe("checkWorkflow", () => {
     ]);
   });
 
-  it("rejects a docker action without a digest and accepts one with it", () => {
+  it("rejects a docker action, and says so when it has no digest either", () => {
     const tagged = goodWorkflow.replace("./.github/actions/local", "docker://alpine:3");
-    assert.deepEqual(rules(check(tagged)), ["action-pin"]);
+    assert.deepEqual(rules(check(tagged)), ["action-pin", "action-allow-list"]);
     const pinned = goodWorkflow.replace("./.github/actions/local", `docker://alpine:3@${DIGEST}`);
-    assert.deepEqual(check(pinned), []);
+    assert.deepEqual(rules(check(pinned)), ["action-allow-list"]);
+  });
+
+  it("accepts only actions on the list, in workflows and in actions of this repository", () => {
+    const uses = (name: string): string => `      - uses: ${name}@${SHA} # v1.2.3`;
+    const found = (name: string): string[] => {
+      const text = goodWorkflow.replace(/^.*actions\/checkout.*$/mu, uses(name));
+      const action = lines("runs:", "  using: composite", "  steps:", uses(name));
+      assert.deepEqual(
+        rules(checkAction(".github/actions/local/action.yml", action)),
+        rules(check(text)),
+      );
+      return rules(check(text));
+    };
+    for (const name of [
+      "actions/cache/save",
+      "github/codeql-action/init",
+      "ossf/scorecard-action",
+    ]) {
+      assert.deepEqual(found(name), [], name);
+    }
+    for (const name of [
+      "octo-org/checkout",
+      "ossf/other",
+      "actions-x/checkout",
+      "x/actions/checkout",
+    ]) {
+      assert.deepEqual(found(name), ["action-allow-list"], name);
+    }
+  });
+
+  it("sees an action however the line is written", () => {
+    const name = `octo-org/checkout@${SHA}`;
+    for (const step of [
+      `      - "uses": ${name} # v1.2.3`,
+      `      - { uses: "${name}" } # v1.2.3`,
+      `      - { name: x, uses: ${name}, id: y } # v1.2.3`,
+    ]) {
+      const text = goodWorkflow.replace(/^.*actions\/checkout.*$/mu, step);
+      assert.deepEqual(rules(check(text)), ["action-allow-list"], step);
+    }
+    const nextLine = lines("      - uses:", `          ${name} # v1.2.3`);
+    const text = goodWorkflow.replace(/^.*actions\/checkout.*$/mu, nextLine);
+    assert.deepEqual(rules(check(text)), ["action-pin", "action-allow-list"]);
   });
 
   it("rejects a workflow with no top-level permissions", () => {

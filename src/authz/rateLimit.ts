@@ -79,8 +79,6 @@ export interface CommandSpendStore {
    * the decision is a fresh allow. A refusal writes nothing.
    */
   spend(request: SpendRequest): Promise<RateDecision>;
-  /** Deletes records older than `before`, at most `limit` of them. @returns how many were removed. */
-  prune(before: Date, limit: number): Promise<number>;
 }
 
 function usable(limit: RateLimit): boolean {

@@ -65,6 +65,7 @@ export function toExternalAgents(
         toRoleAssignment(EXTERNAL_AGENT_ROLE, "read-only", reviewer),
         reviewerTemplate,
         bytes(repo.review.max_diff_size),
+        repo.instructions,
       ),
       notFixer: fixerRule(repo, reviewer),
       notReviewer: reviewer.distinct_from_reviewer,

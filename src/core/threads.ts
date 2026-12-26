@@ -264,6 +264,19 @@ export class PgThreadStore implements ThreadStoreExt {
     return result.rowCount > 0;
   }
 
+  async setClosed(threadKey: string, closed: boolean): Promise<void> {
+    await this.write(threadKey, async (tx) => {
+      await tx.query(
+        `UPDATE thread SET closed_at = CASE WHEN $2 THEN now() END, updated_at = now()
+         WHERE thread_key = $1 AND (closed_at IS NOT NULL) <> $2::boolean`,
+        [threadKey, closed],
+      );
+      if (!closed) return;
+      // They hold content of the repository, and no round follows.
+      await tx.query("DELETE FROM shadow_commit WHERE thread_key = $1", [threadKey]);
+    });
+  }
+
   /** Compare-and-set on the stored head; a replay after it applied reports true only if the head is still `headSha`. */
   async setHead(
     threadKey: string,
@@ -294,9 +307,15 @@ export class PgThreadStore implements ThreadStoreExt {
         `SELECT ${COLUMNS} FROM thread
          WHERE ($1::text IS NULL OR repo = $1::text)
            AND ($2::text[] IS NULL OR phase = ANY($2::text[]))
+           AND ($4::text IS NULL OR head_sha = $4::text)
          ORDER BY updated_at DESC, thread_key
          LIMIT $3`,
-        [filter.repo ?? null, filter.phases === undefined ? null : [...filter.phases], limit],
+        [
+          filter.repo ?? null,
+          filter.phases === undefined ? null : [...filter.phases],
+          limit,
+          filter.headSha ?? null,
+        ],
       ),
     );
     return result.rows.map(toThread);
@@ -325,7 +344,14 @@ export function forgeOf(threadKey: string): string {
 }
 
 /** Tables that carry a thread's state under its key, re-keyed with it. `job` and the pipeline's state rows are handled apart. */
-const KEYED_TABLES = ["thread_wait", "hold", "effect", "retry_budget", "preserved_work"] as const;
+const KEYED_TABLES = [
+  "thread_wait",
+  "work_log",
+  "hold",
+  "effect",
+  "retry_budget",
+  "preserved_work",
+] as const;
 
 /**
  * Takes a thread off a key that another repository has now: its own was

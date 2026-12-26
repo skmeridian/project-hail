@@ -9,9 +9,12 @@ import {
 } from "../../../src/runners/adapters/claudeCode.js";
 import { BUNDLED_ADAPTERS, bundledAdapterNames } from "../../../src/runners/adapters/index.js";
 import { assign } from "../../../src/runners/assignment.js";
+import { buildChildEnv, jobDirsUnder } from "../../../src/runners/process/envPolicy.js";
+import { gitSafetyFilesUnder } from "../../../src/runners/process/gitSafety.js";
 import { createCliRunner } from "../../../src/runners/spec/runner.js";
 import { parseAdapterSpec } from "../../../src/runners/spec/schema.js";
-import { bundled, request, withKey } from "./support.js";
+import type { RunnerAuth } from "../../../src/runners/types.js";
+import { bundled, exit, request, withKey } from "./support.js";
 
 describe("bundled adapters", () => {
   it("ships the vendor CLIs and the open agent CLIs", () => {
@@ -263,11 +266,39 @@ const SAMPLES: Record<string, string[]> = {
     "ERROR: You've hit your usage limit.",
     'unexpected status 429 Too Many Requests: {"error":{"code":"insufficient_quota"}}',
     "stream disconnected before completion",
+    "error: unexpected argument '--no-subagents' found",
   ],
   gemini: ["API key not valid.", "status: RESOURCE_EXHAUSTED"],
   opencode: ["Request failed with status code 401", "Insufficient credits for this request."],
   aider: ["litellm.AuthenticationError: the key was rejected"],
 };
+
+describe("bundled adapters: the sign-in token", () => {
+  const TOKEN = "CLAUDE_CODE_OAUTH_TOKEN";
+  const dirs = jobDirsUnder("scratch");
+  const identity = { name: "hail-bot", email: ["hail-bot", "noreply.hail.invalid"].join("@") };
+  const childOf = (name: string, auth: RunnerAuth): Readonly<Record<string, string>> =>
+    buildChildEnv({
+      plan: bundled(name).plan(request({ auth })).env,
+      auth,
+      hostEnv: { [TOKEN]: "invented-sign-in" },
+      platform: "linux",
+      dirs,
+      gitSafety: gitSafetyFilesUnder("host-only", identity),
+    }).env;
+
+  it("reaches claude-code in subscription mode only", () => {
+    assert.equal(childOf("claude-code", { mode: "subscription" })[TOKEN], "invented-sign-in");
+    assert.equal(childOf("claude-code", withKey("ANTHROPIC_API_KEY"))[TOKEN], undefined);
+  });
+
+  it("reaches no other adapter, not even one that is told to pass it through", () => {
+    for (const name of bundledAdapterNames().filter((other) => other !== "claude-code")) {
+      const env = childOf(name, { mode: "subscription", passthroughEnv: [TOKEN] });
+      assert.equal(env[TOKEN], undefined, name);
+    }
+  });
+});
 
 describe("bundled adapters: failure rules cannot pause a healthy runner", () => {
   const BREAKER = ["usage-exhausted", "auth", "outdated"];
@@ -307,11 +338,11 @@ describe("bundled adapters: failure rules cannot pause a healthy runner", () => 
     });
   }
 
-  it("only aider reads repository configuration, and only in subscription mode", () => {
+  it("only aider and opencode read files of the repository as their own, in both modes", () => {
     for (const name of bundledAdapterNames()) {
       assert.deepEqual(
         bundled(name).requiresTrustedRepoConfig,
-        name === "aider" ? ["subscription"] : undefined,
+        name === "aider" || name === "opencode" ? ["subscription", "api-key"] : undefined,
         name,
       );
     }
@@ -344,7 +375,8 @@ describe("bundled adapter launch plans", () => {
       "--disallowedTools",
       ...CLAUDE_CODE_GIT_DIR_DENY,
     ]);
-    assert.deepEqual(read.env.inherit, ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"]);
+    assert.deepEqual(read.env.inherit, ["CLAUDE_CONFIG_DIR"]);
+    assert.equal(read.env.tokenEnv, "CLAUDE_CODE_OAUTH_TOKEN");
     const write = runner.plan(
       request({ profile: "workspace-write", auth: withKey("ANTHROPIC_API_KEY") }),
     );
@@ -442,6 +474,25 @@ describe("bundled adapter launch plans", () => {
       "never",
       "--ephemeral",
       "--ignore-user-config",
+      "--ignore-rules",
+      "--strict-config",
+      "--config",
+      'approval_policy="never"',
+      "--config",
+      "project_doc_max_bytes=0",
+      "--config",
+      "skills.include_instructions=false",
+      "--disable",
+      "apps",
+      "--disable",
+      "plugins",
+      "--disable",
+      "hooks",
+      "--disable",
+      "image_generation",
+      "--web-search",
+      "disabled",
+      "--no-subagents",
       "--cd",
       "workspace",
       "--output-last-message",
@@ -457,10 +508,41 @@ describe("bundled adapter launch plans", () => {
     const write = runner.plan(
       request({ profile: "workspace-write", auth: withKey("CODEX_API_KEY") }),
     );
-    assert.deepEqual(write.args.slice(-3), ["--sandbox", "workspace-write", "-"]);
+    assert.deepEqual(write.args.slice(write.args.indexOf("--sandbox")), [
+      "--sandbox",
+      "workspace-write",
+      "--config",
+      "sandbox_workspace_write.exclude_slash_tmp=true",
+      "--config",
+      "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+      "--config",
+      "sandbox_workspace_write.network_access=false",
+      "--add-dir",
+      "scratch",
+      "--add-dir",
+      "workspace/.git",
+      "-",
+    ]);
     assert.deepEqual(write.env.set, { CODEX_HOME: join("scratch", "home") });
     assert.deepEqual(write.env.strip, ["OPENAI_API_KEY"]);
     assert.deepEqual(runner.profiles, { "read-only": "sandboxed", "workspace-write": "sandboxed" });
+  });
+
+  it("codex: no profile lets a command the sandbox stopped run again outside it", () => {
+    // Seen with version 0.180.0: without this setting `git commit` and `curl` were repeated unsandboxed.
+    for (const profile of ["read-only", "workspace-write"] as const) {
+      const { args } = bundled("codex").plan(request({ profile }));
+      assert.equal(args[args.indexOf('approval_policy="never"') - 1], "--config", profile);
+      assert.ok(!args.some((arg) => /bypass|full-access|full-auto|--trust/u.test(arg)), profile);
+    }
+  });
+
+  it("codex: a CLI that does not know one of the flags is outdated, not an ordinary failure", () => {
+    const stderr =
+      "error: unexpected argument '--no-subagents' found\n\nUsage: codex exec [OPTIONS]";
+    assert.equal(bundled("codex").classify(exit({ exitCode: 2, stderr })).class, "outdated");
+    const other = "error: unexpected argument '--widget' found";
+    assert.equal(bundled("codex").classify(exit({ exitCode: 2, stderr: other })).class, "failed");
   });
 
   it("gemini: headless stream output, approval mode per profile, unverified confinement", () => {
@@ -477,13 +559,52 @@ describe("bundled adapter launch plans", () => {
     const write = runner.plan(
       request({ profile: "workspace-write", auth: withKey("GEMINI_API_KEY") }),
     );
-    assert.deepEqual(write.args.slice(-2), ["--approval-mode", "auto_edit"]);
-    assert.deepEqual(write.env.set, { GEMINI_CLI_HOME: join("scratch", "home") });
+    assert.deepEqual(write.args.slice(-4), [
+      "--approval-mode",
+      "default",
+      "--policy",
+      join("scratch", "gemini/edits.toml"),
+    ]);
     assert.equal(runner.profiles["read-only"], "prompt-only");
+  });
+
+  // GEMINI_CLI_TRUST_WORKSPACE=true, or folder trust switched off without "false" here, would load
+  // .gemini/settings.json of the checkout and run the hooks and tool servers a pull request put there.
+  it("gemini: starts without a terminal and never trusts the checkout", () => {
+    const runner = bundled("gemini");
+    for (const profile of ["read-only", "workspace-write"] as const) {
+      const signedIn = runner.plan(request({ profile }));
+      assert.deepEqual(signedIn.env.set, { GEMINI_CLI_TRUST_WORKSPACE: "false" });
+      const { env, files } = runner.plan(request({ profile, auth: withKey("GEMINI_API_KEY") }));
+      assert.deepEqual(env.set, {
+        GEMINI_CLI_TRUST_WORKSPACE: "false",
+        GEMINI_CLI_HOME: join("scratch", "home"),
+      });
+      // Without this setting the CLI ends with "not running in a trusted directory".
+      const settings = files?.find((file) => file.path === "home/.gemini/settings.json")?.content;
+      assert.deepEqual(JSON.parse(settings ?? ""), {
+        security: { folderTrust: { enabled: false } },
+        advanced: { ignoreLocalEnv: true },
+      });
+    }
+  });
+
+  it("gemini: a refused start names the missing setting and pauses nothing", () => {
+    const line = "\u001b[31mGemini CLI is not running in a trusted directory. To proceed, either";
+    const verdict = bundled("gemini").classify(exit({ exitCode: 55, stderr: `dumb\r\n${line}` }));
+    assert.equal(verdict.class, "failed");
+    assert.match(verdict.detail ?? "", /security\.folderTrust\.enabled/u);
+    assert.equal(verdict.advice, verdict.detail, "the notice may show it");
   });
 
   it("opencode: prompt as an attached file, per-user directories isolated in api-key mode", () => {
     const runner = bundled("opencode");
+    // Without them the CLI loads instructions, tool servers and plugins a pull request can write.
+    const off = {
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+      OPENCODE_DISABLE_CLAUDE_CODE: "1",
+      OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
+    };
     const plan = runner.plan(request({ model: "local/example-model", auth: { mode: "api-key" } }));
     assert.equal(plan.args[0], "run");
     assert.deepEqual(plan.args.slice(2), [
@@ -498,14 +619,17 @@ describe("bundled adapter launch plans", () => {
     ]);
     assert.deepEqual(plan.files, [{ path: "prompt.md", content: "Review the quoted diff." }]);
     assert.deepEqual(plan.env.set, {
+      ...off,
       XDG_CONFIG_HOME: join("scratch", "home/config"),
       XDG_DATA_HOME: join("scratch", "home/data"),
       XDG_STATE_HOME: join("scratch", "home/state"),
     });
-    assert.deepEqual(runner.plan(request()).env.set, {});
+    for (const profile of ["read-only", "workspace-write"] as const) {
+      assert.deepEqual(runner.plan(request({ profile })).env.set, off);
+    }
   });
 
-  it("aider: one message from a file, history out of the workspace, repo config ignored with a key", () => {
+  it("aider: one message from a file, history out of the workspace", () => {
     const runner = bundled("aider");
     const read = runner.plan(request());
     assert.deepEqual(read.args.slice(0, 2), ["--message-file", join("scratch", "prompt.md")]);
@@ -524,5 +648,8 @@ describe("bundled adapter launch plans", () => {
       join("scratch", "aider/empty.env"),
       "--auto-commits",
     ]);
+    // aider does not start with a configuration file that holds nothing: it wants a mapping.
+    const config = write.files?.find((file) => file.path === "aider/conf.yml")?.content;
+    assert.equal(config, "{}\n");
   });
 });

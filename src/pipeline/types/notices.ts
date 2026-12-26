@@ -1,7 +1,9 @@
 /**
  * Why the loop is telling a human something. Each kind is a stop that needs a
- * person, except the informational `budget-warning`, `merged` and
- * `resumed` (a stop that was announced no longer holds).
+ * person, except the informational `budget-warning`, `limit-warning`,
+ * `merged` and `resumed` (a stop that was announced no longer holds), and
+ * `runner-paused` and `approval-needed`, after which the pull request waits
+ * and goes on by itself.
  */
 export type NoticeKind =
   | "gate-blocked"
@@ -12,14 +14,18 @@ export type NoticeKind =
   | "external-review-stalled"
   | "budget-warning"
   | "budget-exhausted"
+  | "limit-warning"
   | "limit-reached"
   | "limit-parked"
   | "runner-unavailable"
+  | "runner-paused"
+  | "approval-needed"
   | "config-invalid"
   | "job-failed"
   | "wait-expired"
   | "merged"
-  | "resumed";
+  | "resumed"
+  | "step-waiting";
 
 /**
  * One message to the humans on a pull request. A stop posts exactly one: the

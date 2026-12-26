@@ -5,6 +5,7 @@
  * decision; see `eligibility.ts`.
  */
 import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import { tagHint } from "../notices.js";
 import type { MergePrecondition } from "./refusal.js";
 import { need, NOT_MERGED, refusal } from "./refusal.js";
 import type { MergeRefusal } from "./types.js";
@@ -51,25 +52,32 @@ export const pullRequest: MergePrecondition = {
 /** How soon a merge looks at the kill switch again by itself. Lifting it wakes the merge at once. */
 const KILL_SWITCH_RECHECK_MS = 15 * 60_000;
 
-/** The operator has not stopped all merging. */
+/**
+ * The operator has not stopped all merging.
+ *
+ * A switch that cannot be read is "not now" whatever the cause: it lives in
+ * Hail's own database, so no person at the pull request can do anything about
+ * it, and it is often back a moment later. The worker bounds the retries and
+ * a job that uses them up ends with its own notice.
+ */
 export const killSwitch: MergePrecondition = {
   id: "kill-switch",
-  check: (ctx) =>
-    need(ctx, "kill-switch", "the global stop setting", ctx.facts.killSwitch, (on) =>
-      on
-        ? refusal(ctx, "kill-switch", KILL_SWITCH_REASON, "wait", {
-            retryAt: new Date(ctx.now.getTime() + KILL_SWITCH_RECHECK_MS),
-            say: {
-              what: "The pull request is ready and has not been merged yet.",
-              why: "An operator has stopped all merging by this Hail installation.",
-              actions: [
-                "Nothing is needed: Hail merges when the operator allows merging again.",
-                "Or merge by hand if it cannot wait.",
-              ],
-            },
-          })
-        : null,
-    ),
+  check(ctx) {
+    const read = ctx.facts.killSwitch;
+    if (!read.ok) return refusal(ctx, "kill-switch", `kill-switch-${read.why}`, "retry");
+    if (!read.value) return null;
+    return refusal(ctx, "kill-switch", KILL_SWITCH_REASON, "wait", {
+      retryAt: new Date(ctx.now.getTime() + KILL_SWITCH_RECHECK_MS),
+      say: {
+        what: "The pull request is ready and has not been merged yet.",
+        why: "An operator has stopped all merging by this Hail installation.",
+        actions: [
+          "Nothing is needed: Hail merges when the operator allows merging again.",
+          "Or merge by hand if it cannot wait.",
+        ],
+      },
+    });
+  },
 };
 
 /** The current time is inside a merge window and outside every freeze. */
@@ -155,7 +163,7 @@ export const queue: MergePrecondition = {
             what: NOT_MERGED,
             why: "The merge queue already removed this commit once, and Hail does not enqueue the same commit again by itself.",
             actions: [
-              "Push a fix, or ask for a retry if the queue failure had nothing to do with this change.",
+              `Push a fix. If the queue failure had nothing to do with this change, comment ${tagHint(ctx.config.retryTag)} instead.`,
             ],
           },
         });

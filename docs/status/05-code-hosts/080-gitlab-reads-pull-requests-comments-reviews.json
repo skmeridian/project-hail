@@ -1,0 +1,9 @@
+{
+  "item": "GitLab: reads (pull requests, comments, reviews, repository facts)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/gitlab.md", "test/forge/gitlab/reads.test.ts"],
+  "limits": "Stub transport, invented fixtures. Passes the shared conformance suite over a stub that replays canned answers, so the tests that read back after a write are skipped. Minimum supported GitLab version not established. Who changed a comment, and when its text was changed, is not read yet: only the GraphQL API tells (`lastEditedBy`, `lastEditedAt`). So a comment that nobody changed is withheld from the fixer once its thread was resolved and reopened, and a reviewer that updates its comment cannot approve in it.",
+  "covers": ["forge:gitlab"]
+}

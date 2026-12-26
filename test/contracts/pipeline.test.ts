@@ -59,6 +59,11 @@ function snapshot(consentReadable: boolean): PrSnapshot {
       requiredEvidence: [],
     }),
     approval: readable({ state: "none", approvers: [] }),
+    changeRequests: readable({
+      ...{ standing: [], uncounted: [], clearTag: "bot:clear-review", fixTag: "bot:fix" },
+      startsFixer: false,
+    }),
+    approverRoles: readable([]),
     mergeability: readable({ conflicts: "none" }),
     checks: readable([]),
     threads: readable([]),
@@ -264,6 +269,7 @@ describe("webhook contracts", () => {
     };
     const log = new MemoryLogger();
     const handle = create({
+      serves: () => true,
       sourceFor: (forgeId) =>
         forgeId === "main"
           ? {

@@ -4,6 +4,7 @@ import type { JobKind } from "../../core/types.js";
 import { HostError, repoKeyFor, threadKeyFor } from "../types.js";
 import type { NormalisedEvent, NormalisedPayload, RepoRef } from "../types.js";
 import type { WebhookHeaders, WebhookSource } from "../types.js";
+import { FULL_COMMIT_ID } from "../../util/commitId.js";
 import { parseBitbucketSlug } from "./config.js";
 import type { ResolvedBitbucketOptions } from "./config.js";
 import { accountIdOf, asRecord, asString, bareUuid, dig, digString } from "./wire.js";
@@ -222,10 +223,13 @@ function threadDraft(action: string, body: Wire): Draft {
   return { kind: "review", action, pr, discriminator: `thread-${id}`, payload };
 }
 
+/** The commit a link names, with nothing but the end of the path segment after it. */
+const COMMIT_LINK = new RegExp(`/commit/(${FULL_COMMIT_ID})(?:[/?#]|$)`, "iu");
+
 function statusDraft(action: string, body: Wire): Draft {
   const status = needRecord(body["commit_status"], "commit_status");
   const href = needString(dig(status, "links", "commit", "href"), "commit_status.links.commit");
-  const sha = /\/commit\/([0-9a-f]{40})(?:[/?#]|$)/iu.exec(href)?.[1]?.toLowerCase();
+  const sha = COMMIT_LINK.exec(href)?.[1]?.toLowerCase();
   if (sha === undefined) throw unexpected("commit_status.links.commit names no full commit id");
   const state = asString(status["state"]);
   const ref = asString(status["refname"]);

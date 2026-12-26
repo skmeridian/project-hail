@@ -2,7 +2,8 @@
  * The small path language adapter specs use to read fields out of a CLI's
  * JSON events. A path is dotted keys and array indexes (`message.usage.input_tokens`,
  * `content.0.text`); `a|b` tries alternatives left to right; a leading `!`
- * negates a boolean (an absent field negates to true). Lookups only read own properties, so a hostile event
+ * negates a boolean (an absent field negates to true); `a=text` says whether
+ * the field has that value, and an absent field says nothing. Lookups only read own properties, so a hostile event
  * cannot reach a prototype.
  */
 
@@ -34,6 +35,12 @@ function readOne(root: unknown, path: string): unknown {
  */
 export function readPath(root: unknown, path: string): unknown {
   for (const alternative of path.split("|")) {
+    const equals = alternative.indexOf("=");
+    if (equals > 0) {
+      const actual = readOne(root, alternative.slice(0, equals)) ?? null;
+      if (actual === null) continue;
+      return actual === alternative.slice(equals + 1);
+    }
     const negate = alternative.startsWith("!");
     const value = readOne(root, negate ? alternative.slice(1) : alternative);
     if (negate) return value !== true;
@@ -41,6 +48,19 @@ export function readPath(root: unknown, path: string): unknown {
     return value;
   }
   return undefined;
+}
+
+/**
+ * Reads a path, or several separated by commas as one object: `item.server,
+ * item.tool` gives `{ server, tool }`, without those that are absent.
+ */
+export function readFields(root: unknown, paths: string): unknown {
+  const parts = paths.split(",").map((part) => part.trim());
+  if (parts.length === 1) return readPath(root, paths);
+  const found = parts
+    .map((part) => [part.slice(part.lastIndexOf(".") + 1), readPath(root, part)] as const)
+    .filter(([, value]) => value !== undefined);
+  return found.length === 0 ? undefined : Object.fromEntries(found);
 }
 
 /**
@@ -68,6 +88,19 @@ export function asText(value: unknown): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Reads a count. `a + b` adds several paths up, for a CLI that reports the
+ * parts of one figure (uncached and cached input, say) on their own. A part
+ * that is absent adds nothing; `undefined` when every part is.
+ */
+export function readCount(root: unknown, path: string): number | undefined {
+  const parts = path
+    .split("+")
+    .map((part) => asCount(readPath(root, part.trim())))
+    .filter((part) => part !== undefined);
+  return parts.length === 0 ? undefined : parts.reduce((sum, part) => sum + part, 0);
 }
 
 /** A finite, non-negative number, or `undefined`. Usage figures are never guessed from other types. */

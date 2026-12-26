@@ -1,0 +1,1 @@
+Changed: A comment after Hail's answer in a review thread whose author no longer exists on the code host blocks the merge until a trusted person resolves the thread. The notice says so. It does not block when Hail had seen that somebody without write access wrote it.

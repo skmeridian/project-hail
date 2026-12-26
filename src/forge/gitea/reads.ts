@@ -5,6 +5,7 @@ import { createLabelReads, createRepoReads } from "./readMisc.js";
 import type { CommentReads, IdentityReads, LabelReads, RepoReads } from "./readMisc.js";
 import { createPullReads } from "./readPulls.js";
 import type { PullReads } from "./readPulls.js";
+import { createRequiredChecks } from "./requiredChecks.js";
 import { createReviewReads, createThreadReads } from "./readReviews.js";
 import type { ReviewReads, ThreadReads } from "./readReviews.js";
 
@@ -15,7 +16,7 @@ export interface GiteaReads {
   readonly labels: LabelReads;
   readonly reviews: ReviewReads;
   readonly threads: ThreadReads;
-  readonly checks: Checks;
+  readonly checks: Checks & Required<Pick<Checks, "requiredFor">>;
   readonly repo: RepoReads;
   readonly identity: IdentityReads;
 }
@@ -28,7 +29,7 @@ export function createGiteaReads(context: GiteaContext): GiteaReads {
     labels: createLabelReads(context),
     reviews: createReviewReads(context),
     threads: createThreadReads(context),
-    checks: createCheckReads(context),
+    checks: { ...createCheckReads(context), requiredFor: createRequiredChecks(context) },
     repo: createRepoReads(context),
     identity: createIdentityReads(context),
   };

@@ -1,5 +1,6 @@
 import type { ModelClient } from "../types.js";
 import { ProviderProtocolError } from "./errors.js";
+import { PROTOCOL_HEADERS } from "./http.js";
 
 /** Statuses for which a response must not carry a body. */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
@@ -10,9 +11,10 @@ const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
  * the host hands out the mediated client or (contract v1) a raw `fetch`.
  *
  * What changes when the host mediates:
- * - Only the path below the configured endpoint and the JSON body are passed
- *   on. Headers are dropped here: the host attaches the credential and any
- *   protocol header itself, so this code never holds a key.
+ * - Only the path below the configured endpoint, the JSON body and the
+ *   headers in `PROTOCOL_HEADERS` are passed on. Every other header is
+ *   dropped: the host attaches the credential itself, so this code never
+ *   holds a key.
  * - A URL outside the configured base is refused before anything is sent.
  * - Only `POST` exists. The response body arrives whole, so a streamed reply
  *   is parsed after the fact and gives no incremental activity.
@@ -30,11 +32,13 @@ export function fetchThroughModelClient(model: ModelClient, baseUrl: string): ty
       );
     }
     const signal = init.signal ?? undefined;
-    const response = await model.post(
-      url.slice(base.length),
-      JSON.parse(init.body) as unknown,
-      signal === undefined ? {} : { signal },
+    const headers = Object.fromEntries(
+      [...new Headers(init.headers)].filter(([name]) => PROTOCOL_HEADERS.includes(name)),
     );
+    const response = await model.post(url.slice(base.length), JSON.parse(init.body) as unknown, {
+      headers,
+      ...(signal === undefined ? {} : { signal }),
+    });
     if (!Number.isInteger(response.status) || response.status < 200 || response.status > 599) {
       throw new ProviderProtocolError("the model endpoint returned an invalid status");
     }

@@ -1,0 +1,15 @@
+{
+  "item": "Budget rules and the exhaustion policy (fail over, downgrade, pause, stop)",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/pipeline/budget.test.ts",
+    "test/pipeline/exhaustion.test.ts",
+    "test/pipeline/stepBudget.test.ts",
+    "test/cli/compose/budgetPause.test.ts",
+    "test/cli/compose/agentStep.dbtest.ts",
+    "test/cli/decisions.dbtest.ts"
+  ],
+  "limits": "Fail over, pause and stop are applied by the worker, tested with a scripted agent over Postgres 17; the downgrade step, probes and the warning at the soft limit are not. No `hail usage` or budget command."
+}

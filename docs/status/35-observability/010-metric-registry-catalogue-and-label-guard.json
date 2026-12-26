@@ -1,0 +1,19 @@
+{
+  "item": "Metric registry, catalogue and label guard",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-26",
+  "evidence": [
+    "test/observability/registry.test.ts",
+    "test/observability/catalogue.test.ts",
+    "test/observability/labelGuard.test.ts",
+    "test/cli/compose/root.test.ts"
+  ],
+  "limits": "Only part of the catalogue is recorded: the numbers from the database, repositories by write mode, job runs, webhook deliveries, gate blocks, merges and notices.",
+  "covers": [
+    "observability:registry.ts",
+    "observability:catalogue.ts",
+    "observability:labelGuard.ts",
+    "observability:types.ts"
+  ]
+}

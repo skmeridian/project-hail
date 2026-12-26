@@ -136,6 +136,7 @@ export function assign(input: AssignmentInput): AssignmentDecision {
 
   const blocked: Breaker[] = [];
   for (const runner of candidates) {
+    if (input.busy?.includes(runner) === true) continue;
     const pause = pauseFor(breakers, runner);
     if (pause !== undefined) {
       blocked.push(pause);
@@ -154,6 +155,9 @@ export function assign(input: AssignmentInput): AssignmentDecision {
     };
   }
 
+  if (blocked.length === 0) {
+    return { kind: "paused", reason: `Every sign-in for role "${role}" is in use.` };
+  }
   const wide = blocked.find((breaker) => breaker.scope !== "runner");
   const retryAt = earliest(wide === undefined ? blocked.map(retryTime) : [retryTime(wide)]);
   const what =
@@ -162,7 +166,12 @@ export function assign(input: AssignmentInput): AssignmentDecision {
           .map((breaker) => `${breaker.scopeId}: ${breaker.reason}`)
           .join(", ")}).`
       : `Agent work is paused at ${wide.scope} scope (${wide.reason}).`;
-  return { kind: "paused", reason: what, ...(retryAt === undefined ? {} : { retryAt }) };
+  return {
+    kind: "paused",
+    reason: what,
+    held: wide === undefined ? blocked : [wide],
+    ...(retryAt === undefined ? {} : { retryAt }),
+  };
 }
 
 /** Cheaper settings chosen by the exhaustion policy's `downgrade` action. */

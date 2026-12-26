@@ -10,6 +10,7 @@ import type { Actor, PrRef, PullRequest } from "../../../src/forge/types.js";
 import type { LoopQuestion, LoopVerdict, StageMode } from "../../../src/pipeline/handlers/deps.js";
 import type { AgentFakeOptions } from "./agentFakes.js";
 import { ALICE, BOT, MONA, createHarness } from "./harness.js";
+import { assertTold } from "./told.js";
 
 export * from "./agentFakes.js";
 
@@ -27,6 +28,10 @@ export interface WorldOptions extends AgentFakeOptions {
   readonly body?: string;
   readonly files?: readonly { readonly path: string; readonly patch: string }[];
   readonly markerNamespace?: string | null;
+  /** False: a code host that does not say who changed a review's text. */
+  readonly reviewTexts?: boolean;
+  /** Whom a notice mentions; nobody unless stated. */
+  readonly mentions?: { readonly people: readonly string[]; readonly teams: readonly string[] };
 }
 
 /** Builds the harness with pull request 7 by a trusted author, opted in by a maintainer. */
@@ -34,10 +39,16 @@ export function world(options: WorldOptions = {}) {
   const harness = createHarness({
     stages: { internal: "required", external: "required", ...options.stages },
     agent: options,
-    ...(options.head === undefined ? {} : { host: { cloneUrl: options.head.cloneUrl } }),
-    ...(options.markerNamespace === undefined
-      ? {}
-      : { settings: { markerNamespace: options.markerNamespace } }),
+    host: {
+      ...(options.head === undefined ? {} : { cloneUrl: options.head.cloneUrl }),
+      services: { reviewTexts: options.reviewTexts ?? true },
+    },
+    settings: {
+      ...(options.markerNamespace === undefined
+        ? {}
+        : { markerNamespace: options.markerNamespace }),
+      ...(options.mentions === undefined ? {} : { mentions: options.mentions }),
+    },
   });
   const { host, clock, log, agent } = harness;
   const files = options.files ?? [
@@ -127,6 +138,7 @@ export function world(options: WorldOptions = {}) {
     budget: agent.budget,
     breakers: agent.breakers,
     checkouts: agent.checkouts,
+    unpushedCheckouts: agent.unpushedCheckouts,
     fixCheckouts: agent.fixCheckouts,
     runs: agent.runs,
     exhaustions: agent.exhaustions,
@@ -149,14 +161,17 @@ export type World = ReturnType<typeof world>;
 
 /** The follow-up jobs of an outcome, as `kind` strings. */
 export function followUpKinds(outcome: OutcomeWithFollowUps): string[] {
+  notices(outcome);
   return (outcome.followUps ?? []).map((job) => job.kind);
 }
 
-/** The notice jobs of an outcome. */
+/** The notice jobs of an outcome, each of which must carry what its stop wrote. */
 export function notices(outcome: OutcomeWithFollowUps): Job["payload"][] {
-  return (outcome.followUps ?? [])
+  const payloads = (outcome.followUps ?? [])
     .filter((job) => job.kind === "run.notice")
     .map((job) => job.payload);
+  payloads.forEach(assertTold);
+  return payloads;
 }
 
 /** Lists an account as an external reviewer of the repository, by its id. */
