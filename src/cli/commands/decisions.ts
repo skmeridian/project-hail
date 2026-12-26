@@ -8,6 +8,7 @@ import type {
 import type { ParsedArgs } from "../args.js";
 import type { Command } from "../commands.js";
 import { EXIT_OK, EXIT_USAGE } from "../commands.js";
+import { safeJson } from "../untrustedText.js";
 import { SCHEMA, withDb } from "./breaker.js";
 import { ENV_DATABASE_URL } from "./migrate.js";
 
@@ -119,7 +120,8 @@ export function columnsOf(entry: ShadowListEntry): string[] {
   return [...line, state, `${next}; ${was}`, when(outdated.decidedAt, entry)];
 }
 
-function jsonDecision(decision: StoredShadowDecision): Record<string, unknown> {
+/** A decision in `--json`, of this command and of `hail decisions show`. Pure. */
+export function jsonDecision(decision: StoredShadowDecision): Record<string, unknown> {
   const { because, onlyIf, resolvedByFix, review, external, notice, outcome } = decision;
   return {
     ...{ head: decision.headSha, commit: decision.commitSha },
@@ -153,17 +155,6 @@ export function jsonOf(entry: ShadowListEntry): Record<string, unknown> {
     /** `job`, `running`, `wait`, `ended`, or for one that is stuck `overdue` (a wait that is over) or `nothing`; null when the current head has its decision. */
     due,
   };
-}
-
-/** Text for `--json`: what {@link plain} would replace is escaped, so a parser still reads the same value. Pure. */
-export function safeJson(value: unknown): string {
-  return JSON.stringify(value, null, 2).replace(/(?!\n)[\p{C}\p{Zl}\p{Zp}]/gu, (char) =>
-    // By UTF-16 unit: JSON writes a character outside the basic plane as two escapes.
-    char
-      .split("")
-      .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
-      .join(""),
-  );
 }
 
 /**

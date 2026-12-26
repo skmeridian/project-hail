@@ -85,34 +85,44 @@ describe("RateBudgetTracker", () => {
     tracker.observe({ bucket: "core", limit: 10, remaining: 0, resetAt: later(60_000) });
     tracker.observe({ bucket: "search", limit: 10, remaining: 3, resetAt: later(60_000) });
     tracker.observe(null);
-    assert.deepEqual(tracker.blocked("core", now), {
+    assert.deepEqual(tracker.blocked("core", now, "read"), {
       scope: "primary",
       resetAt: later(60_000),
       bucket: "core",
     });
-    assert.equal(tracker.blocked("search", now), null);
+    assert.equal(tracker.blocked("search", now, "read"), null);
     assert.deepEqual(
       tracker.snapshot(now).map((budget) => budget.bucket),
       ["core", "search"],
     );
-    assert.equal(tracker.blocked("core", later(60_000)), null);
+    assert.equal(tracker.blocked("core", later(60_000), "read"), null);
     assert.deepEqual(tracker.snapshot(later(60_001)), []);
   });
 
   it("applies a secondary limit to every bucket and keeps the later of two resets", () => {
     const tracker = new RateBudgetTracker();
-    tracker.block({ scope: "secondary", resetAt: later(120_000) });
-    tracker.block({ scope: "secondary", resetAt: later(30_000) });
-    assert.equal(tracker.blocked("core", later(60_000))?.scope, "secondary");
-    assert.equal(tracker.blocked("anything", later(60_000))?.scope, "secondary");
-    assert.equal(tracker.blocked("core", later(120_000)), null);
+    tracker.block({ scope: "secondary", resetAt: later(120_000) }, "read");
+    tracker.block({ scope: "secondary", resetAt: later(30_000) }, "read");
+    assert.equal(tracker.blocked("core", later(60_000), "read")?.scope, "secondary");
+    assert.equal(tracker.blocked("anything", later(60_000), "read")?.scope, "secondary");
+    assert.equal(tracker.blocked("core", later(120_000), "read"), null);
+  });
+
+  it("lets reads go on after a write was refused for its pace", () => {
+    const tracker = new RateBudgetTracker();
+    tracker.block({ scope: "secondary", resetAt: later(60_000), bucket: "core" }, "write");
+    assert.equal(tracker.blocked("graphql", now, "write")?.scope, "secondary");
+    assert.equal(tracker.blocked("core", now, "read"), null);
+    // The hour is spent for everybody, whatever ran into it.
+    tracker.block({ scope: "primary", resetAt: later(60_000), bucket: "core" }, "write");
+    assert.equal(tracker.blocked("core", now, "read")?.scope, "primary");
   });
 
   it("limits a primary block to its own bucket and its reset time", () => {
     const tracker = new RateBudgetTracker();
-    tracker.block({ scope: "primary", resetAt: later(10_000), bucket: "core" });
-    assert.notEqual(tracker.blocked("core", now), null);
-    assert.equal(tracker.blocked("search", now), null);
-    assert.equal(tracker.blocked("core", later(10_000)), null);
+    tracker.block({ scope: "primary", resetAt: later(10_000), bucket: "core" }, "read");
+    assert.notEqual(tracker.blocked("core", now, "read"), null);
+    assert.equal(tracker.blocked("search", now, "read"), null);
+    assert.equal(tracker.blocked("core", later(10_000), "read"), null);
   });
 });
