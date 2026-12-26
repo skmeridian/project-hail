@@ -802,7 +802,7 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 | `quorum`              | none    | Required in `quorum` mode; not larger than the number of reviewers.                                                                                                   |
 | `rotate_every_rounds` | `0`     | `0`: every reviewer is asked. Above 0: the reviewers take turns, one per commit, and the next one takes over after this many reviewed commits. Only with `mode: all`. |
 
-In every mode, a reviewer that asks for changes on the current commit blocks approval.
+In every mode, a reviewer that asks for changes on the current commit blocks approval. When reviewers take turns, only the one whose turn it is counts here. Two things still block the merge, whoever's turn it is: an open review thread, and a "Request changes" review by a trusted person.
 
 ### `approval`
 
