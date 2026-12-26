@@ -404,10 +404,13 @@ describe("GitHost", () => {
       assert.equal(await remoteSha(topic.name), agentHead);
 
       assert.equal((await readdir(ws.agentDir)).includes("evil-ran"), false);
-      // Every host call named the host's git directory and none ran inside the agent's repository.
+      // Every host call named the host's git directory, or the copy it made of the agent's
+      // objects, and none ran inside the agent's repository.
+      const copies = path.join(ws.hostDir, "tmp", "objects-");
       assert.ok(hostCalls.length > 10);
       for (const call of hostCalls) {
-        assert.equal(call.env["GIT_DIR"], ws.gitDir);
+        const gitDir = call.env["GIT_DIR"] ?? "";
+        assert.ok(gitDir === ws.gitDir || gitDir.startsWith(copies), gitDir);
         assert.equal(call.env["GIT_CONFIG_GLOBAL"], "/dev/null");
         assert.equal(call.env["GIT_CONFIG_NOSYSTEM"], "1");
       }
