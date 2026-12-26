@@ -7,6 +7,7 @@ import { FIX_CLAIMS_EFFECT } from "../../../src/pipeline/handlers/fixClaims.js";
 import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
 import { RUN_LOOK_MS, stoppableStep } from "../../../src/pipeline/handlers/runWatch.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { FIX_SIZE_EFFECT } from "../../../src/pipeline/limits/fixGrowth.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
@@ -179,6 +180,77 @@ for (const why of ["not-started", "stopped", "setup-failed", "link-leads-out"] a
     assert.ok(w.fixCheckouts.calls.includes("preserve"));
   });
 }
+
+/** What the row of the first round at a commit says about a fault of the host. */
+const unjudged = async (w: World, head: string): Promise<unknown> =>
+  (await w.effects.get(THREAD, FIX_SIZE_EFFECT, head))?.detail?.["unjudged"];
+
+for (const [reason, run, words, mark] of [
+  [
+    "check-fails-without-fix",
+    { kind: "not-the-fix", name: "unit-tests" },
+    /unit-tests.*not which test/u,
+    undefined,
+  ],
+  [
+    "check-not-compared",
+    { kind: "undecided", name: "unit-tests", obstacle: { name: "install", why: "setup-failed" } },
+    /unit-tests.*install.*says nothing about the fix/u,
+    "infrastructure",
+  ],
+  [
+    "check-not-compared",
+    { kind: "undecided", name: "unit-tests", obstacle: { name: "lint", why: "unstable" } },
+    /unit-tests.*lint.*passed on this commit before.*Make .*lint.* reliable/u,
+    undefined,
+  ],
+] as const) {
+  test(`a failure that is not known to be the fix's (${"obstacle" in run ? run.obstacle.why : reason}) stops with one notice and starts no other round`, async () => {
+    const w = world();
+    const head = w.head();
+    const { outcome, pushes } = await fix([run], {}, undefined, w);
+    assert.deepEqual(pushes, []);
+    assert.equal(w.agents.calls.length, 1, "the fixer is not asked to repair it");
+    const [notice, ...more] = notices(outcome);
+    assert.deepEqual(more, []);
+    assert.equal(outcome.reason, reason);
+    assert.match(JSON.stringify(notice), words);
+    assert.ok(w.fixCheckouts.calls.includes("preserve"), "the work is kept");
+    assert.equal(await unjudged(w, head), mark);
+  });
+}
+
+test("a round is marked when the host could not check it, and not for a link the commit holds", async () => {
+  for (const [why, mark] of [
+    ["not-started", "infrastructure"],
+    ["stopped", "infrastructure"],
+    ["setup-failed", "infrastructure"],
+    ["link-leads-out", undefined],
+  ] as const) {
+    const w = world();
+    const head = w.head();
+    await fix([{ kind: "unknown", name: "install", why }], {}, undefined, w);
+    assert.equal(await unjudged(w, head), mark, why);
+  }
+});
+
+test("the brief names what is not the fixer's, and says that the failure is", async () => {
+  const { w } = await fix([{ ...FAILED, unstable: ["browser"] }, PASSED]);
+  const prompt = w.agents.calls[1]?.request.prompt ?? "";
+  assert.match(
+    prompt,
+    /unit-tests\n.*passes without them\.\nNot yours[^\n]*: browser\nexpected 2/u,
+  );
+});
+
+test("a command that passed only the second time is named in the summary and in the record", async () => {
+  const w = world();
+  const head = w.head();
+  await fix([{ kind: "passed", unstable: ["browser"] }], {}, undefined, w);
+  assert.match(w.posted().join("\n"), /not reliable: "browser"/u);
+  const row = await w.effects.get(THREAD, FIX_CLAIMS_EFFECT, head);
+  assert.deepEqual(row?.detail?.["unstable"], ["browser"]);
+});
 
 test("the answer is kept for a later job only when the checked commit is about to be pushed", async () => {
   const unknown: CheckRun = { kind: "unknown", name: "install", why: "stopped" };
