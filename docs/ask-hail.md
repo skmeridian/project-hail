@@ -20,7 +20,8 @@ Since 2031-03-04 06:31 UTC (1 h 29 min). To move it, comment on the pull request
 - **"Not known"** lists what Hail cannot tell. Hail learns of a new commit from an event or a poll, so the code host can be ahead.
 - **Merged** is said only when Hail recorded its own merge, or when polling saw it. Otherwise a closed pull request is only "closed".
 - **Shadow mode:** Hail changed nothing on the code host.
-- An idle worker leaves no trace, so `worker` is `unknown` when none is at work.
+- **"The agent now"** (`doing`) says which tool the AI agent waits for and since when, or how long it gave no sign. A long tool call is work; the agent looks stuck only after the silence limit of its run. Hail names only tools it knows; any other is `other`.
+- **The worker** is `running`, `stopped` (it ended cleanly, which is normal between scheduled runs), `lost` (it fell silent without stopping) or `unknown` (none has signed in). A worker counts as running until it gave no sign for 5 minutes. Running does not mean that it takes new work.
 - **The words of a command**, such as `bot:retry`, are those of your configuration when `hail status` finds it (`--config <file>`, `HAIL_CONFIG`, `HAIL_CONFIG_FILE`, or `hail.config.yaml` where you are). It reads nothing else from that file. Without one they are the defaults, and the answer says so.
 
 ## Give an assistant an account that can only read
@@ -31,13 +32,13 @@ Whoever has `HAIL_DATABASE_URL` is an operator (see [authorization.md](authoriza
 2. They make a login for each reader: `CREATE ROLE status_alice LOGIN PASSWORD '...' IN ROLE hail_reader;`
 3. The assistant's environment gets `HAIL_READ_DATABASE_URL`, and **not** `HAIL_DATABASE_URL`.
 
-The account sees views without payloads, errors, patches, prompts, comments, findings and names of people. Postgres refuses it everything else. Reason codes pass only when they are on the closed list in the file; any other word becomes empty, and the answer says that the reason is not known. External reviewers all appear as `external`, and only the newest verdict among them is shown. It sees all repositories of the installation.
+The account sees views without payloads, errors, patches, prompts, comments, findings and names of people. Postgres refuses it everything else. Reason codes pass only when they are on the closed list in the file; any other word becomes empty, and the answer says that the reason is not known. Names of tools have such a list too. External reviewers all appear as `external`, and only the newest verdict among them is shown. It sees all repositories of the installation.
 
 The views hold on to the columns they read. When a later `hail migrate` is refused because of that, an administrator runs `DROP SCHEMA hail_read CASCADE`, migrates, and runs the file again.
 
 Without `HAIL_READ_DATABASE_URL`, `hail status` uses `HAIL_DATABASE_URL` and says so each time.
 
-What an assistant reads goes to its vendor: names of repositories, numbers of pull requests, commits, times, names of reviewers and Hail's own sentences.
+What an assistant reads goes to its vendor: names of repositories, numbers of pull requests, commits, times, names of reviewers, names of the tools an agent uses and Hail's own sentences.
 
 ## Teach an assistant
 

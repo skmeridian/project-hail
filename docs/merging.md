@@ -72,7 +72,7 @@ Hail does not change the base of a pull request itself.
 
 ### The rules of the code host
 
-Hail reads what the code host's rules ask of a merge and checks it before it merges, also in shadow mode. GitHub is asked today; for the other adapters nothing is known, only the code host stops a merge there, and `hail config check` says so. `checks.use_branch_protection: false` does not switch these rules off; it is about checks.
+Hail reads what the code host's rules ask of a merge and checks it before it merges, also in shadow mode. GitHub, Gitea and Forgejo are asked today; for the other adapters nothing is known, only the code host stops a merge there, and `hail config check` says so. In shadow mode, where no merge is tried, the answer there is never `would-merge`: `host-rules: unchecked-on-this-forge` stays open. `checks.use_branch_protection: false` does not switch these rules off; it is about checks.
 
 - **When the code host says that the bot account cannot bypass the rules,** its own verdict on the approvals is the proof. Hail waits until it says "approved".
 - **In every other case** Hail needs that verdict and counts the approvals itself. An approval counts when it is the latest word of a person who may approve there and names exactly the current head.
