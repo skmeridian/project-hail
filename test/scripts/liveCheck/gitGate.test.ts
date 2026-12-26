@@ -61,6 +61,7 @@ describe("live check: what git may do", () => {
     ["a fetch of its branch", [...FETCH, URL_, `+${OWN}:refs/hail/head`]],
     ["a fetch of the default branch", [...FETCH, URL_, "+refs/heads/main:refs/hail/head"]],
     ["a local command", ["rev-parse", "HEAD"]],
+    ["a comparison as text", ["diff", "--text", ID, ID]],
   ];
   for (const [what, args] of allowed) {
     it(`is ${what}`, async () => {
@@ -101,7 +102,11 @@ describe("live check: what git may do", () => {
     ["clone", ["clone", "--", "a", "b"], /not on the list/u],
     ["an address in a local command", ["init", "--", elsewhere], /an address/u],
     ["an address without a scheme", ["init", "--", "git@github.com:a/b"], /an address/u],
-    ["a template", ["init", "--template=x"], /names a program or a template/u],
+    ["a template", ["init", "--template=x"], /names a program, a template/u],
+    ["an output file", ["diff", "--output=/x", ID, ID], /an output file/u],
+    ["an output file as a word of its own", ["diff", "--output", "/x", ID], /an output file/u],
+    ["an output file by a short form", ["diff", "--outp=/x", ID, ID], /an output file/u],
+    ["an output file elsewhere", ["diff-tree", "--output=/x", ID], /an output file/u],
     ["a program in a local command", ["diff", "--ext-diff"], /names a program/u],
   ];
   for (const [what, args, why] of refused) {
@@ -229,6 +234,11 @@ describe("live check: where git may work", () => {
     assert.equal(await refusal(init("x"), at("run"), null), null);
     assert.equal(await refusal(init(at("run", "x")), at("run"), null), null);
     assert.match((await refusal(init("x"), at("other"), null)) ?? "", CWD);
+    const loose = "a new repository whose folder does not follow --";
+    for (const words of [[at("other")], ["-b", "main"], ["--", "x", at("other")], ["--"]]) {
+      assert.equal(await refusal(["init", ...words], at("run"), null), loose, words.join(" "));
+    }
+    assert.equal(await refusal(["init", "--quiet"], at("run"), null), null, "in place");
     for (const place of [at("other", "x"), at("run", "link", "x")]) {
       assert.match(
         (await refusal(init(place), at("run"), null)) ?? "",
