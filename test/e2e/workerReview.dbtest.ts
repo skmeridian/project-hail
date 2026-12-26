@@ -290,6 +290,24 @@ describe("hail worker with an agent, in shadow mode", () => {
     }
   });
 
+  it("polls a repository that is held for confirmation once, and then leaves it alone", async () => {
+    const lease = (id: string): string => `${new URL(github.apiUrl).origin}#id:${id}`;
+    const key = `repository.id:main:${SLUG}`;
+    await scratch.db.query(
+      "INSERT INTO runtime_config (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+      [key, JSON.stringify({ agreed: lease("10"), seen: lease("11") })],
+    );
+    try {
+      assert.match((await hail("poll", "--once")).text, /"poll\.repo\.done"/u);
+      const held = await hail("poll", "--once");
+      assert.match(held.text, /"poll\.repo\.held"/u);
+      assert.doesNotMatch(held.text, /"poll\.repo\.done"/u);
+    } finally {
+      await scratch.db.query("DELETE FROM runtime_config WHERE key = $1", [key]);
+    }
+    assert.match((await hail("poll", "--once")).text, /"poll\.repo\.done"/u);
+  });
+
   it("reviews a labelled pull request once and posts nothing", async () => {
     assert.equal((await hail("poll", "--once")).code, 0);
     const text = (await hail("worker", "--mode", "drain", "--capabilities", "agent")).text;
@@ -310,9 +328,12 @@ describe("hail worker with an agent, in shadow mode", () => {
     assert.ok(!JSON.stringify(runs[0]).includes(CREDENTIAL));
     const verdicts = await scratch.db.query("SELECT head_sha, verdict, shadow FROM verdict");
     assert.deepEqual(verdicts.rows, [{ head_sha: head, verdict: "changes", shadow: true }]);
-    const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
-    // Only the object cache outlives the job: measuring and the review shared it, and it has an expiry.
-    assert.deepEqual(held.rows, [{ kind: "cache" }]);
+    const held = await scratch.db.query(
+      "SELECT DISTINCT kind FROM resource WHERE state <> 'released' ORDER BY kind",
+    );
+    // The object cache, which measuring and the review shared, and the log of the run outlive the job.
+    // Both have limits of their own.
+    assert.deepEqual(held.rows, [{ kind: "cache" }, { kind: "transcript" }]);
     assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
     assertNothingWritten(text);
   });
@@ -331,7 +352,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     it("is cloned with the read-only token", async () => {
       const good = await readFile(configFile, "utf8");
       const one = '"token":"${secret:bot}"';
-      const both = `${one},"read_token":"\${env:HAIL_READ_CREDENTIAL}"`;
+      const both = `${one},"read_token":"\${env:HAIL_READ_CREDENTIAL}","accept_unproven_read_token":true`;
       assert.ok(good.includes(one));
       try {
         await writeFile(
@@ -380,6 +401,27 @@ describe("hail worker with an agent, in shadow mode", () => {
     const { text } = await drain();
     assert.ok(eventsOf(text).some((line) => line["event"] === "disk.recovered"));
     assert.equal((await agentRuns()).length, 1, "the job was only waiting");
+  });
+
+  it("refuses a read token that is the token that writes, and claims nothing", async () => {
+    const good = await readFile(configFile, "utf8");
+    const one = '"token":"${secret:bot}"';
+    assert.ok(good.includes(one));
+    try {
+      await writeFile(
+        configFile,
+        good.replace(one, () => `${one},"read_token":"\${secret:bot}"`),
+      );
+      assert.equal((await hail("poll", "--once")).code, 0);
+      const before = await jobs();
+      const { code, text } = await hail("worker", "--mode", "once", "--capabilities", "agent");
+      assert.equal(code, 1);
+      assert.match(text, /forges\.main\.auth\.read_token is the same token as auth\.token/u);
+      assert.ok(!text.includes(CREDENTIAL));
+      assert.deepEqual(await jobs(), before);
+    } finally {
+      await writeFile(configFile, good);
+    }
   });
 
   it("hail serve queues what a signed delivery reports, once, and a worker reviews it", async () => {
@@ -641,8 +683,10 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.equal(eventsOf(first).filter((line) => line["event"] === "scan.done").length, 1);
       const stored = await scratch.db.query("SELECT kind, head_sha, outcome FROM scan_result");
       assert.deepEqual(stored.rows, [{ kind: "secrets", head_sha: head, outcome: "clean" }]);
-      const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
-      assert.deepEqual(held.rows, [{ kind: "cache" }], "the shared object cache, which expires");
+      const held = await scratch.db.query(
+        "SELECT DISTINCT kind FROM resource WHERE state <> 'released' ORDER BY kind",
+      );
+      assert.deepEqual(held.rows, [{ kind: "cache" }, { kind: "transcript" }]);
       assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
       assertNothingWritten(first);
 

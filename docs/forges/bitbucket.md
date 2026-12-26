@@ -156,7 +156,15 @@ Mapping to Hail's permission levels: `admin` is `admin`, `write` is `write`, `re
 
 The permission list is read whole (or the read fails with `truncated`) and the account is matched on its UUID only. No `q` filter is sent: the reference says the list can be filtered "by user" but gives no field path for it, and an unverified filter that matched nothing would read as "no access" for everyone. The cost is one or more list pages per lookup.
 
-The lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet). It needs a credential with administrator permission on the repository; without it the read fails with `forbidden` and no role is granted from the forge permission.
+The lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup`. It needs a credential with administrator permission on the repository; without it the read fails with `forbidden` and no role is granted from the forge permission.
+
+### Text that the fixer may read
+
+Hail passes a review comment to the fixer only when nobody but trusted accounts changed it ([rules](../authorization.md#whose-review-comments-the-fixer-reads)). On Bitbucket Cloud:
+
+- **Who changed a comment:** cannot be told. A comment with a newer `updated_on` is withheld, even when its author changed it.
+- **Whether the text was changed:** only `updated_on` hints at it. The API description does not say whether resolving or reopening a thread moves that time. If it does, a comment that nobody changed is withheld from then on. The remedy is a new comment.
+- **Hidden comments:** the API has no such state.
 
 ### Webhook events: author id and edit version
 

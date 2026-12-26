@@ -178,6 +178,28 @@ describe("GitHub labels and reviews", () => {
     ]);
   });
 
+  it("reads each review's text with who changed it", async () => {
+    const { transport, api } = setup();
+    const bob = { __typename: "User", login: "bob", databaseId: 5 };
+    const node = (id: string, lastEditedAt: string | null, editor: unknown): unknown => ({
+      ...{ fullDatabaseId: id, author: bob, body: "Text.", lastEditedAt, editor },
+    });
+    const at = "2026-01-03T00:00:00Z";
+    transport.onGraphql("reviews(first", ({ after }) => {
+      const nodes =
+        after === null ? [node("1", null, null), node("2", at, bob)] : [node("3", at, null)];
+      const reviews = page(nodes, after === null ? "c1" : null);
+      return data({ repository: { pullRequest: { reviews } } });
+    });
+    const author = { login: "bob", id: "5", isBot: false };
+    const base = { author, body: "Text." };
+    assert.deepEqual(await createReviewReads(api).texts(pr), [
+      { ...base, reviewId: "1", edited: false },
+      { ...base, reviewId: "2", edited: true, lastEditor: author },
+      { ...base, reviewId: "3", edited: true, lastEditor: null },
+    ]);
+  });
+
   it("rejects a review state it does not know", async () => {
     const { transport, api } = setup();
     transport.on("GET", /\/reviews/u, {
@@ -448,5 +470,38 @@ describe("GitHub identity", () => {
     assert.deepEqual(await createIdentity({ api, tokens }).rateBudget(), [
       { bucket: "core", remaining: 4990, limit: 5000, resetAt: new Date(1767230000 * 1000) },
     ]);
+  });
+});
+
+describe("GitHub label and account by name and id", () => {
+  it("answers a label as the repository spells it, and null for none", async () => {
+    const { transport, api } = setup();
+    transport
+      .on("GET", `${R}/labels/Needs%20Work`, { json: { name: "needs work" } })
+      .on("GET", `${R}/labels/absent`, new HostError("not_found", "no label", 404))
+      .on("GET", `${R}/labels/boom`, new HostError("transient", "bad gateway", 502));
+    const labels = createLabelReads(api);
+    assert.equal(await labels.find(repo, "Needs Work"), "needs work");
+    assert.equal(await labels.find(repo, "absent"), null);
+    await assert.rejects(labels.find(repo, "boom"), (error) => isHostError(error, "transient"));
+  });
+
+  it("answers the account with an id, and null for none or for what is no id of GitHub", async () => {
+    const { transport, api } = setup();
+    transport
+      .on("GET", "/user/4000", { json: { id: 4000, login: "hail-bot[bot]", type: "Bot" } })
+      .on("GET", "/user/9", new HostError("not_found", "no account", 404));
+    const tokens: TokenProvider = {
+      token: () => assert.fail("the transport brings the credential"),
+      invalidate: () => undefined,
+    };
+    const identity = createIdentity({ api, tokens });
+    assert.deepEqual(await identity.account?.("4000", repo), {
+      ...{ id: "4000", login: "hail-bot[bot]", isBot: true },
+    });
+    assert.equal(await identity.account?.("9", repo), null);
+    const before = transport.requests.length;
+    assert.equal(await identity.account?.("../repos", repo), null);
+    assert.equal(transport.requests.length, before);
   });
 });

@@ -48,6 +48,7 @@ export async function runInProcess(
     transcript,
     loop: { ...deps.limits?.loop, ...request.loop },
     ...(request.onActivity === undefined ? {} : { onActivity: request.onActivity }),
+    ...(request.onEvent === undefined ? {} : { onEvent: request.onEvent }),
     onLoop: () => stop("loop"),
   });
 

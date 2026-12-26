@@ -52,6 +52,19 @@ describe("the whole loop in shadow mode", () => {
     const external = row.onlyIf.find(({ condition }) => condition === "external-review");
     assert.deepEqual(external?.names, ["second-opinion"], "who would be asked");
 
+    // What a person reads about it afterwards, from the database alone.
+    const show = await loop.hail("decisions", "show", "7");
+    const parts = [
+      "Hail would merge this once these are true \\(it is not a yes yet\\):",
+      "- the checks of the commit pass \\(cannot be known, because the fix was not pushed\\)",
+      `1\\. REVIEW of ${head.slice(0, 12)}, the pushed commit by .*changes requested, 1 finding`,
+      `2\\. FIX ${stored.head_sha.slice(0, 12)}, stored and not pushed.*1 file changed`,
+      `3\\. REVIEW of ${stored.head_sha.slice(0, 12)}, the stored fix by .*passed, 0 findings`,
+      ...["WHAT HAIL WOULD HAVE POSTED", "The review, .*\\n  \\| ", "The fix, .*\\n  \\| "],
+    ];
+    assert.equal(show.code, 0, show.text);
+    assert.match(show.text, new RegExp(parts.join("[\\s\\S]*"), "u"));
+
     assert.deepEqual([loop.github.unknown, loop.writes(), loop.host.head], [[], [], head], why);
     assert.doesNotMatch(text, /required_unread/u, "the rules of the base branch were read");
   });

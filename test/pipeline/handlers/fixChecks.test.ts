@@ -125,7 +125,7 @@ test("the round limit ends the corrections with one notice that names the check"
   assert.equal(w.fixCheckouts.released, 1);
 });
 
-for (const why of ["not-started", "stopped", "setup-failed"] as const) {
+for (const why of ["not-started", "stopped", "setup-failed", "link-leads-out"] as const) {
   test(`checks that could not run (${why}) stop with one notice and are no failed fix`, async () => {
     const { w, outcome, pushes } = await fix([{ kind: "unknown", name: "install", why }]);
     assert.deepEqual(pushes, []);
