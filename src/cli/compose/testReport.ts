@@ -14,6 +14,8 @@ export type ReportFormat = "junit" | "jest-json";
 export interface ReportedTest {
   /** The names of the groups around it, outermost first, then its own. */
   readonly path: readonly string[];
+  /** Where the report says the test is: its file, its class. Either may be missing. */
+  readonly places: readonly string[];
   readonly outcome: "passed" | "failed" | "skipped";
 }
 
@@ -54,7 +56,7 @@ function parseJunit(text: string): ReportedTest[] | null {
   const tests: ReportedTest[] = [];
   const open: { readonly tag: string; readonly name: string }[] = [];
   let sawSuite = false;
-  let test: { path: string[]; outcome: ReportedTest["outcome"] } | null = null;
+  let test: (ReportedTest & { outcome: ReportedTest["outcome"] }) | null = null;
   for (const [whole, closing, tag, attributes = "", empty] of text.matchAll(TOKEN)) {
     if (tag === undefined) {
       // Without its end, the report was cut short there.
@@ -72,7 +74,10 @@ function parseJunit(text: string): ReportedTest[] | null {
     if (tag === "testsuite" || tag === "testsuites") sawSuite = true;
     if (tag === "testcase") {
       const groups = open.filter((one) => one.tag === "testsuite").map((one) => one.name);
-      test = { path: [...groups, attribute(attributes, "name")], outcome: "passed" };
+      const places = ["file", "classname"]
+        .map((name) => attribute(attributes, name))
+        .filter((place) => place !== "");
+      test = { path: [...groups, attribute(attributes, "name")], places, outcome: "passed" };
       if (empty === "/") {
         tests.push(test);
         test = null;
@@ -111,16 +116,17 @@ function parseJestJson(text: string): ReportedTest[] | null {
   return files.flatMap((file) => {
     if (!isRecord(file)) return [];
     const entries = list(file["assertionResults"]);
+    const places = typeof file["name"] === "string" ? [file["name"]] : [];
     // A file that could not be loaded has no tests, only a status of its own.
-    if (entries.length === 0 && file["status"] === "failed" && typeof file["name"] === "string") {
-      return [{ path: [file["name"]], outcome: "failed" as const }];
+    if (entries.length === 0 && file["status"] === "failed" && places.length > 0) {
+      return [{ path: places, places, outcome: "failed" as const }];
     }
     return entries.flatMap((entry): ReportedTest[] => {
       if (!isRecord(entry) || typeof entry["title"] !== "string") return [];
       const { status } = entry;
       const groups = list(entry["ancestorTitles"]).filter((name) => typeof name === "string");
       const outcome = status === "passed" || status === "failed" ? status : "skipped";
-      return [{ path: [...groups.map(oneSpaced), entry["title"]], outcome }];
+      return [{ path: [...groups.map(oneSpaced), entry["title"]], places, outcome }];
     });
   });
 }
