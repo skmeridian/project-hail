@@ -594,6 +594,7 @@ describe("bundled adapter launch plans", () => {
     const verdict = bundled("gemini").classify(exit({ exitCode: 55, stderr: `dumb\r\n${line}` }));
     assert.equal(verdict.class, "failed");
     assert.match(verdict.detail ?? "", /security\.folderTrust\.enabled/u);
+    assert.equal(verdict.advice, verdict.detail, "the notice may show it");
   });
 
   it("opencode: prompt as an attached file, per-user directories isolated in api-key mode", () => {
