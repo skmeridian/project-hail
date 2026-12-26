@@ -1,0 +1,1 @@
+Fixed: In shadow mode a stored fix is checked again for known vulnerabilities unless it changed only documents and pictures. Before, a change of a lockfile that Hail did not list, such as `Pipfile.lock` or `bun.lock`, could keep the result of the pushed commit.
