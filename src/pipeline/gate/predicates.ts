@@ -7,13 +7,16 @@ import { decideBaseDrift } from "../merge/drift.js";
 import { describeChangeRequests } from "./changeRequests.js";
 import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
-import { block, inlineName, need, unread } from "./predicateKit.js";
+import { block, cleanName, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 import { standOf } from "./threadAnswers.js";
 
 export type { Predicate } from "./predicateKit.js";
 
 const MAX_PLACES = 5;
+
+/** The reason of the wait for the pull request that this one is stacked on. */
+export const BASE_STACKED = "base-stacked";
 
 /** Text from the code host for a notice: every character outside a plain set becomes `?`. */
 function plain(text: string, set = /[^A-Za-z0-9._/+-]/gu): string {
@@ -672,6 +675,41 @@ export const mergeable: Predicate = {
   recheckAtMerge: true,
 };
 
+/**
+ * The pull request points at a branch Hail merges into: the default branch,
+ * or one the operator listed. Anything else is reviewed like every pull
+ * request and never merged.
+ *
+ * Invariant: it waits only for a pull request that is open now. When that one
+ * is merged or closed, the next look finds none and this refuses, so nothing
+ * waits for something that is gone.
+ */
+export const baseBranch: Predicate = {
+  id: "base-branch",
+  inputs: [],
+  check: (_snapshot, { inputs }) => {
+    if (!inputs.base.ok) {
+      return unread(
+        "base-branch",
+        inputs.base,
+        "Could not read whether Hail merges into the base branch of the pull request.",
+      );
+    }
+    const { branch, mergesInto, stackedOn } = inputs.base.value;
+    if (mergesInto) return "pass";
+    const base = { branch: cleanName(branch), stackedOn };
+    if (stackedOn !== null) {
+      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself, unless it has posted another notice about the base branch in between: then it needs a retry. It asks for approvals only after that.`;
+      return { ...block("base-branch", BASE_STACKED, message, "park"), base };
+    }
+    const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`. Hail does not go on by itself after that: it needs a retry or a new commit.`;
+    return { ...block("base-branch", "base-not-allowed", message, "refuse"), base };
+  },
+  onUnreadable: "wait",
+  onFail: "refuse",
+  recheckAtMerge: true,
+};
+
 /** No budget that covers this thread has stopped it. The budget module's exhaustion policy decides; the gate only obeys. */
 export const budgetAvailable: Predicate = {
   id: "budget",
@@ -716,6 +754,8 @@ export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   secretsClean,
   vulnsWithinPolicy,
   checksGreen,
+  // Before what people are asked for: nobody is asked to approve what is not merged there.
+  baseBranch,
   hostRules,
   mergeable,
 ];
