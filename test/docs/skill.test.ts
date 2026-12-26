@@ -16,7 +16,15 @@ const FACTS: StatusFacts = {
     ...{ retryLimit: null, retryAtCeiling: false, extendedAt: null },
   },
   gate: { head: HEAD, at: NOW, reasons: ["conflict"] },
-  ...{ decision: null, lastJob: null, holds: null, done: [], polled: null, workerRunning: false },
+  ...{
+    decision: null,
+    lastJob: null,
+    holds: null,
+    off: null,
+    done: [],
+    polled: null,
+    workerRunning: false,
+  },
   reviews: [{ source: "internal", verdict: "pass", head: HEAD, at: NOW }],
 };
 
@@ -39,7 +47,17 @@ describe("skills/hail-status", () => {
       "utf8",
     );
     const answer = JSON.stringify(jsonOf({ facts: FACTS, status: statusOf(FACTS, NOW) }));
-    const list = ["total", "shown", "counts", "worker", "readAt", "access", "full", "nobody"];
+    const list = [
+      "total",
+      "shown",
+      "counts",
+      "worker",
+      "readAt",
+      "access",
+      "full",
+      "nobody",
+      "offForLong",
+    ];
     const worker = workerOf({
       ...{ readAt: NOW, entries: [], total: 0, counts: new Map() },
       workers: { running: 0, withAgent: false, lastSign: NOW, stoppedCleanly: true },

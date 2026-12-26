@@ -10,6 +10,7 @@ import { RateLimited } from "../../forge/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import type { PrActivity } from "../../reviewers/types.js";
 
+import { noteMove } from "./baseMoved.js";
 import type { Scope } from "./common.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
 import { diffHash } from "./reviewedBase.js";
@@ -113,6 +114,7 @@ export async function noteBase(
   pull: BasePull,
   clear: (askAgain: boolean) => Promise<void>,
 ): Promise<boolean> {
+  await noteMove(deps, threadKey, pull);
   const { now, was } = await look(deps, scope, threadKey, pull);
   if (now === was) return false;
   const head = pull.headSha;

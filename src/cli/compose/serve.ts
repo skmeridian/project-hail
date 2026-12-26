@@ -178,7 +178,8 @@ export async function runServe(
   const logging = composeLogging(config, runtime, options);
   const { log, secrets } = logging;
   const sources = await composeWebhookSources(config, secrets);
-  const current = followConfig(config, { origin: options.origin, files: runtime.files }, log);
+  const { files, clock } = runtime;
+  const current = followConfig(config, { origin: options.origin, files, clock }, log);
   const reporting = composeMetrics({
     ...{ config, log, secrets, command: "serve", staysUp: true },
     ...{ fetch: runtime.fetch, clock: runtime.clock },
