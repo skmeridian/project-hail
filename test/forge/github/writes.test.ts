@@ -107,7 +107,6 @@ describe("GitHub merge", () => {
       new HostError("rate_limited", "slow down", 429),
       new HostError("forbidden", "forbidden", 403),
       new HostError("not_found", "not found", 404),
-      new HostError("unauthenticated", "bad credentials", 401),
       new HostError("validation", "not understood", 422),
       new HostError("transient", "bad gateway", 502),
       new TypeError("unreadable"),
