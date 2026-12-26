@@ -507,7 +507,11 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
         while ((await scratch.db.query(sql, params)).rows.length === 0) await sleep(100);
       };
       try {
-        await until("SELECT 1 FROM repo_ownership WHERE repo_id LIKE $1", [`%#id:${REPO_ID}`]);
+        // Its own lease: an earlier test leaves one behind that is released.
+        await until(
+          "SELECT 1 FROM repo_ownership WHERE repo_id LIKE $1 AND expires_at > clock_timestamp()",
+          [`%#id:${REPO_ID}`],
+        );
         repository.id = NEW_ID;
         // This job finds out: its write is refused, because the pull request is another repository's.
         await queue(20);

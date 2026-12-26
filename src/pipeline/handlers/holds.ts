@@ -298,7 +298,7 @@ export function describeHolds(
       : []),
     ...(lines.length > 0
       ? [
-          `The description holds the merge with ${settings.holdMarkers.map(tagHint).join(" or ")} on line ${listed(lines)}. Remove it there, then comment ${tagHint(settings.tags.retry)}. If Hail cannot tell that a person who may lift a hold removed it, ${unhold} is needed as well.`,
+          `The description holds the merge with ${settings.holdMarkers.map(tagHint).join(" or ")} on line ${listed(lines)}. Remove it there. Then comment ${tagHint(settings.tags.retry)}. If Hail cannot tell that a person who may lift a hold removed it, ${unhold} is needed as well.`,
         ]
       : []),
   ];

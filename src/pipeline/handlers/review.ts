@@ -26,6 +26,7 @@ import { authorsOf } from "./fixAuthor.js";
 import { waitNotices } from "./pausedNotice.js";
 import { finishLostRound } from "./fixRecovery.js";
 import type { AgentStepDeps, BaseChanges, StepHandler } from "./ports.js";
+import { logRepoInstructions, withRepoInstructionsNote } from "./repoInstructions.js";
 import { publish } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
 import {
@@ -371,6 +372,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const base = unpushed ? null : await readReviewedBase(scope, pull, log);
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
+    logRepoInstructions(log, instructions, headSha);
     const prior = [...internal].reverse().find((record) => record.verdict === "changes");
     const render = (baseChanges: BaseChanges | null): RenderedPrompt =>
       renderReviewPrompt({
@@ -454,9 +456,13 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     }
 
     const said = ran.parsed.ok ? ran.parsed.value.summary : "";
-    const summary = withIgnoredSpecNote(
-      ran.baseUnknown ? withUnknownBaseNote(said) : withBaseChangeNote(said, baseChanges),
+    const noted = ran.baseUnknown
+      ? withUnknownBaseNote(said)
+      : withBaseChangeNote(said, baseChanges);
+    const summary = withRepoInstructionsNote(
+      withIgnoredSpecNote(noted, instructions),
       instructions,
+      files,
     );
     const findings = [...decision.blocking, ...decision.minor];
     const detail = {
