@@ -245,6 +245,17 @@ test("a post whose outcome is unknown is settled by reading back, not by posting
   assert.deepEqual(followUpKinds(again), ["run.external-review"]);
 });
 
+test("a run whose process could not be ended: its checkout is given back as still in use", async () => {
+  const w = world();
+  w.agents.script(() => ({
+    ...{ ok: false, failure: { class: "failed" }, finalMessage: "", processLeft: true },
+  }));
+  await run(w);
+  assert.equal(w.agents.calls.length, 1);
+  assert.deepEqual(w.checkouts.left, [true]);
+  assert.equal(w.agents.calls[0]?.request.workspaceId, "res-1");
+});
+
 test("a missing result block gets exactly one repair turn that does not repeat the context", async () => {
   const w = world();
   w.agents.script(noBlock, review("pass"));

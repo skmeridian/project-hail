@@ -170,6 +170,7 @@ describe("core contracts", () => {
     };
     const runs: AgentRunStore = {
       start: never,
+      startWithin: () => Promise.resolve(null),
       touch: () => Promise.resolve(true),
       finish: () => Promise.resolve(),
       get: () => Promise.resolve(null),
@@ -183,7 +184,8 @@ describe("core contracts", () => {
     const resources: ResourceTracker = {
       register: never,
       release: () => Promise.resolve(),
-      extend: () => Promise.resolve(),
+      extend: () => Promise.resolve(true),
+      isNeeded: () => Promise.resolve(false),
     };
     const breakers: BreakerStore = {
       listOpen: () => Promise.resolve([]),

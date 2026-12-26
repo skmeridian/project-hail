@@ -1,4 +1,4 @@
-import type { ChangedFile } from "../../forge/types.js";
+import type { BotAccounts, ChangedFile } from "../../forge/types.js";
 import type {
   AdvisoryPredicate,
   Blocker,
@@ -35,8 +35,8 @@ export interface RuleFacts {
   readonly commits: Readable<readonly RuleCommit[]>;
   /** Waivers in force for this pull request. Unreadable: no rule counts as waived. */
   readonly waivers: Readable<readonly RuleWaiver[]>;
-  /** Logins of Hail's own accounts, for forges that do not flag bots. */
-  readonly botLogins: readonly string[];
+  /** Hail's own accounts and the other listed bots, for bots the forge does not flag. */
+  readonly bots: BotAccounts;
 }
 
 /** Thrown for a `rules:` map that names an unknown rule, mode or parameter. Configuration loading refuses the same things first. */
@@ -124,7 +124,7 @@ function judge(
   }
   const stale = facts.head !== head;
   const values: { -readonly [Key in keyof RuleFactValues]: RuleFactValues[Key] } = {
-    botLogins: facts.botLogins,
+    bots: facts.bots,
   };
   const sources: Readonly<Record<RuleNeed, Readable<unknown>>> = {
     pr,

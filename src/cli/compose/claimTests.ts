@@ -7,7 +7,7 @@ import type { HailConfig } from "../../config/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { parseDuration } from "../../util/duration.js";
-import { withCleanTree } from "../../workspace/cleanTree.js";
+import { LinkLeadsOutError, withCleanTree } from "../../workspace/cleanTree.js";
 import type { CleanTree, TreeOverlay } from "../../workspace/cleanTree.js";
 import type { GitRunner } from "../../workspace/git.js";
 import { pathMatcher } from "../../workspace/glob.js";
@@ -15,7 +15,7 @@ import type { WorkRootLayout } from "../../workspace/paths.js";
 import type { ClaimedTest, RunClaimedTest } from "./checkouts.js";
 import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { HostCommand, HostCommandDeps } from "./hostCommands.js";
-import { fileFailed, parseReport, testsNamed } from "./testReport.js";
+import { fileFailed, GROUP_SEPARATOR, parseReport, testsNamed } from "./testReport.js";
 import type { ReportFormat } from "./testReport.js";
 
 type Observed = FixClaimObservation["run"];
@@ -75,7 +75,7 @@ export interface ClaimTestOptions extends HostCommandDeps {
 }
 
 /** The test's own name, without the groups a runner prints before it. */
-const ownName = (name: string): string => name.split(/\s+[>›]\s+/u).at(-1) ?? name;
+const ownName = (name: string): string => name.split(GROUP_SEPARATOR).at(-1) ?? name;
 
 /**
  * Fills the placeholders of a configured command. Pure.
@@ -225,6 +225,10 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
         if (commit === claim.sha) harnessChanged = tree.overlaid.length > 0;
         const exists = await isFile(path.join(tree.repoDir, ...claim.test.split("/")));
         return exists ? runIn(tree, claim, setup, command) : null;
+      }).catch((error: unknown): RunOutcome => {
+        if (!(error instanceof LinkLeadsOutError)) throw error;
+        log.event("claim.refused", { reason: "link-leads-out", link: error.link });
+        return { kind: "infra-error", detail: error.message };
       });
     /** Whether the test, as the fixer left it, fails on the code the fix started from. */
     const failsWithoutFix = async (): Promise<boolean | null> => {
