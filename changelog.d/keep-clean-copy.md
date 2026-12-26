@@ -1,1 +1,1 @@
-Fixed: The copy that `checks.commands`, a claimed test or a vulnerability audit runs in is no longer removed while its process could not be ended. Such a command gives no result, and `hail gc` removes the copy once the process is gone.
+Fixed: The copy that `checks.commands`, a claimed test or a vulnerability audit runs in is no longer removed while its process could not be ended. Such a command gives no result, and `hail gc` removes the copy once the process is gone. Such a copy counts as one of the three checkouts that a pull request may leave on a machine.

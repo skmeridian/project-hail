@@ -8,6 +8,7 @@ import { fixChecksFor } from "../../../src/cli/compose/fixChecks.js";
 import type { FixCheckSettings } from "../../../src/cli/compose/fixChecks.js";
 import type { HostCommand } from "../../../src/cli/compose/hostCommands.js";
 import { parseConfig } from "../../../src/config/parse.js";
+import { CHECKOUT_OF } from "../../../src/core/types.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
 import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
 import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
@@ -129,6 +130,11 @@ describe("the checks before a push", () => {
         rows.map((row) => [row.kind, row.owner]),
         stuck ? ["workspace", "process"].map((kind) => [kind, owner]) : [],
       );
+      // The limit of left checkouts per pull request counts the copy.
+      for (const row of rows.filter(({ kind }) => kind === "workspace")) {
+        assert.equal(row.meta?.[CHECKOUT_OF], "octo-org/widgets#7");
+        assert.ok(row.expiresAt !== undefined && row.expiresAt <= systemClock.now());
+      }
       for (const dir of kept) await rm(dir, { recursive: true });
     }
   };

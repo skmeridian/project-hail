@@ -8,10 +8,8 @@ import type { RepoRef } from "../../forge/types.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { parseDuration } from "../../util/duration.js";
 import { LinkLeadsOutError, withCleanTree } from "../../workspace/cleanTree.js";
-import type { CleanTree, TreeOverlay } from "../../workspace/cleanTree.js";
-import type { GitRunner } from "../../workspace/git.js";
+import type { CleanTree, CleanTreeDeps, TreeOverlay } from "../../workspace/cleanTree.js";
 import { pathMatcher } from "../../workspace/glob.js";
-import type { WorkRootLayout } from "../../workspace/paths.js";
 import type { ClaimedTest, RunClaimedTest } from "./checkouts.js";
 import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { HostCommand, HostCommandDeps } from "./hostCommands.js";
@@ -68,9 +66,8 @@ export function claimSettingsFor(config: HailConfig, repo: RepoRef): ClaimSettin
 }
 
 /** What {@link createClaimTestRunner} needs. */
-export interface ClaimTestOptions extends HostCommandDeps {
-  readonly git: GitRunner;
-  readonly layout: Pick<WorkRootLayout, "root" | "jobs">;
+export interface ClaimTestOptions extends HostCommandDeps, CleanTreeDeps {
+  readonly tracker: HostCommandDeps["tracker"];
   settingsFor(repo: RepoRef): ClaimSettings;
 }
 

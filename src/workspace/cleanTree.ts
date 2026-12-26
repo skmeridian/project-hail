@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 
-import type { ResourceTracker } from "../core/types.js";
+import type { Clock, ResourceTracker } from "../core/types.js";
+import { CHECKOUT_OF } from "../core/types.js";
 import { assertSealed } from "./agentRepo.js";
 import type { GitRunner } from "./git.js";
 import { linksLeadingOut } from "./links.js";
@@ -28,6 +29,7 @@ export interface CleanTreeDeps {
   readonly git: GitRunner;
   readonly layout: Pick<WorkRootLayout, "root" | "jobs">;
   readonly tracker: ResourceTracker;
+  readonly clock: Pick<Clock, "now">;
   readonly hostname: string;
 }
 
@@ -157,7 +159,8 @@ async function assertInside(repoDir: string, links: ReadonlyMap<string, string>)
  * - It is in the ledger before it exists and is released after it is gone,
  *   whatever `use` does. A failed removal leaves the row for the janitor, and
  *   so does a process that could not be ended ({@link CleanTree.leave}). The
- *   process and the directory have the same owner, so the janitor waits.
+ *   process and the directory have the same owner, so the janitor waits. A
+ *   copy that stays counts as a left checkout of the pull request.
  *
  * @param commit the full id of a commit the caller has verified
  */
@@ -188,6 +191,7 @@ export async function withCleanTree<T>(
     locator: root,
     host: deps.hostname,
     owner: { kind: "job", id: request.jobId },
+    meta: { [CHECKOUT_OF]: workspace.threadKey },
   });
   let left = false;
   const leave = (): void => {
@@ -218,9 +222,16 @@ export async function withCleanTree<T>(
     await assertInside(dirs.repoDir, links);
     return await use({ ...dirs, overlaid, leave });
   } finally {
-    if (!left) {
-      await removeTree(layout.root, root);
-      await tracker.release(record.id);
+    let gone = false;
+    try {
+      if (!left) {
+        await removeTree(layout.root, root);
+        gone = true;
+        await tracker.release(record.id);
+      }
+    } finally {
+      // Nobody uses a copy that stays, so its time is up and `countLeftCheckouts` finds it.
+      if (!gone) await tracker.extend(record.id, deps.clock.now()).catch(() => false);
     }
   }
 }
