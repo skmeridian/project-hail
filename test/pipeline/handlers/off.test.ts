@@ -317,12 +317,6 @@ describe("an off whose event was lost, from about the time of the opt-in", () =>
     await s.route();
     assert.equal(await found(s, -30_000), true, "only the account is known");
   });
-    const pr = bare.addOptedInPr();
-    await bare.run(bare.jobFor("pr.labeled", pr.ref));
-    const s = await scene(LABEL);
-    const same = { ...s, h: bare, pr, key: bare.threadKey(pr.ref) };
-    assert.equal(await found({ ...same, target: { kind: "pr", ...pr.ref } }, -MINUTE), true);
-  });
 
   it("command: goes by the time of the on, also when the event of that was lost", async () => {
     for (const [ms, counts] of [
