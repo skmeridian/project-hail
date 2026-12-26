@@ -30,13 +30,15 @@ function jsonFix({ commit, change, at }: StoryFix): Record<string, unknown> {
 }
 
 function jsonHead(story: HeadStory, currentHead: string | null): Record<string, unknown> {
-  const { head, decision, steps, comments } = story;
+  const { head, decision, steps, comments, writes } = story;
   return {
     ...{ head, current: head === currentHead },
     decision: decision === null ? null : jsonDecision(decision),
     reviews: steps.flatMap((step) => (step.kind === "review" ? [jsonReview(step, head)] : [])),
     fixes: steps.flatMap((step) => (step.kind === "fix" ? [jsonFix(step)] : [])),
     comments: comments.map(({ kind, at, text }) => ({ kind, at, text })),
+    /** What else Hail would have done on the code host. The text of an answer is in `comments`. */
+    writes: writes.map(({ kind, at, target }) => ({ kind, at, target })),
   };
 }
 

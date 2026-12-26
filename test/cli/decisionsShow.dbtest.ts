@@ -118,6 +118,15 @@ describe("hail decisions show against Postgres and real files", () => {
     await review(FIX, "internal-unpushed", "One more");
     await effect("review-post", HEAD, HEAD, shadowText("The whole\r\nreview comment"));
     await effect("fix-post", FIX, FIX, shadowText("The fix comment"));
+    // As the handlers record them: one resolve per round, and one for good.
+    await effect("thread-would-resolve", `${FIX}:T1`, FIX, {});
+    await effect("thread-would-resolve", `${FIX}:T2`, FIX, {});
+    await effect("thread-resolve", "T1", FIX, {});
+    await effect("thread-settled", "T1", FIX, { claimed: "fixed" });
+    await effect("external-summon", `second-opinion:${HEAD}:1`, HEAD, { at: AT.toISOString() });
+    await effect("merge", HEAD, HEAD, { mode: "queue", state: "merged" });
+    // Really sent, so it is no write that was held back.
+    await effect("merge-branch-delete", HEAD, HEAD, { shadow: false });
     await decide();
   };
 
@@ -144,6 +153,7 @@ describe("hail decisions show against Postgres and real files", () => {
         "  To read it: hail decisions show octo-org/widgets#10 --fix fix.patch",
         ...own.filter((line) => /^\d\. REVIEW of 66ab/u.test(line)),
         "  finding 1 of 1, BLOCKER",
+        "HAIL WOULD ALSO HAVE done this, and did not: push a fix, ask an external reviewer, put it into the merge queue, resolve a review thread (2 times).",
         "WHAT HAIL WOULD HAVE POSTED on the pull request. Nothing was posted.",
         "The fix, 2031-03-04 06:52 UTC",
         "The review, 2031-03-04 06:52 UTC",
@@ -182,11 +192,12 @@ describe("hail decisions show against Postgres and real files", () => {
       ],
     );
     assert.equal(heads[0]?.["decision"], null);
-    const { decision, reviews, fixes, comments } = heads[1] as {
+    const { decision, reviews, fixes, comments, writes } = heads[1] as {
       decision: Record<string, unknown>;
       reviews: Record<string, unknown>[];
       fixes: unknown;
       comments: unknown;
+      writes: unknown;
     };
     assert.deepEqual(
       [decision["commit"], decision["judged"], decision["outcome"], decision["onlyIf"]],
@@ -215,6 +226,15 @@ describe("hail decisions show against Postgres and real files", () => {
       { kind: "fix-post", at: AT.toISOString(), text: "The fix comment" },
       { kind: "review-post", at: AT.toISOString(), text: "The whole\r\nreview comment" },
     ]);
+    const at0 = AT.toISOString();
+    assert.deepEqual(writes, [
+      { kind: "push", at: at0, target: FIX },
+      { kind: "ask-reviewer", at: at0, target: "second-opinion" },
+      { kind: "enqueue", at: at0, target: null },
+      { kind: "resolve-thread", at: at0, target: null },
+      { kind: "resolve-thread", at: at0, target: null },
+    ]);
+    assert.deepEqual(heads[0]?.["writes"], []);
     assert.ok(!out.includes("diff --git"), "the patch is not in it");
 
     const both = await hail("10", "--json", "--fix", path.join(dir, "no.patch"));

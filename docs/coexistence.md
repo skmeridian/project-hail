@@ -118,11 +118,15 @@ octo-org/widgets#8   e19a6b30f7d2  -                        outdated            
 - `--json` prints an array with every field of the row. `judged` is `pushed-head` or `stored-fix`. `outcome` and `judged` are null when the current head has no decision; an earlier one is then in `outdated`, and `due` has the `kind` `job`, `wait`, `ended` or `nothing`. The line about `--limit` goes to standard error, and the counts are not printed.
 - The command ends with 0 whatever it finds, and not with 0 only when the database cannot be read or an option is wrong.
 
-**One pull request in full:** `hail decisions show octo-org/widgets#10` prints, for the current commit, the decision in plain words, each review with all its findings, each fix with its files, and the whole text of every comment Hail would have posted.
+**One pull request in full:** `hail decisions show octo-org/widgets#10` prints, for the current commit, the decision in plain words, each review with all its findings, each fix with its files, and the whole text of every comment Hail would have posted. One line names what else it would have done, such as a push or a merge.
 
 - `--json` prints the same as one JSON document, for a script that compares Hail with something else. It always holds every commit on the code host that Hail worked on, the current one first.
   - `version` is 1. It goes up when a field goes or changes its meaning, not when one is added.
-  - Each of `heads` has `head`, `current`, `decision` (as in `hail decisions --json`), `reviews` with `findings`, `fixes` with `commit`, `files` and `fileCount`, and `comments` with `kind`, `at` and `text`.
+  - Each of `heads` has `head`, `current`, `decision` (as in `hail decisions --json`), `reviews` with `findings`, `fixes` with `commit`, `files` and `fileCount`, `comments` with `kind`, `at` and `text`, and `writes`.
+  - **`writes` is what Hail would have done on the code host besides posting a comment,** in the order of time, each with `kind`, `at` and `target`. `push` has the commit as its `target`, and `ask-reviewer` the configured name of the reviewer. For `answer-thread`, `resolve-thread`, `merge`, `enqueue` and `dequeue` (the merge queue) and `delete-branch` the `target` is null. The text of an `answer-thread`, and of a request that is a comment, is in `comments` too.
+  - Hail sets no label and no check itself, so there is no kind for them. Taking its own entry out of the merge queue after a stop is not in the list, because Hail [really does that](decisions/0010-leaving-the-merge-queue-after-a-stop.md) in shadow mode too.
+  - Each write names its commit and stands once, with the time when it was first due. A `merge` stays in the list when a later decision about the same commit is another one. `bot:retry` clears some of them for the current commit, so that they are due again.
+  - A few comments name no commit, such as the refusal of a command. They are shown with the current commit, although they may be older than it.
   - **Texts of agents and of people are values, whole and unchanged.** Treat them as untrusted in your script.
   - The patch is not in it. `patchCommand` names the command that writes it.
   - A comment that a version before the stored texts held back is missing, so do not count comments across that change.

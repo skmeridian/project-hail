@@ -1,1 +1,1 @@
-Added: `hail decisions show <pull request> --json` prints the decision, reviews, fixes and held-back comments of every commit as one JSON document with a `version`, for a script that compares Hail with something else.
+Added: `hail decisions show <pull request> --json` prints the decision, reviews, fixes, held-back comments and other held-back writes (such as a push, a resolved thread or a merge) of every commit as one JSON document with a `version`, for a script that compares Hail with something else.
