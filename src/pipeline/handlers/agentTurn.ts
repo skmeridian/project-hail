@@ -97,7 +97,7 @@ export interface Ticket {
 
 /** Why no run may start. Both are stops that need one notice. A budget whose policy pauses is not one. */
 export type TicketRefusal =
-  | { readonly kind: "halt"; readonly reason: string }
+  | { readonly kind: "halt"; readonly reason: string; readonly barred?: true }
   | { readonly kind: "budget"; readonly status: BudgetStatus };
 
 /** What one run is given beyond the ticket. */

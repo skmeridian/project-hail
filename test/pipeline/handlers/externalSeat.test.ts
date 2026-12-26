@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { universalGate } from "../../../src/pipeline/gate/evaluate.js";
 import type { Scope } from "../../../src/pipeline/handlers/common.js";
 import { readGateFacts } from "../../../src/pipeline/handlers/gateFacts.js";
 import { SEAT_EFFECT, seated, seatTurns } from "../../../src/pipeline/handlers/externalSeat.js";
 import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
+import { createNativeReviewReviewer } from "../../../src/reviewers/nativeReview.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -119,6 +121,48 @@ describe("external reviewers that take turns", () => {
     s.says("first", "looks good");
     const later = (await facts()).snapshot.externalVerdict;
     assert.equal(later.ok && later.value?.kind, "approved");
+  });
+
+  it("a listed person who requests changes out of turn keeps the gate closed", async () => {
+    const s = scene();
+    const carol = { login: "carol", id: "9003", isBot: false };
+    s.h.permissions.setPermission(carol.id, "write");
+    assert.ok(s.h.setup !== null);
+    const first = s.h.setup.reviewers.get("first");
+    assert.ok(first !== undefined);
+    const person = createNativeReviewReviewer({
+      ...{ kind: "native-review", id: "person", users: [{ id: carol.id, login: carol.login }] },
+      policy: {
+        ...{ maxSummonsPerHead: 1, silenceMinutes: 0, summonIdentity: "bot" },
+        ...{ autoReviewsOnPush: false, allowTimeBoundApproval: false },
+      },
+    });
+    s.h.setup = {
+      ...s.h.setup,
+      chain: { mode: "all", reviewers: ["first", "person"] },
+      reviewers: createReviewerRegistry([first, person]),
+    };
+    await s.run();
+    s.says("first", "looks good");
+    assert.equal((await s.run()).job.outcome?.reason, "external-approved");
+    const { jobId } = await s.h.store.enqueue(s.h.jobFor("run.merge", s.pr.ref));
+    const job = await s.h.store.get(jobId);
+    assert.ok(job !== null);
+    const { signal } = new AbortController();
+    const blockers = async (): Promise<string[]> => {
+      const { snapshot, inputs } = await readGateFacts(s.h.stage, { job, signal }, await s.scope());
+      const { externalVerdict: external } = snapshot;
+      assert.equal(external.ok && external.value?.kind, "approved", "it is not the person's turn");
+      const result = universalGate(inputs)(snapshot);
+      return result.kind === "pass" ? [] : result.blockers.map(({ reason }) => reason);
+    };
+    const before = await blockers();
+    s.h.host.addReview(s.pr.ref, { author: carol, state: "changes_requested" });
+    const requested = await blockers();
+    assert.deepEqual(
+      requested.filter((reason) => !before.includes(reason)),
+      ["changes-requested"],
+    );
   });
 
   it("a reviewer that does not answer stops the thread; the turn stays its own", async () => {

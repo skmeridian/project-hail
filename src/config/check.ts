@@ -8,6 +8,7 @@ import { fixCheckNotes, uncheckedFixWarnings } from "./checks/fixChecks.js";
 import { geminiSettingsNotes } from "./checks/geminiSettings.js";
 import { unreadHostRuleNotes } from "./checks/hostRules.js";
 import { repoOffNotes } from "./checks/repoOff.js";
+import { mergeMessageWarnings } from "./checks/mergeMessage.js";
 import { noEffectWarnings } from "./checks/noEffect.js";
 import { noPassWarnings } from "./checks/noPass.js";
 import { readTokenNotes } from "./checks/readToken.js";
@@ -331,6 +332,7 @@ export function checkConfig(
     ...startWarnings(config),
     ...uncheckedFixWarnings(config),
     ...noEffectWarnings(config),
+    ...mergeMessageWarnings(config),
   ];
   for (const repo of Object.values(repos)) {
     const kind = config.forges[repo.forge]?.kind;

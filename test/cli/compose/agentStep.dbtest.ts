@@ -537,7 +537,7 @@ describe("composeAgentStep", () => {
     assert.deepEqual(await settings.failingChecks(w.pull()), [{ name: "unit" }]);
   });
 
-  it("refuses the fix role for a repository that is not in shadow mode", async () => {
+  it("refuses the fix role and branch updates for a repository that is not in shadow mode", async () => {
     const w = await realWorld();
     const live = await compose(w, ["review"], { fix: true });
     assert.throws(() => live.fixSettingsFor(w.pr.repo), /not in shadow mode/u);
@@ -551,6 +551,7 @@ describe("composeAgentStep", () => {
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },
     };
     await assert.rejects(live.fixCheckouts.acquire(request), /not in shadow mode/u);
+    await assert.rejects(live.sync.acquire(request), /not in shadow mode/u);
     const none = await compose(w, ["review"]);
     assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
     assert.equal(none.fixUnsupported(w.pr.repo), false, "its findings go to a person, as before");

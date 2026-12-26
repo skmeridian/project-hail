@@ -58,7 +58,10 @@ export function createGitLabCodeHost(config: GitLabConfig, deps: GitLabDeps): Gi
     reviews: { ...reads.gitlabReviewReads(api), ...writes.gitlabReviewWrites(api, comments) },
     threads: { ...reads.gitlabThreadReads(api), ...writes.gitlabThreadWrites(api) },
     checks: reads.gitlabChecks(api),
-    repo: { ...reads.gitlabRepoReads(api), ...writes.gitlabBranchDelete(api) },
+    repo: {
+      ...reads.gitlabRepoReads(api),
+      ...writes.gitlabBranchDelete(api, reads.gitlabRepoReads(api)),
+    },
     identity: reads.gitlabIdentity(api, {
       ...(config.botUsername === undefined ? {} : { botUsername: config.botUsername }),
       gitToken: async (identity, repo) => (await deps.tokens.token({ repo, identity })).value,

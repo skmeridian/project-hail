@@ -14,7 +14,13 @@ import { parseConfig } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../../src/config/types.js";
 import type { Db } from "../../../src/core/db.js";
-import type { CheckRun, ForgeRegistry, PullRequests } from "../../../src/forge/types.js";
+import type {
+  Actor,
+  CheckRun,
+  EditHistory,
+  ForgeRegistry,
+  PullRequests,
+} from "../../../src/forge/types.js";
 import { FIX_AUTHOR_EFFECT } from "../../../src/pipeline/handlers/fixAuthor.js";
 import type { RuleCommit } from "../../../src/policy/index.js";
 import { minimal } from "../../config/fixtures.js";
@@ -45,10 +51,11 @@ function step(
   config: HailConfig,
   prs: Partial<PullRequests> = {},
   effects = new MemoryEffectLedger(),
+  editHistory?: Partial<EditHistory>,
 ) {
   const forges = {
     defaultForgeId: "main",
-    get: () => ({ capabilities: capabilities(), prs }),
+    get: () => ({ capabilities: capabilities(), prs, editHistory }),
   } as unknown as ForgeRegistry;
   const outcome = { head: HEAD, outcome: "blocked" } as const;
   const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
@@ -291,6 +298,17 @@ describe("composeGateStep", () => {
       () => step(config).externalReview({ ...REPO, slug: "octo-org/other" }),
       GatePartUnavailableError,
     );
+  });
+
+  it("trusts a title by its last editor, and never when nobody can say who that was", async () => {
+    const config = configured();
+    const of = (title: Actor | null) =>
+      step(config, {}, undefined, {
+        lastEditors: () => Promise.resolve({ body: ALICE, title }),
+      }).facts.titleTrusted?.(pull());
+    assert.equal(await of(ALICE), true);
+    for (const editor of [MALLORY, { login: "alice" }, null]) assert.equal(await of(editor), false);
+    assert.equal(await step(config).facts.titleTrusted?.(pull()), false);
   });
 
   it("answers the scans from the composed source", async () => {
