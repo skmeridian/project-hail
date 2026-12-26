@@ -5,7 +5,7 @@ import {
   conflictExcerpt,
   renderResolvePrompt,
 } from "../../../src/pipeline/handlers/resolvePrompt.js";
-import { world } from "./support.js";
+import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -35,7 +35,7 @@ test("shows a file without markers whole", () => {
 });
 
 test("names, both sides and git's words are data, and the run's values are the host's", () => {
-  const { pull } = world();
+  const pull = new FakeCodeHost().addPr();
   const rendered = renderResolvePrompt({
     pull: { ...pull, title: "TITLE-MARK", headBranch: "BRANCH-MARK" },
     ...{ headSha: HEAD, baseSha: BASE, nonce: "n1-0123456789abcdef" },
