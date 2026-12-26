@@ -1,9 +1,11 @@
-/** The one message a waiting pull request gets while its agents are paused until a person acts. */
+/** The one message a pull request gets while its agent runs wait for something a person can help with. */
 import type { BreakerRecord, HandlerContext } from "../../core/types.js";
+import { CHECKOUTS_LEFT } from "../../core/types.js";
 import { scopeKey } from "../budget.js";
 import { buildNotice } from "../notices.js";
 import type { SignInHelp } from "../../runners/types.js";
 import type { Notice } from "../types.js";
+import type { TurnInput } from "./agentTurn.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { postNotice } from "./postNotice.js";
@@ -73,18 +75,40 @@ export function pausedNotice(
   });
 }
 
-/**
- * Posts {@link pausedNotice} for a job that is about to wait.
- *
- * Invariants:
- * - At most one per head, whatever number of jobs wait there and however
- *   often each looks again: it goes through the notice's once-only effect.
- * - It is not a stop: no terminal notice is recorded, so the pull request
- *   goes on by itself once the agent is resumed.
- * - A post that fails is logged and does not change what the job does. It
- *   still waits, and the next time it looks the post is tried again.
- */
-export async function announcePause(
+/** Says that no run starts while earlier checkouts are still there. Pure; one per head, like {@link pausedNotice}. */
+export function checkoutsLeftNotice(threadKey: string, head: string, count: number): Notice {
+  return buildNotice({
+    kind: "runner-paused",
+    threadKey,
+    head,
+    reason: CHECKOUTS_LEFT,
+    what: "This pull request waits: no new agent run starts for it.",
+    why:
+      `${String(count)} checkouts of earlier runs are still on the machine where Hail runs. A program ` +
+      "in them could not be ended, or their files could not be removed. Every new run would add " +
+      "another one, until the disk is full.",
+    actions: [
+      "Look for `gc.failed` in Hail's log on that machine: it names what could not be ended or removed, and why.",
+      "End those programs, or restart the machine. Hail tries the cleanup again by itself, and work resumes once one checkout is gone.",
+    ],
+  });
+}
+
+/** What a turn calls before its job goes back to waiting: each posts its notice once per head. */
+export function waitNotices(
+  deps: HandlerDeps,
+  ctx: Pick<HandlerContext, "lease" | "log">,
+  scope: Scope,
+  at: { readonly threadKey: string; readonly head: string },
+): Required<Pick<TurnInput, "onHeld" | "onCheckoutsLeft">> {
+  return {
+    onHeld: (held) => announcePause(deps, ctx, scope, at, held),
+    onCheckoutsLeft: (count) =>
+      announce(deps, ctx, scope, checkoutsLeftNotice(at.threadKey, at.head, count)),
+  };
+}
+
+async function announcePause(
   deps: HandlerDeps,
   ctx: Pick<HandlerContext, "lease" | "log">,
   scope: Scope,
@@ -99,12 +123,33 @@ export async function announcePause(
     const help = runner.signIn?.[mode];
     return { key: mode === "api-key", ...(help === undefined ? {} : { help }) };
   });
+  await announce(deps, ctx, scope, notice);
+}
+
+/**
+ * Posts the notice of a job that is about to wait.
+ *
+ * Invariants:
+ * - At most one per head, whatever number of jobs wait there and however
+ *   often each looks again: it goes through the notice's once-only effect.
+ * - It is not a stop: no terminal notice is recorded, so the pull request
+ *   goes on by itself once the cause is gone.
+ * - A post that fails is logged and does not change what the job does. It
+ *   still waits, and the next time it looks the post is tried again.
+ */
+async function announce(
+  deps: HandlerDeps,
+  ctx: Pick<HandlerContext, "lease" | "log">,
+  scope: Scope,
+  notice: Notice,
+): Promise<void> {
+  const { head } = notice;
   try {
     const result = await postNotice(deps, ctx, scope, notice);
-    ctx.log.event("notice.waiting", { notice: notice.kind, head: at.head, result });
+    ctx.log.event("notice.waiting", { notice: notice.kind, head, result });
   } catch (error) {
     ctx.log.event("notice.waiting-failed", {
-      head: at.head,
+      head,
       error: error instanceof Error ? error.name : "unknown",
     });
   }

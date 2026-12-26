@@ -11,6 +11,8 @@ import {
   ownLines,
   ReviewerSpecError,
   scannable,
+  changedByAnother,
+  withheldApproval,
   timeOf,
   windowElapsed,
 } from "./shared.js";
@@ -117,6 +119,12 @@ interface Answer {
   readonly own: readonly string[];
   /** Milliseconds, or null when the forge's time did not parse. */
   readonly at: number | null;
+  /** When it was first posted, whatever was changed since. */
+  readonly postedAt: number | null;
+  /** Why its words cannot approve ({@link withheldApproval}), or null when they can. */
+  readonly withheld: string | null;
+  /** The code host says that somebody else changed it, so nobody knows what the reviewer had said. */
+  readonly altered: boolean;
   readonly reviewCommit?: Sha;
   readonly changesRequested: boolean;
 }
@@ -126,6 +134,8 @@ type Binding =
 
 const OTHER_COMMIT = "the reviewer answered for a different commit";
 const NO_COMMIT = "the reviewer's approval does not say which commit it covers";
+const LATER_CHANGED =
+  "somebody else changed what the reviewer wrote after its approval, so nobody can tell whether it still approves";
 const UNRECOGNISED = "the reviewer's answer was not recognised";
 const NO_APPROVAL_FORM =
   "the reviewer answered without findings, and no wording is configured that would make that an approval";
@@ -270,7 +280,9 @@ async function summonWithoutMarker(
  *    reviewer's own wording (`approved.commit`) names only another commit;
  * 3. an approval counts only when it is bound to the head: it names the head
  *    commit, or (only when `allowTimeBoundApproval` is set) it names no commit
- *    and came after the head was pushed;
+ *    and came after the head was pushed. It counts only from a text that is
+ *    still the reviewer's own ({@link withheldApproval}); findings, a refusal
+ *    and work in progress count from any text, also a changed or hidden one;
  * 4. otherwise the newest answer decides between `declined` and `pending`;
  * 5. no answer is `none`. Silence is never an approval.
  */
@@ -329,6 +341,9 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
         text: scannable(c.body),
         own: ownLines(c.body),
         at: timeOf(when),
+        postedAt: timeOf(c.createdAt),
+        withheld: withheldApproval(c, isMine),
+        altered: changedByAnother(c, isMine),
         changesRequested: false,
       });
     }
@@ -341,6 +356,9 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
         text: scannable(r.body),
         own: ownLines(r.body),
         at: timeOf(r.submittedAt),
+        postedAt: timeOf(r.submittedAt),
+        withheld: withheldApproval(r, isMine),
+        altered: changedByAnother(r, isMine),
         changesRequested: r.state === "changes_requested",
         ...(r.commit === undefined ? {} : { reviewCommit: r.commit }),
       });
@@ -454,7 +472,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     let approvalIndex = -1;
     let how: "commit" | "time" = "commit";
     answers.forEach((answer, index) => {
-      if (!isApproval(answer)) return;
+      if (!isApproval(answer) || answer.withheld !== null) return;
       const binding = bindingOf(answer, activity, head);
       if (binding.to === "head") {
         approvalIndex = index;
@@ -473,6 +491,12 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
 
     const approval = answers[approvalIndex];
     if (approval !== undefined) {
+      // What the reviewer said after its approval was changed by somebody else: it may have been a finding.
+      const lost = answers.some(
+        ({ altered, postedAt }) =>
+          altered && (postedAt === null || approval.at === null || postedAt > approval.at),
+      );
+      if (lost) return { kind: "declined", reason: LATER_CHANGED, retryable: true };
       return {
         kind: "approved",
         at: head,
@@ -489,6 +513,9 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
       }
     }
     if (isApproval(newest)) {
+      if (newest.withheld !== null) {
+        return { kind: "declined", reason: newest.withheld, retryable: true };
+      }
       const reason = bindingOf(newest, activity, head).to === "other" ? OTHER_COMMIT : NO_COMMIT;
       return { kind: "declined", reason, retryable: true };
     }

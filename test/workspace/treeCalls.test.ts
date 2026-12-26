@@ -250,14 +250,13 @@ describe("host git in a tree with other repositories in it", () => {
       );
       assert.deepEqual(skipped[0]?.fields, {
         thread: ws.threadKey,
-        ...{ ignored_by_new_rules: 1, nested_repositories: 1 },
+        ...{ ignored_by_new_rules: 1, nested_repositories: 1, moved_submodules: 1 },
       });
 
       await plant(ws);
       const moved = await push("main", { "deps.lock": "main\n", "b.txt": "b\n" }, traps.commits[1]);
       const tip = await quiet("fetch", () => host.fetchBranch(ws, "main", auth));
       assert.equal(tip, moved);
-      await quiet("prediction", () => host.predictMerge(ws, left, tip));
       await quiet("merge", async () => {
         const merged = await host.mergeBase(ws, "main", auth, {
           regenerate: async ({ lockfile }) => {
@@ -289,6 +288,7 @@ describe("host git in a tree with other repositories in it", () => {
         git,
         layout: await layoutOf(rig),
         tracker: rig.tracker,
+        clock: systemClock,
         hostname: "host-a",
       };
       const signal = new AbortController().signal;

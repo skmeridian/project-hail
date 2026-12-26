@@ -903,11 +903,11 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
 
   it("accepts the bot's own reply and a trusted account's", () => {
     const bot = { login: "hail-bot[bot]", id: BOT_ID };
-    assert.equal(answered([by(bot, "Deferred to #12.")]), "merge");
-    assert.equal(
-      answered([by(bot, "Declined: out of scope.\r\nSpec: caching is opt-in")]),
-      "merge",
-    );
+    const declined = thread(true, [by(bot, "Declined. Spec: caching is opt-in")]);
+    const settledThreads = [declined.id];
+    const replyAuthors = { botId: BOT_ID, trustedIds: [ALICE_ID] };
+    const recorded = { replyAuthors: { ...replyAuthors, settledThreads } };
+    assert.equal(gate({ threads: readable([declined]) }, recorded), "merge");
     assert.equal(answered([by({ login: "alice", id: ALICE_ID })]), "merge");
   });
 
@@ -954,10 +954,10 @@ describe("the bot's own reply answers a thread only in a canonical form", () => 
     );
   const unanswered = "refuse:threads-unanswered";
 
-  it("does not accept free text, a decline without a Spec line or a deferral to nothing", () => {
+  it("does not go by the words of a decline or a deferral, which others can change", () => {
     assert.equal(answered("Done."), unanswered);
-    assert.equal(answered("Declined, not needed."), unanswered);
-    assert.equal(answered("Deferred to later."), unanswered);
+    assert.equal(answered("Declined. Spec: caching is opt-in"), unanswered);
+    assert.equal(answered("Deferred to #12."), unanswered);
   });
 
   it("counts Fixed in only for a verified commit and only with a test named", () => {
