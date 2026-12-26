@@ -6,7 +6,8 @@
   "evidence": [
     "test/core/shadowCommits.dbtest.ts",
     "test/workspace/commitBundle.test.ts",
+    "test/workspace/commitChange.test.ts",
     "test/cli/compose/agentStep.dbtest.ts"
   ],
-  "limits": "`composeAgentStep` stores the commit of a shadow fix, tested with Postgres and real git. The internal review and a further fix start from it, tested the same way. No command runs the retention that removes old ones."
+  "limits": "`composeAgentStep` stores the commit of a shadow fix, tested with Postgres and real git. The internal review and a further fix start from it, tested the same way. The patch beside each commit is stored and removed by retention; no command shows it yet."
 }
