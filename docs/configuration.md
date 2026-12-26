@@ -412,17 +412,19 @@ How long finished rows are kept in the database. All are durations.
 
 ## `jobs`
 
-| Key                 | Default | Meaning                                                                                                                                                         |
-| ------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `concurrency`       | `2`     | Agent jobs one worker runs at a time.                                                                                                                           |
-| `short_concurrency` | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                           |
-| `min_free_memory`   | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).     |
-| `lease`             | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long. |
-| `heartbeat`         | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                              |
-| `max_attempts`      | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                          |
-| `max_deferrals`     | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice.                                                               |
-| `backoff_base`      | `45s`   | The retry delay grows by this much per attempt.                                                                                                                 |
-| `backoff_max`       | `5m`    | The longest retry delay.                                                                                                                                        |
+| Key                      | Default | Meaning                                                                                                                                                                             |
+| ------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `concurrency`            | `2`     | Agent jobs one worker runs at a time.                                                                                                                                               |
+| `short_concurrency`      | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                                               |
+| `min_free_memory`        | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).                         |
+| `lease`                  | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long.                     |
+| `heartbeat`              | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                                                  |
+| `max_attempts`           | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                                              |
+| `max_deferrals`          | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice.                                                                                   |
+| `backoff_base`           | `45s`   | The retry delay grows by this much per attempt.                                                                                                                                     |
+| `backoff_max`            | `5m`    | The longest retry delay.                                                                                                                                                            |
+| `notify_no_worker_after` | `30m`   | How long a step waits while no worker that can take it is running, before the pull request says so. See [A step that no worker starts](deployment.md#a-step-that-no-worker-starts). |
+| `notify_busy_after`      | `2h`    | The same while such workers run and none is free, or the sign-in of the agent is in use by other runs.                                                                              |
 
 **A worker that stalls past `lease`** has lost its job to another worker. It asks for its claim again right before every write to the code host, the push of a fix included, and sends nothing when the claim is gone or cannot be read.
 
