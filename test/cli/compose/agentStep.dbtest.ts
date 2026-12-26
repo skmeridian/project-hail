@@ -482,8 +482,10 @@ describe("composeAgentStep", () => {
     const live = await compose(w, ["review"], { fix: true });
     assert.throws(() => live.fixSettingsFor(w.pr.repo), /not in shadow mode/u);
     assert.equal(live.fixUnsupported(w.pr.repo), true, "the fix step stops before it gets there");
-    const shadow = await compose(w, ["fix"], { fix: true, mode: "shadow" });
-    assert.equal(shadow.fixUnsupported(w.pr.repo), false);
+    // The answer is the write guard's as it is now, not what the configuration said at start.
+    w.harness.mode = "shadow";
+    assert.equal(live.fixUnsupported(w.pr.repo), false);
+    w.harness.mode = "live";
     const request = {
       ...{ pull: w.pull(), headSha: w.head(), threadKey: "octo-org/widgets#7", jobId: "1" },
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },
