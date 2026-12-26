@@ -284,6 +284,8 @@ describe("a hold on a pull request in the merge queue", () => {
     it("is queued again at the same head for the new branch, and that entry stays", async () => {
       const s = await queuedForMain();
       assert.equal(await queuedFor(s), "main");
+      // Two entries of one head are told apart by the time they were queued.
+      s.h.clock.advance(1);
       retarget(s);
       assert.equal((await s.merge()).job.outcome?.reason, "base-changed");
       assert.equal((await s.merge(false)).job.outcome?.reason, "gate-pass");
