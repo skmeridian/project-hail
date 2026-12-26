@@ -6,7 +6,7 @@ import { appendFile, chmod, cp, mkdir, readdir, rm, utimes, writeFile } from "no
 import path from "node:path";
 
 import type { GitRunner } from "../../../src/workspace/git.js";
-import { commitFiles } from "./harness.js";
+import { commitFiles, TEST_FORMAT } from "./harness.js";
 
 const HOOKS = [
   ...["pre-commit", "commit-msg", "post-commit", "post-checkout", "post-merge", "pre-push"],
@@ -35,7 +35,7 @@ export async function makeTraps(root: string, git: GitRunner): Promise<Traps> {
   const template = path.join(base, "template");
   await mkdir(marks, { recursive: true });
   await mkdir(template);
-  await git.run(["init", "--quiet", "--initial-branch=main"], {
+  await git.run(["init", "--quiet", "--initial-branch=main", `--object-format=${TEST_FORMAT}`], {
     cwd: template,
   });
   const commit = (text: string): Promise<string> =>

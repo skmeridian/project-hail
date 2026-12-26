@@ -3,10 +3,11 @@ import { readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { agentConfig } from "../../src/workspace/agentRepo.js";
 import type { CarryFacts, CarryHop, CarryOptions } from "../../src/workspace/carry.js";
 import { decideCarry, readCarryFacts } from "../../src/workspace/carry.js";
 import type { Origin, TempRoot } from "./support/harness.js";
-import { makeOrigin, makeTempRoot, TEST_IDENTITY } from "./support/harness.js";
+import { makeOrigin, makeTempRoot, TEST_FORMAT, TEST_IDENTITY } from "./support/harness.js";
 import type { HostRig } from "./support/rig.js";
 import { makeHostRig } from "./support/rig.js";
 
@@ -258,7 +259,7 @@ describe("readCarryFacts", () => {
       const config = path.join(ws.path, ".git", "config");
       await writeFile(
         config,
-        `[core]\n\tbare = false\n[merge "evil"]\n\tdriver = "${command}"\n`,
+        `${agentConfig(process.platform, TEST_FORMAT)}[merge "evil"]\n\tdriver = "${command}"\n`,
         "utf8",
       );
 

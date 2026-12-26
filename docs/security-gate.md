@@ -197,7 +197,7 @@ What an audit command gets:
 - **A program from the host, never from the pull request.** The worker looks each program up once, at start, through the absolute entries of `PATH`, and starts it by its full path. A program under `workspace.root` or `workspace.host_root` is refused, and so is every program while `PATH` leads there. One that is not found is logged as `scan.program-missing`, and its check is `unreadable` until the worker is started again with the program installed.
 - **A time limit** (`timeout`), after which the whole process tree is killed.
 
-**What an operator installs:** each program named in `run`, on the `PATH` of every worker that can check code out, and network access from there to the advisory service the program asks. Git 2.35 or later is needed for the secret scan. Hail installs nothing.
+**What an operator installs:** each program named in `run`, on the `PATH` of every worker that can check code out, and network access from there to the advisory service the program asks. The secret scan needs the git version every agent worker needs, 2.38 or later. Hail installs nothing.
 
 **What is not covered:**
 
