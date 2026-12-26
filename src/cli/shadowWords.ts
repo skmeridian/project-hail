@@ -160,10 +160,18 @@ export function dueSentence(due: Due, time: (at: Date) => string): string {
   switch (due.kind) {
     case "job":
       return `Hail is still at work on it; next is ${JOBS[due.job] ?? "another step"}, due ${time(due.at)}. Look again later. If nothing moves, see whether Hail is running.`;
+    case "running": {
+      const job = JOBS[due.job] ?? "a step";
+      return due.silent
+        ? `Hail took up ${job} at ${time(due.since)}, and the worker has given no sign of life since ${time(due.lastSign)}. Another worker takes it over when its lease has ended (\`jobs.lease\`, 5 minutes unless configured). If nothing moves, see whether Hail is running.`
+        : `Hail is at work on it now: ${job}, since ${time(due.since)}. Look again later.`;
+    }
     case "wait": {
       const until = due.until === null ? "" : `, at the latest until ${time(due.until)}`;
       return `Hail waits for something [${visible(due.reason)}]${until}, and goes on by itself after that. Look again later.`;
     }
+    case "overdue":
+      return `Hail waited for something [${visible(due.reason)}]. That wait is over${due.until === null ? "" : ` since ${time(due.until)}`}, and Hail has not gone on. See whether Hail is running; if it is, ${RETRY}.`;
     case "ended":
       return due.reason === "no-consent"
         ? "The pull request is not opted in, so Hail left it alone. Give it the opt-in label again and Hail goes on."

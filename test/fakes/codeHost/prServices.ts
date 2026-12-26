@@ -134,8 +134,7 @@ export function fakePullRequests(world: World): PullRequests {
       }
       if (patch.title !== undefined) record.titleEditor = world.config.bot;
       if (patch.body !== undefined) {
-        record.bodyEditor = world.config.bot;
-        record.bodyEdited = true;
+        record.bodies.unshift({ body: patch.body, editor: world.config.bot });
       }
       record.pr = {
         ...record.pr,

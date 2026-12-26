@@ -129,6 +129,25 @@ export interface MergeQueue {
   lastRemoval?(pr: PrRef): Promise<QueueRemoval | null>;
 }
 
+/** One version of a body: its text after an edit, and who made the edit. */
+export interface BodyRevision {
+  readonly body: string;
+  /** Null: an account that is gone, hidden or without an id. */
+  readonly editor: Actor | null;
+}
+
+/** Who wrote the body of a pull request. */
+export interface BodyHistory {
+  /** Who last edited it: null when nobody did, undefined when that is not certain. */
+  readonly editor: Actor | null | undefined;
+  /**
+   * Every version there was, newest first and the author's own text last, by
+   * the author's account id. The first is the body itself. Undefined when the
+   * forge does not give them all.
+   */
+  readonly revisions?: readonly BodyRevision[];
+}
+
 /**
  * Who last edited a body or title. Body trust depends on it: a body counts as
  * instruction only if its last editor is trusted. Absent: trust falls back to
@@ -137,18 +156,13 @@ export interface MergeQueue {
 export interface EditHistory {
   lastEditors(target: Target): Promise<{ body: Actor | null; title: Actor | null }>;
   /**
-   * Who last edited the body of `pull`, for a forge whose pull request read
-   * does not say (`PullRequest.bodyLastEditor`), with the same meaning: null
-   * when nobody edited it, undefined when that is not certain. The answer
-   * belongs to exactly the text in `pull.body`. It may cost a request, so ask
-   * once per job. An adapter may answer undefined at no cost for a body
-   * without a line that could instruct; `anyText` asks about every body.
-   * Throws when asking again later can help.
+   * Who wrote the body of `pull`. The answer belongs to exactly the text in
+   * `pull.body`. It may cost a request, so ask once per job. An adapter may
+   * answer "not certain" at no cost for a body without a line that could
+   * instruct; `anyText` asks about every body. Throws when asking again later
+   * can help.
    */
-  bodyEditor?(
-    pull: PullRequest,
-    options?: { readonly anyText?: boolean },
-  ): Promise<Actor | null | undefined>;
+  bodyHistory?(pull: PullRequest, options?: { readonly anyText?: boolean }): Promise<BodyHistory>;
   /** When the label was last added, or null when unknown. */
   labelAddedAt(target: Target, label: string): Promise<string | null>;
   /**
