@@ -148,7 +148,7 @@ describe("the run of a failed test with one pull request alone", () => {
     const seen = await run({ base, head: TOPIC, moved: { "src/base.txt": "x\n" } });
     assert.deepEqual(seen.result, { kind: "failed" });
     assert.deepEqual(seen.test, COUNTS);
-    assert.equal(seen.started.length, 2, "at the merged commit, then on the base");
+    assert.equal(seen.started.length, 3, "twice at the merged commit, then on the base");
     assert.ok(!JSON.stringify(seen.started.map(({ env }) => env)).includes(PLANTED));
     // The base has not moved: the head itself is what the queue would test.
     assert.deepEqual((await run({ base, head: TOPIC })).result, { kind: "passed" });
@@ -157,6 +157,17 @@ describe("the run of a failed test with one pull request alone", () => {
   it("does not take a failure of the base for the pull request's", async () => {
     const seen = await run({ head: TOPIC, moved: { [FILE]: suite("assert.fail();") } });
     assert.deepEqual(seen.result, { kind: "fails-on-base" });
+  });
+
+  it("blames nobody for a test that fails once and passes once", async () => {
+    const mark = JSON.stringify(path.join(root.dir, "ran-before"));
+    const unreliable = suite(
+      `const ran = existsSync(${mark}); writeFileSync(${mark}, ""); assert.ok(ran);`,
+    ).replace("{ existsSync }", "{ existsSync, writeFileSync }");
+    const seen = await run({ base: { [FILE]: unreliable }, head: TOPIC });
+    assert.deepEqual(seen.result, { kind: "unknown", gap: "unreliable" });
+    assert.deepEqual(seen.test, COUNTS);
+    assert.equal(seen.started.length, 2, "a pass on the base would say nothing");
   });
 
   it("takes a failing test the pull request brought for its own", async () => {
@@ -214,7 +225,7 @@ describe("the run of a failed test with one pull request alone", () => {
     const tests = [{ file: other, name: "counts" }, COUNTS, { file: other, name: "another" }];
     const seen = await run({ head, tests });
     assert.deepEqual(seen.test, COUNTS);
-    // The first one passed; the second is not on the base, so nothing runs there.
-    assert.equal(seen.started.length, 2);
+    // The first one passed; the second failed twice and is not on the base, so nothing runs there.
+    assert.equal(seen.started.length, 3);
   });
 });

@@ -580,13 +580,9 @@ export function lacksScan({ reason }: Blocker): boolean {
   return scanReasons([SCAN_PENDING, SCAN_UNREADABLE]).includes(reason);
 }
 
-/**
- * The reasons of every stop that says a security scan did not finish: one
- * notice tells all of them. Empty when `blocker` is not such a stop.
- */
-export function unfinishedScan({ reason }: Blocker): readonly string[] {
-  const all = scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
-  return all.includes(reason) ? all : [];
+/** The reasons of every stop that says a security scan did not finish: one notice tells all of them. */
+export function unfinishedScans(): readonly string[] {
+  return scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
 }
 
 /** Why a scan has no result, for the notice that ends the wait. */
@@ -753,10 +749,10 @@ export const baseBranch: Predicate = {
     if (mergesInto) return "pass";
     const base = { branch: cleanName(branch), stackedOn };
     if (stackedOn !== null) {
-      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself, unless it has posted another notice about the base branch in between: then it needs a retry. It asks for approvals only after that.`;
+      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself. It asks for approvals only after that.`;
       return { ...block("base-branch", BASE_STACKED, message, "park"), base };
     }
-    const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`. Hail does not go on by itself after that: it needs a retry or a new commit.`;
+    const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`.`;
     return { ...block("base-branch", "base-not-allowed", message, "refuse"), base };
   },
   onUnreadable: "wait",

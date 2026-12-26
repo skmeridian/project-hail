@@ -174,9 +174,15 @@ describe("what limits and earlier-work checks read about a pull request", () => 
       const rows = await testDb.db.query(`SELECT thread_key AS key FROM ${table} ORDER BY 1`);
       return rows.rows.map((row) => row["key"]);
     };
-    for (const table of ["effect", "work_log", "conflict_try", "shadow_decision"]) {
+    for (const table of ["effect", "shadow_decision"]) {
       assert.deepEqual(await left(table), [...open, unknown], table);
     }
+    // What a limit adds up stays as a sum, for a pull request that is opened again.
+    const all = [...open, "octo-org/widgets#3", unknown];
+    assert.deepEqual(await left("work_log WHERE kind <> 'sum'"), [...open, unknown]);
+    assert.deepEqual(await left("work_log"), all);
+    assert.deepEqual(await left("conflict_try WHERE head <> ''"), [...open, unknown]);
+    assert.deepEqual(await left("conflict_try"), all);
     assert.deepEqual(await left("job"), open);
     assert.deepEqual(await left("usage_ledger"), open);
     assert.deepEqual(await left("processed_event"), [...open, null]);

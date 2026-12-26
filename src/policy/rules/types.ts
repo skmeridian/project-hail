@@ -16,6 +16,8 @@ export interface RuleCommit {
   readonly message: string;
   /** Number of parent commits; two or more is a merge. */
   readonly parents: number;
+  /** Hail pushed it itself, by Hail's own record of the push; never told from the commit's author. */
+  readonly own?: boolean;
 }
 
 /**
