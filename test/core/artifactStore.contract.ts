@@ -67,6 +67,9 @@ export function artifactStoreContract(name: string, make: () => Promise<Artifact
       await store.save(work("w1"));
       await store.save(work("w2", { createdAt: at("2026-03-01T11:00:00Z") }));
       await store.save(work("w3", { threadKey: "octo-org/widgets#8" }));
+      // The newest of all, and it applies to no commit.
+      const settled = { runId: "conflict:job-1:w4", createdAt: at("2026-03-01T13:00:00Z") };
+      await store.save(work("w4", settled));
       assert.equal((await store.latestOpen("octo-org/widgets#7"))?.id, "w2");
       const taken = at("2026-03-01T12:00:00Z");
       const takes = await Promise.all(

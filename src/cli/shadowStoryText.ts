@@ -152,9 +152,22 @@ function writeLines(writes: readonly StoryWrite[]): string[] {
 
 /** Work that is stored and is no fix, each with the command that writes it to a file. */
 function keptLines(kept: readonly StoryKeptWork[]): string[] {
+  return [
+    ...keptList(
+      "A CONFLICT WITH THE BASE BRANCH that an agent settled. Hail would have pushed the merge. The patch shows what the agent made of both sides; it is to read, not to apply.",
+      kept.filter(({ settledConflict }) => settledConflict),
+    ),
+    ...keptList(
+      "WORK HAIL KEPT from a run that ended without a fix. Hail did not accept it, so read it before you use it.",
+      kept.filter(({ settledConflict }) => !settledConflict),
+    ),
+  ];
+}
+
+function keptList(title: string, kept: readonly StoryKeptWork[]): string[] {
   if (kept.length === 0) return [];
   return [
-    "WORK HAIL KEPT from a run that ended without a fix. Hail did not accept it, so read it before you use it.",
+    title,
     ...kept.map(
       ({ id, commit, bytes, at }) =>
         `  made on ${short(commit)}, ${String(bytes)} bytes, ${time(at)}. To write it to a file: hail patch export ${visible(id)}`,

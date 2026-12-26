@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { listPreservedWork, readPreservedWork } from "../../core/artifacts.js";
+import { isSettledConflict, listPreservedWork, readPreservedWork } from "../../core/artifacts.js";
 import type { PreservedWorkEntry } from "../../core/artifacts.js";
 import { looselyTyped } from "../../core/breakerClear.js";
 import { EMPTY_ALLOW_LIST } from "../../security/allowList.js";
@@ -30,6 +30,7 @@ function line(entry: PreservedWorkEntry): string {
     entry.createdAt.toISOString(),
     `${String(entry.bytes)} bytes`,
     `base ${plain(entry.baseSha)}`,
+    ...(isSettledConflict(entry) ? ["settled conflict"] : []),
   ].join("  ");
 }
 
@@ -57,7 +58,7 @@ export function scanLines(patch: Uint8Array): string[] {
   return lines;
 }
 
-/** `hail patch list`: the stored patches of runs that ended without a push, newest first. Changes nothing. */
+/** `hail patch list`: the stored patches of runs that ended without a push, and of settled conflicts, newest first. Changes nothing. */
 export const patchListCommand: Command = {
   path: ["patch", "list"],
   summary: `List the stored work of runs that ended without a push (reads ${ENV_DATABASE_URL})`,
@@ -152,7 +153,9 @@ export const patchExportCommand: Command = {
           `wrote ${target}`,
           `  pull request ${plain(entry.threadKey)}, made on commit ${plain(entry.baseSha)}`,
           ...scanLines(patch),
-          "  An agent wrote it and nobody has reviewed it. Read it before you apply it.",
+          isSettledConflict(entry)
+            ? "  How an agent settled a conflict with the base branch, compared with git's own merge and its conflict markers. Nobody has reviewed it. It is to read: it applies to no commit."
+            : "  An agent wrote it and nobody has reviewed it. Read it before you apply it.",
           "",
         ].join("\n"),
       );

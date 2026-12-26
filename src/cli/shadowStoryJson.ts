@@ -39,8 +39,13 @@ function jsonHead(story: HeadStory, currentHead: string | null): Record<string, 
     comments: comments.map(({ kind, at, text }) => ({ kind, at, text })),
     /** What else Hail would have done on the code host. The text of an answer is in `comments`. */
     writes: writes.map(({ kind, at, target }) => ({ kind, at, target })),
-    /** Work of runs that ended without a fix. `hail patch export <id>` writes one to a file. */
-    keptWork: kept.map(({ id, commit, bytes, at }) => ({ id, commit, bytes, at })),
+    /**
+     * Work of runs that ended without a fix, and how an agent settled a conflict
+     * (`settledConflict`). `hail patch export <id>` writes one to a file.
+     */
+    keptWork: kept.map(({ id, commit, bytes, at, settledConflict }) => ({
+      ...{ id, commit, bytes, at, settledConflict },
+    })),
   };
 }
 

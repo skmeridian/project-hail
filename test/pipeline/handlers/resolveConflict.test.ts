@@ -89,6 +89,10 @@ class FakeResolve implements ResolvePorts {
         if (this.concluded.kind === "merged") made = this.concluded.head;
         return Promise.resolve(this.concluded);
       },
+      keepSettled: () => {
+        sync.calls.push("keepSettled");
+        return Promise.resolve("kept" as const);
+      },
       runChecks: (commit: string) => {
         sync.calls.push(`runChecks:${commit}`);
         return Promise.resolve(typeof this.checks === "function" ? this.checks() : this.checks);
@@ -494,6 +498,7 @@ test("shadow mode does all of it but the push, once", async () => {
   w.agents.script(settled);
   assert.equal((await run()).reason, "update-shadowed");
   assert.deepEqual(pushes(), ["push:dry-run"]);
+  assert.equal(w.sync.calls.at(-1), "keepSettled");
   assert.equal(w.head(), from);
   assert.deepEqual(counted(), ["started", "settled"]);
   assert.equal((await run()).reason, "update-already-shadowed");
