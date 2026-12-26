@@ -6,8 +6,10 @@ import { describe, it } from "node:test";
 import type { StoredShadowDecision } from "../../../src/core/shadowDecisions.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
+import { NO_HOST_RULES } from "../../../src/pipeline/gate/inputs.js";
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { judge, STOP_OUTCOME } from "../../../src/pipeline/handlers/shadowDecision.js";
 import { INFORMATIONAL_NOTICES } from "../../../src/pipeline/notices.js";
 import type { NoticeKind } from "../../../src/pipeline/types.js";
@@ -312,6 +314,51 @@ describe("the record of a shadow decision", () => {
       assert.equal(handed?.outcome, "would-merge-if");
       assert.deepEqual(handed.onlyIf, [{ condition: "merge-mode", reason: mode }]);
     }
+  });
+
+  it("a right to push that nobody can know is an if, never a yes, and nothing is on record as merged", async () => {
+    const push = { condition: "host-rules", reason: "push-permission-unknown" };
+    const left = { ...NO_HOST_RULES, pushUnknown: "leave-open" } as const;
+    for (const mode of ["direct", "manual"] as const) {
+      const s = scene((h) => {
+        h.world.hostRules = left;
+        h.mergeConfig = { ...h.mergeConfig, mode };
+      });
+      for (let time = 0; time < 2; time += 1) {
+        assert.equal(await s.run(), push.reason);
+        const row = await s.row();
+        assert.equal(row?.outcome, "would-merge-if");
+        const byHand = mode === "manual" ? [{ condition: "merge-mode", reason: mode }] : [];
+        assert.deepEqual([row.because, row.onlyIf, row.notice], [[], [push, ...byHand], null]);
+      }
+      assert.equal(s.logged().length, 1);
+      const key = s.h.threadKey(s.pr.ref);
+      assert.equal(await s.h.effects.get(key, MERGE_EFFECT, s.pr.headSha), null);
+      assert.deepEqual(s.h.host.writes(), []);
+      assert.deepEqual(await s.h.store.list({ states: ["queued"], kinds: ["run.merge"] }), []);
+    }
+
+    // A yes from before does not stand once it is open.
+    const s = scene();
+    assert.equal(await s.run(), "merge-shadowed");
+    s.h.world.hostRules = left;
+    await s.run();
+    assert.deepEqual((await s.row())?.onlyIf, [push]);
+  });
+
+  it("facts read in shadow mode never merge once the repository is live", async () => {
+    const s = scene((h) => {
+      h.mode = "live";
+      h.world.hostRules = { ...NO_HOST_RULES, pushUnknown: "leave-open" };
+    });
+    await s.run();
+    assert.deepEqual(
+      s.h.host.writes().filter(({ op }) => op === "prs.merge"),
+      [],
+    );
+    const again = await s.h.store.list({ states: ["queued"], kinds: ["run.merge"] });
+    assert.equal(again.length, 1, "the gate looks again");
+    assert.equal(again[0]?.payload["execute"], undefined);
   });
 
   it("a fact that cannot be read leaves an undecided row at once, and a later try replaces it", async () => {

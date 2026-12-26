@@ -7,6 +7,7 @@ import type { NewJob } from "../../core/types.js";
 import type { ApprovalSummary } from "../../forge/types.js";
 import { RateLimitedError } from "../../core/types.js";
 import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import { openPush } from "../gate/hostRules.js";
 import type { GateInputs, HostRules } from "../gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../gate/predicates.js";
 import { gateBlockedNotice } from "../notices.js";
@@ -302,7 +303,9 @@ export async function decideUnpushed(
       return { kind: "ignored", reason: skip.reason, summary: skip.message };
     }
     const stopped = await deps.facts.killSwitch();
+    const push = openPush(facts.inputs.checks.hostRules);
     const blockers = [
+      ...(push === null ? [] : [push]),
       ...found.map((blocker) => standing(blocker, facts.missing)),
       ...undecidedConditions(found),
       ...mergeBlockers(stopped, setup.merge.mode),

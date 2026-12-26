@@ -430,6 +430,13 @@ describe("the gate at a commit that was not pushed", () => {
       }
     });
 
+    it("leave the right to push open where nobody can know it", async () => {
+      const row = await approved({ ...NO_HOST_RULES, pushUnknown: "leave-open" }, null);
+      assert.equal(row?.outcome, "would-merge-if");
+      const found = row.onlyIf.filter(({ condition }) => condition === "host-rules");
+      assert.deepEqual(found, [{ condition: "host-rules", reason: "push-permission-unknown" }]);
+    });
+
     it("count the stored commit as unsigned, whatever is known of the pushed ones", async () => {
       for (const mayBypass of [false, null]) {
         const asked = rules({ mayBypass }, 1, { signed: true });

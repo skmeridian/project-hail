@@ -96,6 +96,8 @@ export const CONDITIONS: Readonly<Record<string, Condition>> = {
 const WHY: Readonly<Record<string, string>> = {
   "not-available-for-an-unpushed-commit": "cannot be known, because the fix was not pushed",
   "not-run-for-an-unpushed-commit-yet": "Hail does not look at this for a stored fix yet",
+  "push-permission-unknown":
+    "cannot be known: nothing shows that Hail's credential may write, so it cannot tell whether a rule restricts who may push to the branch",
   "checks-pending": "they are still running",
   "checks-missing": "a required check never reported",
   "checks-not-reported": "a required check has not reported yet",

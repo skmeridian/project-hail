@@ -31,6 +31,14 @@ export type HostRules =
       readonly unsigned: Readable<readonly string[]> | null;
       /** The commit was never pushed (shadow mode), so nobody approved it and nobody signed it. */
       readonly unpushed?: true;
+      /**
+       * Whether Hail's account may push to the branch is not known
+       * (`RequiredChecks.pushUnknown`). `refuse`: the condition does not hold.
+       * `leave-open`: it lets the gate pass, so that shadow mode goes on to its
+       * end. Only for a repository in shadow mode, where no merge is sent: the
+       * merge step ends at it (`openPush`) and never says "would merge".
+       */
+      readonly pushUnknown?: "refuse" | "leave-open";
     }
   /** The read failed just now. */
   | { readonly state: "unread"; readonly cause: Unread };

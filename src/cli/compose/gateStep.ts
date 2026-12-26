@@ -6,6 +6,7 @@ import { killSwitchOn } from "../../core/killSwitch.js";
 import type { Clock, Logger, RuntimeConfigStore } from "../../core/types.js";
 import { createUsageLedger } from "../../core/usageStore.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import type {
   CheckRun,
   ForgeRegistry,
@@ -222,7 +223,13 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     const unsigned =
       signaturesAsked(sources) && list !== undefined ? await attempt(() => list(pull)) : null;
     const hidden = hiddenRules(host.value);
-    return { state: "read", sources, hidden, lastPusher, unsigned };
+    const { repo } = pull.ref;
+    // Nothing is merged in shadow mode, so there it stays an open condition of the decision.
+    const shadow = writeModeOf(forges.get(repo.forgeId), repo) === "shadow";
+    return {
+      ...{ state: "read", sources, hidden, lastPusher, unsigned },
+      ...(host.value.pushUnknown === true ? { pushUnknown: shadow ? "leave-open" : "refuse" } : {}),
+    };
   };
 
   const facts: GateFactSources = {
