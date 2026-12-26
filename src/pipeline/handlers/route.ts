@@ -8,6 +8,7 @@ import { bodyHolds } from "../trust.js";
 
 import {
   baseTipOf,
+  consentBlockers,
   ignore,
   isOutcome,
   noticeJob,
@@ -220,7 +221,8 @@ export async function routeOpen(
     if (!(error instanceof ConsentWithdrawnError)) throw error;
     const followUps = await standDown(deps, threadKey, "no-consent", pr.headSha);
     // Taking the request away answers an `off`, so that asking again starts afresh. The code host
-    // does not say when a review was requested, so it has to be seen gone.
+    // does not say when a review was requested, so it has to be seen gone. A foreign commit is not
+    // that: the request is still there, and lifting the stop would forget an `off` that still stands.
     if (scope.settings.consent.mode === "reviewer" && error.consent.reason === "not-opted-in") {
       await liftStops(deps, threadKey, null, { id: "", login: "" });
     }
@@ -229,7 +231,7 @@ export async function routeOpen(
       kind: "ignored",
       summary: "the pull request is not opted in",
       reason: "no-consent",
-      blockers: [{ id: "consent", detail: error.consent.reason }],
+      blockers: consentBlockers(error.consent.reason),
       followUps,
     };
   }

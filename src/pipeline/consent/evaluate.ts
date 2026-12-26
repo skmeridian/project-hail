@@ -53,7 +53,7 @@ function finishListed(decision: ConsentDecision, facts: ConsentFacts): ConsentDe
   }
   if (!read.ok) return { ...unread(marked.mode, "commits", read, true), listedBot: true };
   if (!read.value)
-    return { ...marked, granted: false, reason: "not-opted-in", detail: FOREIGN_COMMIT };
+    return { ...marked, granted: false, reason: "foreign-commit", detail: FOREIGN_COMMIT };
   return marked;
 }
 

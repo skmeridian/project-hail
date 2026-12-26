@@ -206,7 +206,7 @@ describe("a listed bot is not a trusted author until a person opts the pull requ
     run.box.commits = [commitOf(["9001"]), commitOf(["1003"])];
     const after = await run.read(ref);
     assert.equal(after.granted, false);
-    assert.equal(after.reason, "not-opted-in");
+    assert.equal(after.reason, "foreign-commit");
     assert.equal(after.detail, FOREIGN);
     const before = await scripted(LABEL, botPull({ labels: ["bot"] }), {
       commits: [commitOf([])],
@@ -237,6 +237,7 @@ describe("a listed bot is not a trusted author until a person opts the pull requ
     const branched = scripted(BRANCH, botPull({ headBranch: "feature/widget" }));
     const branch = await branched.read(ref);
     assert.equal(branch.granted, false);
+    assert.equal(branch.reason, "not-opted-in");
     assert.equal(branch.detail, BRANCH_DETAIL);
     assert.equal(branched.calls.commits, 0);
     assert.equal(toConsentState(branch).authorTrusted, true);

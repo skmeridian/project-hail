@@ -10,6 +10,7 @@ import {
   pausesOf,
 } from "../../src/cli/commands/decisions.js";
 import { EXIT_USAGE, runCli } from "../../src/cli/run.js";
+import { storyText } from "../../src/cli/shadowStoryText.js";
 import { openLine } from "../../src/cli/shadowWords.js";
 import type { ShadowListEntry } from "../../src/core/shadowDecisionList.js";
 import type { StoredShadowDecision } from "../../src/core/shadowDecisions.js";
@@ -112,6 +113,39 @@ describe("hail decisions", () => {
     assert.match(text({ kind: "wait", reason: "external-pending", until: AT }), /waits: .* UTC/u);
     assert.match(text({ kind: "ended", reason: "no-consent" }), /left: no-consent/u);
     assert.match(text({ kind: "nothing", lastJob: "run.fixer" }), /NOTHING IS DUE .*run\.fixer/u);
+  });
+
+  it("names a foreign commit on a listed bot, and keeps the old words when the label is absent", () => {
+    const line = (due: ShadowListEntry["due"]) =>
+      columnsOf(entry({ decision: null, due })).join("|");
+    const foreign = {
+      kind: "ended" as const,
+      reason: "no-consent",
+      detail: "foreign-commit",
+    };
+    const show = (due: ShadowListEntry["due"]) =>
+      storyText(entry({ decision: null, due }), [], false);
+    assert.match(line(foreign), /left: the pull request is by a listed bot/u);
+    assert.match(line(foreign), /Take that commit out, or go on without Hail/u);
+    assert.doesNotMatch(line(foreign), /opt-in label again/u);
+    assert.match(line({ kind: "ended", reason: "no-consent" }), /left: no-consent/u);
+    assert.doesNotMatch(line({ kind: "ended", reason: "no-consent" }), /listed bot/u);
+    assert.match(
+      line({ kind: "ended", reason: "no-consent", detail: "not-opted-in" }),
+      /left: no-consent/u,
+    );
+    assert.match(show(foreign), /The pull request is by a listed bot/u);
+    assert.match(show(foreign), /Take that commit out, or go on without Hail/u);
+    assert.doesNotMatch(show(foreign), /opt-in label again/u);
+    const absent = { kind: "ended" as const, reason: "no-consent" };
+    assert.match(show(absent), /not opted in, so Hail left it alone/u);
+    assert.match(show(absent), /Give it the opt-in label again and Hail goes on/u);
+    assert.match(
+      show({ kind: "ended", reason: "no-consent", detail: "not-opted-in" }),
+      /Give it the opt-in label again and Hail goes on/u,
+    );
+    assert.deepEqual(jsonOf(entry({ decision: null, due: foreign }))["due"], foreign);
+    assert.deepEqual(jsonOf(entry({ decision: null, due: absent }))["due"], absent);
   });
 
   it("names every pause that can hold up what it lists, and until when", () => {

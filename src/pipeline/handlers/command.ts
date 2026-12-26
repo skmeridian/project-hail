@@ -23,6 +23,7 @@ import { REVIEW_CLEARED_EFFECT, findChangeRequests } from "./changeRequests.js";
 import {
   accountOf,
   baseTipOf,
+  consentBlockers,
   ignore,
   isOutcome,
   otherLiveJobs,
@@ -603,7 +604,10 @@ async function runComment(
       // Withdrawn while this job ran: nothing more is done and nothing is enqueued.
       left.consented = null;
       left.jobs.push(...(await standDown(deps, threadKey, "no-consent", pr.headSha)));
-      return ignore(ctx, "command.ignored", "no-consent", "the pull request is not opted in");
+      return {
+        ...ignore(ctx, "command.ignored", "no-consent", "the pull request is not opted in"),
+        blockers: consentBlockers(error.consent.reason),
+      };
     }
     ran.push(name);
     if (name === "off") break;

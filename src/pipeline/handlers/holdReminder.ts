@@ -2,7 +2,7 @@ import type { HandlerContext, Outcome } from "../../core/types.js";
 import { HOLD_REMINDER, tagHint } from "../notices.js";
 
 import { refuse } from "./commandAct.js";
-import { ignore } from "./common.js";
+import { consentBlockers, ignore } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { readConsentOrRetry } from "./post.js";
@@ -34,8 +34,12 @@ export async function remindOfHold(
   if (typeof id !== "string" || id === "") {
     return ignore(ctx, "notice.skipped", "no-hold", "the job names no hold");
   }
-  if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
-    return ignore(ctx, "notice.skipped", "no-consent", "the pull request is not opted in");
+  const consent = await readConsentOrRetry(deps, scope.pr);
+  if (!consent.granted) {
+    return {
+      ...ignore(ctx, "notice.skipped", "no-consent", "the pull request is not opted in"),
+      blockers: consentBlockers(consent.reason),
+    };
   }
   const hold = (await deps.holds.active(threadKey)).find((active) => active.id === id);
   if (hold === undefined) {

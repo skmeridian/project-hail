@@ -9,6 +9,10 @@ import { readable, unreadable } from "../types.js";
  * - `granted`: the opt-in was positively observed and the author is trusted.
  * - `author-untrusted`: the author is not on the allowlist; nothing else was looked at.
  * - `not-opted-in`: the policy's signal is absent.
+ * - `foreign-commit`: a listed bot's pull request has an opt-in signal, and a
+ *   commit is linked to another account, or to none. The opt-in does not
+ *   count while that commit is there. A fork and a branch name stay
+ *   `not-opted-in`.
  * - `granter-untrusted`: `label` mode, the label is present, and the account
  *   that applied it may not opt a pull request in (or is the bot, or the
  *   forge named nobody). A label is not consent by existing.
@@ -22,6 +26,7 @@ export type ConsentReason =
   | "granted"
   | "author-untrusted"
   | "not-opted-in"
+  | "foreign-commit"
   | "granter-untrusted"
   | "opted-out"
   | "unreadable"
