@@ -30,6 +30,21 @@ resourceStoreSuite("Postgres", (clock) =>
   }),
 );
 
+it("notes when a host was last seen on the database's clock, whatever the host's own says", async () => {
+  const yesterday = new Date(Date.now() - 86_400_000);
+  const store = new PgResourceStore(database.pool, () => yesterday);
+  await store.heartbeatHost("worker-a");
+  await store.setDiskBlocked("worker-b", "min-free-disk");
+  const { rows } = await database.pool.query(
+    "SELECT host, last_seen_at > now() - interval '1 hour' AS now FROM resource_host ORDER BY host",
+  );
+  assert.deepEqual(rows, [
+    { host: "worker-a", now: true },
+    { host: "worker-b", now: true },
+  ]);
+  await database.pool.query("TRUNCATE resource, resource_host RESTART IDENTITY");
+});
+
 describe("resource migration", () => {
   it("can be applied again without error or data loss", async () => {
     const store = new PgResourceStore(database.pool);

@@ -14,6 +14,7 @@ import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { runTurn } from "./agentTurn.js";
 import type { Ticket, TurnInput } from "./agentTurn.js";
 import { LOG_NOT_AVAILABLE } from "./checkLogs.js";
+import { outOfTime } from "./common.js";
 import { markDone } from "./effect.js";
 import { FIX_CLAIMS_EFFECT, fixClaimsKey } from "./fixClaims.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
@@ -82,6 +83,9 @@ interface Keep {
  * Invariants:
  * - A correction is a round like any other: the governor is asked before it,
  *   about the commit the round started from, and it is counted there.
+ * - A correction that no longer fits into the worker's time limit is not
+ *   begun. The job goes back to the queue without spending an attempt, the
+ *   rounds it ran stay counted, and the next worker starts a new round.
  * - A commit whose check failed is neither pushed nor stored, here and in
  *   shadow mode alike.
  * - The ticket's budget is given back when no checkout can be made.
@@ -194,6 +198,11 @@ export async function runFixRound(
       if (next.stopped !== null) {
         done = next.stopped;
         break;
+      }
+      // After the governor: a loop that is over ends here, with the notice that names the check.
+      if (deps.anotherFixRoundFits?.() === false) {
+        log.event("fix.correction-put-off", { head: headSha, rounds: more });
+        throw outOfTime();
       }
       done = await round(
         {
