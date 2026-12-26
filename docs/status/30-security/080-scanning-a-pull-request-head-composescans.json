@@ -12,5 +12,5 @@
     "test/e2e/shadowLoop.dbtest.ts",
     "test/workspace/scanBase.test.ts"
   ],
-  "limits": "Tested on temporary git repositories with an invented audit tool; `npm audit` and `pnpm audit` were run through it once by hand on Linux. No head on a real code host was scanned. A fix that shadow mode stored is checked the same way, on such repositories and once through the whole loop. Keeping a clean result after the base moved is tested on such repositories, a force-pushed base included, not through a queue. A vulnerability that only the merge of the base and the pull request creates is not seen: scan the main branch in the repository's own CI after the merge."
+  "limits": "Tested on temporary git repositories with an invented audit tool; `npm audit` and `pnpm audit` were run through it once by hand on Linux. A fix that shadow mode stored is checked the same way, on such repositories and once through the whole loop. Keeping a clean result after the base moved is tested on such repositories, a force-pushed base included, not through a queue. A vulnerability that only the merge of the base and the pull request creates is not seen: scan the main branch in the repository's own CI after the merge."
 }

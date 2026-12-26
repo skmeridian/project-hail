@@ -11,5 +11,5 @@
     "test/workspace/objectFormat.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "Real `git` against local repositories in a temporary directory, with SHA-1 and with SHA-256; never against a remote on a real code host."
+  "limits": "Real `git` against local repositories in a temporary directory, with SHA-1 and with SHA-256. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. No write to a real code host has been made."
 }

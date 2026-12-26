@@ -60,8 +60,8 @@ const fix: CheckedFixResult = {
 const resolve: ResolveResult = {
   resolved: true,
   summary: "Kept both changes.",
-  commit: sha,
   files: ["src/widgets/list.ts"],
+  choices: [{ path: "src/widgets/old.ts", choice: "delete" }],
 };
 
 function detailOf(parsed: { ok: boolean; detail?: string; why?: string }): string {
@@ -244,14 +244,22 @@ describe("resolve schema", () => {
     };
     assert.deepEqual(validateResult("resolve", value), {
       ok: true,
-      value: { ...value, files: [] },
+      value: { ...value, files: [], choices: [] },
     });
   });
 
-  it("rejects resolved without a commit and unresolved without a reason", () => {
-    assert.match(detailOf(validateResult("resolve", { resolved: true, summary: "s" })), /commit/u);
+  it("rejects unresolved without a reason, a path outside and an unclear choice", () => {
     assert.match(detailOf(validateResult("resolve", { resolved: false, summary: "s" })), /reason/u);
     assert.equal(validateResult("resolve", { ...resolve, files: ["../x"] }).ok, false);
+    const chosen = (...choices: unknown[]) => validateResult("resolve", { ...resolve, choices }).ok;
+    assert.equal(chosen({ path: "a.ts", choice: "keep" }), true);
+    assert.equal(chosen({ path: "a.ts", choice: "either" }), false);
+    assert.equal(chosen({ path: "../a.ts", choice: "keep" }), false);
+    const both = [
+      { path: "a.ts", choice: "keep" },
+      { path: "a.ts", choice: "delete" },
+    ];
+    assert.equal(chosen(...both), false);
   });
 });
 

@@ -16,7 +16,7 @@ import type { Notice, PrSnapshot } from "../../../src/pipeline/types.js";
 import { DEFAULT_GATE_CONFIG, NO_HOST_RULES } from "../../../src/pipeline/gate/index.js";
 import type { ChecksInput, GateConfig, HostRules } from "../../../src/pipeline/gate/index.js";
 import type { ScanInput } from "../../../src/pipeline/gate/index.js";
-import { gateForMerge } from "../../../src/pipeline/merge/index.js";
+import { gateForMerge, needsUpToDate } from "../../../src/pipeline/merge/index.js";
 import type { MergeCapabilities, MergeConfig } from "../../../src/pipeline/merge/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
@@ -198,6 +198,7 @@ export function createStageHarness(
     budget: () => Promise.resolve({ stopped: harness.world.budgetStopped, statuses: [] }),
     body: () =>
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),
+    needsUpToDate: () => needsUpToDate(harness.mergeConfig),
     baseBranches: () => harness.world.baseBranches,
     trustedIds: () => ["u-alice", "u-mona"],
     bots: () => ({ ids: ["u-bot"], logins: [] }),
