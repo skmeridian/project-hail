@@ -107,6 +107,19 @@
       "propertyNames": { "$ref": "#/$defs/__schema13" },
       "additionalProperties": { "$ref": "#/$defs/__schema14" }
     },
+    "accounts": {
+      "default": {},
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/__schema13" },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "max_runs": { "$ref": "#/$defs/__schema9" },
+          "when_busy": { "default": "wait", "type": "string", "enum": ["wait", "failover"] }
+        },
+        "additionalProperties": false
+      }
+    },
     "reviewers": {
       "default": {},
       "type": "object",
@@ -290,7 +303,7 @@
           "type": "object",
           "properties": {
             "max_file_size": { "default": "20MB", "$ref": "#/$defs/__schema33" },
-            "max_age": { "default": "14d", "$ref": "#/$defs/__schema3" },
+            "max_age": { "default": "3d", "$ref": "#/$defs/__schema3" },
             "max_total_size": { "default": "1GB", "$ref": "#/$defs/__schema33" }
           },
           "additionalProperties": false
@@ -310,6 +323,7 @@
         "effects": { "default": "90d", "$ref": "#/$defs/__schema3" },
         "audit": { "default": "365d", "$ref": "#/$defs/__schema3" },
         "shadow_commits": { "default": "7d", "$ref": "#/$defs/__schema3" },
+        "shadow_patches": { "default": "14d", "$ref": "#/$defs/__schema3" },
         "usage": { "default": "400d", "$ref": "#/$defs/__schema3" }
       },
       "additionalProperties": false
@@ -540,6 +554,7 @@
                 "type": { "type": "string", "const": "token" },
                 "token": { "$ref": "#/$defs/__schema1" },
                 "read_token": { "$ref": "#/$defs/__schema1" },
+                "accept_unproven_read_token": { "default": false, "type": "boolean" },
                 "username": { "$ref": "#/$defs/__schema2" }
               },
               "required": ["type", "token"],
@@ -635,6 +650,7 @@
             "extra_args": { "default": [], "type": "array", "items": { "type": "string" } },
             "model": { "$ref": "#/$defs/__schema2" },
             "auth": { "$ref": "#/$defs/__schema15" },
+            "account": { "$ref": "#/$defs/__schema2" },
             "effort": { "$ref": "#/$defs/__schema16" },
             "timeout": { "$ref": "#/$defs/__schema17" },
             "idle_timeout": { "$ref": "#/$defs/__schema18" },
@@ -697,7 +713,7 @@
     },
     "__schema16": { "type": "string", "enum": ["low", "medium", "high", "max"] },
     "__schema17": { "default": "2h", "$ref": "#/$defs/__schema3" },
-    "__schema18": { "default": "10m", "$ref": "#/$defs/__schema3" },
+    "__schema18": { "default": "20m", "$ref": "#/$defs/__schema3" },
     "__schema19": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema6" } },
     "__schema20": { "default": false, "type": "boolean" },
     "__schema21": { "$ref": "#/$defs/__schema9" },
@@ -1096,7 +1112,10 @@
         "enabled": { "default": true, "type": "boolean" },
         "auto_retry": { "default": 1, "$ref": "#/$defs/__schema12" },
         "verify_checks": { "default": true, "type": "boolean" },
-        "protected_paths": { "default": [], "$ref": "#/$defs/__schema49" },
+        "protected_paths": {
+          "default": [".gitattributes", ".gitmodules"],
+          "$ref": "#/$defs/__schema49"
+        },
         "test_paths": {
           "default": [
             "**/test/**",
@@ -1209,7 +1228,7 @@
               "default": {},
               "type": "object",
               "properties": {
-                "max": { "default": 1000, "type": "integer", "minimum": 1, "maximum": 20000 },
+                "max": { "default": 600, "type": "integer", "minimum": 1, "maximum": 20000 },
                 "action": { "default": "stop", "type": "string", "enum": ["stop", "park", "warn"] }
               },
               "additionalProperties": false

@@ -1,18 +1,19 @@
 import type { HailConfig } from "../../config/types.js";
-import { ConfigError } from "../../config/errors.js";
-import type { Db } from "../../core/db.js";
+import type { Db, Queryable } from "../../core/db.js";
+import { isRepoIdKnown } from "../../core/repoNames.js";
 import { createGitHubWebhookSource } from "../../forge/github/index.js";
 import type { WebhookSource } from "../../forge/types.js";
-import { SecretError } from "../../secrets/index.js";
 import { createWebhookHandler } from "../../webhook/handler.js";
 import { createHealthMonitor } from "../../webhook/health.js";
 import { createWebhookServer } from "../../webhook/server.js";
 import type { ListenOptions } from "../../webhook/server.js";
+import type { WebhookDeps } from "../../webhook/types.js";
 import { composeLogging, requireServed } from "./base.js";
-import { forgesInUse } from "./forges.js";
+import { forgesInUse, listedRepo } from "./forges.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { ingestQueueOf, processedEventsOn } from "./scheduled.js";
+import { readSetting } from "./secrets.js";
 import type { ComposedSecrets } from "./secrets.js";
 
 /** The largest delivery that is read. The events Hail subscribes to are far smaller. */
@@ -21,25 +22,6 @@ const MAX_CONNECTIONS = 128;
 /** How long requests in flight may take to finish after a stop request. */
 const DRAIN_MS = 10_000;
 const PROBE = { intervalMs: 10_000, timeoutMs: 5_000 };
-
-/** Reads one webhook secret, and names the setting when that fails. */
-async function readSetting(
-  secrets: Pick<ComposedSecrets, "read">,
-  setting: string,
-  value: string,
-): Promise<string> {
-  let secret: string;
-  try {
-    secret = await secrets.read(value);
-  } catch (error) {
-    // Both name a variable, a file or a declared secret, and never a value.
-    const known = error instanceof SecretError || error instanceof ConfigError;
-    throw new ComposeError(`${setting} cannot be read${known ? `: ${error.message}` : ""}`);
-  }
-  // Anybody could sign with an empty secret, and one left out would go unnoticed.
-  if (secret.trim() === "") throw new ComposeError(`${setting} is empty`);
-  return secret;
-}
 
 /**
  * The webhook source of every forge that a served repository lives on and
@@ -92,6 +74,19 @@ export async function composeWebhookSources(
   return sources;
 }
 
+/**
+ * Which repositories events are taken in for: those of the configuration,
+ * and one whose id has a thread already. That one was renamed, and the worker,
+ * whose configuration may be newer than this one, decides about its events.
+ */
+export function servesRepo(config: HailConfig, db: Queryable): WebhookDeps["serves"] {
+  return async (repo) => {
+    if (listedRepo(config, repo) !== undefined) return true;
+    if (repo.id === undefined) return false;
+    return isRepoIdKnown(db, repo.forgeId === config.default_forge ? "" : repo.forgeId, repo.id);
+  };
+}
+
 /** Listens until a stop request, then lets the requests in flight finish. */
 async function serveUntilStopped(
   {
@@ -111,6 +106,7 @@ async function serveUntilStopped(
     handle: createWebhookHandler({
       ...{ clock, log, maxBodyBytes: MAX_BODY_BYTES },
       sourceFor: (forgeId) => sources.get(forgeId),
+      serves: servesRepo(config, db),
       store: ingestQueueOf(config, db),
       processedEvents: processedEventsOn(db),
     }),

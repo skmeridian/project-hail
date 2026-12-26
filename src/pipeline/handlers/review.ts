@@ -22,6 +22,7 @@ import type { HandlerDeps } from "./deps.js";
 import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
+import { waitNotices } from "./pausedNotice.js";
 import { finishLostRound } from "./fixRecovery.js";
 import type { AgentStepDeps, StepHandler } from "./ports.js";
 import { publish } from "./reviewPost.js";
@@ -82,6 +83,7 @@ async function runReview(
     await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
     throw error;
   }
+  let processLeft = false;
   try {
     await ctx.heartbeat();
     const run = {
@@ -89,9 +91,13 @@ async function runReview(
       nonce,
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
+      workspaceId: checkout.workspaceId,
       headSha: subject.headSha,
       signal: ctx.signal,
       onActivity: () => ctx.activity(),
+      onProcessLeft: () => {
+        processLeft = true;
+      },
     };
     const first = await runTurn(deps, turn, run, ticket);
     if (first.kind !== "ran") return first;
@@ -124,7 +130,7 @@ async function runReview(
     }
     return { parsed, result, ticket: used };
   } finally {
-    await checkout.release();
+    await checkout.release({ processLeft });
   }
 }
 
@@ -318,7 +324,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
       exclude: authors,
       excludeIsPreference: settings.distinctFromFixer === "prefer",
+      ...waitNotices(kit, ctx, scope, at),
       now: clock.now(),
+      queuedAt: job.createdAt,
       log,
     };
     const ticket = await openTicket(deps, turn);

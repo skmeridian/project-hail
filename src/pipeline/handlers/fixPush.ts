@@ -59,6 +59,8 @@ const NOT_CHECKED: Readonly<Record<Extract<CheckRun, { kind: "unknown" }>["why"]
   "not-started": "could not be started",
   stopped: "did not finish within its limits",
   "setup-failed": "is a setup command and failed",
+  "link-leads-out":
+    "was not run, because the commit holds a symbolic link that leads out of the repository",
 };
 
 /** A path as inline code: untrusted, so nothing in it can end the code or the line. */
@@ -319,7 +321,11 @@ export async function finishInCheckout(
         what: "The fix could not be checked, so it was not pushed.",
         why: `The configured command "${checks.name}" ${NOT_CHECKED[checks.why]}. The fix could not be checked, so it was not pushed; this says nothing about the fix itself.`,
       },
-      ["Repair the command (checks.setup, checks.commands) or the host it runs on."],
+      [
+        checks.why === "link-leads-out"
+          ? "Remove the link from the branch, or let it point to a path inside the repository."
+          : "Repair the command (checks.setup, checks.commands) or the host it runs on.",
+      ],
     );
     return stopWith(notice, "the checks could not be run; nothing was pushed");
   }

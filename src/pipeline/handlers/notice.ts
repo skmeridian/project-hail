@@ -1,3 +1,4 @@
+import { KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import { LeaseLostError, TransientError } from "../../core/types.js";
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
@@ -16,6 +17,7 @@ import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 import { recordStop } from "./shadowDecision.js";
+import { FIX_LIVE_UNSUPPORTED } from "./shared.js";
 
 /** How often a stop is tried again only because its row in the list of shadow decisions could not be written. */
 const RECORD_TRIES = 3;
@@ -34,6 +36,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "limit-reached": "The loop stopped at a size limit or a loop bound.",
   "limit-parked": "The loop is parked at a limit and waits for a command.",
   "runner-unavailable": "No agent runner was available for this step.",
+  "runner-paused": "The agents for the next step are paused.",
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
@@ -50,17 +53,21 @@ function text(payload: JsonObject, key: string): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-/** What a person can do. At a limit the reason says it: a plain retry would only reach the limit again. */
-function actionsFor(kind: NoticeKind, retry: string): readonly string[] {
+/** What a person can do. Where a plain retry would only reach the same stop again, the reason says it. */
+function actionsFor(kind: NoticeKind, reason: string, retry: string): readonly string[] {
   if (INFORMATIONAL_NOTICES.includes(kind)) return [];
-  if (kind === "limit-reached" || kind === "limit-parked") {
+  if (kind === "limit-reached" || kind === "limit-parked" || reason === FIX_LIVE_UNSUPPORTED) {
     return ["Take one of the steps named in the reason above."];
   }
   return [`Comment ${retry} to try again at this commit, or push a new commit.`];
 }
 
+const SWITCH_UNREAD =
+  "Hail could not read whether an operator stopped all merging, so it did not merge. It tried several times. The answer is in Hail's own database: an operator can check it with `hail kill-switch status`.";
+
 /** Why a failed job stopped: its stored outcome, read from the job row, never from the notice job's payload. */
 async function failureDetail(deps: HandlerDeps, payload: JsonObject): Promise<string> {
+  if (payload["reason"] === KILL_SWITCH_UNREAD) return SWITCH_UNREAD;
   const kind = text(payload, "failedKind") ?? "a step";
   const id = text(payload, "failedJobId");
   const failed = id === null ? null : await deps.jobs.get(id);
@@ -98,7 +105,7 @@ export async function noticeFor(
       ...(step === null ? {} : { step }),
       what: WHAT[kind],
       why,
-      actions: actionsFor(kind, tagHint(scope.settings.tags.retry)),
+      actions: actionsFor(kind, reason, tagHint(scope.settings.tags.retry)),
     });
   } catch {
     return null;

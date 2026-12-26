@@ -44,8 +44,9 @@ export class UndecidedError extends TransientError {
     message: string,
     /** The condition whose fact is missing. */
     readonly missing: ShadowReason,
+    options: ConstructorParameters<typeof TransientError>[1] = {},
   ) {
-    super(message);
+    super(message, options);
     this.name = "UndecidedError";
   }
 }
@@ -171,6 +172,8 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "job-failed": "undecided",
   "wait-expired": "would-not-merge",
   ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
+  // The pull request waits and goes on by itself.
+  "runner-paused": null,
 };
 
 /** Stops that only shadow mode knows. A live run would have pushed the commit and gone on. */
