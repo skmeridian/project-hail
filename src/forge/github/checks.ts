@@ -196,9 +196,12 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
   /**
    * Marks each workflow check with whether its workflow file at `head` is
    * identical to the one at the base commit, and withholds the `sourceId` of
-   * one that is not. A pull request run uses the pull request's copy of the
-   * workflow, so a workflow that the pull request added or edited proves
-   * nothing: its result must not satisfy a requirement bound to a source.
+   * one that is not. As far as GitHub documents it, a pull request run takes
+   * the workflow from the merge commit of head and base, and so with the pull
+   * request's edits: a workflow it added or edited proves nothing, and its
+   * result must not satisfy a requirement bound to a source. That has not been
+   * tried on a real repository. What is compared is the file at the head, so a
+   * difference says which version the branch holds, not which one ran.
    * Without a base the default branch's head is used. That is the rule on
    * purpose, also for a pull request into another branch: everybody who may
    * push can change a feature branch, and a workflow with it.

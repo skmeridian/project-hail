@@ -162,8 +162,9 @@ When a tool's output does not fit its mapping, the scan fails closed; it does no
 2. Without one it checks the head out on its own, in a workspace no agent has run in, and fetches the base branch.
 3. The secret scan reads what each commit adds that the base does not have.
 4. The vulnerability check writes the files of the head, and of the commit the branch began at, into two directories and runs each audit command in both. A fix that landed on the base later is therefore not held against the pull request.
-5. The checkout, the directories and every process are gone before the answer is given. All of them are in the resource ledger.
-6. The result is stored and the gate is woken.
+5. Where a [risky-change rule](#risky-change-rules) with `require-approval` watches CI definitions, the scan of the scripts reads the definitions of the base branch and the names of the changed files. It needs no program besides git. **Its result is stored; the merge gate does not use it yet.**
+6. The checkout, the directories and every process are gone before the answer is given. All of them are in the resource ledger.
+7. The result is stored and the gate is woken.
 
 A scan that does not complete is tried again after 5 and after 15 minutes. If the third try fails too, the gate stops with one notice (`secrets-clean-failed` or `vulns-within-policy-failed`). If there is no result when the gate's wait ends (one hour), the gate stops with one notice (`secrets-clean-pending-expired` or `vulns-within-policy-pending-expired`), which says that no worker with a workspace has completed the scan and how to start one. A scan that finishes later still wakes the gate. A scan job that fails outright, or whose workers die until its attempts are used up, posts nothing itself: it wakes the gate, which stops with the same `…-failed` notice. If the gate has already told that no result came, it adds no second notice. A trusted retry or a new commit scans again.
 
@@ -172,7 +173,7 @@ A scan that does not complete is tried again after 5 and after 15 minutes. If th
 - the base only moved forward, and the head and the base have the same merge bases as before, so the commits to scan are the same;
 - for the vulnerability check also: no `package.json` and no scanner setting (the files listed below) differs between the old and the new base.
 
-Everything else is a real scan: a result that blocks, changed scanner rules, a base that was force-pushed, anything git cannot answer, and a vulnerability result older than `max_age`.
+Everything else is a real scan: the scan of the scripts, a result that blocks, changed scanner rules, a base that was force-pushed, anything git cannot answer, and a vulnerability result older than `max_age`.
 
 **The wait has one clock per head.** It covers both scans and starts when the gate first misses a result. A base that moves does not restart it, and failed tries are counted over all scan jobs of the head. It ends when both scans have a result. When it runs out, or a scan has failed for good, the gate refuses with one notice for that head. The notice names the missing scan and the retry command, which starts both the scans and the clock again. Until then a base that moves starts no new scan. A scan that was already on its way may still finish, and its result then counts.
 
@@ -222,7 +223,9 @@ Three details keep these rules from being stepped around:
 
 - **A lockfile is excused only by its own manifest:** one of the same ecosystem (`Cargo.lock` with `Cargo.toml`, `pnpm-lock.yaml` with `package.json`), in the lockfile's directory or below it. A manifest of another ecosystem, or in an unrelated directory, excuses nothing.
 - **A renamed file is judged at both paths.** Moving a workflow out of `.github/workflows/` is a change to the CI definitions.
-- **The CI rule covers what CI runs.** `scriptsCalledByCi` lists the script paths written in the CI definitions on the base branch, and the task file behind `make`, `just` or a package manager; the host passes that list with the changed paths. It reads text and does not run a workflow engine, so it may list a file that is never called and cannot see a path built at run time. A configured rule gets this when one of its `paths` is a CI definition location.
+- **The CI rule covers what CI runs.** `scriptsCalledByCi` lists the script paths written in the CI definitions on the base branch, and the task file behind `make`, `just` or a package manager. The scan job compares that list with the changed files. A configured rule gets this when one of its `paths` names a place of CI definitions, such as `.github/**` or `.github/workflows/release.yml`.
+  - It reads the definitions as text and does not run a workflow engine. So it may list a file that is never called, and it does not see a path built at run time or a script that only another script calls.
+  - A definition that runs a package manager names `package.json`. A change to the one in the root then counts too, but only when it can alter what CI runs: `scripts`, `packageManager`, `config`, `overrides`, a package manager's own section such as `pnpm`, or any field Hail does not know. A file that is new, gone or cannot be parsed counts as well. Another version or another dependency does not; that is the matter of the [rules about dependencies](rules.md).
 
 These three are the module's `DEFAULT_RISK_RULES`. The configuration schema's own default is an empty list, so nothing applies until rules are configured:
 

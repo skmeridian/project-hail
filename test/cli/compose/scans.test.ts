@@ -252,6 +252,21 @@ describe("composeScans", () => {
     assert.notEqual(one.config, other?.config);
   });
 
+  it("finds a changed script that the base branch's CI calls, whatever the pull request makes of the CI file", async () => {
+    const ci = ".github/workflows/ci.yml";
+    await origin.commit("main", { [ci]: "run: ./tools/release.sh\n" }, "ci");
+    const composed = await compose({
+      risky_changes: [{ id: "ci", paths: [".github/**"], action: "require-approval" }],
+    });
+    const pull = await pullWith({ "tools/release.sh": "echo new\n", [ci]: "run: nothing\n" });
+    const { scripts } = await composed.runScans(pull, job());
+    assert.deepEqual([scripts?.outcome, scripts?.found], ["blocked", ["tools/release.sh"]]);
+    assert.deepEqual((await composed.scans(pull)).scripts, scripts);
+    const other = await pullWith({ "docs/a.md": "text\n" });
+    assert.equal((await composed.runScans(other, job())).scripts?.outcome, "clean");
+    await nothingLeft();
+  });
+
   it("does not let a pull request allow its own secret", async () => {
     const allow = { path: "src/**", rule: "github-token", reason: "invented" };
     const change = {

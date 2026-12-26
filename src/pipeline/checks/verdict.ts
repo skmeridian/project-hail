@@ -60,10 +60,13 @@ function passes(read: { readonly why: "unreadable" | "rate-limited" | "transient
  *   satisfied (the verdict is `missing` with reason `required-unbound`); one
  *   the code host states without a producer takes any producer, as the host
  *   does. A result with no producer id satisfies nothing.
- * - A requirement that only a result with another version of the workflow file
- *   answers is `missing` with reason `checks-other-workflow`. The result counts
- *   for nothing, whatever it says and whether it still runs: only another
- *   commit or another file on the default branch can change that.
+ * - A result whose workflow file the commit holds in another version counts for
+ *   nothing, whatever it says and whether it still runs: only another commit or
+ *   another file on the default branch can change that. A requirement it would
+ *   answer is `missing` with reason `checks-other-workflow`, also when another
+ *   producer passed or still runs under the same name: a job of that name
+ *   somewhere else must not stand in for the one that is withheld. Only a
+ *   failure under the name is reported instead.
  * - A result that names no commit is not for this head.
  * - An unreadable input that should pass by itself (a rate limit, a transient
  *   error) is marked `transient`: still unreadable, but a retry, not a stop.
@@ -110,7 +113,8 @@ export function checksVerdict(
         ? {}
         : { detail: "other-workflow" as const, otherWorkflow: withheld }),
     };
-    const found = worstOf(candidates) ?? absent;
+    const worst = worstOf(candidates) ?? absent;
+    const found = withheld !== undefined && bucketOf(worst, config) !== "failing" ? absent : worst;
     // The host and the configuration may name one check: list its result once.
     if (!checks.includes(found)) checks.push(found);
   }
