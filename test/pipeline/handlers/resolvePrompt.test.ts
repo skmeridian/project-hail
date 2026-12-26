@@ -55,3 +55,14 @@ test("names, both sides and git's words are data, and the run's values are the h
   }
   assert.ok(rendered.text.slice(run).includes(BASE));
 });
+
+test("says of a file that is not text that it is not shown", () => {
+  const rendered = renderResolvePrompt({
+    pull: new FakeCodeHost().addPr(),
+    ...{ headSha: HEAD, baseSha: BASE, nonce: "n1-0123456789abcdef" },
+    conflict: { files: [{ path: "logo.bin", text: null }], lockfiles: [], account: [] },
+    instructions: { specLines: [] },
+    settings: { template: "# Role: conflict resolver", maxDataChars: 100_000 },
+  });
+  assert.match(rendered.text, /logo\.bin\n\n\[not text, not shown\]/u);
+});
