@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { LeaseLostError, RunnersPausedError } from "../../../src/core/types.js";
 import type { JobKind, JsonObject, Outcome } from "../../../src/core/types.js";
+import type { Comment } from "../../../src/forge/types.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import {
@@ -73,26 +74,79 @@ describe("a running agent", () => {
     );
   });
 
-  it("is ended by an off under consent by command, whose own job waits behind the run", async () => {
-    const w = world();
-    const { harness } = w;
-    assert.ok(harness.settings);
-    harness.settings = {
-      ...harness.settings,
-      consent: { mode: "command", on: "bot:on", off: "bot:off" },
+  describe("under consent by command", () => {
+    const byCommand = async () => {
+      const w = world();
+      const { harness } = w;
+      assert.ok(harness.settings);
+      harness.settings = {
+        ...harness.settings,
+        consent: { mode: "command", on: "bot:on", off: "bot:off" },
+      };
+      const target = { kind: "pr" as const, ...w.pr };
+      const on = w.host.addComment(target, MONA, "bot:on");
+      await harness.run(harness.jobFor("comment", w.pr, { commentId: on.id, authorId: "u-mona" }));
+      const off = (): Comment => {
+        w.clock.advance(1_000);
+        return w.host.addComment(target, MONA, "bot:off");
+      };
+      return { w, off, lists: () => w.host.callsTo("comments.list").length };
     };
-    const target = { kind: "pr" as const, ...w.pr };
-    const on = w.host.addComment(target, MONA, "bot:on");
-    await harness.run(harness.jobFor("comment", w.pr, { commentId: on.id, authorId: "u-mona" }));
-    const run = script(w, async () => {
-      w.clock.advance(1_000);
-      const off = w.host.addComment(target, MONA, "bot:off");
-      await event(w, "comment", { commentId: off.id, authorId: "u-mona" }, off.id);
-      await later(w, RUN_LOOK_MS);
+
+    it("is ended by an off, whose own job waits behind the run", async () => {
+      const { w, off } = await byCommand();
+      const run = script(w, async () => {
+        const { id } = off();
+        await event(w, "comment", { commentId: id, authorId: "u-mona" }, id);
+        await later(w, RUN_LOOK_MS);
+      });
+      assert.equal((await review(w)).reason, "no-consent");
+      assert.equal(run.stopped, true);
+      assert.deepEqual(w.verdicts.rows, []);
     });
-    assert.equal((await review(w)).reason, "no-consent");
-    assert.equal(run.stopped, true);
-    assert.deepEqual(w.verdicts.rows, []);
+
+    it("is ended by an off whose first look failed, and a failing host is asked once a minute", async () => {
+      const { w, off, lists } = await byCommand();
+      const run = script(w, async (signal) => {
+        const { id } = off();
+        await event(w, "comment", { commentId: id, authorId: "u-mona" }, id);
+        w.host.fail("comments.list", "transient", { times: 1 });
+        const before = lists();
+        await later(w, RUN_LOOK_MS);
+        for (let ms = RUN_LOOK_MS; ms < CONSENT_RETRY_MS; ms += RUN_LOOK_MS) {
+          await later(w, RUN_LOOK_MS);
+        }
+        assert.deepEqual([signal.aborted, lists() - before], [false, 1]);
+        await later(w, RUN_LOOK_MS);
+      });
+      assert.equal((await review(w)).reason, "no-consent");
+      assert.equal(run.stopped, true);
+    });
+
+    it("is ended by an off whose event got lost, at the look every five minutes", async () => {
+      const { w, off } = await byCommand();
+      const run = script(w, async (signal) => {
+        off();
+        for (let ms = RUN_LOOK_MS; ms < CONSENT_LOOK_MS; ms += RUN_LOOK_MS) {
+          await later(w, RUN_LOOK_MS);
+        }
+        assert.equal(signal.aborted, false);
+        await later(w, RUN_LOOK_MS);
+      });
+      assert.equal((await review(w)).reason, "no-consent");
+      assert.equal(run.stopped, true);
+    });
+
+    it("keeps its result when a look without any event failed right before it ended", async () => {
+      const { w } = await byCommand();
+      const run = script(w, async () => {
+        w.host.fail("comments.list", "transient", { times: 1 });
+        for (let ms = 0; ms < CONSENT_LOOK_MS; ms += RUN_LOOK_MS) await later(w, RUN_LOOK_MS);
+        assert.equal(w.log.events.filter(({ name }) => name === "run.look.warn").length, 1);
+      });
+      assert.equal((await review(w)).reason, "review-pass");
+      assert.equal(run.stopped, false);
+    });
   });
 
   it("goes on after an event that changes nothing, which costs one look at the code host", async () => {
