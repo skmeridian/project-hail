@@ -38,7 +38,22 @@ export interface PipelineRun {
   readonly headSha: Sha;
   readonly status: CheckStatus;
   readonly conclusion?: CheckConclusion;
+  /** Which attempt this is: 1 at first, one more each time it is started again. Absent: the forge does not count. */
+  readonly attempt?: number;
   readonly url?: string;
+}
+
+/**
+ * A failed job in which no step failed: it was broken off from outside.
+ *
+ * - `unfinished`: the job is over, but a step never ended. The runner went
+ *   away without reporting it.
+ * - `cancelled`: a step was cancelled in a job that counts as failed. A runner
+ *   that shuts down leaves this, and other things may as well.
+ */
+export interface BrokenOffJob {
+  readonly name: string;
+  readonly step: "unfinished" | "cancelled";
 }
 
 /**
@@ -64,6 +79,12 @@ export interface CiPipelines {
    * that needs a time limit must not wait for the answer beyond it.
    */
   failedLog(repo: RepoRef, runId: string, maxBytes: number, signal?: AbortSignal): Promise<string>;
+  /**
+   * The jobs of a run that were broken off, from the CI system's own record
+   * of their steps and never from what a step printed. A name that several
+   * jobs share is left out. Absent: the CI system has no such record.
+   */
+  brokenOff?(repo: RepoRef, runId: string, signal?: AbortSignal): Promise<BrokenOffJob[]>;
 }
 
 /**

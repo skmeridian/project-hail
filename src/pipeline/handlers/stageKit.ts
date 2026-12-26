@@ -9,6 +9,7 @@ import { ignore, isOutcome, readPr, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
+import type { RoleSettings } from "./ports.js";
 import { finishLostRoundAtStage } from "./fixRecovery.js";
 import { readConsentOrRetry } from "./post.js";
 
@@ -28,8 +29,23 @@ export interface ExternalReviewSetup {
    * again by itself. Absent: every answer arrives as an event.
    */
   readonly unreported?: readonly string[];
+  /** How the chain's `agent` reviewers are run, by reviewer id. Absent: there are none. */
+  readonly agents?: ReadonlyMap<string, ExternalAgentSettings>;
   /** The branches Hail merges into besides the default branch (`merge.base_branches`). Absent: none. */
   readonly baseBranches?: readonly string[];
+}
+
+/** Whether an agent may take a seat next to one it should differ from: never, only when no other can run, or freely. */
+export type DistinctRule = "require" | "prefer" | "off";
+
+/** How Hail runs a local agent on behalf of one external reviewer. */
+export interface ExternalAgentSettings {
+  /** The agents, their rotation and failover, the prompt and the limits: like any role. */
+  readonly role: RoleSettings;
+  /** Differ from the agents whose fix is the reviewed commit. */
+  readonly notFixer: DistinctRule;
+  /** Differ from the agent that did the internal review of the same commit. */
+  readonly notReviewer: DistinctRule;
 }
 
 /**
@@ -44,6 +60,12 @@ export interface StageDeps extends HandlerDeps {
   externalReview(repo: RepoRef): ExternalReviewSetup | null;
   /** Results the host recorded for `agent` reviewers at this head. Absent: no agent reviewer is configured. */
   agentReviews?(threadKey: string, head: string): Promise<readonly AgentReviewRecord[]>;
+  /**
+   * True only with evidence that a person's own account pushed exactly this
+   * commit. A commit's author and committer names are not evidence: whoever
+   * makes the commit chooses them. Absent, or false: not established.
+   */
+  pushedByPerson?(threadKey: string, head: string): Promise<boolean>;
 }
 
 /** An outcome together with the jobs stored with it in one write. */

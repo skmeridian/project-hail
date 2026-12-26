@@ -161,6 +161,7 @@ export const OVERDUE_MS = 300_000;
 const STEPS: Readonly<Record<string, string>> = {
   "run.internal-review": "the review",
   "run.external-review": "the external review",
+  "run.external-agent": "the external review by an agent",
   "run.fixer": "a fix",
   "run.merge": "the check of the merge conditions",
   "run.resolve-conflict": "resolving a conflict",

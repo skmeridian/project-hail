@@ -40,6 +40,7 @@ CREATE OR REPLACE FUNCTION hail_read.known(value text) RETURNS boolean LANGUAGE 
 $$ SELECT value = ANY ('{
 account-busy,
 agent-paused,
+agent-reads-outside,
 all-carried,
 already,
 already-answered,

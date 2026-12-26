@@ -3,6 +3,7 @@ import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/type
 
 import { commandHandler } from "./command.js";
 import type { HandlerDeps } from "./deps.js";
+import { externalAgentHandler } from "./externalAgent.js";
 import { measureHandler } from "./externalLimit.js";
 import { externalReviewHandler } from "./externalReview.js";
 import { createFixHandler } from "./fix.js";
@@ -72,6 +73,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
 
   "run.measure": measureHandler,
   "run.external-review": (deps) => externalReviewHandler(gateDepsOf(deps)),
+  "run.external-agent": stoppableStep((deps) => externalAgentHandler(gateDepsOf(deps))),
   "run.scan": (deps) => scanHandler(gateDepsOf(deps)),
   // The gate decides; its pass is carried out by the merge executor under the same kind.
   "run.merge": (deps) => {
