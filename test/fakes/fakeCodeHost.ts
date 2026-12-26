@@ -1,6 +1,12 @@
 import { RateLimited } from "../../src/forge/types.js";
 import type { Actor, EditState, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
-import type { CheckAnnotation, Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
+import type {
+  BrokenOffJob,
+  CheckAnnotation,
+  Checks,
+  CiPipelines,
+  CiReruns,
+} from "../../src/forge/types.js";
 import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
@@ -477,16 +483,18 @@ export class FakeCodeHost implements CodeHost {
     if (failedLog !== undefined) record.pipelineLogs.set(run.id, failedLog);
   }
 
-  /** Ends every seeded CI run with this id as failed. @returns how often it was started. */
-  failPipeline(repo: RepoRef, id: string): number {
+  /** Counts one more attempt of a run that is over, as when somebody started it again. */
+  addAttempt(repo: RepoRef, runId: string): void {
     const { pipelines } = this.world.repo(repo);
-    let started = 0;
-    for (const [index, run] of pipelines.entries()) {
-      if (run.id !== id) continue;
-      pipelines[index] = { ...run, status: "completed", conclusion: "failure" };
-      started = run.runAttempt ?? 0;
-    }
-    return started;
+    const index = pipelines.findIndex(({ id }) => id === runId);
+    const run = pipelines[index];
+    if (run === undefined) throw new Error(`no run ${runId}`);
+    pipelines[index] = { ...run, status: "completed", attempt: (run.attempt ?? 1) + 1 };
+  }
+
+  /** Says which jobs of a run were broken off, as the CI system records it. */
+  setBrokenOff(repo: RepoRef, runId: string, jobs: readonly BrokenOffJob[]): void {
+    this.world.repo(repo).brokenOffJobs.set(runId, jobs);
   }
 
   /** Turns the merge queue on for a base branch. */

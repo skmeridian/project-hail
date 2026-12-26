@@ -1,0 +1,1 @@
+Added: `forges.<id>.allow_ci_reruns` (GitHub only, off by default) lets Hail start the failed jobs of a run again after a merge queue dropped a pull request for a reason outside the code. `hail config check` says when it is off.
