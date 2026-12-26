@@ -1,0 +1,1 @@
+Added: `hail runs [<pr>]` lists agent runs, those still going first, with the last sign of life, the tool the agent is waiting for and how a run ended. `hail log <run or pr> [--follow]` shows the log of a run on the host that ran it.

@@ -78,7 +78,7 @@ async function scene(
   return {
     ...{ h, pr, key, fact },
     run: async (payload = { headSha: pr.headSha, unpushedSha: COMMIT }) => {
-      await h.store.supersedeQueued(key, "test");
+      await h.store.supersedeQueued(key, "test", ["run.merge", "run.notice"]);
       const { job, queued } = await h.run(h.jobFor("run.merge", pr.ref, payload, "unpushed"));
       return { reason: job.outcome?.reason, queued: queued.map(({ kind }) => kind) };
     },
@@ -177,6 +177,31 @@ describe("the gate at a commit that was not pushed", () => {
     assert.deepEqual([row?.outcome, row?.resolvedByFix], ["would-not-merge", 0]);
   });
 
+  it("a fix measured on the pushed head answers its thread only when this commit has a review", async () => {
+    for (const reviewed of [true, false]) {
+      const s = await scene((h) => {
+        const need = reviewed ? "required" : "off";
+        const reviews = { internalReview: need, externalReview: need } as const;
+        h.gateConfig = { ...h.gateConfig, ...reviews, allowUnreviewed: !reviewed };
+      });
+      const body = `Fixed in ${"b".repeat(40)}. Test: test/a.test.ts`;
+      const { id } = s.h.host.addThread(s.pr.ref, {
+        resolved: true,
+        replies: [{ author: BOT, body, published: true }],
+      });
+      await s.fact("fix-verified", `${id}:${"b".repeat(40)}`, {
+        ...{ commit: "b".repeat(40), test: "test/a.test.ts", head: s.pr.headSha },
+      });
+      await s.run();
+      const reasons = (await s.row())?.because.map(({ reason }) => reason);
+      assert.deepEqual(
+        reasons,
+        reviewed ? [] : ["threads-unanswered"],
+        "a later commit may undo it",
+      );
+    }
+  });
+
   it("findings a person's instruction covers count as passed, and the record says why", async () => {
     const s = await scene(undefined, "changes");
     await s.run();
@@ -230,6 +255,16 @@ describe("the gate at a commit that was not pushed", () => {
         assert.equal((await s.row())?.outcome, "would-merge-if", `${read} ${kind}`);
       }
     }
+  });
+
+  it("a command nobody handled yet is no decision: its job is queued, and this one comes back", async () => {
+    const s = await scene();
+    s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:retry");
+    assert.deepEqual(await s.run(), { reason: "new-comments", queued: ["run.merge", "comment"] });
+    assert.equal(await s.row(), null);
+    s.h.clock.advance(61 * 60_000);
+    await s.run();
+    assert.equal((await s.row())?.outcome, "undecided", "it does not come back for ever");
   });
 
   it("a head that moved or a repository that went live leaves the commit behind", async () => {
@@ -329,10 +364,11 @@ describe("the gate at a commit that was not pushed", () => {
         s.h.host.addThread(s.pr.ref, { author: "mona", body: "Please explain." });
         return s;
       },
-      "pending-instruction": () =>
-        scene((h) =>
-          Object.assign(h.stage.facts, { pendingInstruction: () => Promise.resolve(true) }),
-        ),
+      "pending-instruction": async () => {
+        const s = await scene();
+        await s.h.store.enqueue(s.h.jobFor("run.fixer", s.pr.ref));
+        return s;
+      },
       "checks-green": () => scene(),
       "secrets-clean": () => scene((h) => (h.world.secrets = "blocked")),
       "vulns-within-policy": () => scene(),

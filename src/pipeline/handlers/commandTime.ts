@@ -17,6 +17,9 @@ import { recordFact, standingRow } from "./effect.js";
 
 /** Effect kind: a time of the code host at which the pull request was at a head. Key and head = the commit, detail `{ at }`. */
 export const HEAD_AT_EFFECT = "head-at";
+/** Effect kind: when the newest `unhold` that was handled and allowed was written. One row per thread, detail `{ at }`. */
+export const UNHOLD_AT_EFFECT = "unhold-at";
+const NEWEST = "newest";
 /** Shortest commit name a command may give, as in `bot:approve 1a2b3c4`. */
 export const MIN_COMMIT_CHARS = 7;
 
@@ -111,6 +114,45 @@ export function namesHead(named: readonly string[], head: string): boolean {
   return named.every(
     (commit) => commit.length >= MIN_COMMIT_CHARS && head.toLowerCase().startsWith(commit),
   );
+}
+
+/** When the newest allowed `unhold` of a thread was written; null when there was none. */
+async function newestUnhold(
+  deps: Pick<HandlerDeps, "effects">,
+  threadKey: string,
+): Promise<number | null> {
+  const at = (await deps.effects.get(threadKey, UNHOLD_AT_EFFECT, NEWEST))?.detail?.["at"];
+  return typeof at === "string" ? timeOf(at) : null;
+}
+
+/**
+ * Remembers an `unhold` that was allowed, by when it was written. An older one
+ * than the one known changes nothing, nor does one without a time.
+ */
+export async function noteUnhold(
+  deps: Pick<HandlerDeps, "effects">,
+  threadKey: string,
+  comment: Comment,
+): Promise<void> {
+  const written = writtenAt(comment);
+  const known = await newestUnhold(deps, threadKey);
+  if (written === null || (known !== null && known >= written.getTime())) return;
+  await deps.effects.confirm(threadKey, UNHOLD_AT_EFFECT, NEWEST, { at: written.toISOString() });
+}
+
+/**
+ * Whether the hold that `comment` asks for was over before Hail recorded it:
+ * an allowed `unhold` is newer. False when a time is not known or both are
+ * equal, so the hold counts then.
+ */
+export async function liftedAlready(
+  deps: Pick<HandlerDeps, "effects">,
+  threadKey: string,
+  comment: Comment,
+): Promise<boolean> {
+  const written = writtenAt(comment);
+  const lifted = await newestUnhold(deps, threadKey);
+  return written !== null && lifted !== null && written.getTime() < lifted;
 }
 
 /**
