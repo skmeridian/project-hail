@@ -6,11 +6,14 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 import { toAuthzOptions } from "../../src/cli/compose/access.js";
+import { fixedConfig } from "../../src/cli/compose/configNow.js";
 import { composeHandlerDeps } from "../../src/cli/compose/handlerDeps.js";
+import { JobModes } from "../../src/cli/compose/jobModes.js";
 import { checkConfig } from "../../src/config/check.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { configFor } from "../../src/config/resolve.js";
 import { commands as commandWords } from "../../src/config/schema/policy.js";
+import { MemoryLogger } from "../fakes/logger.js";
 import { createHarness } from "../pipeline/handlers/harness.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -85,6 +88,7 @@ describe("docs/coexistence.md, beside another bot", () => {
     const { deps } = createHarness({ host: { forgeId: "main" } });
     const composed = composeHandlerDeps({
       config,
+      modes: new JobModes(config, fixedConfig(config), new MemoryLogger()),
       forges: deps.forges,
       stores: deps,
       ownership: { owner: () => Promise.resolve(null) },

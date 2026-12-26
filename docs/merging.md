@@ -228,7 +228,10 @@ For `squash` and `merge`, the title and body come from operator-written template
 - The message is built from trusted fields only. The pull request title is used only when its last editor is trusted; otherwise `{title}` becomes `Merge pull request #<n>`.
 - Every substituted value is forced onto a single line, so no field can add a trailer or a paragraph.
 - An unknown placeholder or a malformed trailer is a refusal, not text passed through.
-- No code-host adapter sends this message yet: until one does, the code host writes its own default message. By default GitHub builds the message of a squash merge from the title and message of a single commit, or from the pull request title and the list of commits. Text from commit messages then reaches the base branch. The repository's settings on GitHub can limit it to the pull request title.
+- The body is never empty: without a template it is `Head commit: <id>`. Both parts pass the outbound guard, which removes secrets.
+- Hail sends the message to GitHub. The other adapters send none yet, so the code host writes its own.
+- **A merge queue takes no message.** GitHub then writes its default one. For a squash merge that is, unless the repository's settings say otherwise, the title and message of a single commit, or the pull request title and the list of commits. Text from commit messages then reaches the base branch without a check. Set the default for squash merges on GitHub to the pull request title. `hail config check` warns when templates are set together with `merge.mode: queue`.
+- With `rebase` the commits themselves reach the base branch, with their own messages.
 
 ### Deleting the branch
 
@@ -239,7 +242,7 @@ With `merge.delete_branch`, the head branch is deleted after a confirmed merge. 
 - **one of these could not be read**;
 - it belongs to a fork;
 - it is the base branch, is listed in `merge.base_branches` (exact names) or matches `merge.protected_branches`;
-- it no longer points at the merged commit, because somebody pushed after the merge.
+- it no longer points at the merged commit, because somebody pushed after the merge. On GitHub and Azure DevOps the request itself names the commit, so a push in the last instant is safe too. On the other code hosts Hail reads the branch right before it.
 
 Keeping a branch never blocks the merge. The log says why it stayed (`merge.branch`, `reason`).
 
