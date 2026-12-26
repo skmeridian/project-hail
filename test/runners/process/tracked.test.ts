@@ -76,6 +76,20 @@ describe("withTrackedProcess", () => {
     assert.ok(log.events.some(({ name }) => name === "process.kill-failed"));
   });
 
+  it("tells the owner of the directories when a process may still be there", async () => {
+    const { host, deps } = setup();
+    let told = 0;
+    const onLeft = (): void => {
+      told += 1;
+    };
+    await withTrackedProcess({ ...deps, onLeft }, spec, { owner }, () => Promise.resolve(1));
+    assert.equal(told, 0, "that one is gone");
+    host.onSpawn = (spawned) => spawned.end({ exitCode: null, killFailed: true });
+    const fails = () => Promise.reject(new Error("the job was stopped"));
+    await assert.rejects(withTrackedProcess({ ...deps, onLeft }, spec, { owner }, fails));
+    assert.equal(told, 1);
+  });
+
   it("starts nothing when the ledger cannot record the process", async () => {
     const { host, ledger, deps } = setup();
     ledger.failNextRegister = new Error("database unavailable");
@@ -117,7 +131,10 @@ describe("withTrackedProcess", () => {
     const known = setup();
     const inspect = (pid: number) => Promise.resolve({ pid, generation: "ticks:77" });
     await withTrackedProcess({ ...known.deps, inspect }, spec, { owner }, () => {
-      assert.equal(known.ledger.rows.get("res-1")?.generation, "ticks:77");
+      const row = known.ledger.rows.get("res-1");
+      assert.equal(row?.generation, "ticks:77");
+      const starter = { pid: process.pid, generation: "ticks:77" };
+      assert.deepEqual(known.ledger.intents[0]?.meta, { starter });
       return Promise.resolve(null);
     });
 

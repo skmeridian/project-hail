@@ -11,6 +11,7 @@ describe("onOutputError", () => {
     for (const argv of [
       ["decisions", "--json"],
       ["breaker", "list"],
+      ["log", "7"],
       ["worker", "--help"],
       ["--help"],
       [],
@@ -19,8 +20,9 @@ describe("onOutputError", () => {
     }
   });
 
-  it("does not hide another error, nor a worker that nobody hears", () => {
+  it("does not hide another error, nor a command that would go on unheard", () => {
     assert.throws(() => onOutputError(["decisions"])(full), full);
     assert.throws(() => onOutputError(["worker", "--mode", "loop"])(closed), closed);
+    assert.throws(() => onOutputError(["log", "7", "--follow"])(closed), closed);
   });
 });

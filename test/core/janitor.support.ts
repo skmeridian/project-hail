@@ -106,6 +106,7 @@ export function input(
     now: NOW,
     host: HOST,
     resources: [],
+    openRuns: new Map(),
     owners: { readable: true, live: new Set((live ?? []).map(ownerKey)) },
     hosts: [],
     measured: new Map(),

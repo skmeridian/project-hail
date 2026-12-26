@@ -6,7 +6,7 @@ export const KNOWN_TOOLS: ReadonlySet<string> = new Set([
   ...["Agent", "Bash", "BashOutput", "Edit", "Glob", "Grep", "KillShell", "MultiEdit"],
   ...["NotebookEdit", "Read", "Skill", "Task", "TodoWrite", "WebFetch", "WebSearch", "Write"],
   // Codex
-  ...["command_execution", "file_change", "mcp_tool_call", "web_search"],
+  ...["command_execution", "exec", "file_change", "mcp_tool_call", "web_search"],
   // Grok
   ...["grep", "list_dir", "read_file", "run_terminal_cmd", "run_terminal_command"],
   ...["search_replace", "write"],

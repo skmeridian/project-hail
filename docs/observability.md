@@ -31,7 +31,7 @@ Hail logs structured events, one JSON object per line, to standard output. Stand
 - `level` is `info`, `warn` or `error` and is derived from the last segment of the event name, so it cannot disagree with it.
 - Every value is redacted before any sink sees it. Secret-shaped text is replaced by `[REDACTED:<kind>]`, and a string stored under a field whose name says it holds a credential (`token`, `password`, `authorization`, `api_key` and similar) is replaced whatever it looks like.
 
-**A repository that sends events but is not in the configuration** is never acted on, and never silent: each event is logged once as `repo.unconfigured.warn` with `forge` and `repo`. `hail serve` answers such a delivery with 200 and stores nothing; it takes the event in only when the code host's id of the repository is known from before, as after a rename, and leaves the decision to the worker. An event that the worker drops is also counted in `hail_unconfigured_repo_events_total`; `hail serve` counts nothing, so alert on the log event. It means a missing or misspelt entry under `repos`, or a webhook set for more repositories than intended.
+**A repository that sends events but is not in the configuration** is never acted on, and never silent: each event is logged once as `repo.unconfigured.warn` with `forge` and `repo`. `hail serve` first looks the repository up in the configuration file as it is now (`config.reread` says that the list changed, `config.reread-failed.warn` that the file cannot be used, and then the answer is 503). A repository that is not there either is answered with 200, and nothing is stored; it takes the event in only when the code host's id of the repository is known from before, as after a rename, and leaves the decision to the worker. An event that the worker drops is also counted in `hail_unconfigured_repo_events_total`; `hail serve` counts nothing, so alert on the log event. It means a missing or misspelt entry under `repos`, or a webhook set for more repositories than intended.
 
 **A notice that could not be posted** gets no notice of its own, so the pull request stopped and says nothing. It is logged as `notice.failed` with `thread_key`, `job_id`, `reason` (why the notice job failed), `notice` and `stopped_because` (what it would have said), and counted in `hail_notices_failed_total`. Alert on that counter, and tell the people on that pull request yourself.
 
@@ -48,42 +48,44 @@ A sink that fails is skipped; logging never fails the work being logged.
 
 All metrics start with `hail_`. Counters end in `_total`. Durations are in seconds and sizes in bytes. Histograms have fixed buckets, declared with the metric in [`src/observability/catalogue.ts`](../src/observability/catalogue.ts), which is the source of this table.
 
-| Metric                                | Type      | Labels                                 | Meaning                                                                                                                                                    |
-| ------------------------------------- | --------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hail_jobs_total`                     | counter   | `kind`, `outcome`                      | Jobs finished, by job kind and typed outcome.                                                                                                              |
-| `hail_job_duration_seconds`           | histogram | `kind`, `outcome`                      | Time from claim to finish of a job.                                                                                                                        |
-| `hail_queue_depth`                    | gauge     | `kind`, `state`                        | Jobs in the queue, by kind and state (queued or claimed). Read from the database.                                                                          |
-| `hail_queue_oldest_age_seconds`       | gauge     | `kind`                                 | Age of the oldest runnable queued job of a kind. Read from the database.                                                                                   |
-| `hail_queue_oldest_lease_age_seconds` | gauge     | none                                   | Time since the least recent heartbeat among claimed jobs. Read from the database.                                                                          |
-| `hail_parked_threads`                 | gauge     | `reason`                               | Pull request threads waiting for an event, by wait reason. Read from the database.                                                                         |
-| `hail_webhook_deliveries_total`       | counter   | `forge`, `result`                      | Webhook deliveries handled by ingest, by forge and result.                                                                                                 |
-| `hail_unconfigured_repo_events_total` | counter   | none                                   | Jobs ended because their repository is not in the configuration. The log event repo.unconfigured.warn names it.                                            |
-| `hail_agent_runs_total`               | counter   | `runner`, `role`, `result`             | Agent runs finished, by runner, role and result.                                                                                                           |
-| `hail_agent_run_duration_seconds`     | histogram | `runner`, `role`, `result`             | Wall-clock time of an agent run.                                                                                                                           |
-| `hail_tokens_total`                   | counter   | `runner`, `role`, `model`, `direction` | Model tokens used, by runner, role, model and direction (input or output).                                                                                 |
-| `hail_cost_usd_total`                 | counter   | `runner`, `role`, `model`              | Model cost in US dollars as reported or estimated, by runner, role and model.                                                                              |
-| `hail_ai_calls_skipped_total`         | counter   | `reason`                               | Model calls avoided because a rule decided, by reason.                                                                                                     |
-| `hail_budget_utilisation_ratio`       | gauge     | `scope`, `unit`                        | Highest spend divided by limit among the budgets of a scope kind and unit (1 means exhausted).                                                             |
-| `hail_budget_exhaustions_total`       | counter   | `scope`, `action`                      | Budget or provider exhaustion events, by scope kind and the action taken.                                                                                  |
-| `hail_breakers_open`                  | gauge     | `scope`, `reason`                      | Open breakers pausing agent work, by scope kind and reason. Read from the database.                                                                        |
-| `hail_gate_blocks_total`              | counter   | `reason`                               | Merge gate evaluations that blocked, by the first blocking reason.                                                                                         |
-| `hail_merges_total`                   | counter   | `mode`, `result`                       | Merge attempts, by merge mode and result.                                                                                                                  |
-| `hail_merge_queue_not_left_total`     | counter   | `reason`                               | Looks at which Hail's entry was still in the merge queue although it must leave, by reason. Growing means a pull request may merge after a stop or a hold. |
-| `hail_time_to_merge_seconds`          | histogram | none                                   | Time from opt-in to merge of a pull request.                                                                                                               |
-| `hail_rounds_per_pr`                  | histogram | `result`                               | Review and fix rounds a pull request took before it merged or stopped.                                                                                     |
-| `hail_check_waits_total`              | counter   | `result`                               | Waits for required checks that ended, by result.                                                                                                           |
-| `hail_check_wait_duration_seconds`    | histogram | `result`                               | Time a thread waited for required checks.                                                                                                                  |
-| `hail_security_findings_total`        | counter   | `source`, `rule`, `severity`           | Security gate findings, by source (secret, vulnerability or risky-change), rule id and severity.                                                           |
-| `hail_forge_requests_total`           | counter   | `forge`, `status_class`                | Code-host API requests, by forge and status class (2xx, 3xx, 4xx, 5xx or error).                                                                           |
-| `hail_forge_rate_limit_remaining`     | gauge     | `forge`, `resource`                    | Requests left in the code host's current rate-limit window, by forge and limit bucket.                                                                     |
-| `hail_janitor_removals_total`         | counter   | `kind`                                 | Resources removed by the janitor, by resource kind.                                                                                                        |
-| `hail_janitor_bytes_freed_total`      | counter   | `kind`                                 | Bytes freed by the janitor, by resource kind.                                                                                                              |
-| `hail_resources`                      | gauge     | `kind`, `state`                        | Resources in the ledger that are not yet released, by kind and state. Read from the database.                                                              |
-| `hail_resource_bytes`                 | gauge     | `kind`                                 | Disk space used by this host's resources at the last janitor measurement, by resource kind.                                                                |
-| `hail_disk_free_bytes`                | gauge     | none                                   | Free bytes on the volume holding this host's work root.                                                                                                    |
-| `hail_notices_total`                  | counter   | `kind`                                 | Notices posted to pull requests, by notice kind.                                                                                                           |
-| `hail_notices_failed_total`           | counter   | `reason`                               | Notice jobs that failed, by reason. Not zero means a pull request stopped and nobody was told there.                                                       |
-| `hail_metrics_rejected_total`         | counter   | `reason`                               | Samples or labels the metrics registry refused, by reason. Not zero means an instrumentation bug.                                                          |
+| Metric                                | Type      | Labels                                 | Meaning                                                                                                                                                               |
+| ------------------------------------- | --------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hail_repositories`                   | gauge     | `write_mode`                           | Repositories this process serves, by write mode (live or shadow). In shadow mode Hail writes nothing to the code host.                                                |
+| `hail_jobs_total`                     | counter   | `kind`, `outcome`                      | Jobs finished, by job kind and typed outcome.                                                                                                                         |
+| `hail_job_duration_seconds`           | histogram | `kind`, `outcome`                      | Time from claim to finish of a job.                                                                                                                                   |
+| `hail_queue_depth`                    | gauge     | `kind`, `state`                        | Jobs in the queue, by kind and state (queued or claimed). Read from the database.                                                                                     |
+| `hail_queue_oldest_age_seconds`       | gauge     | `kind`                                 | Age of the oldest runnable queued job of a kind. Read from the database.                                                                                              |
+| `hail_queue_oldest_lease_age_seconds` | gauge     | none                                   | Time since the least recent heartbeat among claimed jobs. Read from the database.                                                                                     |
+| `hail_parked_threads`                 | gauge     | `reason`                               | Pull request threads waiting for an event, by wait reason. Read from the database.                                                                                    |
+| `hail_webhook_deliveries_total`       | counter   | `forge`, `result`                      | Webhook deliveries handled by ingest, by forge and result.                                                                                                            |
+| `hail_unconfigured_repo_events_total` | counter   | none                                   | Jobs ended because their repository is not in the configuration. The log event repo.unconfigured.warn names it.                                                       |
+| `hail_agent_runs_total`               | counter   | `runner`, `role`, `result`             | Agent runs finished, by runner, role and result.                                                                                                                      |
+| `hail_agent_run_duration_seconds`     | histogram | `runner`, `role`, `result`             | Wall-clock time of an agent run.                                                                                                                                      |
+| `hail_tokens_total`                   | counter   | `runner`, `role`, `model`, `direction` | Model tokens used, by runner, role, model and direction (input or output).                                                                                            |
+| `hail_cost_usd_total`                 | counter   | `runner`, `role`, `model`              | Model cost in US dollars as reported or estimated, by runner, role and model.                                                                                         |
+| `hail_ai_calls_skipped_total`         | counter   | `reason`                               | Model calls avoided because a rule decided, by reason.                                                                                                                |
+| `hail_budget_utilisation_ratio`       | gauge     | `scope`, `unit`                        | Highest spend divided by limit among the budgets of a scope kind and unit (1 means exhausted).                                                                        |
+| `hail_budget_exhaustions_total`       | counter   | `scope`, `action`                      | Budget or provider exhaustion events, by scope kind and the action taken.                                                                                             |
+| `hail_breakers_open`                  | gauge     | `scope`, `reason`                      | Open breakers pausing agent work, by scope kind and reason. Read from the database.                                                                                   |
+| `hail_repositories_held`              | gauge     | none                                   | Served names that now belong to another repository and wait for `hail repo confirm`.                                                                                  |
+| `hail_gate_blocks_total`              | counter   | `reason`                               | Merge gate evaluations that blocked, by the first blocking reason.                                                                                                    |
+| `hail_merges_total`                   | counter   | `mode`, `result`                       | Merge attempts, by merge mode and result.                                                                                                                             |
+| `hail_merge_queue_not_left_total`     | counter   | `reason`                               | Looks at which Hail's entry was still in the merge queue although it must leave, by reason. Growing means a pull request may merge after a stop or a hold.            |
+| `hail_time_to_merge_seconds`          | histogram | none                                   | Time from opt-in to merge of a pull request.                                                                                                                          |
+| `hail_rounds_per_pr`                  | histogram | `result`                               | Review and fix rounds a pull request took before it merged or stopped.                                                                                                |
+| `hail_check_waits_total`              | counter   | `result`                               | Waits for required checks that ended, by result.                                                                                                                      |
+| `hail_check_wait_duration_seconds`    | histogram | `result`                               | Time a thread waited for required checks.                                                                                                                             |
+| `hail_security_findings_total`        | counter   | `source`, `rule`, `severity`           | Security gate findings, by source (secret, vulnerability or risky-change), rule id and severity. A vulnerability has no rule id: its id comes from an outside report. |
+| `hail_forge_requests_total`           | counter   | `forge`, `status_class`                | Code-host API requests, by forge and status class (2xx, 3xx, 4xx, 5xx or error).                                                                                      |
+| `hail_forge_rate_limit_remaining`     | gauge     | `forge`, `resource`                    | Requests left in the code host's current rate-limit window, by forge and limit bucket.                                                                                |
+| `hail_janitor_removals_total`         | counter   | `kind`                                 | Resources removed by the janitor, by resource kind.                                                                                                                   |
+| `hail_janitor_bytes_freed_total`      | counter   | `kind`                                 | Bytes freed by the janitor, by resource kind.                                                                                                                         |
+| `hail_resources`                      | gauge     | `kind`, `state`                        | Resources in the ledger that are not yet released, by kind and state. Read from the database.                                                                         |
+| `hail_resource_bytes`                 | gauge     | `kind`                                 | Disk space used by this host's resources at the last janitor measurement, by resource kind.                                                                           |
+| `hail_disk_free_bytes`                | gauge     | none                                   | Free bytes on the volume holding this host's work root.                                                                                                               |
+| `hail_notices_total`                  | counter   | `kind`                                 | Notices posted to pull requests, by notice kind.                                                                                                                      |
+| `hail_notices_failed_total`           | counter   | `reason`                               | Notice jobs that failed, by reason. Not zero means a pull request stopped and nobody was told there.                                                                  |
+| `hail_metrics_rejected_total`         | counter   | `reason`                               | Samples or labels the metrics registry refused, by reason. Not zero means an instrumentation bug.                                                                     |
 
 ### Label values
 
@@ -120,11 +122,12 @@ The push exporter for any OpenTelemetry-compatible receiver. On each flush it po
 - Values are cumulative per process. Give every reporting process its own `service.instance.id` resource attribute, or a backend will see one series reset again and again.
 - The exporter follows the client rules of the [OTLP specification](https://opentelemetry.io/docs/specs/otlp/) (version 1.12.0, checked on 2026-12-24): `POST` with `Content-Type: application/json`; a 200 is success, and a partial success is reported, not retried; 408, 429, 502, 503 and 504 are retried, honouring `Retry-After` up to a cap; anything else is final. The default is two tries per flush.
 - Request headers (for example an authorization header) come from configuration and are never logged, and neither is the URL.
+- A failed push is logged as `otlp.export.failed` at the first failure and `otlp.export.recovered` when a push succeeds again, not at every try.
 - Not implemented: gzip request bodies, the binary protobuf encoding, delta temporality and exponential histograms.
 
 ### StatsD and DogStatsD
 
-A push-per-event exporter over UDP. Each accepted sample becomes a line; lines are packed into datagrams of at most 1432 bytes by default and sent when a datagram is full and on flush.
+A push-per-event exporter over UDP. Each accepted sample becomes a line; lines are packed into datagrams of at most 1432 bytes by default and sent when a datagram is full and on flush. `prefix` replaces the leading `hail` of each name.
 
 | Metric type | DogStatsD                           | Plain StatsD                          |
 | ----------- | ----------------------------------- | ------------------------------------- |
@@ -189,22 +192,39 @@ Tracing is optional and off by default. When it is on, each job is one trace: th
 
 ## The log of an agent run
 
-A worker writes a log for every agent run, line by line while the agent works. Read it to see whether a run is hung or busy, and why it ended. The path is in the database (`agent_run.transcript_path`):
+A worker writes a log for every agent run, line by line while the agent works. Read it to see whether a run is hung or busy, and why it ended.
+
+```console
+$ hail runs
+3f2a9c1e  octo-org/widgets#12  fix     alpha  2031-03-04 09:10 UTC  running Bash for 8 min; no sign for 8 min, is ended after 20 min
+b81d04f7  octo-org/widgets#9   review  beta   2031-03-04 08:55 UTC  ended after 6 min: exited
+$ hail log 12 --follow
+```
+
+`hail runs [<pr>]` lists the runs that are still going first, then the latest, on every host: it reads the database only. Two times tell hung from busy:
+
+- **"running `Bash` for 8 min"**: the agent waits for a tool. A long test or install looks like this, and most agents print nothing meanwhile. `hail log` shows the command. A tool Hail does not know is called `other` here; the log has its name.
+- **"no sign for 9 min"** without a tool: the agent itself is silent. That is the suspicious one.
+
+`hail log <run or pull request> [--follow]` prints the last lines of the log (`--lines`), on the host that ran the agent; on another host it says where the log is. Control characters are shown as `?`, so nothing an agent printed can steer your terminal.
+
+The path is in the database (`agent_run.transcript_path`):
 
 `<workspace.host_root>/transcripts/<pull request>/<start time>-<role>-<id>.log`
 
 **What it holds.** Every line starts with the time.
 
-| Line                  | Meaning                                                                                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `# hail transcript`   | The run, pull request, runner, role, model, effort, head commit, workspace and a hash of the prompt. Never the prompt itself                                             |
-| `say`, `think`        | What the agent said, shortened                                                                                                                                           |
-| `tool`, `tool-result` | A tool call when it starts, and when it ends with how long it took. The output is shortened                                                                              |
-| `usage`               | Tokens, as the agent reports them                                                                                                                                        |
-| `stdout`, `stderr`    | Output Hail does not understand                                                                                                                                          |
-| `answer`              | The final answer                                                                                                                                                         |
-| `still-open`          | The tool call the agent was still waiting for when the run ended                                                                                                         |
-| `# end`               | How the run ended: `ended=` with `exited`, `time-limit`, `silent`, `silent-after-answer`, `loop`, `stopped` or `not-started`, the exit code, the duration and the tokens |
+| Line                  | Meaning                                                                                                                                                                                                        |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `# hail transcript`   | The run, job, pull request, runner, role, model, effort, head commit, workspace, a hash of the prompt, and the free disk and memory at the start. Never the prompt itself                                      |
+| `say`, `think`        | What the agent said, shortened                                                                                                                                                                                 |
+| `tool`, `tool-result` | A tool call when it starts, and when it ends with how long it took, the size of its output and, where the agent reports it, the exit code. The output is shortened                                             |
+| `usage`               | Tokens, as the agent reports them                                                                                                                                                                              |
+| `stdout`, `stderr`    | Output Hail does not understand                                                                                                                                                                                |
+| `answer`              | The final answer                                                                                                                                                                                               |
+| `process`             | Only when Hail ended the run for its silence: each process of the agent with its name and the processor time it had used, children indented. Never a command line. On Windows it can be 30 seconds old         |
+| `still-open`          | The tool call the agent was still waiting for when the run ended                                                                                                                                               |
+| `# end`               | How the run ended: `ended=` with `exited`, `time-limit`, `silent`, `silent-after-answer`, `loop`, `stopped` or `not-started`, the exit code, the duration, the tokens, and the free disk and memory at the end |
 
 A log without an `# end` line belongs to a run that is still going, or whose worker was killed. What was written until then stays.
 
@@ -212,9 +232,9 @@ A log without an `# end` line belongs to a run that is still going, or whose wor
 
 **Who can read it.** The files are created with access for the operating-system account of the worker only (on Windows the permissions of the directory apply), outside every directory an agent is given. An agent that runs without a sandbox under the same account can reach them; see [threat-model.md](threat-model.md). Nothing of a log is ever posted to the pull request.
 
-**How long it stays.** Three days, and all logs together at most 1 GB, oldest first: [`cleanup.transcripts`](configuration.md#cleanup). The log of a run that is still going is never removed. A log lives on the disk of the worker that ran the agent: when a container's disk goes, its logs go too.
+**How long it stays.** Three days, and all logs together at most 1 GB, oldest first: [`cleanup.transcripts`](configuration.md#cleanup). The log of a run that is still going is never removed. On each worker, the newest log of a pull request stays as long as the pull request is open, however old it is, but not beyond the total size, and not longer than the run is on record ([`retention.agent_runs`](configuration.md), 30 days). A log lives on the disk of the worker that ran the agent: when a container's disk goes, its logs go too.
 
-A log that cannot be written never stops a run. The worker then logs `agent.transcript-failed` once.
+A log that cannot be written never stops a run. The worker then logs `agent.transcript-failed` once. The lines are lost; when writing works again, for example after a full disk, the log goes on and says how many are missing.
 
 ## Dashboards, alerts and other backends
 

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { Db, Queryable } from "./db.js";
-import type { LostRunMarker } from "./janitorRun.js";
+import type { LostRunMarker, OpenRunReader } from "./janitorRun.js";
 import { writeState } from "./stateRows.js";
 import type { StateStoreOptions } from "./stateRows.js";
 import type {
@@ -71,10 +71,35 @@ function toRecord(row: AgentRunRow): AgentRunRecord {
   };
 }
 
-/** Whether the account has a free place, under a lock that lasts until the transaction ends. */
+/**
+ * SQL: true for a run `r` that nobody supervises any more. Its own heartbeat
+ * is older than `$n` seconds AND the job claim it was started under is gone
+ * or equally silent. A quiet agent sends no heartbeat for a long time, so its
+ * worker's claim alone keeps the run alive. A later claim of the same job is
+ * another attempt with its own run and does not.
+ */
+const unsupervised = (n: number): string => {
+  const limit = `now() - make_interval(secs => $${String(n)})`;
+  return `(r.heartbeat_at < ${limit} AND NOT EXISTS (
+     SELECT 1 FROM job j
+     WHERE j.id::text = r.job_id AND j.state = 'claimed' AND j.claimed_at <= r.started_at
+       AND j.heartbeat_at >= ${limit}))`;
+};
+
+/**
+ * Whether the account has a free place, under a lock that lasts until the
+ * transaction ends.
+ *
+ * A run holds its place while a worker supervises it, and in any case while
+ * the ledger has a process of it that is not known to have ended: an agent
+ * outlives a worker that is killed and goes on using the sign-in. The time the
+ * row was given bounds that, so a host that never comes back frees the place
+ * too. It is counted from the start of the run on the database's clock: the
+ * row's own times are the worker's, whose clock may be wrong.
+ */
 async function hasRoom(
   tx: Queryable,
-  { account, maxRuns, everyHost }: AccountPlace,
+  { account, maxRuns, everyHost, leaseMs }: AccountPlace,
   host: string,
   ownId: string,
 ): Promise<boolean> {
@@ -82,9 +107,13 @@ async function hasRoom(
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`account:${account}`]);
   // Not the run itself: a start that is sent again after a lost answer finds its own row.
   const { rows } = await tx.query<{ taken: number }>(
-    `SELECT count(*)::int AS taken FROM agent_run
-     WHERE account = $1 AND finished_at IS NULL AND id <> $2 AND ($3::text IS NULL OR host = $3)`,
-    [account, ownId, everyHost ? null : host],
+    `SELECT count(*)::int AS taken FROM agent_run r
+     WHERE account = $1 AND id <> $2 AND ($3::text IS NULL OR host = $3)
+       AND ((finished_at IS NULL AND NOT ${unsupervised(4)})
+         OR r.id IN (SELECT p.owner_id FROM resource p
+                     WHERE p.kind = 'process' AND p.owner_kind = 'run' AND p.state <> 'released'
+                       AND r.started_at + (p.expires_at - p.created_at) > now()))`,
+    [account, ownId, everyHost ? null : host, Math.ceil(leaseMs / 1000)],
   );
   return (rows[0]?.taken ?? maxRuns) < maxRuns;
 }
@@ -101,7 +130,7 @@ async function hasRoom(
  * ownership lease must still be able to say its process has ended, or the
  * janitor would take the run's resources for live ones for ever.
  */
-export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
+export class PgAgentRunStore implements AgentRunStore, LostRunMarker, OpenRunReader {
   constructor(
     private readonly db: Db,
     private readonly options: StateStoreOptions,
@@ -119,8 +148,8 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
 
   /**
    * Records a run. With a place, its account is locked until the row is
-   * committed, so the count cannot be out of date. A run whose host died holds
-   * its place until {@link markLost} ends it.
+   * committed, so the count cannot be out of date. A run whose worker died holds
+   * its place for one lease, and while its agent may still run.
    */
   private async insert(
     run: NewAgentRun,
@@ -198,11 +227,8 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
   }
 
   /**
-   * Ends, as `lost`, the runs nobody supervises any more: the run's own
-   * heartbeat is older than `staleSeconds` AND the job claim it was started
-   * under is gone or equally silent. A quiet agent sends no heartbeat for a
-   * long time, so its worker's claim alone keeps the run alive. A later claim
-   * of the same job is another attempt with its own run and does not.
+   * Ends, as `lost`, the runs nobody has supervised for `staleSeconds`
+   * ({@link unsupervised}).
    *
    * One statement on the database clock: a heartbeat that arrives first
    * wins. Not fenced, for the reason `finish` is not, and because the janitor
@@ -212,17 +238,28 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
     const result = await this.db.retry("replay-safe", () =>
       this.db.query<{ id: string }>(
         `UPDATE agent_run r SET state = 'lost', failure = 'host-gone', finished_at = now()
-         WHERE r.finished_at IS NULL
-           AND r.heartbeat_at < now() - make_interval(secs => $1)
-           AND NOT EXISTS (
-             SELECT 1 FROM job j
-             WHERE j.id::text = r.job_id AND j.state = 'claimed' AND j.claimed_at <= r.started_at
-               AND j.heartbeat_at >= now() - make_interval(secs => $1))
+         WHERE r.finished_at IS NULL AND ${unsupervised(1)}
          RETURNING r.id`,
         [staleSeconds],
       ),
     );
     return result.rows.map((row) => row.id);
+  }
+
+  async openRuns(runIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const result = await this.db.retry("replay-safe", () =>
+      this.db.query<{ id: string; thread_key: string }>(
+        `SELECT r.id, r.thread_key FROM agent_run r JOIN thread t ON t.thread_key = r.thread_key
+         WHERE t.closed_at IS NULL AND r.id = ANY($1::text[])`,
+        [[...runIds]],
+      ),
+    );
+    return new Map(result.rows.map((row) => [row.id, row.thread_key]));
+  }
+
+  /** Ends one run as `lost`, unless it has ended. For a caller that has proof that its worker is gone. */
+  async endLost(runId: string): Promise<void> {
+    await this.finish(runId, { state: "lost", exitCode: null, failure: "host-gone" });
   }
 
   async get(runId: string): Promise<AgentRunRecord | null> {

@@ -35,6 +35,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 
   `test/core/migrationOrder.dbtest.ts` runs every shipped file late and compares the schema. It cannot see the last point: say in the pull request when a migration moves data.
 
+- **There is no way back down.** Hail has no down migrations. Undo a migration by restoring a backup from before it, never by dropping what it made: `180` for example holds the installation id, and without it no directory is known as Hail's own any more ([what to do then](../docs/cleanup.md#a-lost-installation-id)).
 - Every statement is idempotent (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`), so a migration can be applied more than once.
 - Migrations must be safe to run against a live system where workers of the previous version may still be running.
 - SQL is written by hand and reviewed as SQL.
@@ -77,6 +78,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `159_thread_checked.sql`       | Adds `thread.checked_at`: when `hail tick` last asked the code host about an open pull request that had been silent                                              | `src/pipeline/poll/unseen.ts`                           |
 | `160_scan_result.sql`          | `scan_result`: the newest conclusive secret and vulnerability scan of a pull request, bound to head, base and settings                                           | `src/core/scanResultsPg.ts`                             |
 | `170_shadow_commit.sql`        | `shadow_commit`: the commits a fix made in shadow mode, as git bundles                                                                                           | `src/core/shadowCommits.ts`                             |
+| `171_shadow_commit_patch.sql`  | `shadow_patch`: what those commits change, as a patch for a person                                                                                               | `src/core/shadowCommits.ts`                             |
 | `180_installation.sql`         | `installation`: the id of the installation this database belongs to; written once                                                                                | `src/core/installation.ts`                              |
 | `181_scheduled_task.sql`       | `scheduled_task`: when each kind of scheduled work was last begun, per instance                                                                                  | `src/core/tickSchedule.ts`                              |
 | `200_shadow_decision.sql`      | `shadow_decision`: what Hail would have done with a pull request in shadow mode, one row per pull request and head                                               | `src/core/shadowDecisions.ts`                           |

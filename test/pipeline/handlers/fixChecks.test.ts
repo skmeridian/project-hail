@@ -5,7 +5,9 @@ import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
 import { FIX_CLAIMS_EFFECT } from "../../../src/pipeline/handlers/fixClaims.js";
 import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
+import { RUN_LOOK_MS, stoppableStep } from "../../../src/pipeline/handlers/runWatch.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { FIX_SIZE_EFFECT } from "../../../src/pipeline/limits/fixGrowth.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
@@ -43,10 +45,49 @@ async function fix(
   w.fixCheckouts.checkRuns = checkRuns;
   w.agents.script(fixed, fixed, fixed, fixed);
   prepare(w);
-  const outcome = await createFixHandler(w.deps)(w.context("run.fixer"));
+  const outcome = await stoppableStep(createFixHandler)(w.deps)(w.context("run.fixer"));
   const pushes = w.fixCheckouts.calls.filter((call) => call.startsWith("push:"));
   return { w, outcome, pushes };
 }
+
+/** Takes the label off as a person does, and lets the watch look twice. */
+async function takeLabelOff(w: World): Promise<void> {
+  w.revokeConsent();
+  await w.harness.store.enqueue(w.harness.jobFor("pr.unlabeled", w.pr));
+  for (let looks = 0; looks < 3; looks += 1) {
+    w.clock.advance(RUN_LOOK_MS);
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+test("consent that ends during the checks ends them, and nothing is pushed", async () => {
+  let ended = false;
+  const { w, outcome, pushes } = await fix([PASSED], {}, (made) => {
+    made.fixCheckouts.duringChecks = async (signal) => {
+      await takeLabelOff(made);
+      ended = signal.aborted;
+    };
+  });
+  assert.deepEqual([outcome.reason, ended, pushes], ["no-consent", true, []]);
+  assert.equal(w.fixCheckouts.calls.at(-1), "preserve");
+  assert.deepEqual(w.posted(), []);
+});
+
+test("consent that ends during the push lets the push finish, and the next write refuses", async () => {
+  const seen: (boolean | undefined)[] = [];
+  const { w, outcome, pushes } = await fix([PASSED], {}, (made) => {
+    made.fixCheckouts.duringPush = async () => {
+      await takeLabelOff(made);
+      seen.push(made.fixCheckouts.acquired[0]?.signal.aborted);
+    };
+  });
+  assert.deepEqual([outcome.reason, seen, pushes], ["no-consent", [false], ["push:send"]]);
+  assert.deepEqual(
+    w.log.events.filter(({ name }) => name === "run.stopped"),
+    [],
+  );
+  assert.deepEqual(w.posted(), []);
+});
 
 test("the checks run after the secret scan and before the push", async () => {
   const { w, outcome } = await fix([PASSED]);
@@ -125,7 +166,7 @@ test("the round limit ends the corrections with one notice that names the check"
   assert.equal(w.fixCheckouts.released, 1);
 });
 
-for (const why of ["not-started", "stopped", "setup-failed"] as const) {
+for (const why of ["not-started", "stopped", "setup-failed", "link-leads-out"] as const) {
   test(`checks that could not run (${why}) stop with one notice and are no failed fix`, async () => {
     const { w, outcome, pushes } = await fix([{ kind: "unknown", name: "install", why }]);
     assert.deepEqual(pushes, []);
@@ -139,6 +180,77 @@ for (const why of ["not-started", "stopped", "setup-failed"] as const) {
     assert.ok(w.fixCheckouts.calls.includes("preserve"));
   });
 }
+
+/** What the row of the first round at a commit says about a fault of the host. */
+const unjudged = async (w: World, head: string): Promise<unknown> =>
+  (await w.effects.get(THREAD, FIX_SIZE_EFFECT, head))?.detail?.["unjudged"];
+
+for (const [reason, run, words, mark] of [
+  [
+    "check-fails-without-fix",
+    { kind: "not-the-fix", name: "unit-tests" },
+    /unit-tests.*not which test/u,
+    undefined,
+  ],
+  [
+    "check-not-compared",
+    { kind: "undecided", name: "unit-tests", obstacle: { name: "install", why: "setup-failed" } },
+    /unit-tests.*install.*says nothing about the fix/u,
+    "infrastructure",
+  ],
+  [
+    "check-not-compared",
+    { kind: "undecided", name: "unit-tests", obstacle: { name: "lint", why: "unstable" } },
+    /unit-tests.*lint.*passed on this commit before.*Make .*lint.* reliable/u,
+    undefined,
+  ],
+] as const) {
+  test(`a failure that is not known to be the fix's (${"obstacle" in run ? run.obstacle.why : reason}) stops with one notice and starts no other round`, async () => {
+    const w = world();
+    const head = w.head();
+    const { outcome, pushes } = await fix([run], {}, undefined, w);
+    assert.deepEqual(pushes, []);
+    assert.equal(w.agents.calls.length, 1, "the fixer is not asked to repair it");
+    const [notice, ...more] = notices(outcome);
+    assert.deepEqual(more, []);
+    assert.equal(outcome.reason, reason);
+    assert.match(JSON.stringify(notice), words);
+    assert.ok(w.fixCheckouts.calls.includes("preserve"), "the work is kept");
+    assert.equal(await unjudged(w, head), mark);
+  });
+}
+
+test("a round is marked when the host could not check it, and not for a link the commit holds", async () => {
+  for (const [why, mark] of [
+    ["not-started", "infrastructure"],
+    ["stopped", "infrastructure"],
+    ["setup-failed", "infrastructure"],
+    ["link-leads-out", undefined],
+  ] as const) {
+    const w = world();
+    const head = w.head();
+    await fix([{ kind: "unknown", name: "install", why }], {}, undefined, w);
+    assert.equal(await unjudged(w, head), mark, why);
+  }
+});
+
+test("the brief names what is not the fixer's, and says that the failure is", async () => {
+  const { w } = await fix([{ ...FAILED, unstable: ["browser"] }, PASSED]);
+  const prompt = w.agents.calls[1]?.request.prompt ?? "";
+  assert.match(
+    prompt,
+    /unit-tests\n.*passes without them\.\nNot yours[^\n]*: browser\nexpected 2/u,
+  );
+});
+
+test("a command that passed only the second time is named in the summary and in the record", async () => {
+  const w = world();
+  const head = w.head();
+  await fix([{ kind: "passed", unstable: ["browser"] }], {}, undefined, w);
+  assert.match(w.posted().join("\n"), /not reliable: "browser"/u);
+  const row = await w.effects.get(THREAD, FIX_CLAIMS_EFFECT, head);
+  assert.deepEqual(row?.detail?.["unstable"], ["browser"]);
+});
 
 test("the answer is kept for a later job only when the checked commit is about to be pushed", async () => {
   const unknown: CheckRun = { kind: "unknown", name: "install", why: "stopped" };

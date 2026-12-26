@@ -5,9 +5,11 @@ import {
   batchCommandLine,
   findOnWindowsPath,
   nodeScriptOfShim,
+  quoteArgument,
   resolveCommand,
 } from "../../../src/runners/process/command.js";
 import type { CommandFs } from "../../../src/runners/process/command.js";
+import { assertLinear } from "../../util/growth.js";
 
 /** An invented Windows disk: path (lower-case) to content. */
 function disk(files: Record<string, string>): CommandFs {
@@ -198,6 +200,29 @@ describe("nodeScriptOfShim", () => {
       null,
       "two different targets",
     );
+  });
+});
+
+describe("quoteArgument", () => {
+  it("doubles backslashes before a quote and at the end only", () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ...([
+        ["", '""'],
+        ["a b", '"a b"'],
+        ["a\\b", '"a\\b"'],
+        ["a\\", '"a\\\\"'],
+      ] as const),
+      ...([
+        ['a"b', '"a\\"b"'],
+        ['a\\"b', '"a\\\\\\"b"'],
+        ['\\\\x"', '"\\\\x\\""'],
+      ] as const),
+    ];
+    for (const [arg, quoted] of cases) assert.equal(quoteArgument(arg), quoted, arg);
+  });
+
+  it("takes time that grows with the argument", () => {
+    assertLinear((text) => quoteArgument(`${text}x`), ["\\", '"', '\\"', "\\a"]);
   });
 });
 

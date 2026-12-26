@@ -17,14 +17,11 @@ export const READER_SQL = fileURLToPath(new URL("../deploy/postgres/reader.sql",
 export const withLists = (sql: string): string =>
   withTools(withCodes(sql, STATUS_CODES), [...KNOWN_TOOLS]);
 
-/** The codes in their place: one line for each first letter, so that two changes seldom meet. Pure. */
+/** The codes in their place: sorted, one on a line, so that two changes seldom meet. Pure. */
 function withCodes(sql: string, codes: readonly string[]): string {
-  const lines = [...new Set(codes.map((code) => code.charAt(0)))]
-    .sort()
-    .map((letter) => codes.filter((code) => code.startsWith(letter)).join(","));
   return sql.replace(
     /(\$\$ SELECT value = ANY \('\{\r?\n)[^}]*(\r?\n {2}\}'::text\[\]\))/u,
-    (_all, before: string, end: string) => `${before}${lines.join(",\n")}${end}`,
+    (_all, before: string, end: string) => `${before}${[...codes].sort().join(",\n")}${end}`,
   );
 }
 
