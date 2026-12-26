@@ -20,8 +20,12 @@ import type { Vulnerability } from "./vuln/types.js";
  */
 export type ScanOutcome = "clean" | "blocked" | "unreadable" | "not-scanned";
 
-/** One line of what was found: names and numbers only, safe to store. Never matched text. */
-export type FindingRecord = Readonly<Record<string, string | number | boolean>>;
+/**
+ * One line of what was found, safe to store. Names and numbers. A base-changes
+ * finding may also carry the bounded text of lines that were not found.
+ * Matched secrets are never among it.
+ */
+export type FindingRecord = Readonly<Record<string, string | number | boolean | readonly string[]>>;
 
 /** An outcome with what led to it. */
 export interface JudgedScan {

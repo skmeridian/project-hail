@@ -7,6 +7,7 @@ import { exhaustedNotice } from "../../../src/cli/compose/exhaustedNotice.js";
 import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "../../../src/pipeline/handlers/gate.js";
 import {
   readScans,
+  recordFailedScan,
   SCAN_ENDED_EFFECT,
   SCAN_TRY_EFFECT,
 } from "../../../src/pipeline/handlers/scan.js";
@@ -113,6 +114,29 @@ describe("run.scan: the scans as a job of their own", () => {
     const claimed = await s.h.store.claim({ workerId: "host-a:1:g1", includeKinds: ["run.scan"] });
     assert.equal(claimed?.job.state, "claimed");
     assert.equal(await ask(), null);
+  });
+
+  it("asks for the comparison of the merges, and says when it was given up", async () => {
+    const s = scene();
+    Object.assign(s.h.world, { secrets: "clean", vulnerabilities: "clean" });
+    const key = s.h.threadKey(s.pr.ref);
+    const { repo } = s.pr.ref;
+    const { facts } = s.h.stage;
+    const merges = { head: s.pr.headSha, outcome: "pending" } as const;
+    const scans = async (pull: PullRequest) => ({
+      ...(await facts.scans(pull)),
+      "base-changes": merges,
+    });
+    const deps = { ...s.h.stage, facts: { ...facts, scans } };
+    const target = { host: s.h.deps.forges.get(repo.forgeId), repo };
+    const asked = await readScans(deps, target, key, s.pr);
+    assert.equal(asked.ask?.kind, "run.scan");
+    assert.equal(asked["base-changes"]?.outcome, "pending");
+    const wake = { headSha: s.pr.headSha, scanFailed: true };
+    await recordFailedScan(deps, { ...target, pull: s.pr }, key, wake);
+    const given = await readScans(deps, target, key, s.pr);
+    assert.deepEqual(given["base-changes"], { ...merges, outcome: "unreadable", tried: true });
+    assert.equal(given.ask, null);
   });
 
   it("runs again, once, when the worker that scanned has died", async () => {
