@@ -101,6 +101,8 @@ const WHY: Readonly<Record<string, string>> = {
   "not-available-for-an-unpushed-commit": "cannot be known, because the fix was not pushed",
   "not-run-for-an-unpushed-commit-yet": "nothing here looks at this for a stored fix",
   "vulnerability-check-failed": "the search was tried and did not finish",
+  "push-permission-unknown":
+    "cannot be known: nothing shows that Hail's credential may write, so it cannot tell whether a rule restricts who may push to the branch",
   "checks-pending": "they are still running",
   "checks-missing": "a required check never reported",
   "checks-not-reported": "a required check has not reported yet",

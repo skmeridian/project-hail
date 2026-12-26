@@ -578,7 +578,7 @@ How a human opts one pull request in. Whatever the mode, consent is read fresh b
 
 ### `commands`
 
-Command tags are plain words in comments, so they work on every forge. A tag counts only at the start of a line. All tags of a repository must differ.
+Command tags are plain words in comments, so they work on every forge. A tag counts only at the start of a line. All tags of a repository must differ, and none may begin with the word for `hold`, as `x:fix` does beside `hold: x`: it would place a hold as well.
 
 | Key                  | Default                | Meaning                                                                                                                                                                                                                                            |
 | -------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
