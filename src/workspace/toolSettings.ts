@@ -92,10 +92,9 @@ function workspaceSettings(text: string): Settings {
 function voltaSettings(manifest: Settings): Settings {
   const volta = asMap(manifest["volta"]);
   const from = volta["extends"];
-  if (from !== undefined && !/(?:^|\/)package\.json$/u.test(String(from))) {
-    throw new Error("settings from another file");
-  }
-  return volta;
+  if (from === undefined) return volta;
+  if (typeof from === "string" && /(?:^|\/)package\.json$/u.test(from)) return volta;
+  throw new Error("settings from another file");
 }
 
 function manifestSettings(manifest: Settings): unknown {
