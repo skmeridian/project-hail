@@ -258,6 +258,7 @@ describe("the reader account", () => {
       assert.equal(passed !== "", known, code);
       if (known) assert.equal(explainReason(passed).sentence, sentence, code);
     }
+    const sql = await readFile(READER_SQL, "utf8");
     const steps = Object.keys(JOB_NEEDS).filter((kind) => kind.startsWith("run."));
     assert.ok(steps.length > 8);
     for (const step of steps) assert.ok(sql.includes(`'${step}'`), step);
