@@ -16,8 +16,12 @@ import type { SqlParam } from "../../../src/core/db.js";
 import type { WriteFence } from "../../../src/core/ownershipFence.js";
 import { PgResourceStore } from "../../../src/core/resourcesPg.js";
 import type { AgentStepPorts } from "../../../src/pipeline/handlers/ports.js";
+import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { createStateStores } from "../../../src/pipeline/stores/index.js";
+import type { Finding } from "../../../src/pipeline/types.js";
+import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { SecretValueRegistry } from "../../../src/secrets/index.js";
 import { minimal } from "../../config/fixtures.js";
 import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
@@ -30,7 +34,16 @@ import { makeOrigin, makeTempRoot, systemClock } from "../../workspace/support/h
 const AGENT = fileURLToPath(new URL("./fixtures/fakeAgent.mjs", import.meta.url));
 const KIND = "run.internal-review";
 const PLANTED = "planted-value-nobody-may-see";
-const TABLES = "agent_run, breaker, resource, step_budget, usage_ledger, verdict";
+const TABLES = "agent_run, breaker, resource, step_budget, shadow_commit, usage_ledger, verdict";
+
+/** Runs one named test with Node's own runner. */
+const CLAIM_TEST = {
+  ...{ files: ["**/*.test.mjs"], report: "junit" },
+  run: [
+    ...[process.execPath, "--test", "--test-reporter=junit"],
+    ...["--test-reporter-destination={report}", "--test-name-pattern={name_pattern}", "{file}"],
+  ],
+};
 
 /** What the fake agent saw, one entry per process. */
 interface Seen {
@@ -41,7 +54,7 @@ interface Seen {
   readonly file: string | null;
 }
 
-describe("composeAgentStep: the review role", () => {
+describe("composeAgentStep", () => {
   let testDb: TestDb;
   let root: TempRoot;
   let origin: Origin;
@@ -85,6 +98,9 @@ describe("composeAgentStep: the review role", () => {
       readonly budget?: number;
       readonly timeout?: string;
       readonly fix?: boolean;
+      readonly mode?: "live" | "shadow";
+      /** The `checks` section of the repository. */
+      readonly checks?: Record<string, unknown>;
     } = {},
   ): Promise<AgentStepPorts> => {
     const agents: Record<string, unknown> = {};
@@ -94,7 +110,10 @@ describe("composeAgentStep: the review role", () => {
         command: process.execPath,
         prompt: { via: "stdin" },
         args: [[AGENT, mode, record]],
-        profiles: { "read-only": { enforcement: "sandboxed" } },
+        profiles: {
+          "read-only": { enforcement: "sandboxed" },
+          "workspace-write": { enforcement: "sandboxed" },
+        },
         auth: { api_key_env: ["EXAMPLE_AGENT_KEY"], "api-key": {} },
         output: { format: "text", final: { from: ["stdout"] } },
         failures: [
@@ -113,6 +132,7 @@ describe("composeAgentStep: the review role", () => {
     const config = parseConfig({
       ...base,
       agents,
+      repos: { "octo-org/widgets": { mode: options.mode ?? "live" } },
       defaults: {
         trust: { maintainers: [{ id: "1001", login: "alice" }] },
         roles: {
@@ -120,6 +140,7 @@ describe("composeAgentStep: the review role", () => {
           ...(options.fix === true ? { fix: { agents: modes.slice(0, 1) } } : {}),
         },
         fix: { enabled: options.fix === true },
+        ...(options.checks === undefined ? {} : { checks: options.checks }),
       },
       budgets: {
         limits:
@@ -142,6 +163,7 @@ describe("composeAgentStep: the review role", () => {
       clock: systemClock,
       log: new MemoryLogger(),
       hostname: "host-a",
+      platform: process.platform,
       env: {
         ...process.env,
         EXAMPLE_AGENT_KEY: "the-agents-own-key",
@@ -151,6 +173,7 @@ describe("composeAgentStep: the review role", () => {
         WIDGET_SETTING: PLANTED,
       },
       protect: () => undefined,
+      registry: new SecretValueRegistry(),
     });
   };
 
@@ -165,7 +188,9 @@ describe("composeAgentStep: the review role", () => {
     createReviewHandler({ ...w.deps, agentStep: ports })(w.context(KIND));
   const assertNothingLeft = async (): Promise<void> => {
     assert.deepEqual(
-      await rows("SELECT kind, locator FROM resource WHERE state <> 'released'"),
+      await rows(
+        "SELECT kind, locator FROM resource WHERE state <> 'released' AND kind <> 'transcript'",
+      ),
       [],
     );
     assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
@@ -190,6 +215,23 @@ describe("composeAgentStep: the review role", () => {
     assert.equal(usage?.["state"], "settled");
     assert.match(w.posted()[0] ?? "", /The widget is not closed/u);
     await assertNothingLeft();
+  });
+
+  it("keeps the log of the run where its row says, and in the ledger", async () => {
+    const w = await realWorld();
+    await review(w, await compose(w, ["review"]));
+    const [run] = await rows("SELECT id, transcript_path FROM agent_run");
+    const file = String(run?.["transcript_path"]);
+    assert.equal(path.dirname(path.dirname(file)), path.join(roots.hostRoot, "transcripts"));
+    const text = await readFile(file, "utf8");
+    assert.match(
+      text,
+      new RegExp(`# hail transcript run=${String(run?.["id"])} .*role=review`, "u"),
+    );
+    assert.match(text, /# end ok=true failure=none exit=0 ended=exited/u);
+    assert.deepEqual(await rows("SELECT locator, state FROM resource WHERE kind = 'transcript'"), [
+      { locator: file, state: "active" },
+    ]);
   });
 
   it("gives the agent its own key and nothing else of the host's environment", async () => {
@@ -259,17 +301,164 @@ describe("composeAgentStep: the review role", () => {
     assert.deepEqual(await rows("SELECT run_id FROM usage_ledger"), []);
   });
 
-  it("refuses the fix role, which this build does not compose", async () => {
+  /** Runs the fixer on a head with one finding against it, in shadow mode. */
+  const fix = async (w: World, mode: string, checks: Record<string, unknown> = {}) => {
+    w.harness.mode = "shadow";
+    const ports = await compose(w, [mode], { fix: true, mode: "shadow", checks });
+    const finding: Finding = {
+      ...{ id: "F1", severity: "MAJOR" as const, title: "The widget is not closed" },
+      ...{ body: "Close it.", file: "src/widget.ts", line: 1 },
+    };
+    await ports.verdicts.record({
+      ...{ threadKey: "octo-org/widgets#7", headSha: w.head(), source: "internal" },
+      ...{ verdict: "changes", cycle: 1, detail: verdictDetail("A problem.", [finding], false) },
+    });
+    return createFixHandler({ ...w.deps, agentStep: ports })(w.context("run.fixer"));
+  };
+  const remoteHead = (w: World): Promise<string> =>
+    root.git.text(["rev-parse", `refs/heads/${w.pull().headBranch}`], { cwd: origin.url });
+
+  it("makes a fix in shadow mode with a real child and real git, and pushes nothing", async () => {
     const w = await realWorld();
-    const ports = await compose(w, ["review"], { fix: true });
-    assert.throws(() => ports.fixSettingsFor(w.pr.repo), /does not compose the fix role/u);
-    const none = await compose(w, ["review"]);
-    assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
-    assert.equal(ports.fixSettingsFor({ ...w.pr.repo, slug: "octo-org/unknown" }), null);
+    const head = w.head();
+    const outcome = await fix(w, "fix");
+    assert.equal(outcome.reason, "fix-shadowed", JSON.stringify(outcome));
+    assert.equal((await seen())[0]?.file, "const widget = 1;\n");
+    assert.equal(await remoteHead(w), head, "the remote branch did not move");
+    assert.equal(w.host.callsTo("identity.pushCredentials").length, 0);
+    assert.deepEqual(w.posted(), []);
+    const kept = await rows("SELECT parent_sha, remote_sha, shadow FROM shadow_commit");
+    assert.deepEqual(kept, [{ parent_sha: head, remote_sha: head, shadow: true }]);
+    await assertNothingLeft();
+  });
+
+  it("reviews the fix it made in shadow mode, from the stored commit", async () => {
+    const w = await realWorld();
+    const job = (await fix(w, "fix")).followUps?.[0];
+    assert.ok(job);
+    const [kept] = await rows("SELECT head_sha FROM shadow_commit");
+    const ports = await compose(w, ["review"], { fix: true, mode: "shadow" });
+    const handler = createReviewHandler({ ...w.deps, agentStep: ports });
+    const outcome = await handler(w.context(job.kind, job.payload));
+    assert.equal(outcome.reason, "shadow-review-changes", JSON.stringify(outcome));
+    const at = "SELECT head_sha, shadow FROM verdict WHERE source = 'internal-unpushed'";
+    assert.deepEqual(await rows(at), [{ head_sha: kept?.["head_sha"], shadow: true }]);
+    assert.deepEqual(w.posted(), []);
+
+    // The next fix starts from that commit, is stored in turn, and is reviewed in turn.
+    const again = outcome.followUps?.[0];
+    assert.ok(again?.kind === "run.fixer");
+    const fixer = await compose(w, ["fix"], { fix: true, mode: "shadow" });
+    const second = await createFixHandler({ ...w.deps, agentStep: fixer })(
+      w.context(again.kind, again.payload),
+    );
+    assert.equal(second.reason, "fix-shadowed", JSON.stringify(second));
+    assert.equal(
+      (await seen()).at(-1)?.file,
+      "const widget = 2;\n",
+      "the first fix is in the tree",
+    );
+    const chain = await rows(
+      "SELECT parent_sha, remote_sha FROM shadow_commit ORDER BY created_at",
+    );
+    assert.deepEqual(chain, [
+      { parent_sha: w.head(), remote_sha: w.head() },
+      { parent_sha: kept?.["head_sha"], remote_sha: w.head() },
+    ]);
+    const last = second.followUps?.[0];
+    assert.ok(last);
+    const end = await handler(w.context(last.kind, last.payload));
+    assert.equal(end.reason, "shadow-review-changes");
+    assert.equal((await seen()).at(-1)?.file, "const widget = 3;\n");
+    assert.equal(await remoteHead(w), w.head(), "the remote branch did not move");
+    assert.equal(w.host.callsTo("identity.pushCredentials").length, 0);
+    await assertNothingLeft();
+  });
+
+  it("verifies a claim by running its test when `checks.claim_tests` is set, and only then", async () => {
+    for (const [configured, verified] of [
+      [true, 1],
+      [false, 0],
+    ] as const) {
+      const w = await realWorld();
+      const outcome = await fix(w, "fix-tested", configured ? { claim_tests: [CLAIM_TEST] } : {});
+      assert.equal(outcome.reason, "fix-shadowed", JSON.stringify(outcome));
+      const claims = w.log.events.find((event) => event.name === "fix.claims");
+      assert.equal(claims?.fields["verified"], verified);
+      assert.equal(claims.fields["refuted"], 0);
+      await assertNothingLeft();
+    }
+  });
+
+  it("runs `checks.commands` before the push; a failure goes back to the fixer until the limit", async () => {
+    /** Fails unless the widget has this value. */
+    const wants = (name: string, value: string) => {
+      const code = `process.exit(require("fs").readFileSync("src/widget.ts", "utf8").includes("= ${value};") ? 0 : 1)`;
+      return { name, run: [process.execPath, "-e", code] };
+    };
+    const checksOf = (w: World) =>
+      w.log.events
+        .filter(({ name }) => name === "fix.checks")
+        .map(({ fields }) => fields["command"] ?? fields["outcome"]);
+    const good = await realWorld();
+    const pushed = await fix(good, "fix", { commands: [wants("lint", "3")] });
+    assert.equal(pushed.reason, "fix-shadowed", JSON.stringify(pushed));
+    assert.deepEqual(checksOf(good), ["lint", "passed"], "corrected in the second round");
+
+    const bad = await realWorld();
+    let rounds = 0;
+    bad.harness.governor = () =>
+      (rounds += 1) <= 2
+        ? { action: "continue" }
+        : { action: "stop", reason: "max-fix-rounds", detail: "2 rounds were used." };
+    const outcome = await fix(bad, "fix", { commands: [wants("lint", "9")] });
+    assert.deepEqual(checksOf(bad), ["lint", "lint"]);
+    const notices = (outcome.followUps ?? []).filter((job) => job.kind === "run.notice");
+    assert.equal(notices.length, 1);
+    assert.match(JSON.stringify(notices[0]?.payload), /lint.*2 rounds were used/u);
+    assert.ok(!bad.log.events.some(({ name }) => name === "fix.push"));
+    await assertNothingLeft();
+  });
+
+  it("refuses a fix that edits what the test command runs", async () => {
+    const w = await realWorld();
+    const outcome = await fix(w, "fix-script");
+    const notices = (outcome.followUps ?? []).filter((job) => job.kind === "run.notice");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.payload["reason"], "push-refused");
+    assert.match(JSON.stringify(notices[0]?.payload), /harness-changed/u);
+    assert.equal(await remoteHead(w), w.head());
+    await assertNothingLeft();
+  });
+
+  it("gives the fixer the failing required checks of the pull request's own code host", async () => {
+    const w = await realWorld();
+    const ports = await compose(w, ["fix"], { fix: true, mode: "shadow" });
+    const settings = ports.fixSettingsFor(w.pr.repo);
+    assert.ok(settings !== null);
+    assert.deepEqual(await settings.failingChecks(w.pull()), []);
+    w.host.setCheck(w.pr.repo, w.head(), {
+      ...{ name: "unit", status: "completed", conclusion: "failure", required: true },
+      sourceId: "app:4242",
+    });
+    assert.deepEqual(await settings.failingChecks(w.pull()), [{ name: "unit" }]);
+  });
+
+  it("refuses the fix role for a repository that is not in shadow mode", async () => {
+    const w = await realWorld();
+    const live = await compose(w, ["review"], { fix: true });
+    assert.throws(() => live.fixSettingsFor(w.pr.repo), /not in shadow mode/u);
+    assert.equal(live.fixUnsupported(w.pr.repo), true, "the fix step stops before it gets there");
+    const shadow = await compose(w, ["fix"], { fix: true, mode: "shadow" });
+    assert.equal(shadow.fixUnsupported(w.pr.repo), false);
     const request = {
       ...{ pull: w.pull(), headSha: w.head(), threadKey: "octo-org/widgets#7", jobId: "1" },
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },
     };
-    await assert.rejects(ports.fixCheckouts.acquire(request), /does not compose/u);
+    await assert.rejects(live.fixCheckouts.acquire(request), /not in shadow mode/u);
+    const none = await compose(w, ["review"]);
+    assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
+    assert.equal(none.fixUnsupported(w.pr.repo), false, "its findings go to a person, as before");
+    assert.equal(live.fixSettingsFor({ ...w.pr.repo, slug: "octo-org/unknown" }), null);
   });
 });

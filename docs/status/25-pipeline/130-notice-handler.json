@@ -1,0 +1,9 @@
+{
+  "item": "Notice handler",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": ["test/pipeline/handlers/notice.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
+  "limits": "Run by `hail worker` in shadow mode. It has never posted on a real code host.",
+  "covers": ["job:run.notice"]
+}

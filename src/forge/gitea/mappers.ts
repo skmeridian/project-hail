@@ -11,6 +11,7 @@ import type {
 import { asWire, child, int, list, optBool, optInt, optSha, optStr, optWire } from "./wire.js";
 import { sha, str, text, unexpected } from "./wire.js";
 import type { Wire } from "./wire.js";
+import { ownValue } from "../../util/ownValue.js";
 
 /**
  * Title prefixes that mark a work-in-progress pull request on a default
@@ -169,7 +170,7 @@ export function toReview(value: unknown): Review | null {
   const wire = asWire(value, what);
   const rawState = str(wire, "state", what);
   if (rawState === "REQUEST_REVIEW") return null;
-  const state = REVIEW_STATES[rawState];
+  const state = ownValue(REVIEW_STATES, rawState);
   if (state === undefined) throw unexpected("review state");
   const commit = optSha(wire["commit_id"]);
   const submittedAt = optStr(wire, "submitted_at") ?? optStr(wire, "updated_at");
@@ -201,7 +202,7 @@ export function toChangedFile(value: unknown): ChangedFile {
   const previousPath = optStr(wire, "previous_filename");
   return {
     path: str(wire, "filename", what),
-    status: FILE_STATUSES[optStr(wire, "status") ?? ""] ?? "other",
+    status: ownValue(FILE_STATUSES, optStr(wire, "status") ?? "") ?? "other",
     ...(previousPath === undefined || previousPath === "" ? {} : { previousPath }),
   };
 }
@@ -280,6 +281,7 @@ export interface WireReviewComment {
   readonly author: Actor | null;
   readonly body: string;
   readonly createdAt: string | null;
+  readonly updatedAt: string | null;
   readonly resolved: boolean;
 }
 
@@ -298,6 +300,7 @@ export function toReviewComment(value: unknown): WireReviewComment {
     author: optActor(wire, "user"),
     body: text(wire, "body"),
     createdAt: optStr(wire, "created_at") ?? null,
+    updatedAt: optStr(wire, "updated_at") ?? null,
     resolved: optActor(wire, "resolver") !== null,
   };
 }

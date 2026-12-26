@@ -1,5 +1,5 @@
-import { HostError } from "../types.js";
-import type { Actor, ChangedFile, CheckRun, Comment, Mergeability } from "../types.js";
+import { HostError, wasEdited } from "../types.js";
+import type { Actor, ChangedFile, CheckRun, Comment, EditState, Mergeability } from "../types.js";
 import type { PrState, PullRequest, RepoRef, ReviewThread, ThreadReply } from "../types.js";
 import { asObject, int, list, optBool, optInt, optObject, optStr, str } from "./wire.js";
 import type { Wire } from "./wire.js";
@@ -181,6 +181,15 @@ export function commentsOfDiscussions(discussions: readonly unknown[]): Comment[
     );
 }
 
+/** Whether a note was changed, by its times: GitLab names no editor. */
+function editState(note: Wire): EditState {
+  const edited = wasEdited({
+    createdAt: optStr(note, "created_at") ?? null,
+    updatedAt: optStr(note, "updated_at") ?? null,
+  });
+  return edited === undefined ? {} : { edited };
+}
+
 /**
  * The resolvable discussions in a list, as review threads. A thread counts as
  * resolved only when every resolvable note in it is resolved, so a thread in
@@ -200,6 +209,7 @@ export function threadsOfDiscussions(discussions: readonly unknown[]): ReviewThr
       author: actorOrNull(note["author"]),
       body: str(note, "body", "note"),
       published: true,
+      ...editState(note),
     }));
     threads.push({
       id: str(discussion, "id", "discussion"),
@@ -215,6 +225,7 @@ export function threadsOfDiscussions(discussions: readonly unknown[]): ReviewThr
       author: actorOrNull(first["author"]),
       body: str(first, "body", "note"),
       createdAt: optStr(first, "created_at") ?? null,
+      ...editState(first),
       ...(reviewCommit === undefined ? {} : { reviewCommit }),
       replies,
     });

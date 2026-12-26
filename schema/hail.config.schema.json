@@ -107,6 +107,19 @@
       "propertyNames": { "$ref": "#/$defs/__schema13" },
       "additionalProperties": { "$ref": "#/$defs/__schema14" }
     },
+    "accounts": {
+      "default": {},
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/__schema13" },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "max_runs": { "$ref": "#/$defs/__schema9" },
+          "when_busy": { "default": "wait", "type": "string", "enum": ["wait", "failover"] }
+        },
+        "additionalProperties": false
+      }
+    },
     "reviewers": {
       "default": {},
       "type": "object",
@@ -123,6 +136,7 @@
                 "items": { "$ref": "#/$defs/__schema11" }
               },
               "approve_pattern": { "$ref": "#/$defs/__schema22" },
+              "commit_pattern": { "type": "string", "minLength": 1, "$ref": "#/$defs/__schema22" },
               "changes_pattern": { "$ref": "#/$defs/__schema22" },
               "decline_pattern": { "$ref": "#/$defs/__schema22" },
               "summon_comment": { "type": "string", "minLength": 1 },
@@ -289,7 +303,7 @@
           "type": "object",
           "properties": {
             "max_file_size": { "default": "20MB", "$ref": "#/$defs/__schema33" },
-            "max_age": { "default": "14d", "$ref": "#/$defs/__schema3" },
+            "max_age": { "default": "3d", "$ref": "#/$defs/__schema3" },
             "max_total_size": { "default": "1GB", "$ref": "#/$defs/__schema33" }
           },
           "additionalProperties": false
@@ -308,6 +322,8 @@
         "agent_runs": { "default": "30d", "$ref": "#/$defs/__schema3" },
         "effects": { "default": "90d", "$ref": "#/$defs/__schema3" },
         "audit": { "default": "365d", "$ref": "#/$defs/__schema3" },
+        "shadow_commits": { "default": "7d", "$ref": "#/$defs/__schema3" },
+        "shadow_patches": { "default": "14d", "$ref": "#/$defs/__schema3" },
         "usage": { "default": "400d", "$ref": "#/$defs/__schema3" }
       },
       "additionalProperties": false
@@ -538,6 +554,7 @@
                 "type": { "type": "string", "const": "token" },
                 "token": { "$ref": "#/$defs/__schema1" },
                 "read_token": { "$ref": "#/$defs/__schema1" },
+                "accept_unproven_read_token": { "default": false, "type": "boolean" },
                 "username": { "$ref": "#/$defs/__schema2" }
               },
               "required": ["type", "token"],
@@ -573,7 +590,8 @@
           "type": "object",
           "properties": {
             "enabled": { "default": true, "type": "boolean" },
-            "secret": { "$ref": "#/$defs/__schema1" }
+            "secret": { "$ref": "#/$defs/__schema1" },
+            "previous_secret": { "$ref": "#/$defs/__schema1" }
           },
           "additionalProperties": false
         },
@@ -632,6 +650,7 @@
             "extra_args": { "default": [], "type": "array", "items": { "type": "string" } },
             "model": { "$ref": "#/$defs/__schema2" },
             "auth": { "$ref": "#/$defs/__schema15" },
+            "account": { "$ref": "#/$defs/__schema2" },
             "effort": { "$ref": "#/$defs/__schema16" },
             "timeout": { "$ref": "#/$defs/__schema17" },
             "idle_timeout": { "$ref": "#/$defs/__schema18" },
@@ -694,7 +713,7 @@
     },
     "__schema16": { "type": "string", "enum": ["low", "medium", "high", "max"] },
     "__schema17": { "default": "2h", "$ref": "#/$defs/__schema3" },
-    "__schema18": { "default": "10m", "$ref": "#/$defs/__schema3" },
+    "__schema18": { "default": "20m", "$ref": "#/$defs/__schema3" },
     "__schema19": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema6" } },
     "__schema20": { "default": false, "type": "boolean" },
     "__schema21": { "$ref": "#/$defs/__schema9" },
@@ -844,7 +863,7 @@
             "maintain": { "default": "maintainer", "$ref": "#/$defs/__schema39" },
             "write": { "default": "contributor", "$ref": "#/$defs/__schema39" },
             "triage": { "default": "none", "$ref": "#/$defs/__schema39" },
-            "read": { "default": "none", "$ref": "#/$defs/__schema39" }
+            "read": { "default": "none", "type": "string", "const": "none" }
           },
           "additionalProperties": false
         },
@@ -1093,7 +1112,10 @@
         "enabled": { "default": true, "type": "boolean" },
         "auto_retry": { "default": 1, "$ref": "#/$defs/__schema12" },
         "verify_checks": { "default": true, "type": "boolean" },
-        "protected_paths": { "default": [], "$ref": "#/$defs/__schema49" },
+        "protected_paths": {
+          "default": [".gitattributes", ".gitmodules"],
+          "$ref": "#/$defs/__schema49"
+        },
         "test_paths": {
           "default": [
             "**/test/**",
@@ -1206,7 +1228,7 @@
               "default": {},
               "type": "object",
               "properties": {
-                "max": { "default": 1000, "type": "integer", "minimum": 1, "maximum": 20000 },
+                "max": { "default": 600, "type": "integer", "minimum": 1, "maximum": 20000 },
                 "action": { "default": "stop", "type": "string", "enum": ["stop", "park", "warn"] }
               },
               "additionalProperties": false
@@ -1329,6 +1351,49 @@
                 "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
               },
               "additionalProperties": false
+            },
+            "max_unanswered_per_head": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "max": { "default": 3, "type": "integer", "minimum": 1, "maximum": 10 },
+                "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
+              },
+              "additionalProperties": false
+            },
+            "max_unanswered_per_pr": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "max": { "default": 12, "type": "integer", "minimum": 1, "maximum": 40 },
+                "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "update": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "max_attempts_per_file": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "max": { "default": 2, "type": "integer", "minimum": 1, "maximum": 5 },
+                "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
+              },
+              "additionalProperties": false
+            },
+            "max_rounds_per_pr": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "max": { "default": 5, "type": "integer", "minimum": 1, "maximum": 30 },
+                "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -1337,7 +1402,7 @@
           "default": {},
           "type": "object",
           "properties": {
-            "max": { "default": "2d", "$ref": "#/$defs/__schema3" },
+            "max": { "default": "12h", "$ref": "#/$defs/__schema3" },
             "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
           },
           "additionalProperties": false
@@ -1866,7 +1931,8 @@
                         "required": ["items", "id", "severity"],
                         "additionalProperties": false
                       },
-                      "timeout": { "default": "5m", "$ref": "#/$defs/__schema3" }
+                      "timeout": { "default": "5m", "$ref": "#/$defs/__schema3" },
+                      "config_files": { "default": [], "$ref": "#/$defs/__schema49" }
                     },
                     "required": ["type", "name", "run"],
                     "additionalProperties": false

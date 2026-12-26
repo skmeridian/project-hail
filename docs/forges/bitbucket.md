@@ -47,20 +47,21 @@ Agents never receive any of these. Hail's host process performs every Bitbucket 
 
 ## Capability declaration
 
-| Capability        | Value         | What Hail does about it                                                                                                    |
-| ----------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `labels`          | `false`       | Pull requests have no labels (none in the pull request schema, no label endpoints). `label` consent is unavailable.        |
-| `reviewerRequest` | `true`        | Default consent is `reviewer`: add the bot account as a reviewer to opt a pull request in, remove it to stop.              |
-| `hiddenMarkers`   | `false`       | Not documented either way, so not relied on. State lives in Hail's database; markers are only ever a mirror.               |
-| `threadResolve`   | `true`        | Inline comment threads are resolved and reopened through the API.                                                          |
-| `drafts`          | `native`      | The `draft` flag on the pull request.                                                                                      |
-| `mergeHeadGuard`  | `emulated`    | The merge call takes no expected commit. See [Merging](#merging).                                                          |
-| `mergeQueue`      | `false`       | Bitbucket has merge queues, but entry is a side effect of the merge call and cannot be guarded. Hail refuses to drive one. |
-| `checks`          | `true`        | Build statuses at a commit.                                                                                                |
-| `approvals`       | `unbound`     | An approval names no commit. Hail's own verdict, stored in its database, is what binds a review to a head.                 |
-| `webhookAuth`     | `hmac-sha256` | `X-Hub-Signature`.                                                                                                         |
-| `editHistory`     | `false`       | The API does not say who last edited a description. Body trust falls back to the stricter configured rule.                 |
-| `branchSync`      | `false`       | No documented server-side "update branch". The host merges the base locally and pushes.                                    |
+| Capability        | Value         | What Hail does about it                                                                                                                         |
+| ----------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `labels`          | `false`       | Pull requests have no labels (none in the pull request schema, no label endpoints). `label` consent is unavailable.                             |
+| `reviewerRequest` | `true`        | Default consent is `reviewer`: add the bot account as a reviewer to opt a pull request in, remove it to stop.                                   |
+| `hiddenMarkers`   | `false`       | Not documented either way, so not relied on. State lives in Hail's database; markers are only ever a mirror.                                    |
+| `threadResolve`   | `true`        | Inline comment threads are resolved and reopened through the API.                                                                               |
+| `drafts`          | `native`      | The `draft` flag on the pull request.                                                                                                           |
+| `mergeHeadGuard`  | `emulated`    | The merge call takes no expected commit. See [Merging](#merging).                                                                               |
+| `mergeQueue`      | `false`       | Bitbucket has merge queues, but entry is a side effect of the merge call and cannot be guarded. Hail refuses to drive one.                      |
+| `checks`          | `true`        | Build statuses at a commit.                                                                                                                     |
+| `requiredChecks`  | `false`       | A branch restriction (`require_passing_builds_to_merge`) holds a number of builds, no names, and reading it needs the `repository:admin` scope. |
+| `approvals`       | `unbound`     | An approval names no commit. Hail's own verdict, stored in its database, is what binds a review to a head.                                      |
+| `webhookAuth`     | `hmac-sha256` | `X-Hub-Signature`.                                                                                                                              |
+| `editHistory`     | `false`       | The API does not say who last edited a description. Body trust falls back to the stricter configured rule.                                      |
+| `branchSync`      | `false`       | No documented server-side "update branch". The host merges the base locally and pushes.                                                         |
 
 ## Endpoints used
 
@@ -155,7 +156,15 @@ Mapping to Hail's permission levels: `admin` is `admin`, `write` is `write`, `re
 
 The permission list is read whole (or the read fails with `truncated`) and the account is matched on its UUID only. No `q` filter is sent: the reference says the list can be filtered "by user" but gives no field path for it, and an unverified filter that matched nothing would read as "no access" for everyone. The cost is one or more list pages per lookup.
 
-The lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet). It needs a credential with administrator permission on the repository; without it the read fails with `forbidden` and no role is granted from the forge permission.
+The lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup`. It needs a credential with administrator permission on the repository; without it the read fails with `forbidden` and no role is granted from the forge permission.
+
+### Text that the fixer may read
+
+Hail passes a review comment to the fixer only when nobody but trusted accounts changed it ([rules](../authorization.md#whose-review-comments-the-fixer-reads)). On Bitbucket Cloud:
+
+- **Who changed a comment:** cannot be told. A comment with a newer `updated_on` is withheld, even when its author changed it.
+- **Whether the text was changed:** only `updated_on` hints at it. The API description does not say whether resolving or reopening a thread moves that time. If it does, a comment that nobody changed is withheld from then on. The remedy is a new comment.
+- **Hidden comments:** the API has no such state.
 
 ### Webhook events: author id and edit version
 

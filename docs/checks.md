@@ -36,13 +36,17 @@ Rules of normalisation:
 
 The required set for a head is:
 
-> the code host's required checks (when the adapter can read branch protection) ∪ (`checks.required` − `checks.ignore`)
+> the checks the code host requires for the base branch (when the adapter can read them) ∪ (`checks.required` − `checks.ignore`)
 
 - An entry is a check name, or a glob where `*` matches any run of characters and `?` exactly one. Nothing else is special. Names the code host reports as required are always taken literally.
-- **Every entry is bound to a producer.** A requirement is satisfied only by a result from the producer id it names. A result posted under the same name by anything else neither satisfies it nor hides the real one. A requirement that names no producer is never satisfied: the verdict is `missing` with reason `required-unbound` and a merge stops with a notice asking the operator to bind it. `checks.ignore` never removes a check the code host itself requires.
+- **What the code host requires is read from it, not guessed from what reported.** So a check that the host requires and that has not started yet is waited for, also when the configuration does not name it. GitHub can be asked today; for the other adapters this is a stated gap (`requiredChecks` in their capability tables).
+- **Every configured entry is bound to a producer.** A requirement is satisfied only by a result from the producer id it names. A result posted under the same name by anything else neither satisfies it nor hides the real one. A requirement that names no producer is never satisfied: the verdict is `missing` with reason `required-unbound` and a merge stops with a notice asking the operator to bind it. An entry of the code host follows the host's own rule: it is met by the app it names, or by any identified producer when it names none. `checks.ignore` never removes a check the code host itself requires.
 - A configured name, or a glob that matches nothing, stays in the set. That is what makes a check that never reports `missing` instead of forgotten.
 - With `checks.scope: all`, every reported check that is not ignored is required too, from the producer that reported it.
-- If the code host can report its required checks but the read fails, the whole set is unreadable. It is never quietly replaced by a smaller one.
+- A read of the code host's list that failed for a passing reason (a rate limit, a timeout) is repeated; until then the whole set is unreadable.
+- **A rule Hail reads and cannot evaluate refuses too.** On GitHub that is a required workflow (`required-workflow`) or a type of rule Hail does not know (`unknown-rule`); see [GitHub](forges/github.md#required-checks).
+- **A rule Hail leaves to the code host** (a required deployment, a code scanning result) refuses with `host-rules-bypass`, unless the code host says that the bot account cannot bypass it. Approvals, signed commits, the merge method and the merge queue are checked by Hail; see [the rules of the code host](merging.md#the-rules-of-the-code-host).
+- **A list Hail may not read is not an empty list.** When a permission is missing or an answer is unusable, the gate refuses with `required-unread` (the conditions `checks-green` and `host-rules` both do, and the notice says it once), and the log says once what was not read (`checks.required_unread`). The reason: the code host stops a merge only for an account that is bound by its rules, and Hail may be on a bypass list it cannot see. Only when the code host says that the account cannot bypass the rules does the gate go on with what it can see. GitHub says so only per ruleset, by an id that comes with the rules, so on GitHub every lasting failure refuses. The remedy is the read permission that the notice names. Naming the checks in `checks.required` does not lift the refusal, because nobody knows whether the list is complete. `checks.use_branch_protection: false` leaves out the checks and workflows the code host requires; then only the checks you name count. It does not switch off anything else: Hail still reads the rules, still refuses for a part it cannot read or a rule it does not know, and still holds the merge to the [rules about approvals and the merge itself](merging.md#the-rules-of-the-code-host).
 
 ## The verdict for a head
 
@@ -80,6 +84,8 @@ The first row that applies wins. Three points deserve attention:
 - A wait is a row in the database with an expiry, not a timer in a process. A scheduled tick sweeps expired deadlines; it is safe to run late, twice or concurrently.
 - **Stuck checks.** A code host can leave a check queued or running forever. A required check that has been unfinished for longer than `checks.stuck_after` blocks with the reason `checks-stuck`, even before the deadline. A check whose age is unknown is bounded by the deadline instead.
 
+- **A check event only wakes the gate.** Code hosts report a check for a commit, so the event goes to every pull request whose head is that commit and whose loop is under way. Many events become one look for each pull request. Nothing the event says counts: the gate reads the checks itself.
+
 ### Failures are classified by rule
 
 | Class            | Rule                                                                                            | Reaction                                                       |
@@ -94,7 +100,24 @@ The first row that applies wins. Three points deserve attention:
 - A failure is `real` unless a rule positively says otherwise.
 - Re-runs are counted per check and per head. When the limit is used up, or the code host cannot re-run a check, the reaction is a block.
 - When several checks fail, a real failure goes to the fixer first: the fix produces a new head, and every check runs again for it.
-- **The fixer gets only what it needs.** For each real failure it receives the check's name and the failing section of that job's log, and nothing about passing checks. The log is cut to the lines around the first and last failure markers, long lines are shortened, colour codes are removed, and every cut leaves a note such as `[... 212 lines omitted ...]` so a trimmed log never reads as a complete one. The log is untrusted text and enters the prompt only inside a quoted data block.
+- **The fixer gets only what it needs.** For each real failure it receives the check's name, its link and the useful part of its log, and nothing about passing checks.
+
+### The log of a failed check
+
+Hail reads the log from the code host when it starts the fixer. It only reads, and it gives up after 30 seconds. The log then goes through these steps, in this order:
+
+1. **Cleaned.** Terminal codes, invisible characters and the time stamps at the start of lines are removed.
+2. **Redacted.** Two kinds of credential are replaced: the values this installation knows from its own configuration, and text with the shape of a credential. Both are also found where colour codes or line breaks split them.
+3. **Trimmed.** The lines around the first failure and the end of the log are kept.
+4. **Cut** to `checks.failure_log_limit`, which all failing checks of one round share. The logs also take at most a quarter of the fixer's prompt.
+
+Every cut leaves a note such as `[... 212 lines omitted ...]`, so a trimmed log never reads as a complete one.
+
+**Redaction can miss a credential.** Hail does not know the secrets of your CI system. One without a known shape, such as a plain password that a script prints, stays in the text and reaches the agent and its model provider. Keep secrets out of your logs, and use your CI system's own masking. A credential that a tool wraps over many lines can be missed too. Hail reads only the end of a long log. Where that cuts a private key in two, the rest of the key is recognised by its form.
+
+**A log is untrusted text,** whoever opened the pull request, because anything that runs in a check can write to it. It enters the prompt only inside a quoted data block. Hail never runs the fixer for a pull request from a fork, so it does not read those logs.
+
+**When there is no log,** the fixer works from the name and the link, and the prompt says "log not available". This happens when the code host has no such call, when the token may not read logs (GitHub: the Actions read permission), when the log has expired, when another App reported the check, or when the time is up. The event `fix.check-log-unavailable` gives the reason.
 
 ### Blocks
 
@@ -115,7 +138,7 @@ Every block has a stable reason code and says what a person can do. The notice i
 
 ## Hail's own statuses
 
-Where the code host allows, Hail publishes two statuses on the head commit, so branch protection can require them and people can see the state at a glance:
+**Not built yet.** Hail publishes no status today, whatever `checks.publish` says, so do not require either of these on the code host: every pull request would wait for it. The design is two statuses on the head commit, so branch protection can require them and people can see the state at a glance:
 
 - `hail/review`: `pending` while a review is queued or running, `success` for a recorded pass at this head (or when a rule decided no review was needed), `failure` when changes were requested, `error` when the review produced no usable result.
 - `hail/gate`: `success` when every merge condition holds for this head, `pending` while waiting, `failure` when blocked, `error` when the conditions could not be evaluated.

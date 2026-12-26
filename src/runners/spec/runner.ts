@@ -9,6 +9,7 @@ import type {
   CapabilityProfile,
   Enforcement,
   ProbeResult,
+  SignInHelp,
 } from "../types.js";
 import { classifyExit } from "./classify.js";
 import { createParser } from "./parser.js";
@@ -88,6 +89,16 @@ export function createCliRunner(specInput: unknown, options: CliRunnerOptions): 
   const needsTrustedRepo = authModes.filter(
     (mode) => spec.auth[mode]?.requires_trusted_repo_config === true,
   );
+  const signIn: Partial<Record<AuthMode, SignInHelp>> = {};
+  for (const mode of authModes) {
+    const help = spec.auth[mode]?.sign_in;
+    if (help === undefined) continue;
+    const { command: signInCommand, token_command: tokenCommand } = help;
+    signIn[mode] = {
+      command: signInCommand,
+      ...(tokenCommand === undefined ? {} : { tokenCommand }),
+    };
+  }
   const probe = options.probe;
   const versionArgs = spec.version_args;
 
@@ -100,6 +111,7 @@ export function createCliRunner(specInput: unknown, options: CliRunnerOptions): 
     local: spec.local,
     agentGitHooks,
     ...(needsTrustedRepo.length === 0 ? {} : { requiresTrustedRepoConfig: needsTrustedRepo }),
+    ...(Object.keys(signIn).length === 0 ? {} : { signIn }),
     plan: (request) =>
       planLaunch(
         spec,

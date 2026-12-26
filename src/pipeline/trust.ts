@@ -1,6 +1,8 @@
 import { commandAuthors } from "../forge/types.js";
 import type { Actor, Comment } from "../forge/types.js";
-import { INSTRUCTION_PREFIX, mentionsTag, scanProse } from "../util/tags.js";
+import { holdMarks } from "../util/holdTag.js";
+import type { HoldMark } from "../util/holdTag.js";
+import { INSTRUCTION_PREFIX, mentionsTag, scanProse, surelyBegins } from "../util/tags.js";
 
 import type { BodyTrust, IgnoredSpecLines } from "./types.js";
 
@@ -96,7 +98,7 @@ export function isInstructionSource(
 
 /** The markers and prefix read from a pull request body. All configurable; these are the defaults. */
 export interface BodyMarkers {
-  /** Marker tag that holds a merge: `<!-- bot:hold-merge reason="..." -->`. */
+  /** Tag that holds a merge, at the start of a line or as a marker: `<!-- bot:hold-merge reason="..." -->`. */
   readonly hold: string;
   /** Marker tag that requires evidence: `<!-- bot:require-evidence "..." -->`. */
   readonly requireEvidence: string;
@@ -144,6 +146,7 @@ export interface BodyProvenance {
  */
 function instructionLines(text: string): string[] {
   return scanProse(text)
+    .filter(surelyBegins)
     .filter((line) => !line.inert)
     .map((line) => line.text);
 }
@@ -177,13 +180,18 @@ function clip(text: string): string {
  * mistyped must still count.
  */
 function markerValues(lines: readonly string[], tag: string): string[] {
-  const marker = new RegExp(`<!--[ \\t]*${escapeRegExp(tag)}(?:[ \\t]+(.*?))?[ \\t]*-->`, "gu");
+  const start = new RegExp(`<!--[ \\t]*${escapeRegExp(tag)}(?=[ \\t]|-->)`, "gu");
   const values: string[] = [];
   for (const line of lines) {
-    for (const match of line.matchAll(marker)) {
-      const rest = match[1] ?? "";
+    start.lastIndex = 0;
+    while (values.length < MAX_BODY_ITEMS && start.test(line)) {
+      const end = line.indexOf("-->", start.lastIndex);
+      // No marker after this one can have an end either.
+      if (end < 0) break;
+      const rest = line.slice(start.lastIndex, end);
       const quoted = /"([^"]*)"/u.exec(rest)?.[1];
-      if (values.length < MAX_BODY_ITEMS) values.push(clip(quoted ?? rest));
+      values.push(clip(quoted ?? rest));
+      start.lastIndex = end + "-->".length;
     }
   }
   return values;
@@ -202,6 +210,16 @@ function specLinesOf(body: string, prefix: string): string[] {
     .map((text) => clip(text.slice(prefix.length)))
     .filter((text) => text !== "")
     .slice(0, MAX_BODY_ITEMS);
+}
+
+/**
+ * The holds a pull request body asks for, whoever wrote them, with their
+ * lines. Pure. A bare tag counts and has the reason "". Untrusted text.
+ */
+export function bodyHolds(body: string, tag: string): HoldMark[] {
+  return holdMarks(body, tag)
+    .slice(0, MAX_BODY_ITEMS)
+    .map(({ reason, line }) => ({ reason: clip(reason), line }));
 }
 
 /**
@@ -256,7 +274,7 @@ export function assessBody(
               ? "edited-by-hail"
               : "last-editor-not-trusted",
         };
-  const inBody = markerValues(lines, markers.hold);
+  const inBody = bodyHolds(input.body, markers.hold).map(({ reason }) => reason);
   const mayLift = trusted && !hostEdit;
   return {
     trusted,

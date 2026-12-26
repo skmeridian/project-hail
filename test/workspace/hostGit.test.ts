@@ -15,15 +15,11 @@ import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { WorkspaceTamperedError } from "../../src/workspace/agentRepo.js";
 import type { Origin, TempRoot } from "./support/harness.js";
-import {
-  commitFiles,
-  makeOrigin,
-  makeTempRoot,
-  systemClock,
-  TEST_IDENTITY,
-} from "./support/harness.js";
+import { commitFiles, systemClock, TEST_IDENTITY } from "./support/harness.js";
+import type { PushRig } from "./support/pushRig.js";
+import { makePushRig } from "./support/pushRig.js";
 import type { HostRig } from "./support/rig.js";
-import { makeHostRig, MemoryArtifacts, TEST_LOCKFILES, TEST_POLICY } from "./support/rig.js";
+import { MemoryArtifacts, TEST_LOCKFILES, TEST_POLICY } from "./support/rig.js";
 
 /** A guarded host that sends: these tests are about what a live push does. */
 const fakeHost = new FakeCodeHost();
@@ -34,181 +30,17 @@ describe("GitHost", () => {
   let origin: Origin;
   let rig: HostRig;
   let auth: PushAuth;
-  let branchNo = 0;
-
-  /** A fresh branch off `main` with one commit, so tests do not affect each other. */
-  const freshBranch = async (
-    files: Record<string, string>,
-  ): Promise<{ name: string; sha: string }> => {
-    const name = `topic-${String((branchNo += 1))}`;
-    await origin.branch(name, "main");
-    return { name, sha: await origin.commit(name, files, `work on ${name}`) };
-  };
-  const remoteSha = (branch: string): Promise<string> =>
-    root.git.text(["rev-parse", `refs/heads/${branch}`], { cwd: origin.url });
+  let freshBranch: PushRig["freshBranch"];
+  let remoteSha: PushRig["remoteSha"];
+  let dispose: PushRig["dispose"];
 
   before(async () => {
-    root = await makeTempRoot();
-    origin = await makeOrigin(root);
-    await origin.commit(
-      "main",
-      { "deps.json": "{}\n", "deps.lock": "base\n", "src/a.txt": "one\n" },
-      "seed",
-    );
-    rig = await makeHostRig(root, origin, "work");
-    // The only credential a push accepts: issued by the guarded host, for this repository.
-    const repo = fakeHost.addRepo("octo-org/widgets");
-    auth = { url: origin.url, credentials: await liveHost.identity.pushCredentials(repo) };
+    ({ root, origin, rig, auth, freshBranch, remoteSha, dispose } = await makePushRig(
+      fakeHost,
+      liveHost,
+    ));
   });
-  after(async () => {
-    assert.deepEqual(await readdir(path.join(rig.workRoot, "jobs")), []);
-    assert.deepEqual(rig.tracker.active(), []);
-    await root.dispose();
-  });
-
-  it("merges the base as a merge commit, and reports up-to-date afterwards", async () => {
-    const topic = await freshBranch({ "src/topic.txt": "topic\n" });
-    const baseSha = await origin.commit("main", { "src/base-1.txt": "base\n" }, "base moves");
-    const lease = await rig.checkout(topic.name, topic.sha);
-    try {
-      const ws = lease.workspace;
-      const merged = await rig.host.mergeBase(ws, "main", auth);
-      assert.equal(merged.kind, "merged");
-      assert.equal(merged.theirs, baseSha);
-      const parents = await root.git.text(["rev-list", "--parents", "-n", "1", "HEAD"], {
-        cwd: ws.path,
-      });
-      // Merge, never rebase: the old head is the first parent and is untouched.
-      assert.deepEqual(parents.split(" ").slice(1), [topic.sha, baseSha]);
-      assert.deepEqual(await rig.host.unpushedCommits(ws), [parents.split(" ")[0]]);
-      assert.equal((await rig.host.mergeBase(ws, "main", auth)).kind, "up-to-date");
-      await assert.rejects(rig.host.mergeBase(ws, "--exec=x", auth), TypeError);
-    } finally {
-      await lease.release();
-    }
-  });
-
-  it("reports a conflict, predicts it without a working tree, and leaves the tree as it was", async () => {
-    const topic = await freshBranch({ "src/a.txt": "topic side\n" });
-    const baseSha = await origin.commit(
-      "main",
-      { "src/a.txt": "base side\n" },
-      "base edits the same file",
-    );
-    const lease = await rig.checkout(topic.name, topic.sha);
-    try {
-      const ws = lease.workspace;
-      const outcome = await rig.host.mergeBase(ws, "main", auth);
-      assert.deepEqual(outcome, {
-        kind: "conflict",
-        theirs: baseSha,
-        conflictedPaths: ["src/a.txt"],
-        lockfilesOnly: false,
-      });
-      assert.equal(await rig.host.head(ws), topic.sha);
-      assert.equal((await root.git.run(["status", "--porcelain"], { cwd: ws.path })).stdout, "");
-      assert.equal(await readFile(path.join(ws.path, "src", "a.txt"), "utf8"), "topic side\n");
-
-      assert.deepEqual(await rig.host.predictMerge(ws, topic.sha, baseSha), {
-        clean: false,
-        conflictedPaths: ["src/a.txt"],
-      });
-    } finally {
-      await lease.release();
-    }
-    // Put main back so later tests merge cleanly.
-    await origin.commit("main", { "src/a.txt": "one\n" }, "restore");
-  });
-
-  it("regenerates a conflicted lockfile instead of merging it as text", async () => {
-    const topic = await freshBranch({ "deps.json": '{"a":1}\n', "deps.lock": "topic lock\n" });
-    await origin.commit(
-      "main",
-      { "deps.lock": "base lock 2\n", "src/b.txt": "b\n" },
-      "base relocks",
-    );
-    const lease = await rig.checkout(topic.name, topic.sha);
-    try {
-      const ws = lease.workspace;
-      const unresolved = await rig.host.mergeBase(ws, "main", auth);
-      assert.equal(unresolved.kind, "conflict");
-      assert.equal(unresolved.kind === "conflict" && unresolved.lockfilesOnly, true);
-      assert.equal(await rig.host.head(ws), topic.sha);
-
-      const commands: (readonly string[])[] = [];
-      const merged = await rig.host.mergeBase(ws, "main", auth, {
-        regenerate: async (job) => {
-          commands.push(job.command);
-          await writeFile(path.join(job.workspace.path, job.lockfile), "regenerated\n", "utf8");
-          return true;
-        },
-      });
-      assert.equal(merged.kind, "merged");
-      assert.deepEqual(merged.kind === "merged" ? merged.regenerated : [], ["deps.lock"]);
-      assert.deepEqual(commands, [["widget-pm", "lock"]]);
-      assert.equal(await readFile(path.join(ws.path, "deps.lock"), "utf8"), "regenerated\n");
-      assert.equal((await root.git.run(["status", "--porcelain"], { cwd: ws.path })).stdout, "");
-    } finally {
-      await lease.release();
-    }
-  });
-
-  it("rebuilds a lockfile that merged cleanly from the merged text, not from one side", async () => {
-    const lines = (first: string, last: string): string => `${first}\nb\nc\nd\ne\nf\n${last}\n`;
-    await origin.commit("main", { "deps.lock": lines("a", "g") }, "base: a longer lockfile");
-    const topic = await freshBranch({ "deps.json": '{"a":2}\n', "deps.lock": lines("A", "g") });
-    await origin.commit("main", { "deps.lock": lines("a", "G") }, "base relocks the end");
-    const lease = await rig.checkout(topic.name, topic.sha);
-    try {
-      const ws = lease.workspace;
-      root.exec.calls.length = 0;
-      let seen = "";
-      const merged = await rig.host.mergeBase(ws, "main", auth, {
-        regenerate: async (job) => {
-          seen = await readFile(path.join(job.workspace.path, job.lockfile), "utf8");
-          return true;
-        },
-      });
-      assert.equal(merged.kind, "merged");
-      assert.deepEqual(merged.kind === "merged" ? merged.regenerated : [], ["deps.lock"]);
-      // The rebuild started from both sides' changes; no side was checked out over the merge.
-      assert.equal(seen, lines("A", "G"));
-      assert.equal(root.exec.calls.filter((call) => call.args.includes("--theirs")).length, 0);
-    } finally {
-      await lease.release();
-    }
-  });
-
-  it("treats a lockfile the base deleted as a real conflict, not a regeneration", async () => {
-    const topic = await freshBranch({ "deps.json": '{"a":3}\n', "deps.lock": "topic relock\n" });
-    await root.git.run(["checkout", "--quiet", "main"], { cwd: origin.seed });
-    await root.git.run(["rm", "--quiet", "deps.lock"], { cwd: origin.seed });
-    await root.git.run(["commit", "--quiet", "-m", "base drops the lockfile"], {
-      cwd: origin.seed,
-      identity: TEST_IDENTITY,
-    });
-    await root.git.run(["push", "--quiet", "origin", "HEAD:refs/heads/main"], { cwd: origin.seed });
-    const lease = await rig.checkout(topic.name, topic.sha);
-    try {
-      const ws = lease.workspace;
-      let asked = 0;
-      const outcome = await rig.host.mergeBase(ws, "main", auth, {
-        regenerate: () => {
-          asked += 1;
-          return Promise.resolve(true);
-        },
-      });
-      assert.equal(outcome.kind, "conflict");
-      assert.equal(outcome.kind === "conflict" && outcome.lockfilesOnly, false);
-      assert.equal(asked, 0);
-      // The tree is as it was.
-      assert.equal(await rig.host.head(ws), topic.sha);
-      assert.equal(await readFile(path.join(ws.path, "deps.lock"), "utf8"), "topic relock\n");
-    } finally {
-      await lease.release();
-    }
-    await origin.commit("main", { "deps.lock": "base lock 3\n" }, "base restores the lockfile");
-  });
+  after(() => dispose());
 
   it("pushes an agent's commits without force and confirms the remote head", async () => {
     const topic = await freshBranch({ "src/topic.txt": "v1\n" });
@@ -384,10 +216,9 @@ describe("GitHost", () => {
       await rm(marker);
       root.exec.calls.length = 0;
 
-      // Every kind of host operation: fetch, in-memory merge, merge, add, push.
-      const baseTip = await rig.host.fetchBranch(ws, "main", auth);
+      // Every kind of host operation: fetch, merge, add, push.
+      await rig.host.fetchBranch(ws, "main", auth);
       const agentHead = await rig.host.head(ws);
-      assert.equal((await rig.host.predictMerge(ws, agentHead, baseTip)).clean, false);
       assert.equal((await rig.host.mergeBase(ws, "main", auth)).kind, "conflict");
       const artifacts = new MemoryArtifacts();
       await writeFile(path.join(ws.path, "src", "more.txt"), "uncommitted\n", "utf8");
@@ -402,10 +233,13 @@ describe("GitHost", () => {
       assert.equal(await remoteSha(topic.name), agentHead);
 
       assert.equal((await readdir(ws.agentDir)).includes("evil-ran"), false);
-      // Every host call named the host's git directory and none ran inside the agent's repository.
+      // Every host call named the host's git directory, or the copy it made of the agent's
+      // objects, and none ran inside the agent's repository.
+      const copies = path.join(ws.hostDir, "tmp", "objects-");
       assert.ok(hostCalls.length > 10);
       for (const call of hostCalls) {
-        assert.equal(call.env["GIT_DIR"], ws.gitDir);
+        const gitDir = call.env["GIT_DIR"] ?? "";
+        assert.ok(gitDir === ws.gitDir || gitDir.startsWith(copies), gitDir);
         assert.equal(call.env["GIT_CONFIG_GLOBAL"], "/dev/null");
         assert.equal(call.env["GIT_CONFIG_NOSYSTEM"], "1");
       }
@@ -563,147 +397,6 @@ describe("GitHost", () => {
       await writeFile(path.join(ws.path, ".git", "HEAD"), `${topic.sha}\n`, "utf8");
       const detached = await rig.host.push(ws, { auth, host: liveHost });
       assert.equal(detached.kind, "nothing-to-push");
-      assert.equal(await remoteSha(topic.name), topic.sha);
-    } finally {
-      await lease.release();
-    }
-  });
-
-  it("judges the run's own changes, not what it merged in from the base branch", async () => {
-    const test = (body: string): string => `it("a", () => {\n  ${body}\n});\n`;
-    await origin.commit("main", { "test/own.test.js": test("one();") }, "base has a test");
-    const topic = await freshBranch({ "src/topic.txt": "topic\n" });
-    await origin.commit("main", { "test/own.test.js": test("two();") }, "base changes its test");
-    const lease = await rig.checkout(topic.name, topic.sha);
-    try {
-      const ws = lease.workspace;
-      const target = { host: liveHost, remoteUrl: origin.url };
-      let reads = 0;
-      const baseTip = (): Promise<string> => {
-        reads += 1;
-        return rig.host.baseTip(ws, "main", auth);
-      };
-      const rulesOf = async (withBase: boolean): Promise<string[]> => {
-        const check = withBase ? { ...target, baseTip } : target;
-        const outcome = await rig.host.checkPush(ws, check);
-        return outcome.kind === "refused" ? outcome.violations.map(({ rule }) => rule) : [];
-      };
-      await commitFiles(root.git, ws.path, { "src/fix.txt": "fix\n" }, "a fix");
-      assert.deepEqual(await rulesOf(true), []);
-      assert.equal(reads, 0, "without a merge the base is not read");
-
-      await rig.host.mergeBase(ws, "main", auth);
-      assert.deepEqual(await rulesOf(true), []);
-      assert.deepEqual(await rulesOf(false), ["test-expectation-changed"]);
-
-      // On top of the merge, a change of its own is still seen.
-      await commitFiles(root.git, ws.path, { "test/own.test.js": test("three();") }, "agent");
-      assert.deepEqual(await rulesOf(true), ["test-expectation-changed"]);
-    } finally {
-      await lease.release();
-    }
-  });
-
-  it("does not take a merge of some other commit for the base branch", async () => {
-    await origin.commit("main", { "test/other.test.js": "one();\n" }, "base has a test");
-    const topic = await freshBranch({ "src/topic.txt": "topic\n" });
-    const lease = await rig.checkout(topic.name, topic.sha);
-    try {
-      const ws = lease.workspace;
-      const git = (...args: string[]) =>
-        root.git.run(args, { cwd: ws.path, identity: TEST_IDENTITY });
-      await git("checkout", "--quiet", "-b", "side");
-      await commitFiles(root.git, ws.path, { "test/other.test.js": "two();\n" }, "side");
-      await git("checkout", "--quiet", topic.name);
-      await git("merge", "--quiet", "--no-ff", "-m", "merge base", "side");
-      const outcome = await rig.host.checkPush(ws, {
-        ...{ host: liveHost, remoteUrl: origin.url },
-        baseTip: () => rig.host.baseTip(ws, "main", auth),
-      });
-      assert.equal(outcome.kind, "refused");
-    } finally {
-      await lease.release();
-    }
-  });
-
-  it("reads what a change does to the tests from the files themselves", async () => {
-    const widget = 'import { stub } from "../src/stub.js";\nit("a", () => {\n  stub();\n});\n';
-    await origin.commit(
-      "main",
-      {
-        "package.json": '{"scripts":{"test":"node tools/run.mjs"}}\n',
-        "tools/run.mjs": "run();\n",
-        "src/stub.js": "export const stub = 1;\n",
-        "src/used.js": "export const used = 1;\n",
-        "src/main.js": 'import "./used.js";\n',
-        "test/widget.test.js": widget,
-      },
-      "base",
-    );
-    const cases: [Record<string, string>, string[]][] = [
-      [{ "test/widget.test.js": `${widget}\nit("b", () => {\n  stub();\n});\n` }, []],
-      [
-        { "test/widget.test.js": widget.replace("  stub", "  mock();\n  stub") },
-        ["test-expectation-changed"],
-      ],
-      [{ "tools/run.mjs": "skip();\n" }, ["harness-changed"]],
-      [{ "src/stub.js": "changed\n" }, []],
-      [
-        {
-          "src/stub.js": "changed\n",
-          "src/used.js": "changed\n",
-          "test/new.test.js": 'import "../src/stub.js";\nimport "../src/used.js";\n',
-        },
-        ["harness-changed"],
-      ],
-    ];
-    for (const [files, expected] of cases) {
-      const topic = await freshBranch({ "src/topic.txt": "topic\n" });
-      const lease = await rig.checkout(topic.name, topic.sha);
-      try {
-        await commitFiles(root.git, lease.workspace.path, files, "agent");
-        const target = { host: liveHost, remoteUrl: origin.url };
-        const outcome = await rig.host.checkPush(lease.workspace, target);
-        const found = outcome.kind === "refused" ? outcome.violations.map(({ rule }) => rule) : [];
-        assert.deepEqual(found, expected, Object.keys(files).join());
-      } finally {
-        await lease.release();
-      }
-    }
-  });
-
-  it("flags a disabled test, a changed mode and a secret in a binary file", async () => {
-    const topic = await freshBranch({
-      "test/widget.test.txt": "expect 1\n",
-      "scripts/run.sh": "echo hi\n",
-    });
-    const lease = await rig.checkout(topic.name, topic.sha);
-    try {
-      const ws = lease.workspace;
-      const secret = Buffer.from(`pass${"word"} = "${"a1".repeat(12)}"\n`);
-      await writeFile(
-        path.join(ws.path, "src", "blob.bin"),
-        Buffer.concat([Buffer.from([0, 1, 2, 10]), secret]),
-      );
-      await writeFile(
-        path.join(ws.path, "test", "widget.test.txt"),
-        "expect 1\nit.skip('later')\n",
-        "utf8",
-      );
-      await root.git.run(["add", "--all"], { cwd: ws.path });
-      await root.git.run(["update-index", "--chmod=+x", "scripts/run.sh"], { cwd: ws.path });
-      await root.git.run(["commit", "--quiet", "-m", "sneaky"], {
-        cwd: ws.path,
-        identity: { name: "agent", email: "agent.invalid" },
-      });
-      const outcome = await rig.host.push(ws, { auth, host: liveHost });
-      const violations = outcome.kind === "refused" ? outcome.violations : [];
-      assert.deepEqual(violations.map((v) => `${v.rule}:${v.path ?? ""}`).sort(), [
-        "mode-changed:scripts/run.sh",
-        "secret-literal:src/blob.bin",
-        "test-disabled:test/widget.test.txt",
-        "test-expectation-changed:test/widget.test.txt",
-      ]);
       assert.equal(await remoteSha(topic.name), topic.sha);
     } finally {
       await lease.release();

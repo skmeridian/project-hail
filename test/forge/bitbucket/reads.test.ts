@@ -252,11 +252,13 @@ describe("bitbucket comments, threads and approvals", () => {
         author: { login: BOB, id: bareUuid(BOB), isBot: false },
         body: "comment 3",
         published: true,
+        edited: false,
       },
       {
         author: { login: ALICE, id: bareUuid(ALICE), isBot: false },
         body: "comment 4",
         published: false,
+        edited: false,
       },
     ]);
   });

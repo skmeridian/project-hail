@@ -3,10 +3,13 @@ import type { Db } from "../../core/db.js";
 import { createLogger } from "../../core/log.js";
 import type { Logger } from "../../core/types.js";
 import type { ForgeRegistry } from "../../forge/types.js";
+import type { SecretValueRegistry } from "../../secrets/index.js";
 import { composeForges } from "./forges.js";
+import type { ForgeDeps } from "./forges.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeSecrets } from "./secrets.js";
+import type { ComposedSecrets } from "./secrets.js";
 import { assertSchemaCurrent, servedRepos } from "./startChecks.js";
 
 /** Environment variable holding the Postgres connection string. Its value is a credential and is never printed. */
@@ -17,10 +20,14 @@ export interface ProcessBase {
   readonly log: Logger;
   /** The guarded code host of every forge a served repository lives on. */
   readonly forges: ForgeRegistry;
+  /** What the code hosts were built from, for a check before the first claim. */
+  readonly forgeDeps: ForgeDeps;
   /** Checked: its schema is exactly the one this build ships. The caller closes it. */
   readonly db: Db;
   /** Registers one more value for redaction. */
   readonly protect: (value: string) => void;
+  /** Finds registered values in a text. */
+  readonly secrets: Pick<SecretValueRegistry, "spans" | "scrub">;
 }
 
 /** The slugs this instance serves. @throws {ComposeError} when there is none. */
@@ -32,6 +39,74 @@ export function requireServed(config: HailConfig): string[] {
     );
   }
   return served;
+}
+
+/** Secrets and a logger that never shows one. Nothing is connected yet. */
+export interface LoggingBase {
+  readonly log: Logger;
+  readonly secrets: ComposedSecrets;
+  /** Opens the database and checks its schema. The caller closes it. */
+  openDb(): Promise<Db>;
+}
+
+/**
+ * Builds what every composed process starts from. It holds no code-host
+ * credential: `hail serve` stands on this alone.
+ *
+ * @throws {ComposeError} when the database URL is not set.
+ */
+export function composeLogging(
+  config: HailConfig,
+  runtime: HostRuntime,
+  options: { readonly schema?: string } = {},
+): LoggingBase {
+  const { clock } = runtime;
+  const url = runtime.env[ENV_DATABASE_URL];
+  if (url === undefined || url.trim() === "") {
+    throw new ComposeError(`${ENV_DATABASE_URL} is not set`);
+  }
+  const secrets = composeSecrets(config, {
+    env: runtime.env,
+    files: runtime.files,
+    now: () => clock.now(),
+  });
+  secrets.protect(url);
+  const instanceId = config.routing.instance_id;
+  const log = createLogger({
+    clock,
+    sinks: [{ write: (line) => runtime.logLine(secrets.registry.scrub(line)) }],
+    ...(instanceId === undefined ? {} : { base: { instance_id: instanceId } }),
+  });
+  return {
+    log,
+    secrets,
+    openDb: async () => {
+      const db = runtime.connectDb({
+        connectionString: url,
+        ...(options.schema === undefined ? {} : { schema: options.schema }),
+        onIdleError: (err) => {
+          log.event("db.idle-error", { error: err.name });
+        },
+      });
+      await assertSchemaCurrent(db, runtime);
+      return db;
+    },
+  };
+}
+
+/**
+ * The logger and the schema-checked database, for a command that never calls
+ * a code host and so needs none of its credentials. The caller closes the database.
+ *
+ * @throws {ComposeError} with a message that names settings and never a value.
+ */
+export async function composeStore(
+  config: HailConfig,
+  runtime: HostRuntime,
+  options: { readonly schema?: string } = {},
+): Promise<Pick<ProcessBase, "log" | "db">> {
+  const logging = composeLogging(config, runtime, options);
+  return { log: logging.log, db: await logging.openDb() };
 }
 
 /**
@@ -50,34 +125,14 @@ export async function composeBase(
   runtime: HostRuntime,
   options: { readonly schema?: string } = {},
 ): Promise<ProcessBase> {
-  const { clock } = runtime;
-  const url = runtime.env[ENV_DATABASE_URL];
-  if (url === undefined || url.trim() === "") {
-    throw new ComposeError(`${ENV_DATABASE_URL} is not set`);
-  }
-  const secrets = composeSecrets(config, {
-    env: runtime.env,
-    files: runtime.files,
-    now: () => clock.now(),
-  });
-  secrets.protect(url);
-  const instanceId = config.routing.instance_id;
-  const log = createLogger({
-    clock,
-    sinks: [{ write: (line) => runtime.logLine(secrets.registry.scrub(line)) }],
-    ...(instanceId === undefined ? {} : { base: { instance_id: instanceId } }),
-  });
-  const forges = await composeForges(config, { secrets, fetch: runtime.fetch, clock, log });
-  const db = runtime.connectDb({
-    connectionString: url,
-    ...(options.schema === undefined ? {} : { schema: options.schema }),
-    onIdleError: (err) => {
-      log.event("db.idle-error", { error: err.name });
-    },
-  });
-  await assertSchemaCurrent(db, runtime);
+  const logging = composeLogging(config, runtime, options);
+  const { log, secrets } = logging;
+  const forgeDeps = { secrets, log, fetch: runtime.fetch, clock: runtime.clock };
+  const forges = await composeForges(config, forgeDeps);
+  const db = await logging.openDb();
   return {
-    ...{ log, forges, db },
+    ...{ log, forges, forgeDeps, db },
+    secrets: secrets.registry,
     protect: (value) => {
       secrets.protect(value);
     },

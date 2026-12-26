@@ -209,9 +209,24 @@ export function summariseApprovals(world: World, record: PrRecord): ApprovalSumm
   return { state, approvers };
 }
 
-/** Reviews and approvals. `requestReview` exists only when the capability says so. */
-export function fakeReviews(world: World): Reviews {
+/** Reviews and approvals. `requestReview` exists only when the capability says so, `texts` unless a test opts out. */
+export function fakeReviews(world: World, withTexts = true): Reviews {
+  const texts: Pick<Reviews, "texts"> = {
+    texts: (ref) => {
+      world.enter("reviews.texts", ref);
+      const { reviews: all, reviewEdits } = world.pr(ref);
+      return Promise.resolve(
+        copy(
+          all.map(({ id, author, body }) => ({
+            ...{ reviewId: id, author, body, edited: false },
+            ...reviewEdits.get(id),
+          })),
+        ),
+      );
+    },
+  };
   const reviews: Reviews = {
+    ...(withTexts ? texts : {}),
     list: (ref) => {
       world.enter("reviews.list", ref);
       return Promise.resolve(copy(world.pr(ref).reviews));
@@ -273,7 +288,10 @@ export function fakeReviewThreads(world: World): ReviewThreads {
       if (thread === undefined) return Promise.resolve();
       record.threads[index] = {
         ...thread,
-        replies: [...thread.replies, { author: world.config.bot, body, published: true }],
+        replies: [
+          ...thread.replies,
+          { author: world.config.bot, body, published: true, edited: false },
+        ],
       };
       return Promise.resolve();
     },
@@ -319,6 +337,7 @@ export function fakeBranchSync(world: World): BranchSync {
 
 /** A merge queue: entries are kept per pull request and enqueue is guarded by the expected head. */
 export function fakeMergeQueue(world: World): MergeQueue {
+  let entries = 0;
   return settled<MergeQueue>({
     enabledFor: (repo, baseBranch) => {
       world.enter("mergeQueue.enabledFor", repo, baseBranch);
@@ -340,6 +359,8 @@ export function fakeMergeQueue(world: World): MergeQueue {
         headSha: expectedHead,
         state: "queued",
         enqueuedAt: world.now(),
+        id: `entry-${String((entries += 1))}`,
+        enqueuedBy: world.config.bot,
       };
       return Promise.resolve();
     },
@@ -347,6 +368,10 @@ export function fakeMergeQueue(world: World): MergeQueue {
       world.enter("mergeQueue.dequeue", ref);
       world.pr(ref).queue = null;
       return Promise.resolve();
+    },
+    lastRemoval: (ref) => {
+      world.enter("mergeQueue.lastRemoval", ref);
+      return Promise.resolve(copy(world.pr(ref).queueRemoval));
     },
   });
 }

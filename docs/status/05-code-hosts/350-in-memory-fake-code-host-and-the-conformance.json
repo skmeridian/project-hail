@@ -1,0 +1,8 @@
+{
+  "item": "In-memory fake code host and the conformance suite",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["test/forge/fakeCodeHost.conformance.test.ts", "test/forge/conformance.ts"],
+  "limits": "The suite runs against the fake, GitHub, GitLab, Gitea/Forgejo and Azure DevOps. Bitbucket Cloud does not run it."
+}

@@ -99,15 +99,35 @@ export function fakeLabels(world: World): Labels {
       });
       return Promise.resolve("created" as const);
     },
+    // As on GitHub: found whatever the letter case, and answered as it is spelled.
+    find: (repo, name) => {
+      world.enter("labels.find", repo, name);
+      const names = [...world.repo(repo).labelDefs.keys()];
+      return Promise.resolve(
+        names.find((label) => label.toLowerCase() === name.toLowerCase()) ?? null,
+      );
+    },
   });
 }
 
-/** Check results at a commit. A commit nobody reported on has an empty list, which is not success. */
+/**
+ * Check results at a commit. A commit nobody reported on has an empty list, which is not success.
+ * `requiredFor` exists only when the capability says so.
+ */
 export function fakeChecks(world: World): Checks {
-  return settled<Checks>({
+  const checks: Checks = {
     atCommit: (repo, sha) => {
       world.enter("checks.atCommit", repo, sha);
       return Promise.resolve(copy(world.repo(repo).checks.get(sha) ?? []));
+    },
+  };
+  if (!world.config.capabilities.requiredChecks) return settled(checks);
+  return settled<Checks>({
+    ...checks,
+    requiredFor: (repo, branch) => {
+      world.enter("checks.requiredFor", repo, branch);
+      const none = { checks: [], unread: null };
+      return Promise.resolve(copy(world.repo(repo).requiredChecks.get(branch) ?? none));
     },
   });
 }
@@ -157,6 +177,10 @@ export function fakeIdentity(world: World): Identity {
       whoami: (as) => {
         world.enter("identity.whoami", as);
         return Promise.resolve(copy(world.actor(as)));
+      },
+      account: (id, repo) => {
+        world.enter("identity.account", id, repo);
+        return Promise.resolve(copy(world.accounts.get(id) ?? null));
       },
       isSelf: (login) => bare(login) === bare(world.config.bot.login),
       isBotAccount: (actor) => actor.isBot === true || actor.login.toLowerCase().endsWith("[bot]"),

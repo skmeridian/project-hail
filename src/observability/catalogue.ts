@@ -132,6 +132,13 @@ export const METRIC_CATALOGUE = [
     labels: ["scope", "reason"],
   },
   {
+    name: "hail_repositories_held",
+    type: "gauge",
+    unit: "count",
+    help: "Served names that now belong to another repository and wait for `hail repo confirm`.",
+    labels: [],
+  },
+  {
     name: "hail_gate_blocks_total",
     type: "counter",
     unit: "count",
@@ -144,6 +151,13 @@ export const METRIC_CATALOGUE = [
     unit: "count",
     help: "Merge attempts, by merge mode and result.",
     labels: ["mode", "result"],
+  },
+  {
+    name: "hail_merge_queue_not_left_total",
+    type: "counter",
+    unit: "count",
+    help: "Looks at which Hail's entry was still in the merge queue although it must leave, by reason. Growing means a pull request may merge after a stop or a hold.",
+    labels: ["reason"],
   },
   {
     name: "hail_time_to_merge_seconds",
@@ -238,6 +252,13 @@ export const METRIC_CATALOGUE = [
     unit: "count",
     help: "Notices posted to pull requests, by notice kind.",
     labels: ["kind"],
+  },
+  {
+    name: "hail_notices_failed_total",
+    type: "counter",
+    unit: "count",
+    help: "Notice jobs that failed, by reason. Not zero means a pull request stopped and nobody was told there.",
+    labels: ["reason"],
   },
   {
     name: "hail_metrics_rejected_total",

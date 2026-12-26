@@ -82,8 +82,9 @@ A contributor posts text that looks like a ruling, a hold being lifted, or one o
 A model may repeat something it saw; a failing command may print an environment variable.
 
 - Everything Hail posts to a code host passes through one outbound guard that redacts secret-shaped strings and limits length.
+- The log of a failed check is redacted before the fixer gets it. Patterns can miss a credential of your CI system that Hail does not know; see [checks.md](checks.md#the-log-of-a-failed-check).
 - Secrets are never logged and environment values are never echoed. Logs name a setting, not its value.
-- Transcripts may contain repository content. They are subject to retention and removed by the janitor.
+- The [log of an agent run](observability.md#the-log-of-an-agent-run) may contain repository content. It is written only under the host root, readable by the worker's account, redacted, and removed after three days by default.
 
 ### Merging the wrong commit
 

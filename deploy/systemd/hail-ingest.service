@@ -1,5 +1,5 @@
 # Project Hail webhook ingest on a VM.
-# STATUS: target shape. `hail serve` is not implemented yet; names and flags may change.
+# STATUS: `hail serve` exists; this unit was never installed on a host.
 #
 # Install: copy the units to /etc/systemd/system/, create the `hail` system
 # user, put settings in /etc/hail/hail.env (mode 0600, owner root), then

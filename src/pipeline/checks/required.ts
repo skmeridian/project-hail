@@ -28,6 +28,20 @@ export interface RequiredInput {
   readonly config: Pick<ChecksConfig, "required" | "ignore" | "scope">;
 }
 
+/** The key an entry is kept under: a rule of the host and a configured one never replace each other. */
+export function requirementKey(spec: RequiredSpec): string {
+  return `${spec.byHost === true ? "host" : "config"}:${checkIdentity(spec)}`;
+}
+
+/** Whether a result from this producer may satisfy the requirement; see {@link RequiredSpec}. Pure. */
+export function acceptsProducer(spec: RequiredSpec, sourceId: string | undefined): boolean {
+  // A result with no producer id matches no requirement.
+  if (sourceId === undefined) return false;
+  if (spec.byHost !== true) return spec.sourceId === sourceId;
+  if (spec.sourceId === undefined) return true;
+  return sourceId === spec.sourceId || sourceId.startsWith(`${spec.sourceId}:`);
+}
+
 function entry(name: string, sourceId: string | undefined): RequiredSpec {
   return sourceId === undefined ? { name } : { name, sourceId };
 }
@@ -53,13 +67,14 @@ export function resolveRequired(input: RequiredInput): Read<RequiredSet> {
 
   const entries = new Map<string, RequiredSpec>();
   const add = (spec: RequiredSpec): void => {
-    entries.set(checkIdentity(spec), spec);
+    entries.set(requirementKey(spec), spec);
   };
   // The forge names exact checks: its entries are never read as patterns.
   const fromForge = new Set<string>();
   for (const spec of forgeRequired === null ? [] : forgeRequired.value) {
-    const required = entry(spec.name, spec.sourceId);
-    fromForge.add(checkIdentity(required));
+    const bound = entry(spec.name, spec.sourceId);
+    const required = spec.byHost === true ? { ...bound, byHost: true as const } : bound;
+    fromForge.add(requirementKey(required));
     add(required);
   }
   for (const spec of config.required) {
@@ -81,7 +96,7 @@ export function resolveRequired(input: RequiredInput): Read<RequiredSet> {
   const ignored = (spec: RequiredSpec): boolean =>
     config.ignore.includes(spec.name) || matchesAny(config.ignore, spec.name);
   const kept = [...entries.values()].filter(
-    (spec) => fromForge.has(checkIdentity(spec)) || !ignored(spec),
+    (spec) => fromForge.has(requirementKey(spec)) || !ignored(spec),
   );
   return { ok: true, value: { entries: kept.sort(byNameOrder) } };
 }

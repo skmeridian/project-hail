@@ -1,0 +1,1 @@
+Added: In shadow mode Hail keeps what it would have done with each pull request: `would-merge`, `would-merge-if` with what is missing, `would-not-merge` with every reason and the notice it did not post, or `undecided`. One row per pull request and head in the new table `shadow_decision` (migration 200), and one `shadow.gate-decided` event per change.

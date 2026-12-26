@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Job, JobKind, JsonObject } from "../../../src/core/types.js";
+import type { Job, JobKind, JsonObject, NewJob } from "../../../src/core/types.js";
 import type { PullRequest, Target } from "../../../src/forge/types.js";
 import {
   SUMMON_COMMENT_EFFECT,
@@ -71,6 +71,10 @@ interface Scene {
   summons(): string[];
 }
 
+/** A queued job as the harness takes it: enqueued again, it is the same job. */
+const again = ({ kind, dedupeKey, payload }: Job, threadKey: string): NewJob => ({
+  ...{ kind, threadKey, dedupeKey, payload },
+});
 const kinds = (queued: readonly Job[]): JobKind[] => queued.map((job) => job.kind);
 
 function scene(
@@ -109,6 +113,20 @@ describe("run.external-review handler", () => {
     assert.deepEqual(s.h.host.writes(), []);
     assert.deepEqual(s.h.host.callsTo("comments.list"), []);
     assert.ok(s.h.events().includes("external.skipped"));
+  });
+
+  it("is put back when the repository is lost before the summons, and its owner summons once", async () => {
+    const s = scene();
+    const reserve = s.h.effects.reserve.bind(s.h.effects);
+    s.h.effects.reserve = (threadKey, kind, key, head) => {
+      if (kind === SUMMON_EFFECT && s.h.epoch === 1) s.h.epoch = 2;
+      return reserve(threadKey, kind, key, head);
+    };
+    assert.equal((await s.run()).result, "requeued");
+    assert.equal(s.summons().length, 0);
+    s.h.clock.advance(5_000);
+    assert.equal((await s.run()).job.outcome?.reason, "external-waiting");
+    assert.equal(s.summons().length, 1);
   });
 
   it("summons once through the effect ledger and parks with an expiry; a redelivery does not summon again", async () => {
@@ -188,19 +206,49 @@ describe("run.external-review handler", () => {
 
   it("stops with one notice instead of a fix round when the loop governor says stop", async () => {
     const s = scene();
-    s.h.governor = () => ({
-      action: "stop",
-      reason: "max-fix-rounds",
-      detail: "Three rounds ran.",
-    });
+    const asked: unknown[] = [];
+    s.h.governor = ({ step, planning }) => {
+      asked.push([step, planning]);
+      return { action: "stop", reason: "max-fix-rounds", detail: "Three rounds ran." };
+    };
     s.h.host.addThread(s.pr.ref, { author: HELPER });
     const { queued } = await s.run();
+    assert.deepEqual(asked, [["fix", true]], "the fix is only planned here");
     assert.deepEqual(kinds(queued), ["run.notice"]);
     assert.equal(queued[0]?.payload["reason"], "max-fix-rounds");
     assert.equal(queued[0]?.payload["notice"], "limit-reached", "a limit is never a failed fix");
     await s.run();
     const after = await s.h.store.list({ states: ["queued"] });
     assert.deepEqual(kinds(after), ["run.notice"], "one notice job per (reason, head)");
+  });
+
+  it("tells people once when the loop governor parks it, and says nothing when the stage is advisory", async () => {
+    for (const mode of ["required", "advisory"] as const) {
+      const s = scene(mode);
+      const until = new Date(s.h.clock.now().getTime() + 60 * MINUTE);
+      s.h.governor = () => ({
+        action: "park",
+        reason: "external-limit",
+        detail: "Two requests were made.",
+        until,
+      });
+      const { queued } = await s.run();
+      const waits = await s.h.waits.list(s.key);
+      if (mode === "advisory") {
+        assert.deepEqual(kinds(queued), ["run.merge"], "nothing stops: the gate goes on");
+        assert.equal(waits.length, 0);
+        continue;
+      }
+      assert.deepEqual(
+        waits.map((wait) => wait.expiresAt),
+        [until],
+      );
+      assert.deepEqual(kinds(queued), ["run.notice"]);
+      assert.equal(queued[0]?.payload["notice"], "limit-parked");
+      await s.run();
+      const after = await s.h.store.list({ states: ["queued"] });
+      assert.deepEqual(kinds(after), ["run.notice"], "one notice job per (reason, head)");
+    }
   });
 
   it("records the same answer once when the log returns its keys in another order", async () => {
@@ -453,6 +501,61 @@ describe("run.external-review handler", () => {
     assert.equal(after.length, 1);
   });
 
+  const inTheMeantime: Record<string, (s: Scene) => void> = {
+    "the pull request was closed": (s) => {
+      s.h.host.editPr(s.pr.ref, { state: "closed" });
+    },
+    "the opt-in was withdrawn": (s) => {
+      s.h.host.editPr(s.pr.ref, { labels: [] });
+    },
+    "a new commit was pushed": (s) => {
+      s.h.host.pushHead(s.pr.ref);
+    },
+    "the answer arrived": (s) => {
+      s.h.host.addComment(s.target, HELPER, `looks good, commit ${s.pr.headSha}`);
+    },
+  };
+  for (const [what, happen] of Object.entries(inTheMeantime)) {
+    it(`a wait that runs out says nothing about a missing answer when ${what}`, async () => {
+      const s = scene();
+      await s.run();
+      s.h.clock.advance(121 * MINUTE);
+      happen(s);
+      assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
+      const [woken] = await s.h.store.list({ states: ["queued"], kinds: ["run.external-review"] });
+      assert.ok(woken);
+      const { queued } = await s.h.run(again(woken, s.key));
+      assert.deepEqual(
+        queued.filter((job) => job.kind === "run.notice"),
+        [],
+      );
+    });
+  }
+
+  it("a park at a limit tells people when it begins, once, and is not parked again", async () => {
+    const s = scene();
+    s.h.governor = () => ({
+      ...{ action: "park", reason: "limit-pr-max-rounds", detail: "The limit was reached." },
+      until: new Date(s.h.clock.now().getTime() + 60 * MINUTE),
+    });
+    const { job, queued: told } = await s.run();
+    assert.equal(job.outcome?.reason, "external-parked");
+    assert.deepEqual(kinds(told), ["run.notice"]);
+    assert.ok(told[0]);
+    assert.equal(told[0].payload["notice"], "limit-parked");
+    await s.h.run(again(told[0], s.key));
+    assert.equal(s.h.host.peekComments(s.target).length, 1, "told when the park begins");
+    s.h.clock.advance(61 * MINUTE);
+    assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
+    const queued = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.ok(queued[0]);
+    await s.h.run(again(queued[0], s.key));
+    assert.deepEqual(await s.h.waits.list(s.key), []);
+    assert.deepEqual(s.summons(), []);
+    assert.equal(s.h.host.peekComments(s.target).length, 1, "one notice");
+  });
+
   it("a trusted retry after a stall starts the stage again at the same head", async () => {
     const s = scene();
     await s.run();
@@ -474,6 +577,11 @@ describe("run.external-review handler", () => {
     const s = scene();
     const steps: string[] = [];
     s.h.governor = (question) => {
+      assert.equal(
+        question.planning,
+        undefined,
+        "the model is asked here, so the size must be known",
+      );
       steps.push(question.step);
       return steps.length > 1
         ? { action: "stop", reason: "external-limit", detail: "Too many requests." }
@@ -651,6 +759,7 @@ describe("run.external-review handler", () => {
     const row = await s.h.effects.get(s.key, SUMMON_EFFECT, key);
     assert.equal(row?.state, "confirmed");
     assert.equal(row.detail?.["shadow"], true);
+    const asked = row.detail["text"];
     assert.equal((await s.h.waits.list(s.key)).length, 1);
 
     // Time spent in shadow counts neither as silence nor against the overall limit.
@@ -662,21 +771,22 @@ describe("run.external-review handler", () => {
     const real = await s.h.effects.get(s.key, SUMMON_EFFECT, `${key}:live`);
     assert.equal(real?.state, "confirmed");
     assert.equal(real.detail?.["shadow"], undefined);
+    assert.equal(real.detail?.["text"], undefined, "a comment that exists is not kept twice");
+    assert.ok(typeof asked === "string" && asked !== "");
+    assert.equal(s.summons()[0], asked, "the whole text was kept while it was held back");
     await s.run();
     assert.equal(s.summons().length, 1, "and only once");
   });
 
-  it("moves through the same states in shadow as live, to the stall", async () => {
+  // Shadow parity ends at the first request: one that was never sent cannot be late, so shadow
+  // neither repeats it nor stalls on it. externalShadow.test.ts has the rules that hold instead.
+  it("moves through the same states in shadow as live, up to the first request", async () => {
     const states: unknown[] = [];
     for (const mode of ["live", "shadow"] as const) {
-      const s = scene();
+      const s = scene("required", [helper({ silenceMinutes: 0 })]);
       s.h.mode = mode;
-      await s.run();
-      s.h.clock.advance(20 * MINUTE);
-      await s.run();
-      s.h.clock.advance(20 * MINUTE);
       const { job } = await s.run();
-      assert.equal(job.outcome?.reason, "external-stalled", mode);
+      assert.equal(job.outcome?.reason, "external-waiting", mode);
       states.push(await storeState(s.h));
       if (mode === "shadow") assert.deepEqual(s.h.host.writes(), []);
     }

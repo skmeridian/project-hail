@@ -92,11 +92,27 @@ export const limits = z
       })
       .prefault({}),
     review: z.strictObject(rounds("review")).prefault({}),
-    external: z.strictObject(rounds("external")).prefault({}),
-    /** Wall-clock time since the loop started on the pull request. */
+    external: z
+      .strictObject({
+        ...rounds("external"),
+        /** Requests at one commit that no reviewer answered with a verdict: a refusal, silence or a used-up allowance. */
+        max_unanswered_per_head: loopBound("external.max_unanswered_per_head"),
+        /** The same over the whole life of the pull request, because every new commit starts the count above again. */
+        max_unanswered_per_pr: loopBound("external.max_unanswered_per_pr", "park"),
+      })
+      .prefault({}),
+    /** Conflict resolutions by a model, and updates from the base branch that led to a new review. */
+    update: z
+      .strictObject({
+        /** Tries of a model at one conflicting file since the last confirmed success on it. */
+        max_attempts_per_file: loopBound("update.max_attempts_per_file"),
+        max_rounds_per_pr: loopBound("update.max_rounds_per_pr", "park"),
+      })
+      .prefault({}),
+    /** Time in which jobs of the pull request were running since the loop started; waiting and queueing are not counted. */
     max_elapsed: z
       .strictObject({
-        max: boundedDuration("max_elapsed").default("2d"),
+        max: boundedDuration("max_elapsed").default("12h"),
         action: z.enum(BOUND_ACTIONS).default("park"),
       })
       .prefault({}),

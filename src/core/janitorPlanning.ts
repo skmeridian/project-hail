@@ -31,6 +31,16 @@ export function mayWriteTo(runner: ResourceRecord, target: ResourceRecord): bool
   );
 }
 
+/**
+ * Locators of the live path resources of EVERY host. Several workers may
+ * share one volume, so a path another host registered is not untracked here.
+ */
+export function pathLocators(resources: readonly ResourceRecord[]): string[] {
+  return resources
+    .filter((row) => row.state !== "released" && PATH_KINDS.has(row.kind) && row.locator !== "")
+    .map((row) => row.locator);
+}
+
 /** Working state of one planning pass. */
 export class Planning {
   readonly now: number;
@@ -67,6 +77,12 @@ export class Planning {
   inUse(row: ResourceRecord): boolean {
     if (LEASED_OWNER_KINDS.has(row.owner.kind) && this.alive(row.owner)) return true;
     return row.holder !== null && this.alive(row.holder);
+  }
+
+  /** How long the host of a row has given no sign of life. One that never ran a janitor is judged by the row. */
+  silentForMs(row: ResourceRecord): number {
+    const seen = this.input.hosts.find(({ host }) => host === row.host)?.lastSeenAt.getTime();
+    return this.now - (seen ?? Math.max(row.updatedAt.getTime(), row.lastUsedAt.getTime()));
   }
 
   leaving(id: string): boolean {

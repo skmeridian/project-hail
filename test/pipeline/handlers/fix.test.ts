@@ -13,6 +13,7 @@ import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
+import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { MONA } from "./harness.js";
 import {
   THREAD,
@@ -151,6 +152,18 @@ test("a fix is committed, scanned and pushed by the host, then the thread goes b
   });
 });
 
+test("an unproven fix of the internal review leaves no thread open; the review of the new head decides", async () => {
+  const w = await ready();
+  w.fixCheckouts.observation = { shaOnBranch: true, testExists: true, run: { kind: "not-run" } };
+  w.agents.script(fixed());
+  const outcome = await run(w);
+
+  assert.match(w.posted()[0] ?? "", /F1: claimed fixed, unproven/u);
+  assert.deepEqual(followUpKinds(outcome), ["run.internal-review"], "and no notice to a person");
+  assert.equal(outcome.followUps?.[0]?.payload["headSha"], w.head());
+  assert.deepEqual(w.host.peekThreads(w.pr), []);
+});
+
 test("the fixer is handed the findings and the starting commit, as data and host values", async () => {
   const w = await ready();
   w.host.addThread(w.pr, { author: MONA, body: "Please rename this." });
@@ -188,6 +201,20 @@ test("consent revoked during the run: nothing is pushed and nothing is posted", 
   assert.deepEqual(outcome.followUps ?? [], []);
   assert.ok(w.fixCheckouts.calls.includes("preserve"), "the paid work is kept as a patch");
   assert.equal(w.fixCheckouts.released, 1);
+});
+
+test("a run whose process could not be ended: nothing is taken from its checkout", async () => {
+  const w = await ready();
+  w.agents.script(() => ({
+    ...{ ok: false, failure: { class: "failed" }, finalMessage: "", processLeft: true },
+  }));
+  await run(w);
+
+  assert.equal(w.agents.calls.length, 1);
+  assert.deepEqual(w.fixCheckouts.calls, []);
+  assert.equal(w.fixCheckouts.released, 1);
+  assert.deepEqual(w.fixCheckouts.left, [true]);
+  assert.equal(w.agents.calls[0]?.request.workspaceId, "res-1");
 });
 
 test("a head that moved during the run: nothing is pushed, the work is preserved, the thread is planned again", async () => {
@@ -316,6 +343,29 @@ test("a fix that touches the tests that judge it hands the findings to a person"
   assert.doesNotMatch(await notice("protected-path"), /yours to settle/u);
 });
 
+type Helper = NonNullable<
+  Extract<FixPushOutcome, { kind: "refused" }>["violations"][number]["helper"]
+>;
+
+test("a refused helper is named with the reason, and a person is told what to do", async () => {
+  const path = "src/routes/a`\n# b.ts";
+  const by = { importedBy: "test/routes.test.ts" };
+  const notice = async (helper: Helper) => {
+    const w = await ready();
+    const violation = { rule: "test-helper-changed", action: "needs-human" } as const;
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ ...violation, helper }] };
+    w.agents.script(fixed());
+    const text = JSON.stringify((await run(w)).followUps);
+    assert.match(text, /`src\/routes\/a\?\?# b\.ts`.*`fix\.allow: \[harness-changes\]`/u);
+    return text;
+  };
+  const only = await notice({ path, basis: "only-tests", ...by });
+  assert.match(only, /The test `test\/routes\.test\.ts` imports .* no other code does/u);
+  const unclear = await notice({ path, basis: "unclear", ...by });
+  assert.match(unclear, /import in `test\/routes\.test\.ts` could not be resolved and may mean/u);
+  assert.match(await notice({ path, basis: "limit" }), /could not be determined/u);
+});
+
 test("after a push that did arrive, the next job finds no verdict at the new head and routes on", async () => {
   const w = await ready();
   w.agents.script(fixed());
@@ -441,6 +491,19 @@ test("the loop governor is asked before every fix round and can park it", async 
   assert.equal(waits[0]?.expiresAt?.getTime(), until.getTime());
 });
 
+test("the fixer is told how many lines it may change, when the governor names a number", async () => {
+  const w = await ready();
+  w.agents.script(fixed());
+  w.governor.next = { action: "continue", lineAllowance: 137 };
+  await run(w);
+  assert.match(w.agents.calls[0]?.request.prompt ?? "", /^- maxChangedLines: 137$/mu);
+
+  const none = await ready();
+  none.agents.script(fixed());
+  await run(none);
+  assert.doesNotMatch(none.agents.calls[0]?.request.prompt ?? "", /^- maxChangedLines/mu);
+});
+
 test("rules decide before the model is called", async (t) => {
   await t.test("a fork is never pushed to: one notice, no run", async () => {
     const w = await ready({ headIsFork: true });
@@ -480,6 +543,63 @@ test("rules decide before the model is called", async (t) => {
     assert.equal(w.agents.calls.length, 0);
     assert.deepEqual(followUpKinds(outcome), ["run.external-review"]);
   });
+});
+
+test("a second round at a head that did not move keeps a record of its own", async () => {
+  const w = await ready();
+  const head = w.head();
+  const deferral = { finding: "F1", kind: "deferred", note: "Larger change.", tracking: "#12" };
+  w.agents.script(...[1, 2].map(() => fixed({ dispositions: [deferral] })));
+  const judged: unknown[] = [];
+  for (const key of [head, `${head}:2`]) {
+    w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+    await run(w);
+    const row = await w.effects.get(THREAD, "fix-claims", key);
+    judged.push((row?.detail?.["claims"] as { judged: unknown }[] | undefined)?.[0]?.judged);
+  }
+  assert.equal(w.head(), head);
+  assert.deepEqual(judged, ["deferred", "deferred"]);
+});
+
+test("a crash before the judgement was kept costs its round, not the record of the next", async () => {
+  const w = await ready();
+  const head = w.head();
+  const deferral = { finding: "F1", kind: "deferred", note: "Larger change.", tracking: "#12" };
+  w.agents.script(...[1, 2].map(() => fixed({ dispositions: [deferral] })));
+  w.fixCheckouts.onPushed = () => {
+    throw new Error("the worker was killed");
+  };
+  await assert.rejects(run(w), /killed/u);
+  assert.equal(await w.effects.get(THREAD, "fix-claims", head), null);
+
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  await run(w);
+  const row = await w.effects.get(THREAD, "fix-claims", `${head}:2`);
+  const claims = row?.detail?.["claims"] as { judged: unknown }[] | undefined;
+  assert.equal(claims?.[0]?.judged, "deferred", "under the number of its own round");
+});
+
+test("the record of a round names a finding the fixer left out, and no size finding", async () => {
+  const w = await ready({
+    findings: [
+      { id: "F1", severity: "BLOCKER", title: "Too large", body: "Split it.", category: "size" },
+      { id: "F2", severity: "MAJOR", title: "Off by one", body: "Stops early." },
+      { id: "F3", severity: "MAJOR", title: "Never closed", body: "Leaks." },
+    ],
+  });
+  const before = w.head();
+  w.agents.script(fixed({ dispositions: [{ finding: "F2", kind: "fixed", sha: COMMIT }] }));
+  await run(w);
+  const row = await w.effects.get(THREAD, "fix-claims", before);
+  const claims = row?.detail?.["claims"] as { claimed: unknown; judged: unknown }[];
+  assert.deepEqual(
+    claims.map(({ claimed, judged }) => [claimed, judged]),
+    [
+      // The claim names no test, so nothing proves it.
+      ["fixed", "unproven"],
+      [null, "unanswered"],
+    ],
+  );
 });
 
 test("after a fix the next job is the first enabled stage", async (t) => {
@@ -671,7 +791,16 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   assert.match(reply(deferred.id), /^Deferred to #12\.\n/u);
   assert.match(reply(nearby.id), /^\*\*Hail:\*\* the fixer gave no disposition/u);
   assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, unproven\./u);
-  assert.equal(await w.effects.has(THREAD, "fix-verified", COMMIT), true, "the gate's record");
+  const verified = w.effects.all().filter(({ kind }) => kind === "fix-verified");
+  assert.deepEqual(
+    verified.map(({ key }) => key).sort(),
+    [farAway.id, named.id].map((id) => `${id}:${COMMIT}`).sort(),
+    "the gate's record, one for each thread whose own claim was proven",
+  );
+  assert.equal(verified[0]?.detail?.["test"], "test/widget.test.ts");
+  const settled = (id: string) => w.effects.has(THREAD, "thread-settled", id);
+  assert.equal(await settled(deferred.id), true, "the gate's record of a deferral");
+  for (const { id } of [named, nearby, untested]) assert.equal(await settled(id), false);
 });
 
 test("a thread declined on a trusted instruction is answered in the canonical form and resolved", async () => {
@@ -692,6 +821,7 @@ test("a thread declined on a trusted instruction is answered in the canonical fo
   const [after] = w.host.peekThreads(w.pr);
   assert.equal(after?.resolved, true);
   assert.match(after?.replies[0]?.body ?? "", /^Declined\. Spec: .*keep the loop bound/u);
+  assert.equal(await w.effects.has(THREAD, "thread-settled", thread.id), true, "the gate's record");
 });
 
 test("a reply whose outcome is unknown is found again by its marker, not by its exact text", async () => {
@@ -938,15 +1068,22 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
   assert.equal(outcome.reason, "fix-shadowed");
   assert.deepEqual(
     w.fixCheckouts.calls,
-    ["commitLeftovers", "pendingDiff", "push:dry-run", "observeClaim", "observeClaim"],
-    "the claim checks run against the local head",
+    [
+      ...["commitLeftovers", "pendingDiff", "push:dry-run", "keepCommit"],
+      ...["observeClaim", "observeClaim"],
+    ],
+    "the commit is kept, and the claim checks run against the local head",
   );
   assert.equal(w.head(), before);
   assert.deepEqual(w.posted(), []);
   const [after] = w.host.peekThreads(w.pr);
   assert.equal(after?.replies.length, 0);
   assert.equal(after?.resolved, false);
-  assert.deepEqual(outcome.followUps ?? [], [], "the head never moved: nothing is queued at it");
+  assert.deepEqual(
+    outcome.followUps,
+    [unpushedReviewJob(THREAD, before, "f".repeat(40))],
+    "the stored commit is reviewed next; nothing else is queued",
+  );
   assert.deepEqual(
     w.log.events
       .filter((event) => event.name === "effect.would")
@@ -955,6 +1092,7 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
   );
   const rows = w.effects.all();
   assert.deepEqual(rows.map((row) => row.kind).sort(), [
+    "fix-author",
     "fix-claims",
     "fix-post",
     "fix-push",
@@ -963,10 +1101,19 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
     "notice.terminal",
     "thread-reply",
     "thread-resolve",
+    "thread-would-resolve",
   ]);
   assert.ok(
     rows.every((row) => row.detail?.["shadow"] === true),
     "every row is flagged",
+  );
+  assert.deepEqual(
+    rows
+      .filter((row) => typeof row.detail?.["text"] === "string")
+      .map((row) => row.kind)
+      .sort(),
+    ["fix-post", "thread-reply"],
+    "what would have been posted is kept whole",
   );
   assert.equal(await w.steps.read({ threadKey: THREAD, headSha: before, step: "fix-run" }), 1);
   assert.equal(w.fixCheckouts.released, 1);
@@ -1002,6 +1149,40 @@ test("shadow mode still refuses what the push checks refuse", async () => {
     w.fixCheckouts.calls.filter((call) => call.startsWith("push")),
     ["push:dry-run"],
   );
+  assert.ok(!w.fixCheckouts.calls.includes("keepCommit"), "a refused commit is not stored");
+});
+
+test("shadow mode: a commit too large to store ends in one notice, and the round does not run again", async () => {
+  const w = await ready();
+  w.harness.mode = "shadow";
+  w.fixCheckouts.keepOutcome = "too-large";
+  w.agents.script(fixed());
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "shadow-commit-too-large");
+  assert.deepEqual(
+    outcome.followUps?.map((job) => job.kind),
+    ["run.notice"],
+  );
+  // A repeated job says it again: the first notice may have been lost. The notice handler posts one per head.
+  const repeated = await run(w);
+  assert.equal(repeated.reason, "shadow-commit-too-large");
+  assert.deepEqual(notices(repeated), notices(outcome));
+  assert.equal(w.agents.calls.length, 1);
+});
+
+test("a commit with a secret in it is never stored in shadow mode, and a live fix stores none", async () => {
+  const w = await ready();
+  w.agents.script(fixed());
+  assert.equal((await run(w)).reason, "fix-pushed");
+  assert.ok(!w.fixCheckouts.calls.includes("keepCommit"));
+
+  const s = await ready();
+  s.harness.mode = "shadow";
+  s.fixCheckouts.diff =
+    "diff --git a/.env b/.env\nnew file mode 100644\n--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+WIDGET_MODE=fast\n";
+  s.agents.script(fixed());
+  assert.equal((await run(s)).reason, "secrets-in-commit");
+  assert.ok(!s.fixCheckouts.calls.includes("keepCommit"));
 });
 
 test("writes off: the fixer is not run", async () => {
@@ -1066,6 +1247,20 @@ test("a queued pull request leaves the merge queue before the push, or nothing i
       assert.ok(w.fixCheckouts.calls.includes("preserve"));
     });
   }
+  await t.test("the repository changes hands after the dequeue: nothing is pushed", async () => {
+    const w = await queued();
+    const confirm = w.effects.confirm.bind(w.effects);
+    w.effects.confirm = async (...row) => {
+      await confirm(...row);
+      // The last thing written before the push: the answer kept for the commit that is to leave.
+      if (row[1] === "fix-answer") w.harness.epoch += 1;
+    };
+    await assert.rejects(run(w), RunnersPausedError, "queued again for whoever owns it now");
+    assert.equal(w.host.callsTo("mergeQueue.dequeue").length, 1);
+    assert.equal(pushed(w), false);
+    assert.ok(w.fixCheckouts.calls.includes("preserve"));
+    assert.deepEqual(w.posted(), []);
+  });
   await t.test("still queued although a dequeue is on record", async () => {
     const w = await queued();
     w.effects.seed(THREAD, "fix-dequeue", `${w.head()}:`, "confirmed", w.head());
@@ -1079,10 +1274,10 @@ test("a mode that leaves live right before the push: no push is recorded and the
   w.fixCheckouts.pushOutcome = { kind: "would-push", head: COMMIT, files: 1 };
   w.agents.script(fixed());
   await assert.rejects(run(w), TransientError);
-  // Only who wrote the commit that was about to leave, which no pull request has as its head.
+  // Only what belongs to the commit that was about to leave, which no pull request has as its head.
   assert.deepEqual(
     w.effects.all().map((row) => row.kind),
-    ["fix-author"],
+    ["fix-author", "fix-answer"],
   );
   assert.deepEqual(w.posted(), []);
 });
@@ -1154,4 +1349,20 @@ test("the registered handler runs through the real job runner and stores the nex
     report.queued.map((job) => [job.kind, job.payload["headSha"]]),
     [["run.internal-review", w.head()]],
   );
+});
+
+test("a repository where the fixer may not run yet stops with one notice of its own, before anything runs", async () => {
+  const w = await ready();
+  w.agent.fixUnsupported = true;
+  const outcome = await run(w);
+  assert.deepEqual([outcome.kind, outcome.reason], ["done", "fix-live-unsupported"]);
+  assert.deepEqual(
+    notices(outcome).map((payload) => [payload["notice"], payload["reason"]]),
+    [["config-invalid", "fix-live-unsupported"]],
+  );
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(w.agents.calls.length, 0, "no agent");
+  assert.deepEqual(w.host.writes(), [], "no write");
+  w.host.editPr(w.pr, { state: "closed" });
+  assert.deepEqual(notices(await run(w)), [], "a closed pull request is told nothing");
 });

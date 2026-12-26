@@ -9,10 +9,13 @@ import {
   externalReviewerIds,
   toAuthzOptions,
   toTrustPolicy,
+  trustedPeople,
+  trustedPeopleIds,
 } from "../../../src/cli/compose/access.js";
 import {
   toJanitorPolicy,
   toPolicyPlugins,
+  toQueueLimits,
   toRetentionDays,
   toRetryPolicy,
   toSecretDeclarations,
@@ -30,6 +33,7 @@ import {
 import { parseConfig, parseConfigText } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { RepoConfig } from "../../../src/config/types.js";
+import { DEFAULT_MAX_REQUEUES } from "../../../src/core/storeTypes.js";
 import type { ForgeCapabilities } from "../../../src/forge/types.js";
 import { isTrustedAuthor } from "../../../src/pipeline/trust.js";
 import { minimal } from "../../config/fixtures.js";
@@ -130,6 +134,44 @@ describe("toAuthzOptions", () => {
   });
 });
 
+describe("trustedPeople", () => {
+  const base = minimal();
+  const loaded = parseConfig({
+    ...base,
+    forges: {
+      main: {
+        ...(base["forges"] as Record<string, object>)["main"],
+        bot_login: "hail-bot[bot]",
+        foreign_bots: [{ id: "1002", login: "old-bot" }, "4242"],
+      },
+    },
+    defaults: {
+      ...(base["defaults"] as object),
+      trust: { maintainers: ["1001", "1002", "1003"] },
+    },
+  });
+  const repo = configFor(loaded, "octo-org/widgets");
+  assert.ok(repo);
+
+  it("leaves out a maintainer whose account another bot works from", () => {
+    assert.deepEqual(trustedPeopleIds(loaded, repo), ["1001", "1003"]);
+    const trusted = trustedPeople(loaded, repo);
+    assert.equal(trusted({ id: "1001", login: "alice" }), true);
+    assert.equal(trusted({ id: "1002", login: "bob" }), false);
+    assert.equal(trusted({ id: "1003", login: "Old-Bot" }), false, "the login is a second net");
+    assert.equal(trusted({ login: "alice" }), false);
+  });
+
+  it("gives that account no role either", () => {
+    const { sources } = toAuthzOptions(loaded, repo).command;
+    assert.deepEqual(sources.botLogins, ["hail-bot[bot]", "old-bot"]);
+    const role = (id: string, login: string) => resolveRole({ id, login }, sources, NO_FACTS).role;
+    assert.equal(role("1001", "alice"), "maintainer");
+    assert.equal(role("1002", "bob"), "none");
+    assert.equal(role("1003", "old-bot"), "none");
+  });
+});
+
 describe("toTrustPolicy", () => {
   it("trusts authors by id and lists the bot accounts as self", () => {
     const policy = toTrustPolicy(config, widgets);
@@ -165,7 +207,10 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
 
   it("maps checks strictly", () => {
     const checks = toChecksConfig(widgets);
-    assert.deepEqual(checks.required, [{ name: "build" }, { name: "test-*" }]);
+    assert.deepEqual(checks.required, [
+      { name: "build", sourceId: "app:4242" },
+      { name: "test-*", sourceId: "app:4242" },
+    ]);
     assert.deepEqual(checks.ignore, ["optional-*"]);
     assert.equal(checks.deadlineMs, 45 * 60_000);
     assert.equal(checks.allowNoChecks, false);
@@ -178,13 +223,18 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     const bound = parseConfig(
       minimal({
         repos: {
-          "octo-org/widgets": { checks: { required: [{ name: "build", source: "app:4242" }] } },
+          "octo-org/widgets": {
+            checks: { required: [{ name: "build", source: "app:4242" }, "lint"] },
+          },
         },
       }),
     );
     const repo = configFor(bound, "octo-org/widgets");
     assert.ok(repo);
-    assert.deepEqual(toChecksConfig(repo).required, [{ name: "build", sourceId: "app:4242" }]);
+    assert.deepEqual(toChecksConfig(repo).required, [
+      { name: "build", sourceId: "app:4242" },
+      { name: "lint" },
+    ]);
   });
 
   it("maps merge settings, with windows at the zone's offset on the day of the decision", () => {
@@ -268,15 +318,27 @@ describe("toBudgetRules and toExhaustionConfig", () => {
 
 describe("host mappers", () => {
   it("maps the janitor policy, retention and retry settings", () => {
-    const janitor = toJanitorPolicy(config);
+    // Set here and not in the example: nothing calls these two mappers yet, so an example that sets them draws a warning.
+    const set = parseConfig(
+      minimal({
+        workspace: { max_disk: "40GB", min_free_disk: "5GB", cache: { max_size: "10GB" } },
+        cleanup: {
+          orphan_grace: "30m",
+          transcripts: { max_age: "7d", max_total_size: "2GB" },
+        },
+        retention: { deliveries: "7d", jobs: "30d" },
+      }),
+    );
+    const janitor = toJanitorPolicy(set);
     assert.equal(janitor.orphanGraceMs, 30 * 60_000);
-    assert.equal(janitor.runLostAfterMs, parseDuration(config.jobs.lease));
+    assert.equal(janitor.runLostAfterMs, parseDuration(set.jobs.lease));
     assert.equal(janitor.transcripts.maxAgeMs, 7 * 86_400_000);
     assert.equal(janitor.transcripts.maxTotalBytes, 2 * 1024 ** 3);
     assert.equal(janitor.cache.maxTotalBytes, 10 * 1024 ** 3);
     assert.deepEqual(janitor.disk, { maxBytes: 40 * 1024 ** 3, minFreeBytes: 5 * 1024 ** 3 });
-    const retention = toRetentionDays(config);
+    const retention = toRetentionDays(set);
     assert.deepEqual([retention.delivery, retention.job, retention.effect], [7, 30, 90]);
+    assert.deepEqual([retention.shadowCommit, retention.shadowPatch], [7, 14]);
     const retry = toRetryPolicy(config);
     assert.deepEqual(
       [
@@ -287,6 +349,9 @@ describe("host mappers", () => {
       ],
       [6, 45, 300, 200],
     );
+    // One limit, not two: the queue stops a job where the retry policy does.
+    assert.deepEqual(toQueueLimits(config), { maxAttempts: 6, maxRequeues: 200 });
+    assert.equal(DEFAULT_MAX_REQUEUES, 200);
   });
 
   it("gives short jobs their own slots beside the agent slots, and maps the memory minimum", () => {
@@ -303,7 +368,6 @@ describe("host mappers", () => {
         ["webhook_secret", "env"],
         ["operator_token", "env"],
         ["internal_token", "exec"],
-        ["collector_token", "env"],
       ],
     );
     assert.equal(declared[2]?.ttlMs, 600_000);

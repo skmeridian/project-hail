@@ -99,6 +99,7 @@ const minimal: ForgeCapabilities = {
   mergeHeadGuard: "emulated",
   mergeQueue: false,
   checks: true,
+  requiredChecks: false,
   approvals: "unbound",
   webhookAuth: "none",
   editHistory: false,

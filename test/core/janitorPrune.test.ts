@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 
 import { planJanitor } from "../../src/core/janitor.js";
+import type { JanitorInput, JanitorPolicy } from "../../src/core/janitorTypes.js";
 import {
   CACHE,
   DAY,
@@ -107,6 +108,30 @@ describe("planJanitor: transcripts", () => {
     assert.deepEqual(removals(plan), []);
   });
 
+  it("keeps the log of a run whose worker died until the age limit, not until the owner is gone", () => {
+    const log = (id: string, ageMs: number) =>
+      row({
+        id,
+        kind: "transcript",
+        locator: path.join(TRANSCRIPTS, `${id}.log`),
+        owner: { kind: "run", id: `run-${id}` },
+        createdAt: ago(ageMs),
+        expiresAt: ago(HOUR),
+      });
+    const plan = planJanitor(
+      input({
+        resources: [log("1", 2 * DAY), log("2", 15 * DAY)],
+        measured: new Map([
+          ["1", facts(MB, 2 * DAY)],
+          ["2", facts(MB, 15 * DAY)],
+        ]),
+        roots: [listing("transcripts", [])],
+        policy: limits,
+      }),
+    );
+    assert.deepEqual(releases(plan), ["2:prune-age"]);
+  });
+
   it("applies no limit that is switched off", () => {
     const files = [file(TRANSCRIPTS, "ancient.jsonl", 900 * MB, 900 * DAY)];
     const off = policy({
@@ -116,6 +141,27 @@ describe("planJanitor: transcripts", () => {
       planJanitor(input({ roots: [listing("transcripts", files)], policy: off })).actions,
       [],
     );
+  });
+
+  it("keeps the newest log of each open pull request beyond its age, not beyond the total size", () => {
+    const log = (id: string, days: number) =>
+      row({
+        ...{ id, kind: "transcript", locator: path.join(TRANSCRIPTS, `${id}.log`) },
+        ...{ owner: { kind: "run", id: `run-${id}` }, createdAt: ago(days * DAY) },
+        ...{ sizeBytes: 60 * MB },
+      });
+    const resources = [log("old", 40), log("newest", 30), log("closed", 20), log("other", 25)];
+    const openRuns = new Map([
+      ...(["run-old", "run-newest"] as const).map((id) => [id, "octo-org/widgets#7"] as const),
+      ["run-other", "octo-org/widgets#8"],
+    ]);
+    const gone = (rules: JanitorPolicy, open: JanitorInput["openRuns"]): string[] =>
+      releases(planJanitor(input({ resources, openRuns: open, policy: rules }))).sort();
+    const byAge = policy({ transcripts: { ...limits.transcripts, maxTotalBytes: null } });
+    assert.deepEqual(gone(byAge, openRuns), ["closed:prune-age", "old:prune-age"]);
+    assert.deepEqual(gone(byAge, null), [], "nobody can tell which pull request is open");
+    const both = ["closed:prune-age", "newest:prune-size", "old:prune-age"];
+    assert.deepEqual(gone(limits, openRuns), both, "two of 60 MB are more than 100 MB");
   });
 
   it("prunes nothing from a transcripts root without the marker", () => {
@@ -321,10 +367,11 @@ describe("planJanitor: disk pressure", () => {
     assert.equal(plan.disk.acceptAgentJobs, true);
   });
 
-  it("warns, and does not block, when free space cannot be read", () => {
+  it("warns, and refuses agent jobs, when free space cannot be read", () => {
     const plan = planJanitor(input({ disk: null, policy: budget(null, 10 * MB) }));
     assert.deepEqual(warningCodes(plan), ["disk-unreadable"]);
-    assert.equal(plan.disk.acceptAgentJobs, true);
+    assert.deepEqual(plan.actions, [], "nothing is evicted on a guess");
+    assert.equal(plan.disk.reason, "disk-unreadable");
   });
 
   it("counts orphans about to be swept toward relief", () => {

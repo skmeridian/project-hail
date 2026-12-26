@@ -2,7 +2,8 @@
 #
 # Two forges, three agents (two CLI agents that rotate, one local model),
 # an external reviewer, budgets, the security gate, checks and merge windows,
-# declared secrets, roles and permissions, observability and a policy plugin.
+# declared secrets, roles and permissions, and a policy plugin. Settings that
+# have no effect yet are left out; docs/configuration.md marks them.
 # All values are invented placeholders, including every model id: replace
 # them with your own. Hail is pre-alpha: this file validates against the
 # schema, but the loop it describes is not runnable yet.
@@ -24,7 +25,6 @@ secrets:
     source: exec:secret-client
     command: [secret-client, read, hail/internal-token]
     timeout: 10s
-  collector_token: env:HAIL_COLLECTOR_TOKEN
 
 # The forge whose thread keys carry no suffix. Required with more than one forge.
 default_forge: main
@@ -89,7 +89,9 @@ reviewers:
     # The reviewer is trusted by account id; the login is for readers.
     accounts:
       - { id: "5150", login: review-service }
-    approve_pattern: "^No issues found at [0-9a-f]{40}"
+    approve_pattern: "^No issues found"
+    # The service's own words around the commit it reviewed. Never a bare commit id.
+    commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,40})"
     changes_pattern: "^Found [0-9]+ issues?"
     summon_comment: "Please review {head}."
     summon_identity: operator
@@ -120,50 +122,22 @@ exhaustion:
     - pause: { until: manual }
 
 workspace:
+  root: /var/lib/hail/work
   # Kept apart from the work root; agents never get a directory under it.
   host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
   mode: ephemeral
-  max_disk: 40GB
-  min_free_disk: 5GB
-  cache: { max_size: 10GB }
-
-cleanup:
-  orphan_grace: 30m
-  transcripts: { max_age: 7d, max_total_size: 2GB }
-  delete_merged_branches: true
-
-retention:
-  deliveries: 7d
-  jobs: 30d
 
 jobs:
   concurrency: 3
-
-observability:
-  logs:
-    level: info
-    sinks:
-      - type: stdout
-      - { type: file, path: logs/hail.jsonl, max_size: 100MB, max_files: 7 }
-  metrics:
-    exporter: otlp
-    endpoint: https://collector.example.test/v1/metrics
-    headers:
-      authorization: ${secret:collector_token}
-    interval: 30s
-  traces:
-    enabled: false
 
 # Rules this deployment adds on top of the built-in ones. Paths are relative to this file.
 policy:
   plugins:
     - ./policy/docs-single-round.mjs
-
-# Hot reload on a long-lived host. Leave off for containers and serverless.
-supervisor:
-  enabled: true
-  version_file: current/VERSION
-  health_timeout: 3m
 
 # This instance serves these repositories; events for any other are dropped.
 routing:
@@ -244,14 +218,12 @@ defaults:
     # for a repository with an external reviewer chain.
     internal: required
     external: required
-    # Documentation-only changes pass by rule; no model is called.
-    skip_paths: ["docs/**", "*.md"]
 
   # Size limits and loop bounds. Every limit has a default and a hard ceiling;
   # see docs/limits.md. These tighten two of the defaults.
   limits:
     pr:
-      max_changed_lines: { max: 800, action: stop }
+      max_changed_lines: { max: 500, action: stop }
     fix:
       max_rounds_per_pr: { max: 4 }
 
@@ -260,7 +232,10 @@ defaults:
     mode: all
 
   checks:
-    required: [build, "test-*"]
+    # Each check names the app that must report it. A name alone is never satisfied.
+    required:
+      - { name: build, source: "app:4242" }
+      - { name: "test-*", source: "app:4242" }
     ignore: ["optional-*"]
     wait_timeout: 45m
     rerun:
@@ -271,6 +246,17 @@ defaults:
     commands:
       - { name: lint, run: [pnpm, lint] }
       - { name: test, run: [pnpm, test], timeout: 20m }
+    # How Hail runs the one test a claimed fix names. Without it every claim is "unproven".
+    claim_tests:
+      - files: ["test/**/*.test.js"]
+        report: junit
+        run:
+          - node
+          - --test
+          - --test-reporter=junit
+          - "--test-reporter-destination={report}"
+          - "--test-name-pattern={name_pattern}"
+          - "{file}"
 
   security:
     secret_scan:
@@ -314,14 +300,14 @@ defaults:
       - { path: pnpm-lock.yaml, regenerate: [pnpm, install, --lockfile-only] }
 
 repos:
-  octo-org/widgets: {}
+  octo-org/widgets: { mode: shadow }
 
   # Overrides are layered over `defaults`: mappings merge, lists and scalars replace.
   octo-org/gadgets:
+    mode: shadow
     merge:
       mode: manual
       delete_branch: false
-      ready_label: ready-to-merge
     checks:
       allow_no_checks: true
 

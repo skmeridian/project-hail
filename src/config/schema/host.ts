@@ -7,7 +7,7 @@ import { count, duration, positiveInt, size, text } from "./primitives.js";
  */
 export const workspace = z
   .strictObject({
-    /** The work root. Omitted: a `hail` directory under the operating system's temporary directory. */
+    /** The work root, an existing directory. A worker that takes agent jobs does not start without it. */
     root: text.optional(),
     /**
      * The host root: where Hail keeps what agents must never write (the git
@@ -47,9 +47,10 @@ export const cleanup = z
     orphan_grace: duration.default("1h"),
     transcripts: z
       .strictObject({
-        /** The most one transcript may grow to; beyond it the middle is dropped and marked. */
+        /** The most one transcript may grow to; beyond it only how the run ended is still written. */
         max_file_size: size.default("20MB"),
-        max_age: duration.default("14d"),
+        /** Long enough that a log of Friday evening is still there on Monday. */
+        max_age: duration.default("3d"),
         max_total_size: size.default("1GB"),
       })
       .prefault({}),
@@ -68,6 +69,10 @@ export const retention = z
     agent_runs: duration.default("30d"),
     effects: duration.default("90d"),
     audit: duration.default("365d"),
+    /** Commits a fix made in shadow mode. They hold content of the repository. */
+    shadow_commits: duration.default("7d"),
+    /** The patches of those commits, for a person, counted from the time the pull request closed. */
+    shadow_patches: duration.default("14d"),
     usage: duration.default("400d"),
   })
   .prefault({});

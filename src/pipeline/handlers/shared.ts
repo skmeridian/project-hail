@@ -5,21 +5,25 @@
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
-import { RunnersPausedError } from "../../core/types.js";
+import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
-import { buildNotice } from "../notices.js";
+import { LIMIT_ACTION, buildNotice, usualActions } from "../notices.js";
+import type { NoticeContext } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
-import { isOutcome, noticeJob, scopeOf } from "./common.js";
+import { isOutcome, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
+export { ownershipLost } from "./common.js";
 import type { LoopQuestion } from "./deps.js";
+import { describeHolds, holdsInForce } from "./holds.js";
+import type { HoldDeps } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { firstStage, stageAfter } from "./stages.js";
-import type { StageKind } from "./stages.js";
+import type { FirstStep } from "./stages.js";
 
 export { INTERNAL_SOURCE };
 
@@ -41,7 +45,7 @@ export function isSizeFinding(finding: { readonly category?: string }): boolean 
  * behind it. A stage that is `off` is never routed to, and the gate is
  * always there.
  */
-export function nextStageKind(after: "fix" | "internal", stages: ReviewStagePolicy): StageKind {
+export function nextStageKind(after: "fix" | "internal", stages: ReviewStagePolicy): FirstStep {
   if (after === "fix") return firstStage(stages);
   return stageAfter("run.internal-review", stages) ?? "run.merge";
 }
@@ -58,24 +62,14 @@ export function stopWith(notice: Notice, summary: string): OutcomeWithFollowUps 
     reason: notice.reason,
     summary,
     blockers: [{ id: notice.reason, detail: notice.why }],
-    followUps: [
-      noticeJob(notice.threadKey, {
-        kind: notice.kind,
-        reason: notice.reason,
-        head: notice.head,
-        detail: notice.why,
-      }),
-    ],
+    followUps: [stopJob(notice)],
   };
 }
 
-/**
- * Builds a stop notice. The notice job carries its kind, reason, head and
- * the `why` sentence; the notice handler renders the rest.
- */
+/** Builds a stop notice. What always helps for the kind follows the stop's own actions. */
 export function stopNotice(
   kind: NoticeKind,
-  at: { readonly threadKey: string; readonly head: string },
+  at: NoticeContext,
   text: { readonly reason: string; readonly what: string; readonly why: string },
   extraActions: readonly string[] = [],
 ): Notice {
@@ -84,7 +78,23 @@ export function stopNotice(
     threadKey: at.threadKey,
     head: at.head,
     ...text,
-    actions: [...extraActions, "Ask for another attempt at this commit, or push a new commit."],
+    actions: [...extraActions, ...usualActions(kind, at.retryTag)],
+  });
+}
+
+/** Reason of the stop at a fix step that this version may run in shadow mode only. */
+const FIX_LIVE_UNSUPPORTED = "fix-live-unsupported";
+
+/** The stop of a fix step in a repository where Hail may write. */
+export function fixLiveNotice(at: { readonly threadKey: string; readonly head: string }): Notice {
+  return buildNotice({
+    ...{ kind: "config-invalid", ...at, reason: FIX_LIVE_UNSUPPORTED },
+    what: "The findings were not fixed.",
+    why: "This version of Hail runs its fixer in shadow mode only, and this repository is live.",
+    actions: [
+      "Fix the open findings yourself and push.",
+      "Or ask an operator to set the repository to shadow mode, or to configure it without a fixer.",
+    ],
   });
 }
 
@@ -102,12 +112,41 @@ export function withoutConsent(decision: ConsentDecision): OutcomeWithFollowUps 
 }
 
 /**
- * The error for a repository that changed hands while the job ran: the job is
- * queued again without spending an attempt and without a notice, because
- * nothing failed and whoever owns the repository then continues the thread.
+ * The stop for a pull request on hold, or null when no hold is in force. Reads
+ * the hold store now and the description from `pull`, which must be fresh; ask at the start of a round and again before its push.
+ *
+ * Invariants: a hold store that cannot be read throws, so the job comes back
+ * and nothing runs or is pushed on a guess. The notice has the kind and reason
+ * of the gate's own, so one hold is told once per head, whichever step met it.
  */
-export function ownershipLost(): RunnersPausedError {
-  return new RunnersPausedError("the repository's ownership changed during the job");
+export async function heldStop(
+  kit: HoldDeps,
+  scope: Scope,
+  at: { readonly threadKey: string; readonly head: string },
+  log: Pick<Logger, "event">,
+  when: "start" | "push",
+  pull: PullRequest,
+): Promise<OutcomeWithFollowUps | null> {
+  const holds = await holdsInForce(kit, scope, at.threadKey, pull);
+  if (holds.byCommand.length + holds.inBody.length === 0) return null;
+  log.event("fix.held", { when, head: at.head });
+  const why =
+    when === "start"
+      ? "A hold is in force, so the fixer did not run."
+      : "A hold was placed while the fixer ran, so its work was kept aside and not pushed.";
+  const notice = buildNotice({
+    kind: "gate-blocked",
+    threadKey: at.threadKey,
+    head: at.head,
+    reason: "hold",
+    what: "This pull request is on hold.",
+    why,
+    actions: describeHolds(holds, scope.settings),
+  });
+  return stopWith(
+    notice,
+    `the pull request is on hold; nothing was ${when === "start" ? "run" : "pushed"}`,
+  );
 }
 
 /** What a step knows once it may start. */
@@ -117,6 +156,19 @@ export interface StepEntry {
   readonly settings: AgentStepSettings;
   /** The consent decision the step started under; read again before every outward write. */
   readonly consent: ConsentDecision;
+}
+
+/** The agent settings of the repository joined with its stages, tags and markers; null when it has none. */
+export function stepSettingsOf(deps: AgentStepDeps, scope: Scope): AgentStepSettings | null {
+  const own = deps.settingsFor(scope.repo);
+  if (own === null) return null;
+  return {
+    ...own,
+    stages: { ...deps.kit.stages(scope.repo), advisoryFindings: own.advisoryFindings },
+    markerNamespace: scope.settings.markerNamespace,
+    commandTags: Object.values(scope.settings.tags),
+    retryTag: scope.settings.tags.retry,
+  };
 }
 
 /**
@@ -144,17 +196,21 @@ export async function enterStep(
   if (writeModeOf(scope.host, scope.repo) === "off") {
     return ignored("writes-off", "writes are off for this repository");
   }
-  const own = deps.settingsFor(scope.repo);
-  if (own === null) return ignored("repo-not-configured", "the repository has no agent settings");
-  const settings: AgentStepSettings = {
-    ...own,
-    stages: { ...deps.kit.stages(scope.repo), advisoryFindings: own.advisoryFindings },
-    markerNamespace: scope.settings.markerNamespace,
-    commandTags: Object.values(scope.settings.tags),
-    retryTag: scope.settings.tags.retry,
-  };
+  const settings = stepSettingsOf(deps, scope);
+  if (settings === null) {
+    return ignored("repo-not-configured", "the repository has no agent settings");
+  }
   return { scope, threadKey: ctx.job.threadKey, settings, consent };
 }
+
+/** The governor's answer to a handler: the stop to return, or what the round may use. */
+export type GovernedRound =
+  | { readonly stopped: OutcomeWithFollowUps }
+  | {
+      readonly stopped: null;
+      /** Before a fix: the lines it may change, added plus removed. Null when the governor named none. */
+      readonly lineAllowance: number | null;
+    };
 
 /**
  * Asks the loop governor whether a round may run, and turns a refusal into
@@ -166,27 +222,32 @@ export async function enterStep(
  * stops the job (the error propagates) rather than letting the round run. It
  * is asked with a {@link LoopQuestion}: no counter is passed from here.
  *
- * @returns null when the round may run.
+ * @param because a sentence on what made the round necessary, for the notice
  */
 export async function governRound(
   deps: AgentStepDeps,
   question: LoopQuestion,
   log: Pick<Logger, "event">,
-): Promise<OutcomeWithFollowUps | null> {
+  because = "",
+): Promise<GovernedRound> {
   const { threadKey, headSha, step } = question;
   const decision = await deps.kit.loopGovernor(question);
-  if (decision.action === "continue") return null;
+  if (decision.action === "continue") {
+    return { stopped: null, lineAllowance: decision.lineAllowance ?? null };
+  }
   const parked = decision.action === "park";
-  const notice = stopNotice(
-    limitNoticeKind(decision.action),
-    { threadKey, head: headSha },
-    {
-      reason: decision.reason,
-      what: parked ? "The review and fix loop was parked." : "The review and fix loop was stopped.",
-      why: decision.detail,
-    },
-    ["Decide the open findings yourself, or split the change into smaller pull requests."],
-  );
+  const notice = buildNotice({
+    kind: limitNoticeKind(decision.action),
+    threadKey,
+    head: headSha,
+    reason: decision.reason,
+    what: parked ? "The review and fix loop was parked." : "The review and fix loop was stopped.",
+    why: because === "" ? decision.detail : `${because} ${decision.detail}`,
+    actions: [
+      LIMIT_ACTION,
+      "Decide the open findings yourself, or split the change into smaller pull requests.",
+    ],
+  });
   if (decision.action === "park") {
     await deps.kit.waits.wait(
       threadKey,
@@ -202,7 +263,8 @@ export async function governRound(
     reason: decision.reason,
     head: headSha,
   });
-  return stopWith(notice, `the loop governor ${parked ? "parked" : "stopped"} the ${step} round`);
+  const summary = `the loop governor ${parked ? "parked" : "stopped"} the ${step} round`;
+  return { stopped: stopWith(notice, summary) };
 }
 
 /** The internal reviewer's records at one head, newest last. */
@@ -216,10 +278,7 @@ export function internalAt(
 }
 
 /** The stop for a run that may not start: no usable runner, or a budget that would be exceeded. */
-export function refusalStop(
-  refusal: TicketRefusal,
-  at: { readonly threadKey: string; readonly head: string },
-): OutcomeWithFollowUps {
+export function refusalStop(refusal: TicketRefusal, at: NoticeContext): OutcomeWithFollowUps {
   if (refusal.kind === "halt") {
     const notice = stopNotice("runner-unavailable", at, {
       reason: "no-usable-runner",

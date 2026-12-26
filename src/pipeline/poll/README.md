@@ -2,7 +2,7 @@
 
 **Responsibility:** polling ingest. Compare a repository's pull request listing with what the previous poll saw and turn the difference into the same `NormalisedEvent`s, with the same dedupe keys, that webhooks produce. It is the forge-neutral baseline for an installation without inbound webhooks and a safety net beside them.
 
-**Run by:** `hail poll --once`.
+**Run by:** a running worker when it is due, `hail tick`, and `hail poll --once`. Each has one task per polled forge (`ingest.poll:<forge>`), so every forge keeps its own `polling.interval`. The caller can pass `claimRepo`: a repository that another process is polling is then left out of the pass (`poll.repo.busy`).
 
 **Allowed dependencies:** `src/core` (types and the database boundary), `src/forge` (types), `src/pipeline/types`, `src/util`.
 
@@ -13,6 +13,7 @@
 | `diff.ts`          | `diffRepo`: the pure comparison of cursor and observation                                                        |
 | `pgCursorStore.ts` | `PgPollCursorStore`: the cursors in Postgres (`migrations/141_poll_cursor.sql`), compare-and-set on the revision |
 | `task.ts`          | IO shells: `observeRepo`, `pollRepo`, and `createPollTask` (tick task `ingest.poll`)                             |
+| `unseen.ts`        | `createUnseenTask` (tick task `threads.unseen`): asks about open pull requests that were silent for a day        |
 
 ## Events and keys
 
@@ -45,6 +46,10 @@ Nothing relies on the order of a listing or on when a forge says a pull request 
 | A comment or review of an opted-in pull request, when the update time did not move, or a comment that appeared long after its time | The first poll after `rereadActivityMs` (1 hour) since its activity was last read completely. |
 
 The times hold while a poll has reads left: at most `maxActivityReads` (50) activity reads, and as many for pull requests missing from the listing, per repository per poll. Changed pull requests go first, then the longest unread. What is left over waits for the next poll. The hourly read covers opted-in pull requests only, because reading every open one would cost most of a request budget for pull requests Hail does not act on. `optIns` is therefore required: there is no mode without the list. A record that cannot be read counts as opted in. For a pull request that is not opted in, a comment is found only when the update time moves; that includes a command that would opt it in, on a forge that does not move the time. A listing the adapter cannot complete fails the poll with `poll.repo.failed`; it is never taken as complete.
+
+## Closings nobody saw
+
+A pull request can close while Hail is not running, or its event can get lost. Its rows would then stay for good, because retention waits for the closing. `threads.unseen` takes the open pull requests of served repositories that nothing has touched for a day, the longest silent first and at most 20 per run, and reads each one. If it is closed or merged, the task queues the `pr.closed` job a webhook would have queued, and the router does the rest. One that is gone or cannot be read, or whose repository name now belongs to another repository, changes nothing and is asked about again a day later. This works with and without polling and costs one request per pull request, plus one per repository.
 
 ## A name that changes hands
 

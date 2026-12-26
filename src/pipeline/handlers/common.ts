@@ -1,9 +1,13 @@
-import type { Account } from "../../authz/types.js";
+import { askedOnce } from "../../authz/roleReader.js";
+import type { Account, PermissionLookup } from "../../authz/types.js";
+import { TransientError } from "../../core/types.js";
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
+import { RunnersPausedError } from "../../core/types.js";
 import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import type { Actor, CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
-import type { NoticeKind } from "../types.js";
+import type { Notice, NoticeKind } from "../types.js";
 
+import type { AccountRole } from "./accountRole.js";
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "./deps.js";
 
 /** What a handler knows after the checks every handler makes before reading anything else. */
@@ -14,6 +18,10 @@ export interface Scope {
   readonly settings: RepoSettings;
   /** The ownership epoch the job started under; `effect()` refuses to write under another. */
   readonly epoch: number;
+  /** What the forge says about accounts, asked once per account in this job. Undefined: it cannot say. */
+  readonly permissions: PermissionLookup | undefined;
+  /** Roles known in this job, by account id: only `accountRole()` uses it. */
+  readonly roles: Map<string, AccountRole>;
 }
 
 /**
@@ -25,10 +33,21 @@ export async function ownership(deps: HandlerDeps, repo: RepoRef): Promise<Owner
   try {
     const grant = await deps.mayAct(repo);
     const usable = grant.allowed === true && Number.isSafeInteger(grant.epoch) && grant.epoch > 0;
-    return usable ? grant : { allowed: false };
+    return usable ? grant : { allowed: false, notNow: !grant.allowed && grant.notNow === true };
   } catch {
-    return { allowed: false };
+    return { allowed: false, notNow: true };
   }
+}
+
+/**
+ * The error for a repository that this installation serves but does not hold
+ * now, or no longer: the job is queued again without spending an attempt and
+ * without a notice, because nothing failed. It is due again at once: whoever
+ * owns the repository continues, and a worker that does not is told to wait
+ * before its handler runs. `jobs.max_deferrals` bounds how often.
+ */
+export function ownershipLost(): RunnersPausedError {
+  return new RunnersPausedError("the repository's ownership changed during the job", new Date(0));
 }
 
 /** An `ignored` outcome with a stable reason code, logged as `<event>` with that reason. */
@@ -61,7 +80,9 @@ export function prOf(deps: HandlerDeps, job: Pick<Job, "threadKey">): PrRef | nu
  * this installation does not own (the ownership lease and the routing, asked
  * through `mayAct`) or that is not configured ends the job before any forge
  * call and before any write to Hail's own state. The seam fails closed: a
- * throw is "not owned".
+ * throw is "not owned". When the repository is only not held right now, the
+ * job goes back to the queue ({@link ownershipLost}): ended here, its work
+ * would be lost without a word.
  *
  * A repository that sends events but is not configured is told apart from
  * one another instance owns, and is never silent: each event is logged as
@@ -85,9 +106,12 @@ export async function scopeOf(
   }
   const grant = await ownership(deps, repo);
   if (!grant.allowed) {
+    if (grant.notNow === true) throw ownershipLost();
     return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
   }
-  return { host: deps.forges.get(repo.forgeId), repo, pr, settings, epoch: grant.epoch };
+  const host = deps.forges.get(repo.forgeId);
+  const permissions = askedOnce(deps.permissions(repo.forgeId));
+  return { host, repo, pr, settings, epoch: grant.epoch, permissions, roles: new Map() };
 }
 
 function unconfigured(
@@ -105,6 +129,13 @@ function unconfigured(
 /** True when {@link scopeOf} returned an outcome instead of a scope. */
 export function isOutcome(value: Scope | Outcome): value is Outcome {
   return "kind" in value && "summary" in value;
+}
+
+/** The commit the base branch of a pull request points at now. A base branch that is gone throws. */
+export async function baseTipOf(scope: Scope, pr: PullRequest): Promise<string> {
+  const tip = await scope.host.repo.branchHead(scope.repo, pr.baseBranch);
+  if (tip === null) throw new TransientError("the base branch of the pull request does not exist");
+  return tip;
 }
 
 /** Reads the pull request fresh, or null when the forge says it does not exist. Other errors propagate. */
@@ -125,6 +156,10 @@ export interface NoticeRequest {
   readonly head: string;
   /** Host-written sentence saying why; still passed through the outbound guard when posted. */
   readonly detail: string;
+  /** What stopped, in the words of the stop. Absent: the notice handler's sentence for the kind. */
+  readonly what?: string;
+  /** What a person can do about it. Absent: the notice handler's advice for the kind. */
+  readonly actions?: readonly string[];
 }
 
 /**
@@ -132,7 +167,8 @@ export interface NoticeRequest {
  *
  * Invariant: the dedupe key is `(thread, kind, reason, head)`, the same
  * identity the effect ledger keys the post by: a stop that recurs at one
- * head yields one job, and the same stop at a new head is a new notice.
+ * head yields one job, and the same stop at a new head is a new notice. What
+ * the notice says is not part of it.
  */
 export function noticeJob(threadKey: string, request: NoticeRequest): NewJob {
   return {
@@ -144,8 +180,21 @@ export function noticeJob(threadKey: string, request: NoticeRequest): NewJob {
       reason: request.reason,
       headSha: request.head,
       detail: request.detail,
+      ...(request.what === undefined ? {} : { what: request.what }),
+      ...(request.actions === undefined ? {} : { actions: [...request.actions] }),
     },
   };
+}
+
+/**
+ * The job that posts the one notice of a stop, with everything the stop wrote.
+ *
+ * Invariant: whoever built a notice queues it with this function, so what a
+ * person can do about a stop is never lost on the way to the pull request.
+ */
+export function stopJob(notice: Notice): NewJob {
+  const { threadKey, kind, reason, head, why, what, actions } = notice;
+  return noticeJob(threadKey, { kind, reason, head, detail: why, what, actions });
 }
 
 /** The effect kind of a posted notice; the key is `noticeKey` and the row is bound to the head. */

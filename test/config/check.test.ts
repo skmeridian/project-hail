@@ -74,7 +74,20 @@ describe("checkConfig", () => {
   });
 
   it("never echoes the value of a secret-like setting", () => {
-    const check = checkConfig(example("full.yaml"));
+    const check = checkConfig(
+      example("full.yaml").replace(
+        /^secrets:$/mu,
+        [
+          "observability:",
+          "  metrics:",
+          "    exporter: otlp",
+          "    endpoint: https://collector.example.test/v1/metrics",
+          "    headers: { authorization: '${secret:collector_token}' }",
+          "secrets:",
+          "  collector_token: env:HAIL_COLLECTOR_TOKEN",
+        ].join("\n"),
+      ),
+    );
     assert.equal(valueOf(check.installation, "forges.main.webhook.secret"), HIDDEN);
     assert.equal(valueOf(check.installation, "forges.main.auth.private_key"), HIDDEN);
     assert.equal(valueOf(check.installation, "forges.main.operator_token"), HIDDEN);
@@ -89,7 +102,7 @@ describe("checkConfig", () => {
     for (const name of ["collector_token}", "webhook_secret}", "internal_token}"]) {
       assert.ok(!text.includes(`\${secret:${name}`), `a reference to ${name} was printed`);
     }
-    assert.match(text, /^configuration is valid\n/u);
+    assert.match(text, /^configuration loads\n/u);
     assert.match(text, /\nrepo octo-org\/gadgets:\n/u);
     assert.ok(!text.includes("\r"));
   });
@@ -161,7 +174,7 @@ describe("checkConfig", () => {
     assert.deepEqual(full.warnings, []);
     assert.deepEqual(
       full.notes.map((note) => note.path),
-      ['repos["octo-group/tools/gears"].review.external'],
+      ['repos["octo-group/tools/gears"].review.external', 'repos["octo-group/tools/gears"].forge'],
     );
   });
 });
