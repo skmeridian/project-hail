@@ -1,17 +1,18 @@
 import { TransientError } from "../../core/types.js";
 import type { Logger } from "../../core/types.js";
 import { RateLimited, isHostError } from "../../forge/types.js";
-import type { Comment, ConsentGrant, ConsentPolicy } from "../../forge/types.js";
+import type { Actor, Comment, ConsentGrant, ConsentPolicy } from "../../forge/types.js";
 import type { PrRef, PullRequest, Target } from "../../forge/types.js";
 import type { Readable } from "../types.js";
 import { readable, unreadable } from "../types.js";
-import { deriveCommandConsent, unsureText } from "./command.js";
+import { commandIn, deriveCommandConsent, unsureText } from "./command.js";
+import type { CommandPolicy } from "./command.js";
 import { evaluateConsent } from "./evaluate.js";
 import { isOutlived } from "./stops.js";
 import type { OffStop } from "./stops.js";
 import type { CommandConsentRecord, CommandConsentStore } from "./types.js";
-import type { ConsentContext, ConsentDecision } from "./types.js";
-import { consentFactsFrom, isTrustedAccount } from "./types.js";
+import type { ConsentContext, ConsentDecision, OptInByRole } from "./types.js";
+import { consentFactsFrom, isTrustedAccount, withOptInByRole } from "./types.js";
 
 /** What the consent reader needs. Narrow on purpose: one forge read and, for `command`, one store read. */
 export interface ConsentReaderDeps extends ConsentContext {
@@ -30,6 +31,8 @@ export interface ConsentReaderDeps extends ConsentContext {
   labelAppliedBy?(target: Target, label: string): Promise<ConsentGrant | null>;
   /** The stops by `off` in force on the pull request, in every mode. Throws when they cannot be read. */
   stopsOf(pr: PrRef): Promise<readonly OffStop[]>;
+  /** See {@link OptInByRole}. Without it only the installation's own list may opt in. */
+  readonly optInByRole?: OptInByRole;
 }
 
 /**
@@ -78,6 +81,8 @@ function after(decision: ConsentDecision, failure: Omit<Failure, "read">): Conse
  * - A stop by `off` ends consent in every mode, until an opt-in that is known
  *   to be newer: the label set again, or a later `on`. A review request and a
  *   branch name have no time, so there only lifting the stop ends it.
+ * - Where an account may opt in by its role in the repository, the role is
+ *   read from the forge on every call too, for the one account that opted in.
  * - Every failure (forge error, rate limit, store error, stale command state)
  *   yields "no consent"; a rate limit keeps its reset time in `retryAt`.
  */
@@ -98,21 +103,28 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
         return evaluateConsent(policy, consentFactsFrom(pullRead), deps);
       }
       const grant = await readLabelGrant(deps, pr, policy.label);
+      const actor = grant.read.ok ? grant.read.value?.actor : null;
+      const role = await readOptInRole(deps, pr, actor);
+      const read = role.failure?.read ?? grant.read;
       const decision = evaluateConsent(
         policy,
-        consentFactsFrom(pullRead, undefined, grant.read),
-        deps,
+        consentFactsFrom(pullRead, undefined, read),
+        role.ctx,
       );
       const since = grant.read.ok ? (grant.read.value?.at ?? null) : null;
-      return after(await unlessStopped(deps, pr, decision, since), grant);
+      return after(await unlessStopped(deps, pr, decision, since), role.failure ?? grant);
     }
     if (policy.mode !== "command" || !authorTrusted) {
       const decision = evaluateConsent(policy, consentFactsFrom(pullRead), deps);
       return unlessStopped(deps, pr, decision, null);
     }
     const command = await readCommandState(deps.commandStore, deps.threadKeyOf(pr));
-    const decision = evaluateConsent(policy, consentFactsFrom(pullRead, command), deps);
-    return unlessStopped(deps, pr, decision, command.ok ? (command.value?.at ?? null) : null);
+    const record = command.ok && command.value?.state === "on" ? command.value : null;
+    const actor = record === null ? null : { login: record.by, id: record.byId };
+    const role = await readOptInRole(deps, pr, actor);
+    const facts = consentFactsFrom(pullRead, role.failure?.read ?? command);
+    const decision = after(evaluateConsent(policy, facts, role.ctx), role.failure ?? {});
+    return unlessStopped(deps, pr, decision, record?.at ?? null);
   };
 }
 
@@ -131,6 +143,19 @@ async function unlessStopped(
   } catch {
     const detail = "the stops by comment could not be read";
     return { ...decision, granted: false, reason: "unreadable", detail };
+  }
+}
+
+/** The context with what the forge says now about the account that opted in, or why that could not be read. */
+async function readOptInRole(
+  deps: ConsentReaderDeps,
+  pr: PrRef,
+  actor: Actor | null | undefined,
+): Promise<{ readonly ctx: ConsentContext; readonly failure?: Failure }> {
+  try {
+    return { ctx: await withOptInByRole<ConsentContext>(deps, deps.optInByRole, pr.repo, actor) };
+  } catch (err) {
+    return { ctx: deps, failure: failureOf(err, "role of the account that opted in") };
   }
 }
 
@@ -190,8 +215,47 @@ export interface CommandRefreshDeps extends ConsentContext {
   /** Every comment of the pull request, oldest first, or a thrown `HostError` (`Comments.list`). */
   listComments(target: Target): Promise<Comment[]>;
   threadKeyOf(pr: PrRef): string;
+  /** See {@link OptInByRole}. */
+  readonly optInByRole?: OptInByRole;
   /** Says why a comment did not count. */
   readonly log?: Pick<Logger, "event">;
+}
+
+/**
+ * The context in which the authors of consent commands may opt in when their
+ * role says so, and so may the author of the comment behind the command on
+ * record, who can take an `off` back by editing it. Each is asked about once.
+ *
+ * Invariant: a role that the forge will never tell gives no right to say
+ * `on`, but it may have been the right to say `off`: then this throws and
+ * consent stays closed. A failure that can pass throws for both.
+ */
+async function withCommanders(
+  deps: CommandRefreshDeps,
+  policy: CommandPolicy,
+  pr: PrRef,
+  comments: readonly Comment[],
+  before: CommandConsentRecord | null,
+): Promise<ConsentContext> {
+  let ctx: ConsentContext = deps;
+  const refused = new Set<string>();
+  const ask: OptInByRole = async (repo, actor) => {
+    if (refused.has(actor.id) || !(await deps.optInByRole?.(repo, actor))) {
+      refused.add(actor.id);
+      return false;
+    }
+    return true;
+  };
+  for (const { id, author, body } of deps.optInByRole === undefined ? [] : comments) {
+    const says = commandIn(policy, body);
+    if (says === null && id !== before?.commentId) continue;
+    try {
+      ctx = await withOptInByRole(ctx, ask, pr.repo, author);
+    } catch (error) {
+      if (says === "off" || !isHostError(error) || error.retryClass !== "fatal") throw error;
+    }
+  }
+  return ctx;
 }
 
 /** Whether the `off` on record goes on standing although the comments do not say it any more. Pure. */
@@ -215,7 +279,8 @@ function offStands(
  * The entry is marked stale before the comments are read and cleared only by
  * the final write, so if the read fails (the error is rethrown for the job's
  * retry policy) consent stays closed until a later refresh succeeds. Under
- * any other policy this does nothing.
+ * any other policy this does nothing. With `optInByRole` the forge is asked
+ * once about each account that wrote a consent command and is not listed.
  *
  * Invariant: an `off` that Hail has on record ends only by a newer `on`, or
  * when its comment is still there and was surely changed by a trusted account
@@ -234,11 +299,12 @@ export async function refreshCommandConsent(
   const generation = await deps.store.markStale(threadKey);
   const comments = await deps.listComments({ kind: "pr", ...pr });
   const before = (await deps.store.get(threadKey)).record;
-  const { record: found, refused } = deriveCommandConsent(deps.policy, threadKey, comments, deps);
+  const ctx = await withCommanders(deps, deps.policy, pr, comments, before);
+  const { record: found, refused } = deriveCommandConsent(deps.policy, threadKey, comments, ctx);
   for (const { commentId, reason } of refused) {
     deps.log?.event("consent.on-refused", { comment: commentId, reason });
   }
-  const record = before !== null && offStands(before, found, comments, deps) ? before : found;
+  const record = before !== null && offStands(before, found, comments, ctx) ? before : found;
   if (record !== null && record !== found) {
     deps.log?.event("consent.off-kept", { comment: record.commentId });
   }

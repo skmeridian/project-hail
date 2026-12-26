@@ -45,6 +45,15 @@ export interface SpawnSpec {
   readonly openCallSince?: () => number | null;
 }
 
+/** One process of a tree, for a person to read. Never its command line, which can hold anything. */
+export interface ProcessNote {
+  readonly name: string;
+  /** The processor time it had used, or null when the system would not say. */
+  readonly cpuMs: number | null;
+  /** Zero for the started process, one for its children, and so on. */
+  readonly depth: number;
+}
+
 /**
  * How a child ended. `killReason` is the authority; the four boolean flags
  * are deprecated mirrors of it kept for contract v1 readers (at most one is
@@ -61,6 +70,8 @@ export interface ProcessExit {
   readonly stderrTruncated?: boolean;
   /** Why the tree was killed. Optional only for contract v1 hosts; see {@link killReasonOf}. */
   readonly killReason?: KillReason;
+  /** For a tree that was killed for its silence: what ran in it at the last look before that. */
+  readonly processes?: readonly ProcessNote[];
   /** Set when the process could not be started at all. */
   readonly launchError?: string;
   /**

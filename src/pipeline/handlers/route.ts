@@ -281,6 +281,8 @@ async function routeConsented(
     // Consent stands, so this opt-in is newer than whatever stopped the pull request before.
     await liftStops(deps, threadKey, new Date(at), { id: byId ?? "", login: "" });
     await deps.optIns.open(threadKey, at, byId);
+    // Whoever opts in starts paid work, so the log names the account, by its id.
+    ctx.log.event("consent.opted-in", { by: byId ?? "unknown" });
   }
   const moved = thread.headSha !== head;
   if (moved) {
@@ -342,8 +344,8 @@ async function routeConsented(
       baseTipOf(scope, pr),
     );
   }
-  // A hold written while the pull request sits in the merge queue: take it out now, whatever else follows.
-  if (bodyHolds(pr.body, scope.settings.holdMarker).length > 0) {
+  // A hold written or a review given while the pull request sits in the merge queue: look now, whatever else follows.
+  if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarker).length > 0) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
   }
   const state = await covered(followUps);

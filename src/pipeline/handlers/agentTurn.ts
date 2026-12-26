@@ -278,6 +278,7 @@ export async function runTicket(
     ended = await run.watch((signal) =>
       deps.agents.run(ticket.runner, {
         runId: ticket.runId,
+        jobId: input.jobId,
         threadKey: input.threadKey,
         role: input.role,
         profile: input.profile,

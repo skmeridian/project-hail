@@ -26,10 +26,31 @@ export function joinUrl(baseUrl: string, path: string): string {
 }
 
 /**
+ * The only request headers a direct agent may set or hand to a host's model
+ * client, in lowercase. A list of what is allowed, because nobody can list
+ * every name a credential or a routing header may have. Another harmless
+ * header is a change to this list, not a setting.
+ */
+export const PROTOCOL_HEADERS: readonly string[] = [
+  "accept",
+  "anthropic-beta",
+  "anthropic-version",
+  "content-type",
+];
+
+/** The configured headers by lowercase name, so that a client's own value replaces one in any letter case. */
+export function configuredHeaders(options: ProviderOptions): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(options.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value]),
+  );
+}
+
+/**
  * Validates the settings both clients share, at construction, so a bad
- * configuration fails at start-up instead of on the first job. A header
- * value that looks like a credential is refused: keys reach the provider
- * only through the named environment variable.
+ * configuration fails at start-up instead of on the first job. Only
+ * {@link PROTOCOL_HEADERS} may be set, and none with a value that looks like
+ * a credential: keys reach the provider only through the named environment
+ * variable.
  */
 export function checkProviderOptions(options: ProviderOptions): void {
   let url: URL;
@@ -45,8 +66,13 @@ export function checkProviderOptions(options: ProviderOptions): void {
     throw new Error("direct runner: baseUrl must not contain credentials");
   }
   for (const [name, value] of Object.entries(options.headers ?? {})) {
-    const lower = name.toLowerCase();
-    if (lower === "authorization" || lower === "x-api-key" || looksLikeSecret(value)) {
+    if (!PROTOCOL_HEADERS.includes(name.toLowerCase())) {
+      throw new Error(
+        `direct runner: header ${name} may not be set. Allowed are ${PROTOCOL_HEADERS.join(", ")}; ` +
+          "a key is given only through auth.api_key_env",
+      );
+    }
+    if (looksLikeSecret(value)) {
       throw new Error(`direct runner: header ${name} must not carry a credential`);
     }
   }

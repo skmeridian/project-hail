@@ -65,6 +65,17 @@ describe("what the code host says about a trial", () => {
     assert.deepEqual([warnings, notes], [[], []]);
   });
 
+  it("blames no setting when the code host does not answer", async () => {
+    for (const kind of ["transient", "rate_limited"] as const) {
+      const host = goodHost();
+      host.fail("repo.defaultBranch", new HostError(kind, "text of the host"));
+      const { problems } = await ask(host);
+      assert.equal(problems.length, 1, kind);
+      assert.match(texts(problems), /did not answer .*Try again later/u);
+      assert.doesNotMatch(texts(problems), /Check the name|text of the host/u);
+    }
+  });
+
   it("says when git cannot read it, and that the credential was withheld", async () => {
     const { problems } = await ask(goodHost(), { probe: () => Promise.resolve("refused") });
     assert.equal(problems.length, 1);
@@ -98,7 +109,7 @@ describe("what the code host says about a trial", () => {
         texts(problems),
       );
     }
-    assert.match(texts(problems), /names nobody who can opt a pull request in/u);
+    assert.match(texts(problems), /names nobody whose pull request can be opted in/u);
   });
 
   it("warns about another login, and says when every maintainer is a bot", async () => {
@@ -121,7 +132,7 @@ describe("what the code host says about a trial", () => {
 
     const bot = goodHost();
     bot.addAccount({ id: "1001", login: "alice", isBot: true });
-    assert.match(texts((await ask(bot)).problems), /names nobody who can opt/u);
+    assert.match(texts((await ask(bot)).problems), /names nobody whose pull request/u);
 
     // One that only the configuration calls a bot, by its login.
     const { main } = minimal()["forges"] as { main: Raw };
@@ -129,7 +140,18 @@ describe("what the code host says about a trial", () => {
     const listed = await ask(goodHost(), {
       patch: { forges: { main: { ...main, foreign_bots } } },
     });
-    assert.match(texts(listed.problems), /names nobody who can opt/u);
+    assert.match(texts(listed.problems), /names nobody whose pull request/u);
+  });
+
+  it("counts neither a team nor a role on the code host as an author whose work can be opted in", async () => {
+    const authz = {
+      roles: { maintainer: { teams: ["octo-org/core"] } },
+      forge_permission: { enabled: true },
+    };
+    const host = goodHost();
+    host.addAccount({ id: "1001", login: "alice", isBot: true });
+    const { problems } = await ask(host, { repo: { authz } });
+    assert.match(texts(problems), /names nobody whose pull request/u);
   });
 
   it("says what the gate says about rules that stop every merge", async () => {
@@ -191,7 +213,7 @@ describe("hail config check --online", () => {
     minimal({
       secrets: { bot: "env:HAIL_BOT_CREDENTIAL" },
       routing: { instance_id: "trial" },
-      workspace: { root: "/w", host_root: "/h", accept_detection_only: true },
+      workspace: { root: "/no-such-w", host_root: "/no-such-h", accept_detection_only: true },
       repos: { [SLUG]: { mode: "shadow", fix: { enabled: false } } },
       forges: {
         main: {
@@ -241,6 +263,14 @@ describe("hail config check --online", () => {
     const result = await check(["--online"], env, routes);
     assert.equal(result.code, EXIT_FAILURE);
     assert.match(result.out, /Hail could not work like this\nproblems \(1\):\n.*no label "bot"/u);
+  });
+
+  it("looks at this machine with --here, without the network", async () => {
+    const result = await check(["--here"], {});
+    assert.equal(result.code, EXIT_FAILURE);
+    assert.match(result.out, /looked at this machine: Hail could not work like this/u);
+    assert.match(result.out, /workspace\.root: the directory does not exist/u);
+    assert.deepEqual([result.seen, result.cloned], [[], []]);
   });
 
   it("uses no network and no secret without the flag, and says how one is missing with it", async () => {

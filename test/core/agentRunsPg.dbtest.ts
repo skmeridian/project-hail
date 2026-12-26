@@ -164,9 +164,11 @@ describe("PgAgentRunStore", () => {
     await testDb.db.query(
       `INSERT INTO resource (kind, locator, host, owner_kind, owner_id, created_at, expires_at,
                              last_used_at, updated_at)
-       VALUES ('process', '4242', 'host-a', 'run', $1, now(), now() + interval '3 hours', now(), now())`,
+       VALUES ('process', '4242', 'host-a', 'run', $1, now() - interval '10 hours',
+               now() - interval '7 hours', now(), now())`,
       [crashed?.id ?? ""],
     );
+    // Three hours, by a worker whose clock is ten hours slow.
     await testDb.db.query("UPDATE agent_run SET heartbeat_at = now() - interval '1 hour'");
     assert.equal(await runs.startWithin(run(), place()), null, "the lease is over, the agent not");
     assert.equal((await runs.markLost(600)).length, 1);
@@ -176,9 +178,9 @@ describe("PgAgentRunStore", () => {
     assert.notEqual(next, null, "its process has ended");
 
     await runs.finish(next?.id ?? "", EXITED);
-    await testDb.db.query(
-      "UPDATE resource SET state = 'active', released_at = NULL, expires_at = now() - interval '1 s'",
-    );
+    await testDb.db.query("UPDATE resource SET state = 'active', released_at = NULL");
+    assert.equal(await runs.startWithin(run(), place()), null, "it counts again");
+    await testDb.db.query("UPDATE agent_run SET started_at = now() - interval '181 minutes'");
     assert.notEqual(await runs.startWithin(run(), place()), null, "a host that never came back");
   });
 

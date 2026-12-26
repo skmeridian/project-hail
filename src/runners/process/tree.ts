@@ -51,6 +51,8 @@ export interface ProcessRow {
   readonly startedAtMs: number | null;
   /** The CPU time it has used so far; absent when the system would not say. */
   readonly cpuMs?: number;
+  /** The name of its program, without a path or arguments; absent when the system would not say. */
+  readonly name?: string;
 }
 
 /** Parses `[[dd-]hh:]mm:ss` as printed by `ps` for `etime` and `time`; macOS adds hundredths to `time`. */
@@ -62,21 +64,24 @@ function parseElapsed(text: string): number | null {
 }
 
 /**
- * Parses the output of `ps -A -o pid=,ppid=,etime=,time=` (Linux, macOS, BSD).
+ * Parses the output of `ps -A -o pid=,ppid=,etime=,time=,comm=` (Linux, macOS, BSD).
  * Accepts LF and CRLF; lines that do not fit are skipped, never guessed at.
  */
 export function parsePsTable(text: string, nowMs: number): ProcessRow[] {
   const rows: ProcessRow[] = [];
   for (const line of text.split(/\r?\n/u)) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)(?:\s+(\S+))?\s*$/u.exec(line);
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)(?:\s+(\S+)(?:\s+(\S.*?))?)?\s*$/u.exec(line);
     if (match === null) continue;
     const elapsed = parseElapsed(match[3] ?? "");
     const cpuMs = parseElapsed(match[4] ?? "");
+    // macOS prints the path of the program.
+    const name = match[5]?.replace(/^\/.*\//u, "");
     rows.push({
       pid: Number(match[1]),
       ppid: Number(match[2]),
       startedAtMs: elapsed === null ? null : nowMs - elapsed,
       ...(cpuMs === null ? {} : { cpuMs }),
+      ...(name === undefined ? {} : { name }),
     });
   }
   return rows;
@@ -86,20 +91,20 @@ export function parsePsTable(text: string, nowMs: number): ProcessRow[] {
 const EPOCH_TICKS = 621_355_968_000_000_000n;
 
 /**
- * PowerShell that prints one `pid ppid ticks c<cpu>` line per process. Ticks are UTC and empty when
+ * PowerShell that prints one `pid ppid ticks c<cpu> name` line per process. Ticks are UTC and empty when
  * unknown; the CPU time is in units of 100 ns, and empty when unknown.
  */
 export const WINDOWS_LIST_SCRIPT =
   "Get-CimInstance Win32_Process | ForEach-Object { " +
   "$t = if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().Ticks } else { '' }; " +
   "$c = if ($null -ne $_.UserModeTime) { $_.UserModeTime + $_.KernelModeTime } else { '' }; " +
-  '"$($_.ProcessId) $($_.ParentProcessId) $t c$c" }';
+  '"$($_.ProcessId) $($_.ParentProcessId) $t c$c $($_.Name)" }';
 
 /** Parses the lines printed by {@link WINDOWS_LIST_SCRIPT}. Accepts LF and CRLF. */
 export function parseWindowsTable(text: string): ProcessRow[] {
   const rows: ProcessRow[] = [];
   for (const line of text.split(/\r?\n/u)) {
-    const match = /^\s*(\d+)\s+(\d+)(?:\s+(\d+))?(?:\s+c(\d*))?\s*$/u.exec(line);
+    const match = /^\s*(\d+)\s+(\d+)(?:\s+(\d+))?(?:\s+c(\d*)(?:\s+(\S.*?))?)?\s*$/u.exec(line);
     if (match === null) continue;
     const ticks = match[3];
     const cpu = match[4] ?? "";
@@ -108,6 +113,7 @@ export function parseWindowsTable(text: string): ProcessRow[] {
       ppid: Number(match[2]),
       startedAtMs: ticks === undefined ? null : Number((BigInt(ticks) - EPOCH_TICKS) / 10_000n),
       ...(cpu === "" ? {} : { cpuMs: Number(cpu) / 10_000 }),
+      ...(match[5] === undefined ? {} : { name: match[5] }),
     });
   }
   return rows;
@@ -127,7 +133,7 @@ export async function listProcesses(
     );
     return result.code === 0 ? parseWindowsTable(result.stdout) : null;
   }
-  const result = await exec("ps", ["-A", "-o", "pid=,ppid=,etime=,time="], 15_000);
+  const result = await exec("ps", ["-A", "-o", "pid=,ppid=,etime=,time=,comm="], 15_000);
   return result.code === 0 ? parsePsTable(result.stdout, nowMs) : null;
 }
 
