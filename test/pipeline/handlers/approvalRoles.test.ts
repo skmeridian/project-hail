@@ -251,14 +251,23 @@ describe("waiting for the approval a rule asks for", () => {
     });
   });
 
-  it("reads the changed files only when a rule asks for them", async () => {
+  it("reads the changed files and the commits only when a rule asks for them", async () => {
     const s = scene("human-approvals");
-    s.h.stage.facts.rulesReadFiles = () => false;
+    const listed: string[] = [];
+    s.h.stage.facts.ruleCommits = (_pull, threadKey) => {
+      listed.push(threadKey);
+      return Promise.resolve([]);
+    };
+    s.h.stage.facts.rulesRead = () => false;
+    await s.gate();
+    assert.deepEqual([s.h.host.callsTo("prs.files"), listed], [[], []]);
+    s.h.stage.facts.rulesRead = (_repo, need) => need === "commits";
     await s.gate();
     assert.deepEqual(s.h.host.callsTo("prs.files"), []);
-    s.h.stage.facts.rulesReadFiles = () => true;
+    assert.deepEqual(listed, [s.h.threadKey(s.pr.ref)]);
+    s.h.stage.facts.rulesRead = (_repo, need) => need === "files";
     await s.gate();
-    assert.equal(s.h.host.callsTo("prs.files").length, 1);
+    assert.deepEqual([s.h.host.callsTo("prs.files").length, listed.length], [1, 1]);
   });
 });
 

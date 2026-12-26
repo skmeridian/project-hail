@@ -126,8 +126,11 @@ export interface GateFactSources {
    * approval. False saves reading the roles of approvers. Absent: true.
    */
   asksForApproval?(repo: RepoRef): boolean;
-  /** Whether an optional rule of the repository reads the changed files. False saves the request. Absent: true. */
-  rulesReadFiles?(repo: RepoRef): boolean;
+  /**
+   * Whether a rule that is on for the repository judges the changed files or
+   * the commits. False saves reading them. Absent: true.
+   */
+  rulesRead?(repo: RepoRef, need: "files" | "commits"): boolean;
   /** The branches Hail merges into besides the default branch, by exact name. */
   baseBranches(repo: RepoRef): readonly string[];
   /** Stable account ids whose reply answers a review thread. */
@@ -135,7 +138,7 @@ export interface GateFactSources {
   /** Hail and the other bots the installation lists. None of them counts as a person. */
   bots(repo: RepoRef): BotAccounts;
   /** The commits of the pull request at its head, for the optional rules. Absent: unreadable. */
-  ruleCommits?(pr: PullRequest): Promise<readonly unknown[]>;
+  ruleCommits?(pr: PullRequest, threadKey: string): Promise<readonly unknown[]>;
   /** The rule waivers in force for the thread at `head`. Absent: unreadable, so nothing counts as waived. */
   ruleWaivers?(threadKey: string, head: string): Promise<readonly unknown[]>;
   /** True when the title's last editor is trusted; only then may it appear in a commit message. Absent: not trusted. */
@@ -424,11 +427,16 @@ export async function readGateFacts(
     read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
   const sources = deps.facts;
   const readRules = async (): Promise<GateRuleFacts> => {
+    const reads = (need: "files" | "commits"): boolean => sources.rulesRead?.(repo, need) ?? true;
+    const notAsked = unreadable("unreadable", "not-asked");
     const [files, commits, waivers] = await Promise.all([
-      (sources.rulesReadFiles?.(repo) ?? true)
-        ? attempt(() => host.prs.files(ref))
-        : unreadable("unreadable", "not-asked"),
-      wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
+      reads("files") ? attempt(() => host.prs.files(ref)) : notAsked,
+      !reads("commits")
+        ? notAsked
+        : wired(
+            sources.ruleCommits &&
+              (() => sources.ruleCommits?.(pull, threadKey) ?? Promise.resolve([])),
+          ),
       wired(
         sources.ruleWaivers &&
           (() => sources.ruleWaivers?.(threadKey, head) ?? Promise.resolve([])),
