@@ -49,7 +49,7 @@ describe("hail status against Postgres", () => {
   });
   beforeEach(async () => {
     await scratch.db.query(
-      "TRUNCATE job, thread, thread_wait, opt_in, shadow_decision, effect, hold, verdict, agent_run, poll_cursor, worker_presence",
+      "TRUNCATE job, thread, thread_wait, opt_in, shadow_decision, effect, hold, verdict, agent_run, poll_cursor, worker_presence, limit_grant",
     );
   });
   const sql = (text: string, ...params: (string | number | boolean | null)[]) =>
@@ -134,6 +134,25 @@ describe("hail status against Postgres", () => {
       /^3 open pull request\(s\): 1 needs-you, 1 ready, 1 working\. Read .* UTC\.\n/u,
     );
     assert.match(text, /#2 {2}needs-you, for 0 min: a maintainer must act\. The change is larger/u);
+  });
+
+  it("names what lifts the limit that ruled a retry out, until an extension at this commit came later", async () => {
+    const key = await thread(12);
+    const row = { reason: "no-result", retryLimit: "limit-fix-max-rounds-per-head" };
+    await effect(key, EFFECTS.terminal, HEAD, row);
+    const command = async () => (await json(key)).pullRequests[0]?.["command"];
+    const extend = (id: string, head: string, shadow: boolean, when: string) =>
+      sql(
+        `INSERT INTO limit_grant (thread_key, shadow, comment_id, head, granted_by_id, granted_by_login, granted_at, write_id)
+         VALUES ($1, $2, $3, $4, '7', $5, now() + $6::interval, gen_random_uuid())`,
+        ...[key, shadow, id, head, FORBIDDEN.person, when],
+      );
+    await extend("1", HEAD, false, "-1 hour");
+    await extend("2", OLD, false, "1 minute");
+    await extend("3", HEAD, true, "1 minute");
+    assert.match(String(await command()), /bot:extend$/u, "older, another commit, another mode");
+    await extend("4", HEAD, false, "1 minute");
+    assert.match(String(await command()), /bot:retry$/u);
   });
 
   it("names the step of the loop, not the notice, cleanup or event that is due before it", async () => {

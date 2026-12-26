@@ -9,6 +9,8 @@ import type { Actor, EditState, ReviewThread } from "../../forge/types.js";
 import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { shownText } from "./threadVoices.js";
+import type { ShownText } from "./threadVoices.js";
 
 /** An unresolved review thread as the fixer is shown it. */
 export interface FixThread {
@@ -28,6 +30,8 @@ export interface FixThread {
    * or one by an account known to have no role, holds nothing.
    */
   readonly settles: boolean;
+  /** Every text in `body` and `replies`, for telling later whether somebody added or changed one. */
+  readonly shown: readonly ShownText[];
 }
 
 /**
@@ -134,10 +138,11 @@ export async function readableThreads(
   selfIds: readonly string[],
   trust: (author: Actor | null) => Promise<TextTrust>,
 ): Promise<FixThread[]> {
-  const shown: FixThread[] = [];
+  const sorted: FixThread[] = [];
   for (const thread of threads) {
     const body = (await trustText(thread, trust)) === "trusted" ? thread.body : null;
     const replies: string[] = [];
+    const shown: ShownText[] = body === null ? [] : [shownText({ body })];
     let withheldReplies = 0;
     let settles = body !== null;
     for (const reply of thread.replies) {
@@ -145,16 +150,17 @@ export async function readableThreads(
       const judged = await trustText(reply, trust);
       if (judged === "trusted") {
         replies.push(reply.body);
+        shown.push(shownText(reply));
         continue;
       }
       withheldReplies += 1;
       if (judged === "unsettled") settles = false;
     }
     const { id, path, line } = thread;
-    shown.push({ id, path, line, body, replies, withheldReplies, settles });
+    sorted.push({ id, path, line, body, replies, withheldReplies, settles, shown });
   }
   return [
-    ...shown.filter((thread) => thread.body !== null),
-    ...shown.filter((thread) => thread.body === null),
+    ...sorted.filter((thread) => thread.body !== null),
+    ...sorted.filter((thread) => thread.body === null),
   ];
 }

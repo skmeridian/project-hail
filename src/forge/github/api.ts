@@ -70,6 +70,8 @@ export interface RestCall {
 export interface CallContext {
   readonly repo?: RepoRef;
   readonly identity?: ForgeIdentity;
+  /** See `HttpRequest.pastWritePause`. */
+  readonly pastWritePause?: true;
   /**
    * Reads with the credential that writes, not with the one for reading. Only
    * for a question about that credential itself.
@@ -246,6 +248,7 @@ export class GitHubApi {
       body: { query, variables },
       ...(context.repo === undefined ? {} : { repo: context.repo }),
       ...(context.identity === undefined ? {} : { identity: context.identity }),
+      ...(context.pastWritePause === undefined ? {} : { pastWritePause: true }),
     });
     const body = response.json;
     if (!isRecord(body)) throw new HostError("transient", "GitHub answered GraphQL without JSON");

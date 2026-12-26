@@ -29,6 +29,7 @@ import type {
   Runner,
 } from "../../runners/types.js";
 import type { PromptOverlay } from "../prompts.js";
+import type { RepoInstructions } from "./repoInstructions.js";
 import type { IgnoredSpecLines, Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
@@ -61,6 +62,8 @@ export interface RoleSettings {
 export interface AgentRepoSettings {
   /** The internal review's role, or null when the repository has none (`review.internal: off`). */
   readonly review: RoleSettings | null;
+  /** `review.base_changes`, or null when the review is not to be asked whether the change is still needed. */
+  readonly baseChanges: BaseChangeLimits | null;
   /** `review.advisory_findings`: what happens to the findings of an advisory internal review. */
   readonly advisoryFindings: "fix" | "post-only";
   /**
@@ -148,9 +151,11 @@ export interface Checkout {
   contains(sha: string): Promise<boolean>;
   /**
    * What the base branch, read from the remote now, did to the files of this
-   * change since the two parted. Null when it touched none of them.
+   * change since the two parted. Null when it touched none of them;
+   * `"unknown"` when the two have no commit in common, which is a doubt and
+   * never "none".
    */
-  baseChanges(limits: BaseChangeLimits): Promise<BaseChanges | null>;
+  baseChanges(limits: BaseChangeLimits): Promise<BaseChanges | "unknown" | null>;
   /** The checkout's row in the resource ledger. A process that runs in it is registered as depending on it. */
   readonly workspaceId: string;
   /**
@@ -219,6 +224,8 @@ export interface TrustedInstructions {
   /** `Spec:` lines that do not count. The handlers log it, and a review says so in its summary. */
   readonly ignoredSpecLines?: IgnoredSpecLines;
   readonly overlay?: PromptOverlay;
+  /** What became of the repository's own rules file. Absent: none is configured. */
+  readonly repoFile?: RepoInstructions;
 }
 
 /**
