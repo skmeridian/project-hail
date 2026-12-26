@@ -48,8 +48,12 @@ describe("two workers of one installation", () => {
     await running.poll();
     const reviewer = running.start(...AGENT_WORKER, "drain");
     await inReview();
-    const idle = await running.hail(...AGENT_WORKER, "drain");
+    const other = path.join(running.root.dir, "other.yaml");
+    const config = JSON.parse(await readFile(running.configFile, "utf8")) as object;
+    await writeFile(other, JSON.stringify({ ...config, budgets: { soft_ratio: 0.5 } }));
+    const idle = await running.hail(...AGENT_WORKER, "drain", "--config", other);
     assert.equal(idle.code, 0, idle.text);
+    assert.match(idle.text, /worker\.settings\.differ\.warn.*"settings":\["budgets"\]/u);
     assert.equal(await shares(), 1, "it gave up its own share only");
     await finish();
     const { code, text } = await reviewer.ended;
