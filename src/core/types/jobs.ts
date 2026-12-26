@@ -91,7 +91,8 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "run.scan": ["workspace"],
   "run.merge": [],
   "run.resolve-conflict": ["workspace", "agent"],
-  "run.update-branch": ["workspace"],
+  // Starts no agent. Its checkout is composed with the agent step, so only a worker with both has one.
+  "run.update-branch": ["workspace", "agent"],
   "reconcile.repo": [],
   // Posting the one notice of a stop needs only the store and the code host.
   "run.notice": [],
@@ -99,13 +100,16 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "run.external-agent": ["workspace", "agent"],
 };
 
+/** Background work nobody waits for. None of it starts an agent. */
+const SYNC_KINDS: ReadonlySet<JobKind> = new Set(["run.update-branch", "reconcile.repo"]);
+
 /**
  * Kinds that start an agent and may therefore run for a long time. The worker
  * caps these separately so a full long lane never starves short jobs.
- * Derived from {@link JOB_NEEDS}; never maintained by hand.
+ * Derived from {@link JOB_NEEDS}, without the {@link SYNC_KINDS}.
  */
 export const LONG_KINDS: ReadonlySet<JobKind> = new Set(
-  JOB_KINDS.filter((kind) => JOB_NEEDS[kind].includes("agent")),
+  JOB_KINDS.filter((kind) => JOB_NEEDS[kind].includes("agent") && !SYNC_KINDS.has(kind)),
 );
 
 /**
@@ -132,8 +136,6 @@ export const HEAVY_KINDS: ReadonlySet<JobKind> = new Set([
  * - `short`: everything else.
  */
 export type ClaimLane = "heavy" | "sync" | "short";
-
-const SYNC_KINDS: ReadonlySet<JobKind> = new Set(["run.update-branch", "reconcile.repo"]);
 
 /** The {@link ClaimLane} of a kind. */
 export function claimLane(kind: JobKind): ClaimLane {
