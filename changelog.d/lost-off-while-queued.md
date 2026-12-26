@@ -1,0 +1,1 @@
+Fixed: a `bot:off` whose event got lost is now also handled while the pull request stays in the merge queue, because somebody else queued it or it cannot be taken out. Before, it was handled only once the entry had left the queue.

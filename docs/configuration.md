@@ -441,11 +441,12 @@ How long finished rows are kept in the database. All are durations.
 
 ## `notices`
 
-| Key             | Default | Meaning                                                            |
-| --------------- | ------- | ------------------------------------------------------------------ |
-| `max_size`      | `48KB`  | The largest comment Hail posts. **No effect yet.**                 |
-| `quote_limit`   | `4KB`   | The most untrusted text quoted into one notice. **No effect yet.** |
-| `post_attempts` | `3`     | Retries when a notice could not be posted. **No effect yet.**      |
+| Key             | Default | Meaning                                                                                                             |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------------------------- |
+| `max_size`      | `48KB`  | The largest comment Hail posts. **No effect yet.**                                                                  |
+| `quote_limit`   | `4KB`   | The most untrusted text quoted into one notice. **No effect yet.**                                                  |
+| `post_attempts` | `3`     | Retries when a notice could not be posted. **No effect yet.**                                                       |
+| `stop_reminder` | `3d`    | After how long Hail reminds people once of a hold by comment that still stands on an open pull request. `0`: never. |
 
 Everything Hail posts also passes through its secret redactor.
 
@@ -569,13 +570,15 @@ Who may make Hail do work. Deny by default: an account holds a role only when a 
 
 How a human opts one pull request in. Whatever the mode, consent is read fresh before every action, and an unreadable answer means "no consent".
 
-| `mode`     | Keys                                               | A pull request is opted in when                                                      |
-| ---------- | -------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `auto`     | `label` (default `bot`)                            | Default. `label` where the forge has pull request labels, `reviewer` elsewhere.      |
-| `label`    | `label` (default `bot`)                            | It carries the label.                                                                |
-| `reviewer` | none                                               | The bot account is a requested reviewer or assignee. Needs `bot_login` on the forge. |
-| `command`  | `on` (default `bot:on`), `off` (default `bot:off`) | A trusted author commented the `on` tag and no later `off` tag.                      |
-| `branch`   | `pattern`                                          | Its head branch matches the glob.                                                    |
+| `mode`     | Keys                    | A pull request is opted in when                                                      |
+| ---------- | ----------------------- | ------------------------------------------------------------------------------------ |
+| `auto`     | `label` (default `bot`) | Default. `label` where the forge has pull request labels, `reviewer` elsewhere.      |
+| `label`    | `label` (default `bot`) | It carries the label.                                                                |
+| `reviewer` | none                    | The bot account is a requested reviewer or assignee. Needs `bot_login` on the forge. |
+| `command`  | none                    | A trusted author commented the `on` tag and no later `off` tag.                      |
+| `branch`   | `pattern`               | Its head branch matches the glob.                                                    |
+
+Every mode also takes `on` (default `bot:on`) and `off` (default `bot:off`), the words in a comment. `off` stops Hail in every mode. `on` gives consent with `command`; elsewhere it only lifts an `off`. Another word replaces the default one, which then does nothing. See [consent.md](consent.md#botoff-works-everywhere).
 
 ### `commands`
 
@@ -717,6 +720,7 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 | ------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `enabled`           | `true`          | Run the fixer on findings. `false`: findings go to a person.                                                                                                                                                                                                                         |
 | `auto_retry`        | `1`             | Automatic retries after a failed fixer run, counted per commit: a new commit starts again. **No effect yet.**                                                                                                                                                                        |
+| `on_change_request` | `false`         | Start the fixer when somebody who may use `bot:fix` requests changes, once per review. See [When a person requests changes](merging.md#start-the-fixer-by-itself).                                                                                                                   |
 | `verify_checks`     | `true`          | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                                                                            |
 | `protected_paths`   | git's own files | Globs a fixer commit may never touch. A commit that does is not pushed. The default is `.gitattributes` and `.gitmodules`, in any directory: they tell git how to read, compare and merge the other files. A list of your own replaces it, so name them there too.                   |
 | `test_paths`        | common layouts  | Where tests, their snapshots and their data live. A fixer commit that changes, deletes or switches off an existing one is not pushed; a human decides. New files are free, and so are complete new tests added to an existing file.                                                  |
@@ -842,7 +846,7 @@ rules:
 | `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows. **No effect yet.**                                                                                      |
 | `publish.review`        | `hail/review` | The name of the check that shows the review state. **No effect yet.**                                                                                                          |
 | `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state. **No effect yet.**                                                                                                            |
-| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                                                       |
+| `setup`                 | `[]`          | Commands run in a fresh workspace, such as installing dependencies: before the fixer starts, and before `commands`.                                                            |
 | `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                                                      |
 | `recheck_timeout`       | `30m`         | The most time for running a failed command again, and once more the same for running it without the fix. Each includes `setup`.                                                |
 | `known_failures`        | `push`        | What becomes of a fix when only tests fail that fail without it too: `push` it, or `wait` for a person. Needs a `report`; see below.                                           |
@@ -851,9 +855,17 @@ A required check that never reported is missing, and missing is not green. Check
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`). An entry of `commands` can have a `report` too: `junit` or `jest-json`, the format of the report of its tests. Then `run` holds `{report}`, and Hail puts the path of a new file there.
 
+**Preparing the fixer's checkout.** With `fix.verify_checks` on, Hail runs `setup` in the fixer's checkout before the agent starts, once for each fix round, so the agent can run your tests without installing anything first. A correction after a failed check goes on in the same checkout and needs no second one.
+
+- Afterwards Hail puts the checkout back to its commit, with the agent's git directory. Only files that your `.gitignore` names stay, such as `node_modules`. So a lockfile that `setup` rewrites never becomes part of a fix. A submodule is empty again.
+- When a command fails, the ones after it do not run, and the agent starts all the same: the finding may be about just that. It is told the name of the command and not what it printed.
+- When the checkout cannot be put back, or a command could not be ended, the agent gets a new checkout without `setup` (event `fix.setup.unusable`).
+- A commit with a symbolic link that leads out of the repository gets no `setup` (event `fix.setup.refused`).
+- The commands have the environment allowlist of the agents, no credentials, and a home directory of their own. What they install outside the checkout may be out of reach for an agent that runs in a sandbox. The time counts in `limits.max_elapsed`.
+
 **Checking a fix before the push.** With `fix.verify_checks` on, Hail runs `setup` and then `commands`, in order, on the commit it is about to push. The first one that fails is looked at more closely, because a test can fail for reasons that are not the fix's:
 
-1. `setup` and the commands up to that one run again, in a new clean copy of the same commit, so that nothing the first run left behind changes the answer. When the command passes now, it is not reliable: Hail goes on, and the summary of the fix names it (event `fix.check.unstable`).
+1. `setup` and the commands up to that one run again, in a new clean copy of the same commit, so that nothing the first run left behind changes the answer. When the command passes now, it is not reliable: Hail goes on, and the summary of the fix names it (event `fix.check.unstable`), with the tests that failed first when `report` tells them.
 2. When it fails again, the same runs in a clean copy of the commit the fix started from, without the fix. Each run waits for the one before, because load makes unreliable tests fail.
 
 What Hail does then:
@@ -1004,7 +1016,7 @@ A vulnerability source has a `type`:
 
 The first element of `run` is a program name or an absolute path. A relative path would name a file of the pull request and is refused. `config_files` lists globs of files in the repository that configure the tool, such as its ignore list: Hail takes them from the base branch, so a pull request cannot change them. The files of common package managers are treated this way without being listed.
 
-`hail worker` does not check `risky_changes` yet. While an entry has the action `require-approval` it refuses every merge, and an entry with `finding` raises nothing. `hail config check` warns about both.
+An entry with `require-approval` holds the merge until somebody who may approve merges has approved the current commit; [the security gate](security-gate.md#risky-change-rules) says how. When one of its `paths` names a place of CI definitions, it also covers the scripts these definitions call, and the repository needs a worker with a workspace. **An entry with `finding` has no effect yet.** `hail config check` warns about it.
 
 Each entry of `risky_changes`:
 
@@ -1028,7 +1040,7 @@ Each entry of `risky_changes`:
 | `allow_unreviewed`             | `false`  | Allow merging while neither `review.internal` nor `review.external` is `required`. Without it such a configuration does not load, unless `mode` is `manual` or `dry-run`.                                                                                    |
 | `co_author_trailers`           | `true`   | Add co-author trailers to the merge commit. **No effect yet.**                                                                                                                                                                                               |
 | `base_branches`                | `[]`     | The branches Hail merges into besides the default branch, by exact name. A pull request on any other branch is reviewed and never merged; see [stacked pull requests](merging.md#stacked-pull-requests).                                                     |
-| `delete_branch`                | `false`  | Delete the head branch after the merge. Never the default branch, nor one that another open pull request uses ([merging.md](merging.md#deleting-the-branch)).                                                                                                |
+| `delete_branch`                | `false`  | Delete the head branch after the merge. Never the default branch, one listed in `base_branches`, nor one that another open pull request uses ([merging.md](merging.md#deleting-the-branch)).                                                                 |
 | `protected_branches`           | `[]`     | Names or globs of branches that `delete_branch` never deletes, such as `develop` or `release/*`.                                                                                                                                                             |
 | `ready_label`                  | none     | In `manual` mode: the label that marks a pull request ready. **No effect yet.**                                                                                                                                                                              |
 | `windows`                      | `[]`     | When merging is allowed. Empty: always. Each has `days` (`mon` to `sun`), `from` and `to` (`"09:00"`).                                                                                                                                                       |
