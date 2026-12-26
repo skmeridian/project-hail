@@ -1113,14 +1113,14 @@ Templates may use the placeholders `{number}`, `{repo}`, `{title}`, `{author}` a
 
 What to do when the base branch has moved. An update is always a merge of the base into the pull request's branch: never a rebase, never a force-push.
 
-| Key                  | Default      | Meaning                                                                                                                                                   |
-| -------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human` and `never`: a person updates it, and one notice says so.                                          |
-| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                               |
-| `resolve_conflicts`  | `true`       | Let an agent settle a content conflict. `false`: one notice asks a person to. See below.                                                                  |
-| `max_attempts`       | `3`          | How often Hail looks again at one commit that it was asked to update and could not. After that it stops with one notice.                                  |
-| `backoff`            | `10m`        | The delay between those looks.                                                                                                                            |
-| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). **No effect yet.** |
+| Key                  | Default      | Meaning                                                                                                                                                                                                                                            |
+| -------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human` and `never`: a person updates it, and one notice says so.                                                                                                                                   |
+| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                                                                                                                        |
+| `resolve_conflicts`  | `true`       | Let an agent settle a content conflict. `false`: one notice asks a person to. See below.                                                                                                                                                           |
+| `max_attempts`       | `3`          | How often Hail looks again at one commit that it was asked to update and could not. After that it stops with one notice.                                                                                                                           |
+| `backoff`            | `10m`        | The delay between those looks.                                                                                                                                                                                                                     |
+| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). **The command is not run yet:** a conflict in such a file, or in any lockfile Hail knows, goes to a person. |
 
 Hail looks at `policy` only when the branch has to contain the tip of the base (`require_up_to_date: true`, or the `fast-forward` strategy) and does not. It asks at the merge gate, never when somebody pushes to the base. `hail worker` updates branches in shadow mode only: it makes and checks the merge, and pushes nothing.
 

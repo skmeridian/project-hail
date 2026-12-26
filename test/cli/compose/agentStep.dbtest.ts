@@ -561,9 +561,9 @@ describe("composeAgentStep", () => {
   });
 
   describe("a real conflict with the base branch, without a `resolve` role", () => {
-    const file = "src/gadget.ts";
+    let file = "src/gadget.ts";
     /** Both sides added the file; the agent of `fix` runs in `mode`. */
-    const conflicting = async (mode: string, checks: Record<string, unknown> = {}) => {
+    const updated = async (mode: string, checks: Record<string, unknown> = {}) => {
       const w = await realWorld();
       const head = await origin.commit(
         w.pull().headBranch,
@@ -585,6 +585,10 @@ describe("composeAgentStep", () => {
       const [job, ...others] = update.followUps ?? [];
       assert.deepEqual([job?.kind, others], ["run.resolve-conflict", []], JSON.stringify(update));
       assert.deepEqual(await seen(), [], "the update itself asks no agent");
+      return { w, deps, ports, job, head };
+    };
+    const conflicting = async (mode: string, checks: Record<string, unknown> = {}) => {
+      const { w, deps, ports, job, head } = await updated(mode, checks);
       const outcome = await createResolveConflictHandler(
         deps,
         ports.conflicts,
@@ -611,6 +615,23 @@ describe("composeAgentStep", () => {
       assert.equal(outcome.reason, "update-shadowed", JSON.stringify(outcome));
       const ran = w.log.events.find(({ name }) => name === "resolve.checks");
       assert.equal(ran?.fields["outcome"], "passed");
+    });
+
+    it("goes to a person, and to no agent, when a known lockfile is in it", async () => {
+      file = "pnpm-lock.yaml";
+      try {
+        const { w, deps, ports, job } = await updated("settle");
+        const handle = createResolveConflictHandler(deps, ports.conflicts);
+        const outcome = await handle(w.context("run.resolve-conflict", job?.payload));
+        assert.deepEqual(
+          (outcome.followUps ?? []).map(({ kind, payload }) => [kind, payload["reason"]]),
+          [["run.notice", "lockfile"]],
+        );
+        assert.deepEqual(await seen(), []);
+        await assertNothingLeft();
+      } finally {
+        file = "src/gadget.ts";
+      }
     });
 
     it("is one notice over both steps when it stays open", async () => {
