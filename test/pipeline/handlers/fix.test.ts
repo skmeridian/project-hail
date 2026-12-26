@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
 import { isDone, markDone } from "../../../src/pipeline/handlers/effect.js";
-import { HostError } from "../../../src/forge/types.js";
+import { HostError, isHostError } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { claimOfThread, renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { JudgedClaim } from "../../../src/pipeline/handlers/fixAfter.js";
@@ -914,6 +914,29 @@ test("a reply whose outcome is unknown is found again by its marker, not by its 
   const [after] = w.host.peekThreads(w.pr);
   assert.equal(after?.replies.length, 1, "the reply is not posted a second time");
   assert.equal(after?.resolved, true, "and it counts as published");
+});
+
+test("a reply whose outcome is unknown is not repeated while the threads cannot be read", async () => {
+  const w = await ready();
+  const newHead = "1".repeat(40);
+  const thread = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
+  const marker = formatMarker("hail", "fix-reply", { head: newHead, thread: thread.id });
+  await w.host.threads.reply(w.pr, thread.id, `Renamed.\n\n${marker}`);
+  w.effects.seed(THREAD, "thread-reply", `${newHead}:${thread.id}`, "attempted", newHead);
+  // The read right after the look into the ledger is the one that settles it.
+  const reserve = w.effects.reserve.bind(w.effects);
+  w.effects.reserve = (...args) => {
+    if (args[1] === "thread-reply") w.host.fail("threads.list", "transient", { times: 1 });
+    return reserve(...args);
+  };
+  w.agents.script(
+    fixed({
+      dispositions: withThreads(thread.id),
+      threadReplies: [{ threadId: thread.id, body: "Renamed.", resolves: true }],
+    }),
+  );
+  await assert.rejects(run(w), (error) => isHostError(error, "transient"));
+  assert.equal(w.host.peekThreads(w.pr)[0]?.replies.length, 1);
 });
 
 test("a reply names its head: in a hidden marker, and in a line where the forge keeps no markers", () => {

@@ -22,7 +22,7 @@
 | `types.ts`           | The contracts: `ExternalReviewer`, `PrActivity`, `ExternalVerdict`, chain types          |
 | `shared.ts`          | Account matching, commit-prefix comparison, pattern compilation, time helpers            |
 | `commentSummoned.ts` | A reviewer described by data: asked by comment or review request, read by patterns       |
-| `summonReadback.ts`  | When a marker-free summon with an unknown outcome may be posted again                    |
+| `summonReadback.ts`  | The error while a marker-free summon with an unknown outcome may still appear            |
 | `nativeReview.ts`    | Approval by listed accounts or teams through the code host's own reviews                 |
 | `statusCheck.ts`     | A named check at the head commit acting as a reviewer                                    |
 | `agent.ts`           | Placeholder for a second local agent as a reviewer (interface only; nothing launches it) |

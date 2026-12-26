@@ -325,11 +325,9 @@ export async function answerThreads(
       },
       () => host.threads.reply(pr, thread.id, text),
       async () => {
-        const now = await readNow();
-        return {
-          happened:
-            now !== "unread" && published(now ?? undefined, selfIds, needle, after) !== null,
-        };
+        // A read that fails throws: it does not say that the reply is missing.
+        const now = (await host.threads.list(pr)).find((item) => item.id === thread.id);
+        return { happened: published(now, selfIds, needle, after) !== null };
       },
     );
     if (replied.status === "not-owned") throw ownershipLost();

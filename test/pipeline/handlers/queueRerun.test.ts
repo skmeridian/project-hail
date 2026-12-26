@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { TransientError } from "../../../src/core/types.js";
 import type { Job } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
-import { rerunText } from "../../../src/pipeline/handlers/queueRerun.js";
+import { QUEUE_RERUN_EFFECT, rerunText } from "../../../src/pipeline/handlers/queueRerun.js";
 import { MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -33,7 +34,7 @@ interface Scene {
 }
 
 /** A pull request the queue dropped, one look before Hail calls it an eviction. */
-async function dropped(log = NOISE, maxRounds = 2): Promise<Scene> {
+async function dropped(log = NOISE, maxRounds = 2, runAttempt = 1): Promise<Scene> {
   const h = createStageHarness({ stages: { internal: "off", external: "off" } });
   h.mergeConfig = { ...h.mergeConfig, mode: "queue" };
   const pr = h.addOptedInPr();
@@ -66,7 +67,7 @@ async function dropped(log = NOISE, maxRounds = 2): Promise<Scene> {
     queueRerun: () => ({ maxRounds, waitMs: 60 * MINUTE }),
   });
   const run = { id: "77", key: "ci", ref: "queue", headSha: BATCH, status: "completed" } as const;
-  h.host.addPipeline(pr.ref.repo, run, log);
+  h.host.addPipeline(pr.ref.repo, { ...run, runAttempt }, log);
   await s.look();
   h.clock.advance(MINUTE);
   const at = h.clock.now().toISOString();
@@ -101,6 +102,23 @@ describe("an eviction whose checks failed outside the code", () => {
     assert.equal(s.sent(), 1);
     const enqueued = s.h.host.writes().filter(({ op }) => op === "mergeQueue.enqueue");
     assert.equal(enqueued.length, 1, "never put back by itself");
+  });
+
+  it("does not start a run again that ended before its outcome was on record", async () => {
+    const s = await dropped(NOISE, 2, 3);
+    const { h, pr } = s;
+    // The request arrives and the run ends, but the worker dies before the record.
+    const confirm = h.effects.confirm.bind(h.effects);
+    h.effects.confirm = async (...args) => {
+      if (args[1] !== QUEUE_RERUN_EFFECT) return confirm(...args);
+      h.effects.confirm = confirm;
+      assert.equal(h.host.failPipeline(pr.ref.repo, "77"), 4);
+      throw new TransientError("the database is away");
+    };
+    await s.look();
+    assert.equal(s.sent(), 1);
+    await s.look();
+    assert.equal(s.sent(), 1);
   });
 
   it("takes a failure that the check attaches to a file for one of the code", async () => {

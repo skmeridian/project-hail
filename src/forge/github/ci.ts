@@ -3,7 +3,15 @@ import { HostError } from "../types.js";
 import type { CiPipelines, PipelineRun, RepoRef } from "../types.js";
 import { repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { optString, reqArray, reqInt, reqSha, reqString, withoutUndefined } from "./json.js";
+import {
+  optInt,
+  optString,
+  reqArray,
+  reqInt,
+  reqSha,
+  reqString,
+  withoutUndefined,
+} from "./json.js";
 import { checkStatus, conclusion } from "./map.js";
 
 const WHAT = "GitHub response";
@@ -55,6 +63,7 @@ export function createCi(api: GitHubApi): CiPipelines {
             conclusion:
               status === "completed" ? conclusion(optString(run, "conclusion", WHAT)) : undefined,
             url: optString(run, "html_url", WHAT),
+            runAttempt: optInt(run, "run_attempt", WHAT),
           });
         })
         .filter((run) => filter.key === undefined || run.key === filter.key);

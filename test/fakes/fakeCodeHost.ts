@@ -477,6 +477,18 @@ export class FakeCodeHost implements CodeHost {
     if (failedLog !== undefined) record.pipelineLogs.set(run.id, failedLog);
   }
 
+  /** Ends every seeded CI run with this id as failed. @returns how often it was started. */
+  failPipeline(repo: RepoRef, id: string): number {
+    const { pipelines } = this.world.repo(repo);
+    let started = 0;
+    for (const [index, run] of pipelines.entries()) {
+      if (run.id !== id) continue;
+      pipelines[index] = { ...run, status: "completed", conclusion: "failure" };
+      started = run.runAttempt ?? 0;
+    }
+    return started;
+  }
+
   /** Turns the merge queue on for a base branch. */
   enableMergeQueue(repo: RepoRef, baseBranch: string): void {
     this.world.repo(repo).queueBranches.add(baseBranch);

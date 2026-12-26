@@ -18,7 +18,7 @@ import { ownershipLost } from "./shared.js";
 
 /**
  * Effect kind of one round of re-runs: key = `<head>:<n>`, detail
- * `{ batch, runs, at }`. Written before anything is sent, so a round counts
+ * `{ batch, runs, attempts, at }`. Written before anything is sent, so a round counts
  * even when nothing came of it. A retry command does not clear it.
  */
 export const QUEUE_RERUN_ROUND_EFFECT = "queue-rerun-round";
@@ -33,6 +33,8 @@ interface Round {
   readonly n: number;
   readonly batch: string;
   readonly runs: readonly string[];
+  /** By run: how often it had been started before this round, where the code host says so. */
+  readonly attempts: Readonly<Record<string, number>>;
   readonly at: Date;
 }
 
@@ -46,14 +48,34 @@ async function readRounds(run: MergeRun): Promise<readonly Round[]> {
       ...{ threadKey, kind: QUEUE_RERUN_ROUND_EFFECT, key, head },
     });
     if (row === null) return rounds;
-    const { batch, runs, at } = row.detail ?? {};
+    const { batch, runs, attempts, at } = row.detail ?? {};
     rounds.push({
       n,
       batch: typeof batch === "string" ? batch : "",
       runs: Array.isArray(runs) ? runs.filter((id): id is string => typeof id === "string") : [],
+      attempts: Object.fromEntries(
+        Object.entries(attempts ?? {}).filter(
+          (one): one is [string, number] => typeof one[1] === "number",
+        ),
+      ),
       at: new Date(typeof at === "string" ? at : 0),
     });
   }
+}
+
+/** How often each of the runs was started up to now, where the code host says so. */
+async function attemptsOf(
+  { scope: { host, repo } }: MergeRun,
+  headSha: string,
+  ids: readonly string[],
+): Promise<Record<string, number>> {
+  const read = await attempt(async () => (await host.ci?.list(repo, { headSha })) ?? []);
+  const attempts: Record<string, number> = {};
+  for (const { id, runAttempt } of read.ok ? read.value : []) {
+    if (ids.includes(id) && runAttempt !== undefined)
+      attempts[id] = Math.max(attempts[id] ?? 0, runAttempt);
+  }
+  return attempts;
 }
 
 /** Whether anything holds back a write for a merge right now. Unreadable counts as held back. */
@@ -97,7 +119,12 @@ async function send(run: MergeRun, round: Round): Promise<boolean> {
     if (reruns === undefined || (await withheld(run))) return false;
     const going = async (): Promise<{ happened: boolean }> => {
       const runs = (await host.ci?.list(repo, { headSha: round.batch })) ?? [];
-      return { happened: runs.some((one) => one.id === id && one.status !== "completed") };
+      // One that has ended again is told by its number, which is higher than before.
+      const before = round.attempts[id] ?? Number.POSITIVE_INFINITY;
+      const again = runs.some(
+        (one) => one.id === id && (one.status !== "completed" || (one.runAttempt ?? 0) > before),
+      );
+      return { happened: again };
     };
     try {
       const { status } = await effect(
@@ -229,7 +256,11 @@ export async function followEviction(
   if (facts.batchSha === undefined || (await withheld(run))) return finish("unavailable");
   // Before anything is sent, so a job that ends in between goes on with the wait.
   await startWait();
-  const round: Round = { n: rounds.length + 1, batch: facts.batchSha, runs: step.runs, at: now };
+  const attempts = await attemptsOf(run, facts.batchSha, step.runs);
+  const round: Round = {
+    ...{ n: rounds.length + 1, batch: facts.batchSha, runs: step.runs },
+    ...{ attempts, at: now },
+  };
   await recordFact(
     deps,
     scope,
@@ -237,7 +268,7 @@ export async function followEviction(
       ...{ threadKey, kind: QUEUE_RERUN_ROUND_EFFECT, head },
       key: `${head}:${String(round.n)}`,
     },
-    { batch: round.batch, runs: [...round.runs], at: now.toISOString() },
+    { batch: round.batch, runs: [...round.runs], attempts, at: now.toISOString() },
   );
   return (await send(run, round)) ? wait() : finish("unavailable");
 }
