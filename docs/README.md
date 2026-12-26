@@ -1,6 +1,6 @@
 # Documentation
 
-The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hail worker` runs in shadow mode only, and has run only against a simulated code host, with real sessions of Claude Code and Codex on an invented repository. Many of these pages describe more than that, and say so. [status.md](status.md) says what is confirmed to work and on what evidence; [roadmap.md](roadmap.md) says what is planned.
+The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hail worker` runs in shadow mode only. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. No write to a real code host has been made. Many of these pages describe more than that, and say so. [status.md](status.md) says what is confirmed to work and on what evidence; [roadmap.md](roadmap.md) says what is planned.
 
 ## Start here
 
