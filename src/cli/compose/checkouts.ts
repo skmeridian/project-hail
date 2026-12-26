@@ -447,14 +447,14 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     input.claimTests === undefined
       ? input.runClaimedTest
       : createClaimTestRunner({
-          ...{ git, layout, log, hostname, hostEnv, identity },
+          ...{ git, layout, clock, log, hostname, hostEnv, identity },
           ...input.claimTests,
         });
   const runFixChecks =
     input.fixChecks === undefined
       ? undefined
       : createFixChecks({
-          ...{ git, layout, log, hostname, hostEnv, identity },
+          ...{ git, layout, clock, log, hostname, hostEnv, identity },
           ...input.fixChecks,
         });
   return createCheckoutPorts({
