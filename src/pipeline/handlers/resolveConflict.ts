@@ -265,12 +265,16 @@ function turnOf(
   deps: AgentStepDeps,
   ctx: HandlerContext,
   { target, threadKey, headSha }: Update,
-  { resolver, conflictTry, repoConfigTrusted }: Attempt,
+  { resolver, repoConfigTrusted }: Attempt,
 ): TurnInput {
   return {
     ...{ jobId: ctx.job.id, threadKey, repo: target.pr.repo.slug },
     ...{ role: resolver.assignment.role, profile: "workspace-write", settings: resolver },
-    ...{ round: conflictTry.ordinal, repoConfigTrusted, look: deps.readingLook() },
+    // The first agent of the role takes every try: whose turn a try used is not recorded.
+    turns: [],
+    // Nobody is barred: there are no findings to answer, and whoever settles this may not review it.
+    bars: [],
+    ...{ repoConfigTrusted, look: deps.readingLook() },
     ...{ now: ctx.clock.now(), queuedAt: ctx.job.createdAt, log: ctx.log },
     ...waitNotices(deps.kit, ctx, target, { threadKey, head: headSha }),
   };
