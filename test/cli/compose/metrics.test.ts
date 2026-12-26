@@ -283,6 +283,30 @@ describe("metrics for a scrape", () => {
     await reporting.close();
   });
 
+  it("counts what was switched off for longer than the setting, and nothing when that is 0", async () => {
+    for (const [after, line] of [
+      ["2d", "hail_pull_requests_off_for_long 3"],
+      ["0", null],
+    ] as const) {
+      const usual = configOf({ exporter: "prometheus" });
+      const config = { ...usual, notices: { ...usual.notices, stop_reminder: after } };
+      const { reporting, opened } = setup({ exporter: "prometheus" }, { config });
+      const asked: unknown[][] = [];
+      reporting.start({
+        query: (text: string, values: unknown[] = []) => {
+          if (!text.includes("command_consent")) return Promise.resolve({ rows: [], rowCount: 0 });
+          asked.push(values);
+          return Promise.resolve({ rows: [{ count: 3 }], rowCount: 1 } as never);
+        },
+      });
+      await settle();
+      const { body } = await scrape(opened[0]?.handler);
+      assert.deepEqual(asked, line === null ? [] : [[2 * 86_400]]);
+      assert.equal(/^hail_pull_requests_off_for_long .*$/mu.exec(String(body))?.[0] ?? null, line);
+      await reporting.close();
+    }
+  });
+
   it("does not read the database again for every request", async () => {
     const { reporting, clock, opened } = setup({ exporter: "prometheus" });
     let reads = 0;

@@ -441,12 +441,12 @@ How long finished rows are kept in the database. All are durations.
 
 ## `notices`
 
-| Key             | Default | Meaning                                                                                                             |
-| --------------- | ------- | ------------------------------------------------------------------------------------------------------------------- |
-| `max_size`      | `48KB`  | The largest comment Hail posts. **No effect yet.**                                                                  |
-| `quote_limit`   | `4KB`   | The most untrusted text quoted into one notice. **No effect yet.**                                                  |
-| `post_attempts` | `3`     | Retries when a notice could not be posted. **No effect yet.**                                                       |
-| `stop_reminder` | `3d`    | After how long Hail reminds people once of a hold by comment that still stands on an open pull request. `0`: never. |
+| Key             | Default | Meaning                                                                                                                                                                                                     |
+| --------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_size`      | `48KB`  | The largest comment Hail posts. **No effect yet.**                                                                                                                                                          |
+| `quote_limit`   | `4KB`   | The most untrusted text quoted into one notice. **No effect yet.**                                                                                                                                          |
+| `post_attempts` | `3`     | Retries when a notice could not be posted. **No effect yet.**                                                                                                                                               |
+| `stop_reminder` | `3d`    | After how long Hail reminds people once of a hold by comment that still stands on an open pull request. `0`: never. `hail status` and `hail_pull_requests_off_for_long` count each `bot:off` that is older. |
 
 Everything Hail posts also passes through its secret redactor.
 
