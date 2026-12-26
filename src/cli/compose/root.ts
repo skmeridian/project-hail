@@ -31,7 +31,7 @@ import type {
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { Worker, WorkerSummary } from "../../core/worker.js";
 import { PgWorkerPresenceStore } from "../../core/workerPresence.js";
-import { prRefFromThreadKey } from "../../forge/types.js";
+import { isThreadOf, prRefFromThreadKey } from "../../forge/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import type { RootProbe } from "../../workspace/preflight.js";
 import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
@@ -461,11 +461,12 @@ export async function composeWorker(
               onOwned: async ({ job }, repo, { epoch, share }) => {
                 const repoId = leaseKeyOf(repo);
                 if (repoId === null) return;
-                decisions.bind(
-                  { repoId, instanceId, epoch, share },
-                  (key) => key === job.threadKey,
-                );
-                const pr = prRefFromThreadKey(job.threadKey, forges.defaultForgeId);
+                const { defaultForgeId } = forges;
+                const pr = prRefFromThreadKey(job.threadKey, defaultForgeId);
+                // A job about the whole repository may write for its pull requests, under the same lease.
+                const covers = (key: string): boolean =>
+                  key === job.threadKey || (pr === null && isThreadOf(repo, key, defaultForgeId));
+                decisions.bind({ repoId, instanceId, epoch, share }, covers);
                 if (pr === null) return;
                 const id = repoIdOfLease(repoId);
                 await threadStore.settleKey(job.threadKey, repo.slug, pr.number, id);

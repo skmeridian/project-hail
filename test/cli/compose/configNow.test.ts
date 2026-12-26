@@ -141,13 +141,16 @@ describe("a configuration file that changes while hail worker runs", () => {
   const REPO = { forgeId: "main", slug: "octo-org/widgets" };
   /** The decision before a job, over a file a test changes; the lease is held throughout. */
   function deciding(first: object) {
-    const file: { text: string } = { text: JSON.stringify(first) };
+    const file = { text: JSON.stringify(first), whileWaiting: (): void => undefined };
     const warned: string[] = [];
     const config = parseConfig(first);
     const log = new MemoryLogger();
     const configNow = followStops(
       config,
-      { origin: FILE, files: { readText: () => Promise.resolve(file.text) }, clock },
+      {
+        ...{ origin: FILE, files: { readText: () => Promise.resolve(file.text) } },
+        clock: { sleep: () => Promise.resolve(file.whileWaiting()) },
+      },
       { log, warn: (text) => warned.push(text) },
     );
     const owner = {
@@ -165,7 +168,10 @@ describe("a configuration file that changes while hail worker runs", () => {
       const decision = await ownershipOf(input, repo);
       return decision.allowed ? decision.mode : decision.reason;
     };
-    return { file, warned, decide };
+    const said = () => log.events.map(({ name, fields }) => [name, fields]);
+    /** What the guard of the writes goes by, without reading the file again. */
+    const modes = () => Object.values(configNow.known().repos).map(({ mode }) => mode);
+    return { file, warned, said, decide, modes };
   }
   const shadow = (repos: object) => minimal({ repos });
 
@@ -207,18 +213,180 @@ describe("a configuration file that changes while hail worker runs", () => {
     assert.deepEqual(seen, ["live", "shadow", "dropped", "shadow", "live"]);
   });
 
-  it("goes on while the file cannot be used, and warns once that a removed repository is still served", async () => {
+  it("goes on while the file cannot be used, and warns once that every repository is still served", async () => {
     const { file, warned, decide } = deciding(shadow({ "octo-org/widgets": { mode: "shadow" } }));
     file.text = "version: 1\nno_such_section: invented-value";
     assert.equal(await decide(), "shadow");
     assert.equal(await decide(), "shadow");
     assert.equal(warned.length, 1);
-    assert.match(
-      warned[0] ?? "",
-      /took out of the file, or set to off or shadow, in the same edit is STILL SERVED/u,
-    );
+    assert.match(warned[0] ?? "", /every one is STILL SERVED as before, also one that you meant/u);
     assert.equal(warned[0]?.includes("invented-value"), false);
     file.text = JSON.stringify(shadow({ "octo-org/gadgets": {} }));
     assert.equal(await decide(), "dropped", "a repaired file counts at once");
+  });
+
+  describe("and cannot be used", () => {
+    const LIVE = shadow({
+      "octo-org/widgets": { mode: "live" },
+      "octo-org/gadgets": { mode: "live" },
+    });
+    const GADGETS = { ...REPO, slug: "octo-org/gadgets" };
+    /** A file with a mistake in it. */
+    const broken = (repos: unknown) =>
+      JSON.stringify({ ...LIVE, repos, no_such_section: "invented-value" });
+
+    it("still stops what it says to stop, and keeps everything else", async () => {
+      for (const [entry, mode, field] of [
+        [{ mode: "off" }, "dropped", "off"],
+        [{ enabled: false }, "dropped", "off"],
+        [{ mode: "shadow" }, "shadow", "shadow"],
+        [undefined, "dropped", "off"],
+      ] as const) {
+        const { file, warned, said, decide } = deciding(LIVE);
+        file.text = broken({ "Octo-Org/Widgets": entry, "octo-org/gadgets": { mode: "live" } });
+        assert.deepEqual([await decide(), await decide(GADGETS)], [mode, "live"]);
+        const none = { off: [], shadow: [], handedOver: [] };
+        assert.deepEqual(said(), [
+          [
+            "config.reread-failed.warn",
+            { reason: "invalid", ...none, [field]: ["octo-org/widgets"] },
+          ],
+        ]);
+        assert.equal(warned.length, 1);
+        assert.match(warned[0] ?? "", /except for what the file stops: octo-org\/widgets: s/u);
+        assert.match(warned[0] ?? "", /Every other repository is STILL SERVED as before/u);
+      }
+    });
+
+    it("leaves a repository to another instance when `owned_repos` no longer names it", async () => {
+      const text = (owned: unknown): string =>
+        JSON.stringify({ ...LIVE, routing: { owned_repos: owned }, agents: "none" });
+      const { file, warned, said, decide } = deciding(LIVE);
+      file.text = text(["Octo-Org/Gadgets"]);
+      const broken = [await decide(), await decide(GADGETS)];
+      assert.deepEqual(said()[0]?.[1], {
+        ...{ reason: "invalid", off: [], shadow: [], handedOver: ["octo-org/widgets"] },
+      });
+      assert.match(warned[0] ?? "", /octo-org\/widgets: left to another instance/u);
+      const usable = deciding(LIVE);
+      usable.file.text = JSON.stringify({
+        ...LIVE,
+        routing: { owned_repos: ["octo-org/gadgets"] },
+      });
+      assert.deepEqual([await usable.decide(), await usable.decide(GADGETS)], broken, "as usual");
+      assert.deepEqual([broken, usable.warned], [["not-routed-here", "live"], []]);
+      for (const none of ["octo-org/gadgets", [1], null]) {
+        const { file: next, decide: ask } = deciding(LIVE);
+        next.text = text(none);
+        assert.equal(await ask(), "live", "no list of names is no stop");
+      }
+    });
+
+    it("stops the only repository when its entry was deleted, which no valid file can say", async () => {
+      for (const repos of [{}, null]) {
+        const { file, decide } = deciding(shadow({ "octo-org/widgets": {} }));
+        file.text = broken(repos);
+        assert.equal(await decide(), "dropped", JSON.stringify(repos));
+      }
+    });
+
+    it("takes the stops of a valid file too that needs a restart for its default forge", async () => {
+      const { file, said, decide, modes } = deciding(LIVE);
+      const { main } = LIVE["forges"] as { main: object };
+      file.text = JSON.stringify({
+        ...LIVE,
+        ...{ default_forge: "other", forges: { main, other: main } },
+        repos: { "octo-org/widgets": { mode: "shadow" }, "octo-org/gears": { mode: "live" } },
+      });
+      assert.deepEqual([await decide(), await decide(GADGETS)], ["shadow", "dropped"]);
+      assert.deepEqual(modes(), ["shadow", "off"], "and nothing new");
+      const taken = { off: ["octo-org/gadgets"], shadow: ["octo-org/widgets"], handedOver: [] };
+      assert.deepEqual(said(), [
+        ["config.reread-failed.warn", { reason: "default-forge-changed", ...taken }],
+      ]);
+    });
+
+    it("never starts or loosens anything, and a second mistake takes no stop back", async () => {
+      const { file, decide, modes } = deciding(LIVE);
+      file.text = broken({
+        "octo-org/widgets": { mode: "off" },
+        "octo-org/gadgets": { mode: "shadow" },
+      });
+      assert.deepEqual([await decide(), await decide(GADGETS)], ["dropped", "shadow"]);
+      file.text = broken({ "octo-org/widgets": { mode: "live" }, "octo-org/gadgets": {} });
+      assert.deepEqual([await decide(), await decide(GADGETS)], ["dropped", "shadow"]);
+      file.text = JSON.stringify(LIVE);
+      assert.deepEqual([await decide(), await decide(GADGETS)], ["live", "live"], "repaired");
+      assert.deepEqual(modes(), ["live", "live"]);
+    });
+
+    it("takes the strictest mode when a key is written twice, wherever it stands", async () => {
+      const text = (...widgets: string[]): string =>
+        `version: 1\nrepos:\n  octo-org/widgets:\n${widgets
+          .map((line) => `    ${line}\n`)
+          .join("")}  octo-org/gadgets: { mode: live }\n`;
+      for (const [lines, mode] of [
+        [["mode: live", "mode: off"], "dropped"],
+        [["mode: off", "mode: live"], "dropped"],
+        [["mode: shadow", "mode: live"], "shadow"],
+        [["mode: shadow", "mode: off", "mode: live"], "dropped"],
+        [["enabled: true", "enabled: false"], "dropped"],
+        [["mode: live", "mode: live"], "live"],
+      ] as const) {
+        const { file, decide } = deciding(LIVE);
+        file.text = text(...lines);
+        assert.deepEqual([await decide(), await decide(GADGETS)], [mode, "live"], lines.join());
+      }
+    });
+
+    it("counts two entries of one repository, and two lists of repositories, together", async () => {
+      const [widgets, gadgets] = ["octo-org/widgets", "octo-org/gadgets"];
+      for (const [text, seen] of [
+        [
+          `repos:\n  ${widgets}: { mode: live }\n  ${gadgets}: {}\n  ${widgets}: { mode: off }\n`,
+          ["dropped", "live"],
+        ],
+        [`repos:\n  ${widgets}: { mode: shadow }\nrepos:\n  ${gadgets}: {}\n`, ["shadow", "live"]],
+        [`repos:\n  ${gadgets}: {}\n  ${gadgets}: {}\n`, ["dropped", "live"]],
+      ] as const) {
+        const { file, decide } = deciding(LIVE);
+        file.text = text;
+        assert.deepEqual([await decide(), await decide(GADGETS)], seen, text);
+      }
+    });
+
+    it("stops nothing when a key is written twice and the text is broken in another way too", async () => {
+      const { file, decide } = deciding(LIVE);
+      file.text = 'repos:\n  octo-org/widgets:\n    mode: live\n    mode: off\n    label: "hail';
+      assert.equal(await decide(), "live");
+    });
+
+    it("stops nothing when it is no YAML, has no list, or names a mode nobody knows", async () => {
+      for (const text of [
+        'repos:\n  octo-org/widgets: { mode: "off',
+        "",
+        "version: 1",
+        "repos: [octo-org/gadgets]",
+        broken({ "octo-org/widgets": { mode: "of" }, "octo-org/gadgets": 7 }),
+      ]) {
+        const { file, warned, decide } = deciding(LIVE);
+        file.text = text;
+        assert.deepEqual([await decide(), await decide(GADGETS)], ["live", "live"], text);
+        assert.match(warned[0] ?? "", /every one is STILL SERVED/u);
+      }
+    });
+
+    it("is read a second time first, because an editor may be writing it", async () => {
+      const { main } = LIVE["forges"] as { main: object };
+      const short = { ...LIVE, repos: { "octo-org/gears": { mode: "live" } } };
+      const moved = { ...short, default_forge: "other", forges: { main, other: main } };
+      for (const text of ["version: 1\nrepos: {}\n", JSON.stringify(moved)]) {
+        const { file, warned, decide } = deciding(LIVE);
+        file.text = text;
+        file.whileWaiting = () => void (file.text = JSON.stringify(LIVE));
+        assert.equal(await decide(), "live", text);
+        assert.deepEqual(warned, []);
+      }
+    });
   });
 });

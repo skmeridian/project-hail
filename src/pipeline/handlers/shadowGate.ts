@@ -15,6 +15,7 @@ import { gateBlockedNotice } from "../notices.js";
 import { retryAtOf } from "../types/snapshot.js";
 import { readable, unreadable } from "../types.js";
 import type { Blocker, Notice, PrSnapshot, Readable } from "../types.js";
+import { markFinished } from "./finished.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateFacts } from "./gateFacts.js";
 import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_LOOK_MS, ROLE_UNREAD } from "./newComments.js";
@@ -380,6 +381,7 @@ export async function decideUnpushed(
         ? { vulnerabilities: { commit: vulns.scanned, outcome: vulns.outcome } }
         : {}),
     });
+    await markFinished(deps, scope, threadKey, pull.headSha);
     return {
       kind: "done",
       reason: "shadow-decided",

@@ -17,6 +17,7 @@ const EFFECTS = {
   terminal: "notice.terminal",
   merge: "merge",
   fixPush: "fix-push",
+  onRefused: "command.on-refused",
   shadowFlag: "shadow",
 };
 
@@ -167,6 +168,22 @@ describe("hail status against Postgres", () => {
     assert.equal(answer["offForLong"], 1, "one is younger, one was noted just now");
     assert.equal(await countLongOff(scratch.db, 3 * 86_400), 1);
     assert.equal(await countLongOff(scratch.db, 86_000), 2);
+    for (const [pr, ago] of [
+      [21, "1 hour"],
+      [22, "3 days"],
+    ] as const) {
+      const key = `${REPO}#${String(pr)}`;
+      await effect(key, EFFECTS.onRefused, HEAD, { reason: "on-role-too-low" });
+      await sql(
+        "UPDATE effect SET updated_at = now() - $2::interval WHERE thread_key = $1",
+        ...[key, ago],
+      );
+    }
+    assert.match(
+      (await hail(`${REPO}#21`)).text,
+      /^Since then .*: A comment switched Hail on, but/mu,
+    );
+    assert.doesNotMatch((await hail(`${REPO}#22`)).text, /Since then/u, "older than the off");
     const { text } = await hail();
     assert.match(text, /^5 open .* 3 off\. Switched off for more than 3 d 0 h: 1\. Read /u);
     assert.ok(!text.includes(FORBIDDEN.person));

@@ -47,6 +47,7 @@ import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./pos
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
 import { lookAtQueueNow } from "./queueHold.js";
+import { noteRefusedOn } from "./refusedOn.js";
 import { firstStage } from "./stages.js";
 import { voidStops } from "./startOver.js";
 import { takeStillNeeded } from "./stillNeeded.js";
@@ -385,6 +386,11 @@ async function runComment(
     const id = ctx.job.payload["commentId"];
     const of = { kind: "pr" as const, ...scope.pr };
     const read = typeof id === "string" ? await scope.host.comments.get(scope.repo, id, of) : null;
+    if (read === null && typeof id === "string") {
+      // An `off` on record needs no author any more.
+      const at = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
+      return (await resumeOff({ deps, ctx, scope, threadKey: at }, id, false)) ?? self;
+    }
     if (read === null) return self;
     return { ...self, followUps: await lookAfterComment(deps, ctx, scope, read) };
   }
@@ -407,6 +413,7 @@ async function runComment(
         listComments: (of) => host.comments.list(of),
         threadKeyOf: () => threadKey,
         log: ctx.log,
+        onRefused: (id, reason) => noteRefusedOn(deps, ctx.log, threadKey, id, reason),
       },
       scope.pr,
     );
@@ -534,6 +541,9 @@ async function runComment(
       threadKey,
     });
     if (!decision.allowed) {
+      if (name === "on") {
+        await noteRefusedOn(deps, ctx.log, threadKey, commentId, decision.reason);
+      }
       const noticeKey = denialNoticeKey(actor);
       let alreadyNoticed: Readable<boolean>;
       try {
