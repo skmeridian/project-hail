@@ -47,7 +47,9 @@
 | `hostGit.ts`          | `GitHost`: adopting agent commits, base merge, lockfile regeneration, committing leftovers, pending diff, push dry run, guarded push |
 | `treeMerge.ts`        | `mergeTrees`: two commits merged without a working tree; moving the working tree to the result                                       |
 | `openMerge.ts`        | A conflicted merge laid out for somebody: the text of each conflict, and why a result does not settle it                             |
+| `conflictOrigins.ts`  | The old name of a conflicted file, and the base commit that brought in the other side                                                |
 | `conflict.ts`         | `holdsMarkers`: recognising the conflict markers git left (pure)                                                                     |
+| `toolSettings.ts`     | Whether a merge changes what chooses a package manager's program, plugins, hooks or registries (pure)                                |
 | `treeCalls.ts`        | Which git commands may be given a working tree, and what every call says about submodules                                            |
 | `stage.ts`            | `stageTree`: stages a working tree file by file; counts what new ignore rules hide                                                   |
 | `restoreTree.ts`      | `restoreTree`: puts a working tree back to its index, never through a link; ignored files stay                                       |

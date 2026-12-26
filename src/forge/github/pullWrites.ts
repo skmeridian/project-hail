@@ -10,6 +10,7 @@ import { pullPath } from "./pulls.js";
 import type { GitHubPullRequestReads } from "./pulls.js";
 import { ProtectedBranchRefused } from "./types.js";
 import type { GitHubPullRequest } from "./types.js";
+import { readAccepted, unconfirmed } from "../accepted.js";
 
 /** The pull request write operations. */
 export interface GitHubPullRequestWrites extends Pick<
@@ -141,10 +142,15 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
             body: { sha: expectedHead, merge_method: options.method, ...messageOf(options) },
           }),
         );
-        if (optBool(json, "merged", "GitHub response") !== true) {
+        const answer = await readAccepted(() => ({
+          merged: optBool(json, "merged", "GitHub response"),
+          sha: optSha(json, "sha", "GitHub response"),
+        }));
+        if (answer.merged === undefined) throw unconfirmed("the answer does not say it");
+        if (!answer.merged) {
           throw new HostError("not_mergeable", "GitHub answered the merge without merging");
         }
-        mergeCommit = optSha(json, "sha", "GitHub response");
+        mergeCommit = answer.sha;
       } catch (err) {
         if (!isHostError(err)) throw err;
         if (err.kind === "transient") {
