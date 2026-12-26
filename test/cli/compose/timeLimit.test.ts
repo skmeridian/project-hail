@@ -103,6 +103,20 @@ describe("claims under a time limit", () => {
     assert.deepEqual(window.claimUntil, after(limit - SHORT_JOB_MS));
   });
 
+  it("lets a fix job begin another round exactly as long as the worker would claim one", () => {
+    const limit = 5 * 60 * MIN;
+    const window = open(limit);
+    for (const [late, fits] of [
+      [0, true],
+      [1, false],
+    ] as const) {
+      const now = after(limit - fixer + late);
+      assert.equal(window.fits("run.fixer", now), fits);
+      assert.equal(window.excluded(now).includes("run.fixer"), !fits);
+    }
+    assert.equal(open(limit, new Set()).fits("run.fixer", startedAt), false, "not its work");
+  });
+
   it("asks a worker for short jobs for two minutes only", () => {
     const short = new Set<JobNeed>();
     assert.throws(() => open(START_MARGIN_MS + SHORT_JOB_MS - 1, short), /at least 2m\./u);

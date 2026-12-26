@@ -99,7 +99,7 @@ export interface FailedTwice {
   /** The tests that failed both times, or failed once and did not run the other time: how often each. */
   readonly failing: ReadonlyMap<string, Tally>;
   /** Tests that failed one time and passed the other. */
-  readonly unstable: readonly string[];
+  readonly unstable: ReadonlyMap<string, string>;
 }
 
 /**
@@ -111,7 +111,7 @@ export function failedTwice(one: CommandRun, other: CommandRun): FailedTwice | n
   if (first === null || again === null) return null;
   if (failures(first).length === 0 || failures(again).length === 0) return null;
   const failing = new Map<string, Tally>();
-  const unstable: string[] = [];
+  const unstable = new Map<string, string>();
   for (const [key, test] of new Map([...first, ...again])) {
     const failed = [first.get(key), again.get(key)]
       .filter((run) => ran(run) > 0)
@@ -119,7 +119,7 @@ export function failedTwice(one: CommandRun, other: CommandRun): FailedTwice | n
     if (failed.length === 0) continue;
     const always = Math.min(...failed);
     if (always > 0) failing.set(key, { ...test, failed: always });
-    if (Math.max(...failed) > always) unstable.push(test.label);
+    if (Math.max(...failed) > always) unstable.set(key, test.label);
   }
   return { failing, unstable };
 }
@@ -129,7 +129,12 @@ export type Judged =
   /** The fix broke something. `old` fails without it as well. */
   | { readonly kind: "the-fix"; readonly old: readonly string[] }
   /** Every test that fails also fails without the fix, and every test that passes there ran. */
-  | { readonly kind: "old"; readonly old: readonly string[] }
+  | {
+      readonly kind: "old";
+      readonly old: readonly string[];
+      /** Failed in one run with the fix, passed in the other and did not fail without it. Absent: none. */
+      readonly unreliable?: readonly string[];
+    }
   /** Tests that pass without the fix did not run with it, so nobody knows how they end. */
   | { readonly kind: "missing" }
   /** The reports do not say whose failure it is. */
@@ -180,7 +185,12 @@ export function judgeTests(first: CommandRun, again: CommandRun, without: Comman
     ([key, there]) =>
       there.passed > 0 && Math.max(ran(one.get(key)), ran(other.get(key))) < ran(there),
   );
-  return missing ? { kind: "missing" } : { kind: "old", old };
+  if (missing) return { kind: "missing" };
+  // It holds nothing back, because one run passed, but the fix may have caused it.
+  const unreliable = [...twice.unstable].flatMap(([key, label]) =>
+    (before.get(key)?.failed ?? 0) === 0 ? [label] : [],
+  );
+  return { kind: "old", old, ...(unreliable.length === 0 ? {} : { unreliable }) };
 }
 
 /**
