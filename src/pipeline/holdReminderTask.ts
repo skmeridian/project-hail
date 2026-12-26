@@ -63,7 +63,7 @@ export async function dueReminders(
     [
       repos.map(({ ref: { forgeId } }) => (forgeId === defaultForgeId ? "" : forgeId)),
       repos.map(({ ref }) => ref.slug),
-      repos.map(({ shadow }) => shadow),
+      repos.map(({ shadow }) => String(shadow)),
       afterSeconds,
       HOLD_REMINDER_EFFECT,
       LIVE_KEY_SUFFIX,
