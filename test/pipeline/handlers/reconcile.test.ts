@@ -133,7 +133,7 @@ describe("reconcile.repo", () => {
     assert.deepEqual(kinds(await look()), ["pr.synchronize"], "live, nobody was told");
   });
 
-  it("a retried job repeats its own plan, and another one right after it does not call it lost", async () => {
+  it("another run right after a plan does not call it lost", async () => {
     const { h, pr, key, look } = scene();
     const { job } = await look();
     const row = await h.effects.get(key, RECONCILE_EFFECT, pr.headSha);
@@ -141,14 +141,6 @@ describe("reconcile.repo", () => {
     await h.store.supersedeQueued(key, "test", ["pr.synchronize"]);
     h.clock.advance(MINUTE);
     assert.deepEqual((await look()).queued, [], "planned a minute ago: settling");
-
-    const other = scene();
-    const queued = await other.h.store.enqueue(jobOf(other.h, other.pr));
-    const at = other.h.clock.now().toISOString();
-    const mine = { at, jobId: queued.jobId };
-    await other.h.effects.record(other.key, RECONCILE_EFFECT, other.pr.headSha, mine);
-    other.h.clock.advance(HOUR);
-    assert.deepEqual(kinds(await other.look()), ["pr.synchronize"], "it died before it ended");
   });
 
   it("leaves alone what is carried, on hold, finished or not opted in", async () => {
@@ -283,17 +275,30 @@ describe("reconcile.repo", () => {
     assert.deepEqual(kinds(await look()), ["run.notice"]);
   });
 
-  it("a fault right after the job was stored leaves the plan on record, so the next loss is the second", async () => {
-    const { h, look, lose } = scene();
-    const store = h.store.enqueueIfIdle.bind(h.store);
-    h.store.enqueueIfIdle = async (job, seen) => {
-      await store(job, seen);
-      throw new Error("the connection went away");
-    };
-    await look();
-    h.store.enqueueIfIdle = store;
-    await lose();
-    assert.deepEqual(kinds(await look()), ["run.notice"]);
+  it("a fault on the way to the store leaves the job and its record there, or neither", async () => {
+    for (const stored of [true, false]) {
+      const { h, look, lose } = scene();
+      const store = h.store.enqueueIfIdle.bind(h.store);
+      h.store.enqueueIfIdle = async (...args) => {
+        if (stored) await store(...args);
+        throw new Error("the connection went away");
+      };
+      await look();
+      h.store.enqueueIfIdle = store;
+      await lose();
+      const next = kinds(await look());
+      assert.deepEqual(next, [stored ? "run.notice" : "pr.synchronize"], "never lost unplanned");
+    }
+  });
+
+  it("leaves a pull request with more jobs than it can read, and says why", async () => {
+    const { h, pr, key, look } = scene();
+    for (let n = 0; n < 1_000; n += 1) {
+      await h.store.enqueue(h.jobFor("comment", pr.ref, {}, String(n)));
+    }
+    await h.store.supersedeQueued(key, "test");
+    assert.deepEqual((await look()).queued, []);
+    assert.deepEqual(leftAlone(h), [[key, "too-many-jobs"]]);
   });
 
   it("passes over a pull request it cannot read, and still plans the others", async () => {

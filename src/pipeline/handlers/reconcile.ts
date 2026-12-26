@@ -10,7 +10,7 @@ import { formatDedupeKey } from "../../util/threadKey.js";
 import { TERMINAL_NOTICE_EFFECT, ignore, noticeJob, ownership, ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { describeEffect, isDone, recordFact, standingRow } from "./effect.js";
+import { factOf, isDone, recordFact, standingRow } from "./effect.js";
 import { finishedAt } from "./finished.js";
 import { holdsInForce } from "./holds.js";
 import type { HandlerFactory } from "./registry.js";
@@ -46,6 +46,7 @@ export const RECONCILE_PER_RUN = 10;
  * - `handled`: a step ran at this commit and ended. What it waits for comes
  *   from outside, or it needs no more steps.
  * - `told`: its work was lost twice at this commit and a notice said so.
+ * - `too-many-jobs`: more jobs than can be read at once, so nothing is known.
  */
 type LeftAlone =
   | "carried"
@@ -60,6 +61,7 @@ type LeftAlone =
   | "no-consent"
   | "told"
   | "unreadable"
+  | "too-many-jobs"
   | "left";
 /** What the run found or did, and what it counts as in the closing log line. */
 type Finding = LeftAlone | "planned" | "lost";
@@ -135,8 +137,6 @@ async function standingOf(
   const head = pr.headSha;
   // The jobs first: a step that ends in between has stored its wait or its notice before its job is gone.
   const jobs = await deps.jobs.list({ threadKey, limit: JOBS_READ });
-  // What was not read cannot be told from a job that came meanwhile.
-  if (jobs.length >= JOBS_READ) throw new Error("the pull request has too many jobs to read");
   const seen = jobs.map(({ id }) => id);
   const found = (against: LeftAlone | null): Standing => ({ against, seen });
   const waits = await deps.waits.list(threadKey);
@@ -152,6 +152,8 @@ async function standingOf(
   const state = report.threads[0]?.state;
   if (state !== "uncovered") return found(state === "notice" ? "stopped" : "carried");
   if (await finishedAt(deps, scope, threadKey, head)) return found("finished");
+  // What was not read cannot be told from a job that came meanwhile.
+  if (jobs.length >= JOBS_READ) return found("too-many-jobs");
   // Without an opt-in in this mode nothing that ran here counts: the label was off, or it was shadow mode.
   const optedIn = (await deps.optIns.get(threadKey)) !== null;
   if (optedIn && (await stepRan(deps, threadKey, head, jobs))) return found("handled");
@@ -182,16 +184,15 @@ async function standingOf(
  *   written. The router reads consent and the stop once more.
  * - The job is stored only while no other one of the pull request is queued,
  *   running or unknown to the read (`enqueueIfIdle`).
- * - The plan is recorded before the job is stored, and taken back when the
- *   job was refused. A crash between the two makes a later loss count as the
- *   second one, never a second one as the first.
+ * - The job and the record that the commit was planned are stored together or
+ *   not at all, so what counts as the second loss always follows a first plan.
  * - A commit is planned once. When it is without work again after that, the
  *   loss is no accident: one notice says so. It informs and stops nothing, so
  *   an event of the pull request goes on as usual. A new commit, or a trusted
  *   retry, starts afresh.
  * - Safe to run late, twice or beside an event: the job it queues has the key
- *   of an ordinary event, and a retried job repeats its own plan and does not
- *   take it for an earlier one.
+ *   of an ordinary event, and a retried job does not take what it planned
+ *   itself for an earlier loss, nor does it tell one twice.
  * - One run plans at most {@link RECONCILE_PER_RUN}, the longest without
  *   activity first, so that none starves, and logs how many it left. Each plan then passes the same limits
  *   and budgets as the work an event starts.
@@ -258,17 +259,12 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
     const { against, seen } = await standingOf(deps, scope, pr, settled);
     if (against !== null) return against;
 
-    const refused = row?.detail?.["refused"] === true;
-    if (row === null || refused || row.detail?.["jobId"] === ctx.job.id) {
+    if (row === null) {
       // The router's own first write. It also settles whose key this is after a rename.
       await deps.threads.ensure(threadKey, repo.slug, pr.ref.number, pr.ref.repo.id);
-      await recordFact(deps, scope, key, mine);
-      if (refused) await describeEffect(deps, scope, key, mine);
-      if (!(await deps.jobs.enqueueIfIdle(lookAgain(threadKey, head), seen))) {
-        // A plan that was not made is no first loss.
-        await describeEffect(deps, scope, key, { ...mine, refused: true });
+      const fact = await factOf(deps, scope, key, mine);
+      if (!(await deps.jobs.enqueueIfIdle(lookAgain(threadKey, head), seen, fact)))
         return "carried";
-      }
       deps.metrics.inc("hail_reconcile_total", { result: "planned" });
       ctx.log.event(PLANNED_EVENT, { thread_key: threadKey, head });
       return "planned";

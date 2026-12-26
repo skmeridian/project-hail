@@ -22,7 +22,13 @@ import { JOB_KINDS } from "./types.js";
 import type { ClaimOptions, ClaimedJob, EnqueueResult, IngestResult } from "./types.js";
 import type { Job, JobFilter, JobKind, JobState, Lease, NewDelivery, NewJob } from "./types.js";
 import type { Outcome, PayloadMergers, QueueStats, ReapResult, RequeueOptions } from "./types.js";
-import type { FailOptions, IngestAdmission, RequeueResult, SupersedeGuard } from "./types.js";
+import type {
+  FailOptions,
+  IngestAdmission,
+  RequeueResult,
+  SupersedeGuard,
+  ThreadFact,
+} from "./types.js";
 
 /** How often one claim call tries again after another claimer won the same thread. */
 const MAX_CLAIM_RACES = 12;
@@ -137,10 +143,10 @@ export class PgJobStore implements JobStoreExt {
     return this.upsert(job, undefined);
   }
 
-  async enqueueIfIdle(job: NewJob, seen: readonly string[]): Promise<boolean> {
+  async enqueueIfIdle(job: NewJob, seen: readonly string[], fact?: ThreadFact): Promise<boolean> {
     if (!seen.every(isJobId)) return false;
     const taken = await this.enqueueOnce(job, (tx, enqueueId) =>
-      insertIfIdle(tx, job, seen, enqueueId),
+      insertIfIdle(tx, job, seen, enqueueId, fact),
     );
     return taken !== null;
   }

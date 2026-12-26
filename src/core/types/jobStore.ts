@@ -8,6 +8,7 @@ import type {
   Lease,
 } from "./jobs.js";
 import type { Queryable } from "../db.js";
+import type { JsonObject } from "./json.js";
 import type { NewDelivery, NewJob, Outcome } from "./jobs.js";
 
 /** Options for {@link JobStore.claim}. */
@@ -96,6 +97,14 @@ export interface JobFilter {
   readonly limit?: number;
 }
 
+/** A fact about a thread, as a row of the effect ledger. With `head` it is bound to that commit, so `clearHead` removes it. */
+export interface ThreadFact {
+  readonly kind: string;
+  readonly key: string;
+  readonly head?: string;
+  readonly detail: JsonObject;
+}
+
 /**
  * A decision made inside the ingest transaction, on the transaction's own
  * connection: true to enqueue, false to drop the delivery as a duplicate.
@@ -164,9 +173,12 @@ export interface JobStore {
    * An event that is being stored at the same moment under another key is not
    * seen. Then both jobs are queued, one after the other is claimed, and the
    * second finds what the first did.
+   * With `fact`, that is stored as a confirmed effect of the thread in the
+   * same transaction: both are there or neither is. One that is there already
+   * is left as it is. A store that cannot do that must reject the call.
    * @returns false when it was refused; nothing is stored then.
    */
-  enqueueIfIdle(job: NewJob, seen: readonly string[]): Promise<boolean>;
+  enqueueIfIdle(job: NewJob, seen: readonly string[], fact?: ThreadFact): Promise<boolean>;
 
   /** Like {@link enqueue}, claimable no earlier than `availableAt`. */
   enqueueAt(job: NewJob, availableAt: Date): Promise<EnqueueResult>;

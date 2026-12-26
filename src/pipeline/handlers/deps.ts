@@ -268,7 +268,7 @@ export interface HandlerDeps {
   /**
    * Queue reads and the supersede of queued work; never `enqueue` (see above).
    * `enqueueIfIdle` is for `reconcile.repo` alone, which must know whether the
-   * job was taken before it records that a commit was planned.
+   * job was taken, and stores with it that the commit was planned.
    */
   readonly jobs: Pick<JobStore, "list" | "get" | "supersedeQueued" | "enqueueIfIdle">;
   readonly threads: ThreadStore;

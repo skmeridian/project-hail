@@ -136,7 +136,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const now = (): Date => clock.now();
   const log = new MemoryLogger();
   const host = new FakeCodeHost({ now, botId: BOT_ID, ...options.host });
-  const store = new MemoryJobStore(clock);
+  const store = new MemoryJobStore(clock, {}, () => harness.effects);
   const commandConsent = new MemoryCommandConsentStore();
   const permissions = new FakePermissionLookup();
   const metrics: string[] = [];

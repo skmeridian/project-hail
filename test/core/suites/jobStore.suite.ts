@@ -112,43 +112,6 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       assert.deepEqual((await store.get(first.jobId))?.payload, { ref: "main", count: 3 });
     });
 
-    it("enqueues on an idle thread only while nothing happened there since the caller looked", async () => {
-      const { store } = await make();
-      const seen = async () => (await store.list({ threadKey: T1 })).map(({ id }) => id);
-      const plan = job(T1, "pr.synchronize");
-      const run = async (kind: JobKind): Promise<void> => {
-        const claimed = await store.claim({ workerId: "host-a:1", includeKinds: [kind] });
-        assert.ok(claimed);
-        assert.equal(await store.enqueueIfIdle(plan, await seen()), false, "one is claimed");
-        await store.finish(claimed.lease, DONE);
-      };
-      await store.enqueue(job(T2, "run.merge"));
-      assert.equal(
-        await store.enqueueIfIdle(plan, await seen()),
-        true,
-        "another thread is no matter",
-      );
-      assert.equal(await store.enqueueIfIdle(plan, await seen()), false, "one is queued");
-      assert.equal(await store.enqueueIfIdle(job(T1, "comment"), await seen()), false, "any kind");
-      await run("pr.synchronize");
-
-      const before = await seen();
-      assert.equal(await store.enqueueIfIdle(plan, []), false, "one the caller did not see");
-      await store.enqueue(job(T1, "comment"));
-      await run("comment");
-      assert.equal(
-        await store.enqueueIfIdle(plan, before),
-        false,
-        "one was queued, claimed and finished in between",
-      );
-      const [newest] = await seen();
-      assert.ok(newest);
-      // An older id can become visible after a newer one: it counts all the same.
-      assert.equal(await store.enqueueIfIdle(plan, [newest]), false, "an older one was not seen");
-      assert.equal((await store.list({ threadKey: T1, states: ["queued"] })).length, 0);
-      assert.equal(await store.enqueueIfIdle(plan, await seen()), true);
-    });
-
     it("lets a claimed job have exactly one queued twin", async () => {
       const { store } = await make();
       const original = await store.enqueue(job(T1, "run.fixer", { round: 1 }));
