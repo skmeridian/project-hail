@@ -57,6 +57,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, a listed repository that `routing.owned_repos` leaves out, or an account with a role that is also in `foreign_bots`.
 - **Notes**: choices worth seeing that are not problems, such as a command word that is still the default while `foreign_bots` names another bot. They never fail `--strict`.
 - **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
+- **Agents**: for each repository, one line per role with its agents, whether they rotate, and what keeps the roles apart.
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
 
 With `--online` it then asks the code host of every served repository whether Hail could work there. It uses the configured credentials and sends reads only; whether a credential can write is never tried. Without the flag no secret is resolved and nothing is sent. It needs no database.
@@ -694,6 +695,8 @@ What a role may do is fixed and cannot be configured: `review` only reads; `fix`
 - An agent that is paused is replaced only by the `failover` list, and that uses up its turn. Without a `failover` list the round waits.
 - With three or more agents in both roles, every agent keeps getting turns, whatever the order of the lists and however fast each role rotates.
 - With only two agents in both roles there is nothing left to rotate: one keeps reviewing and the other keeps fixing. A pinned or single agent in one role likewise never appears in the other.
+
+`hail config check` lists the agents of every repository and role, whether they rotate, and what keeps them apart. It warns when a `require` can leave a round with nobody, and notes when a `prefer` has no other agent to prefer or a rotation never reaches one of its agents. It assumes that every listed agent can take the role; what an adapter really enforces is checked when a worker starts.
 
 ### `review`
 
