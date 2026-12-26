@@ -267,6 +267,28 @@ describe("the gate at a commit that was not pushed", () => {
     assert.equal((await s.row())?.outcome, "undecided", "it does not come back for ever");
   });
 
+  it("asks again in minutes, not seconds, about an off whose author's role cannot be read", async () => {
+    const maintains = { admin: "maintainer", maintain: "maintainer" } as const;
+    const rest = { write: "none", triage: "none", read: "none", none: "none" } as const;
+    const s = await scene((h) => {
+      assert.ok(h.settings);
+      const { authz } = h.settings;
+      const sources = { ...authz.sources, forgePermission: { ...maintains, ...rest } };
+      h.settings = { ...h.settings, authz: { ...authz, sources } };
+      h.permissions.failWith = new Error("no answer");
+    });
+    const eve = { id: "u-eve", login: "eve" };
+    s.h.host.addComment({ kind: "pr", ...s.pr.ref }, eve, "bot:off");
+    const ended = await s.run();
+    assert.deepEqual(ended, { reason: "command-role-unread", queued: ["run.merge", "comment"] });
+    const [again] = await s.h.store.list({
+      threadKey: s.key,
+      kinds: ["run.merge"],
+      states: ["queued"],
+    });
+    assert.equal(again?.availableAt.getTime(), s.h.clock.now().getTime() + 5 * 60_000);
+  });
+
   it("a head that moved or a repository that went live leaves the commit behind", async () => {
     const moved = await scene();
     moved.h.host.pushHead(moved.pr.ref);

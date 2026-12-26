@@ -53,9 +53,9 @@ A command can be written while the merge is under way, and its event can be late
 
 - **A command that counts and that Hail has not handled yet makes the merge wait** (`new-comments`, "Hail is reading new comments"). Hail queues the job for it if its event did not arrive, under the same key, so a late event does nothing twice. It looks again after 10 seconds. A command counts by [the same rules](authorization.md#when-a-comment-counts-as-a-command) as always, so nobody without the role can hold a merge up this way.
 - **A hold** found this way is recorded, as described above, and refuses the merge.
-- **When the role of the author cannot be read,** an `off` and a hold count. The other commands do not: they allow more or ask for work, and the merge that is due does not need them.
+- **When the role of the author cannot be read,** an `off` and a hold count, and Hail reads the role again at the next look (`command-role-unread`). After an hour a notice says that a role could not be read, and what to do. The other commands do not, an `on` neither: they allow more or ask for work, and the merge that is due does not need them.
 - **An `off` also takes the pull request out of the merge queue** if Hail put it there.
-- **An event of a comment or of a changed description that is still queued** makes the merge wait too, unless Hail has just read that comment. After 10 minutes at one commit such events no longer count, so that a stream of comments cannot hold a merge for ever. A command that counts does, and after an hour (`waitExpiryMs`) a notice says so.
+- **An event of a comment or of a changed description that is still queued** makes the merge wait too, unless Hail has just read that comment. After 10 minutes at one commit such events no longer count, so that a stream of comments cannot hold a merge for ever. A command that counts does, and after an hour (`waitExpiryMs`) a notice says so. A command that is new starts that time again.
 - **When the comments cannot be read,** nothing is merged.
 
 ### Stacked pull requests
