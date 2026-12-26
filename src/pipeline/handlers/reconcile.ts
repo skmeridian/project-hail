@@ -8,8 +8,8 @@ import { repoRefFromKey, threadKeyFor } from "../../forge/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { formatDedupeKey } from "../../util/threadKey.js";
-import { retryAction } from "../notices.js";
-import { TERMINAL_NOTICE_EFFECT, ignore, noticeJob, ownership } from "./common.js";
+import { buildNotice, retryAction } from "../notices.js";
+import { TERMINAL_NOTICE_EFFECT, ignore, ownership, stopJob } from "./common.js";
 import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import { WORK_KINDS } from "./carried.js";
@@ -329,14 +329,17 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
     await recordFact(deps, scope, toldKey, mine);
     deps.metrics.inc("hail_reconcile_total", { result: "lost-again" });
     ctx.log.event(LOST_AGAIN_EVENT, { thread_key: threadKey, head });
-    const detail = `Hail found nothing working on this commit, started it again, and the work was lost a second time. This points to a defect in Hail or to its worker being stopped, not to the pull request. Hail would now start this commit from the beginning, with ${STARTS_WITH[firstStage(deps.stages(repo))]}, but does not, so that it does not go in circles. This stops nothing: a review, a check or a comment goes on as usual.`;
-    const actions = [
-      retryAction({ retryTag: settings.tags.retry }),
-      // Without the operator the next attempt is likely to end the same way.
-      `Operator: look for ${LOST_AGAIN_EVENT} in Hail's log.`,
-    ];
-    const lost = { kind: "work-lost", reason: "lost-again", head, detail, actions } as const;
-    followUps.push(noticeJob(threadKey, lost));
+    const notice = buildNotice({
+      ...{ kind: "work-lost", reason: "lost-again", threadKey, head },
+      what: "Hail lost its work on this pull request twice and does not start it again by itself.",
+      why: `Hail found nothing working on this commit, started it again, and the work was lost a second time. This points to a defect in Hail or to its worker being stopped, not to the pull request. Hail would now start this commit from the beginning, with ${STARTS_WITH[firstStage(deps.stages(repo))]}, but does not, so that it does not go in circles. This stops nothing: a review, a check or a comment goes on as usual.`,
+      actions: [
+        retryAction({ retryTag: settings.tags.retry }),
+        // Without the operator the next attempt is likely to end the same way.
+        `Operator: look for ${LOST_AGAIN_EVENT} in Hail's log.`,
+      ],
+    });
+    followUps.push(stopJob(notice));
     return "lost";
   };
 

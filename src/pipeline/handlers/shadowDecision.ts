@@ -202,7 +202,8 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "config-invalid": "would-not-merge",
   "job-failed": "undecided",
   "wait-expired": "would-not-merge",
-  "work-lost": "undecided",
+  // The next event goes on with the work.
+  "work-lost": null,
   ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
   // The step stays queued and starts by itself, so nothing was decided or stopped.
   "step-waiting": null,
