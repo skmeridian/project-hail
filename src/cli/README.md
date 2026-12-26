@@ -24,6 +24,8 @@
 
 `compose/fixChecks.ts` runs `checks.commands` on a clean copy of the commit a fix would push, and finds out whether a failure is there without the fix too. `compose/checkCopy.ts` is one clean copy with its commands, and `compose/testComparison.ts` tells old failures from new ones by the tests of a report (`compose/reportFile.ts`, `compose/testReport.ts`). It and `compose/claimTests.ts` run the operator's commands through `compose/hostCommands.ts`: argument lists, the agents' environment allowlist, a time limit, and an entry in the resource ledger.
 
+`compose/fixSetup.ts` runs `checks.setup` in the fixer's checkout before the agent starts and has the host put the checkout back to its commit, so that only ignored files stay.
+
 `compose/claimTests.ts` checks a fix claim by running the one test it names, as `checks.claim_tests` says, in a clean tree of the claimed commit outside everything the agent could write. What decides how tests run (`fix.harness_paths`) is the base branch's version. Only the named test's entry in the runner's report file counts (`compose/testReport.ts`), never the exit code or the console output. The test runs code from the pull request with the worker's account, so a pass is evidence and not proof.
 
 `compose/loneRuns.ts` runs failed tests of a merge queue with one pull request alone: its head merged with the current base, once more when the test fails there, then the base (`LoneRunPort`). A test that fails once and passes once is unreliable and blames nobody. It uses the runs of `compose/claimTests.ts` (`createTestRuns`). The merged commit exists only in that checkout: the code is given no way to push, to ask for a push credential or to store a commit. Nothing calls it yet.
