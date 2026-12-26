@@ -226,8 +226,10 @@ async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | 
  */
 async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | StageOutcome> {
   const { deps, ctx, scope, threadKey, head } = run;
-  const plan = await decide(run, await readGateFacts(deps, ctx, scope, earlier));
+  const now = await readGateFacts(deps, ctx, scope, earlier);
+  const plan = await decide(run, now);
   if (plan.kind !== "plan") return plan;
+  const plannedBase = now.snapshot.pr.ok ? now.snapshot.pr.value.baseBranch : null;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
     // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
@@ -238,6 +240,8 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   // The description is read again for this: a hold may have been written since the facts were read.
   // The comments too, once for both: a command that nobody handled yet must not be overtaken.
   const pull = await scope.host.prs.get(scope.pr);
+  // Pointed at another branch since the gate looked: no merge into a branch nobody judged.
+  if (pull.baseBranch !== plannedBase) return replan(run, head, "base-changed");
   const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
   const holds = await holdsInForce(deps, scope, threadKey, pull, Promise.resolve(comments));
   // The gate owns the notice of a hold, so the head goes back to it.

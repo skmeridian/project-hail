@@ -158,6 +158,8 @@ export const merge = z
     title_template: template.optional(),
     body_template: template.optional(),
     co_author_trailers: z.boolean().default(true),
+    /** Branches Hail merges into besides the default branch, by exact name. A pull request on any other one is reviewed and not merged. */
+    base_branches: z.array(text).default([]),
     /** Delete the head branch after the merge. Never a branch another open pull request targets. */
     delete_branch: z.boolean().default(false),
     /** Label that marks a pull request ready in `manual` mode. */

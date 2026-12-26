@@ -378,6 +378,11 @@ describe("the gate at a commit that was not pushed", () => {
         return s;
       },
       budget: () => scene((h) => (h.world.budgetStopped = true)),
+      "base-branch": async () => {
+        const s = await scene();
+        s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+        return s;
+      },
       "host-rules": () => scene((h) => (h.world.hostRules = rules({ rules: ["merge_queue"] }))),
     };
     for (const condition of DECIDED_CONDITIONS) {

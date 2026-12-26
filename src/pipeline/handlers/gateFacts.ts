@@ -19,6 +19,7 @@ import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
 import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
+import { readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
 import { isDone } from "./effect.js";
 import { readActivity, readChain } from "./externalChain.js";
@@ -114,6 +115,8 @@ export interface GateFactSources {
    * approval. False saves reading the roles of approvers. Absent: true.
    */
   asksForApproval?(repo: RepoRef): boolean;
+  /** The branches Hail merges into besides the default branch, by exact name. */
+  baseBranches(repo: RepoRef): readonly string[];
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
   /** Hail and the other bots the installation lists. None of them counts as a person. */
@@ -337,7 +340,7 @@ export async function readGateFacts(
         secrets: scans.secrets,
         vulnerabilities: scans.vulnerabilities,
         budget: budgetInput,
-        ...{ pendingInstruction: none, newComments: none },
+        ...{ base: none, pendingInstruction: none, newComments: none },
         waitingSince: null,
         replyAuthors,
       },
@@ -354,8 +357,9 @@ export async function readGateFacts(
   const since = await headSince(deps, scope, threadKey, head);
   // One read for the holds and for the reviewers.
   const listed = Promise.resolve().then(() => host.comments.list({ kind: "pr", ...ref }));
-  const [approval, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
+  const [base, approval, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
     await Promise.all([
+      attempt(() => readBase(host, pull, facts.baseBranches(repo))),
       attempt(() => host.reviews.approvals(ref)),
       attempt(() => host.prs.mergeability(ref)),
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
@@ -467,7 +471,7 @@ export async function readGateFacts(
       secrets: scans.secrets,
       vulnerabilities: scans.vulnerabilities,
       budget: budgetInput,
-      pendingInstruction,
+      ...{ base, pendingInstruction },
       newComments: news.ok ? readable(news.value?.waits === true) : news,
       waitingSince: null,
       replyAuthors: {
