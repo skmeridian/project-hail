@@ -20,6 +20,7 @@ import type {
   RateBudget,
   RepoRef,
   Review,
+  ReviewText,
   ReviewThread,
   Sha,
   Target,
@@ -61,6 +62,18 @@ export interface PullRequests {
   /** Returns every match or throws `HostError("truncated")`; adapters paginate internally. */
   list(repo: RepoRef, filter?: PrFilter): Promise<PullRequest[]>;
   mergeability(pr: PrRef): Promise<Mergeability>;
+  /**
+   * Who made the head branch point at the current head. Null: the forge names
+   * nobody. Optional: absent where the forge does not record pushes. Never
+   * taken from the commit itself, whose author is free text.
+   */
+  lastPusher?(pull: PullRequest): Promise<Actor | null>;
+  /**
+   * The commits of the pull request, up to exactly this head, whose signature
+   * the forge does not call verified. An incomplete list throws. Optional:
+   * absent where the forge does not say.
+   */
+  unsignedCommits?(pull: PullRequest): Promise<readonly Sha[]>;
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;
@@ -102,11 +115,23 @@ export interface Labels {
     repo: RepoRef,
     label: { name: string; color: string; description?: string },
   ): Promise<"exists" | "created">;
+  /**
+   * A label the repository offers, as it spells the name, or null when it has
+   * none. A host may find it whatever the letter case. Optional: absent on an
+   * adapter that cannot ask.
+   */
+  find?(repo: RepoRef, name: string): Promise<string | null>;
 }
 
 /** Reviews and approvals. */
 export interface Reviews {
   list(pr: PrRef): Promise<Review[]>;
+  /**
+   * The text of every review with who changed it, or `truncated`. Optional:
+   * where it is absent nobody can tell whether a review's text is still its
+   * author's.
+   */
+  texts?(pr: PrRef): Promise<ReviewText[]>;
   /**
    * Approves as the bot, at one commit. `expectedHead` is mandatory, like the
    * merge guard: an approval is a verdict, a verdict binds to a commit, and an
@@ -160,6 +185,49 @@ export interface UnreadRules {
   readonly permission: string;
 }
 
+/** What the rules of one source ask of a merge, where Hail can check it by itself. The strictest value wins. */
+export interface MergeTerms {
+  /** Approving reviews needed. */
+  readonly approvals: number;
+  /** One approval more is needed when the author is not known to be a person. */
+  readonly extraForBotAuthor: boolean;
+  /** Changed files with a code owner need that owner's approval. */
+  readonly codeOwners: boolean;
+  /** The merge methods allowed; null: any. */
+  readonly methods: readonly MergeMethod[] | null;
+  /** The merge must go through the merge queue. */
+  readonly queue: boolean;
+  /** Every commit of the pull request must be signed and verified. */
+  readonly signed: boolean;
+}
+
+/**
+ * Rules of one source (rulesets, a branch protection) that Hail leaves to the
+ * host. Unless `mayBypass` is false a caller must not merge, because the host
+ * may let this account merge around them.
+ */
+export interface RulesLeftToHost {
+  /** The host's name of each rule or type of rule that Hail cannot check. */
+  readonly rules: readonly string[];
+  /** The rules Hail can check. Absent: none. */
+  readonly terms?: MergeTerms;
+  /** As in `RequiredChecks.unread`: false only when the host said so. */
+  readonly mayBypass: boolean | null;
+  /**
+   * Whether the host can say that the account is bound by them. False: it
+   * never does here, so taking the account off a bypass list changes nothing.
+   */
+  readonly confirmable: boolean;
+}
+
+/** A rule that was read and that Hail cannot evaluate, so nothing is known about whether it is met. */
+export interface UnevaluatedRule {
+  /** `workflow`: a workflow that must have run. `unknown`: a type of rule this build does not know. */
+  readonly kind: "workflow" | "unknown";
+  /** What the host calls it: a workflow file, or the type. Untrusted text; quote it. */
+  readonly name: string;
+}
+
 /** What a code host answered when asked which checks a branch requires. */
 export interface RequiredChecks {
   /** Everything that could be read. */
@@ -177,6 +245,14 @@ export interface RequiredChecks {
     readonly parts: readonly UnreadRules[];
     readonly mayBypass: boolean | null;
   } | null;
+  /**
+   * Rules that Hail read and cannot evaluate. Absent or empty: none. A caller
+   * must not merge while there is one: the host does not hold an account that
+   * may bypass its rules to them either.
+   */
+  readonly unevaluated?: readonly UnevaluatedRule[];
+  /** Rules about a merge that Hail does not check itself and leaves to the host. Absent or empty: none. */
+  readonly leftToHost?: readonly RulesLeftToHost[];
 }
 
 /** Check results. */
@@ -263,6 +339,12 @@ export interface PushCredentials extends GitCredentials {
 /** Who the bot is on this forge, and credentials derived from that identity. */
 export interface Identity {
   whoami(as?: ForgeIdentity): Promise<Actor>;
+  /**
+   * The account with this stable id, or null when the forge shows none.
+   * `repo` selects the credential. Optional: absent on an adapter that cannot
+   * ask. For telling a person about a mistyped id, never for a decision.
+   */
+  account?(id: string, repo: RepoRef): Promise<Actor | null>;
   /** True for the bot's own account in any spelling the forge uses. */
   isSelf(login: string): boolean;
   /** True for accounts the forge knows to be automation. */

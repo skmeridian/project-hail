@@ -4,9 +4,11 @@
  * and says which facts cannot exist for a commit the code host never saw.
  */
 import type { NewJob } from "../../core/types.js";
+import type { ApprovalSummary } from "../../forge/types.js";
 import { RateLimitedError } from "../../core/types.js";
 import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
-import type { GateInputs } from "../gate/inputs.js";
+import { DEFAULT_WAIT_EXPIRY_MS } from "../gate/inputs.js";
+import type { GateInputs, HostRules } from "../gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../gate/predicates.js";
 import { gateBlockedNotice } from "../notices.js";
 import { retryAtOf } from "../types/snapshot.js";
@@ -14,6 +16,7 @@ import { readable, unreadable } from "../types.js";
 import type { Blocker, Notice, PrSnapshot, Readable } from "../types.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateFacts } from "./gateFacts.js";
+import { COMMENT_LOOK_MS, NEW_COMMENTS } from "./newComments.js";
 import { DECLINE_SOURCE } from "./reviewAtHead.js";
 import { leftBehind, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
 import {
@@ -58,6 +61,7 @@ export const DECIDED_CONDITIONS: ReadonlySet<string> = new Set([
   ...["trusted-author", "consent", "open", "hold", "human-review", "review-policy"],
   ...["approval-at-head", "external-review", "threads-resolved", "pending-instruction"],
   ...["checks-green", "secrets-clean", "vulns-within-policy", "mergeable", "budget"],
+  "host-rules",
 ]);
 /** Verdicts that rest on the configuration or on the rules of the base branch, and so hold for every commit. */
 const CHECKS_BY_RULE: readonly string[] = [
@@ -83,10 +87,13 @@ interface UnpushedFacts {
  */
 function requireFacts({ snapshot, inputs }: GateFacts): void {
   const { pr, consent, bodyTrust, approval, mergeability, threads, budgets } = snapshot;
-  const { pendingInstruction } = inputs;
+  const { newComments, pendingInstruction } = inputs;
+  const instruction = pendingInstruction.ok ? newComments : pendingInstruction;
+  const { hostRules } = inputs.checks;
   const reads: Readonly<Record<string, Readable<unknown>>> = {
     ...{ pr, consent, hold: bodyTrust, "human-review": approval, mergeable: mergeability },
-    ...{ "threads-resolved": threads, budget: budgets, "pending-instruction": pendingInstruction },
+    ...{ "threads-resolved": threads, budget: budgets, "pending-instruction": instruction },
+    "host-rules": hostRules.state === "unread" ? hostRules.cause : readable(null),
   };
   const failed = Object.entries(reads).find(([, read]) => !read.ok);
   if (failed === undefined) return;
@@ -98,6 +105,25 @@ function requireFacts({ snapshot, inputs }: GateFacts): void {
   });
 }
 
+/**
+ * The code host's rules as they stand for a commit that was not pushed: the
+ * rules are the branch's, and whoever pushed the head has not pushed this
+ * commit. Pure.
+ */
+function rulesAt(rules: HostRules): HostRules {
+  return rules.state === "read" ? { ...rules, unpushed: true } : rules;
+}
+
+/**
+ * The approvals as they stand for such a commit: none, because an approval is
+ * for the commit it names. A request for changes outlives a push. Pure.
+ */
+function approvalAt({ state, approvers }: ApprovalSummary): ApprovalSummary {
+  const standing = approvers.filter((record) => record.state === "changes_requested");
+  if (state === "none" || state === "changes_requested") return { state, approvers: standing };
+  return { state: "review_required", approvers: standing };
+}
+
 /** The facts read at the pull request, with everything about its head replaced by what is known of `commit`. */
 async function factsAt(
   at: DecisionTarget,
@@ -106,6 +132,7 @@ async function factsAt(
 ): Promise<UnpushedFacts> {
   const { deps, scope, threadKey } = at;
   const { snapshot, inputs } = read;
+  const { verifiedFixes, ...replyAuthors } = inputs.replyAuthors;
   const missing = new Map([["external-review", NOT_AVAILABLE]]);
 
   const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit);
@@ -139,6 +166,9 @@ async function factsAt(
     snapshot: {
       ...snapshot,
       pr: snapshot.pr.ok ? readable({ ...snapshot.pr.value, headSha: commit }) : snapshot.pr,
+      approval: snapshot.approval.ok
+        ? readable(approvalAt(snapshot.approval.value))
+        : snapshot.approval,
       checks: unreadable(),
       threads: snapshot.threads.ok ? readable(open) : snapshot.threads,
       internalVerdict: readable(internal),
@@ -147,9 +177,17 @@ async function factsAt(
     },
     inputs: {
       ...inputs,
-      checks: checksHold
-        ? { ...inputs.checks, head: commit }
-        : { head: commit, verdict: "unreadable" },
+      replyAuthors: {
+        ...replyAuthors,
+        // Measured on another commit; this one is built on it, so it has the fix in its history.
+        ...(verifiedFixes === undefined
+          ? {}
+          : { verifiedFixes: verifiedFixes.map((fix) => ({ ...fix, at: "contained" as const })) }),
+      },
+      checks: {
+        ...(checksHold ? inputs.checks : { verdict: "unreadable" }),
+        ...{ head: commit, hostRules: rulesAt(inputs.checks.hostRules) },
+      },
       secrets: { head: commit, outcome: secrets ?? "unreadable" },
       vulnerabilities: { head: commit, outcome: vulnsOff ? "not-scanned" : "unreadable" },
       headSince: null,
@@ -235,11 +273,22 @@ export async function decideUnpushed(
   if (commit === null || commit === "") return shadowStop(scene, pull, COMMIT_GONE);
   const at = { ...target, commit };
   return orUndecided(at, async () => {
-    const read = await readGateFacts(deps, scope, threadKey);
+    const read = await readGateFacts(deps, ctx, scope);
     requireFacts(read);
     const fresh = read.snapshot.pr;
     if (fresh.ok && !stillUnpushed(scene, fresh.value, pull.headSha)) {
       return leftBehind(scene, fresh.value);
+    }
+    const news = read.newComments;
+    if (news?.waits === true && news.waitedMs < DEFAULT_WAIT_EXPIRY_MS) {
+      const { dedupeKey, kind, payload } = ctx.job;
+      const availableAt = new Date(deps.clock.now().getTime() + COMMENT_LOOK_MS);
+      const again = { ...{ dedupeKey, kind, payload, threadKey }, availableAt };
+      const summary = "Hail is reading new comments";
+      return {
+        ...{ kind: "done", reason: NEW_COMMENTS, summary },
+        followUps: [...news.jobs, again],
+      };
     }
     const facts = await factsAt(at, commit, read);
     const { internalVerdict } = facts.snapshot;
@@ -252,7 +301,8 @@ export async function decideUnpushed(
       ...{ head: commit, files: unreadable(), commits: unreadable(), waivers: unreadable() },
     };
     const setup = deps.gateFor(scope.repo, rules);
-    if (setup === null) return gateMissing(ctx, "gate.skipped", threadKey, pull.headSha);
+    if (setup === null)
+      return gateMissing(ctx, "gate.skipped", threadKey, pull.headSha, scope.settings.tags.retry);
     const result = setup.gate.evaluate(facts.snapshot, facts.inputs);
     const found = result.kind === "blocked" ? result.blockers : [];
     const skip = found.find(({ stop }) => stop === "skip");

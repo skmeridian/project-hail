@@ -139,6 +139,13 @@ export const METRIC_CATALOGUE = [
     labels: ["scope", "reason"],
   },
   {
+    name: "hail_repositories_held",
+    type: "gauge",
+    unit: "count",
+    help: "Served names that now belong to another repository and wait for `hail repo confirm`.",
+    labels: [],
+  },
+  {
     name: "hail_gate_blocks_total",
     type: "counter",
     unit: "count",

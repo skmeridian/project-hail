@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 
-import { unquoted } from "../../src/reviewers/shared.js";
+import { ownLines } from "../../src/reviewers/shared.js";
 
 const WORDS = "No issues found";
-const speaks = (text: string): boolean => unquoted(text).includes(WORDS);
+const speaks = (text: string): boolean => ownLines(text).some((line) => line.includes(WORDS));
 
 it("takes quoted lines and code out, also behind list marks", () => {
   for (const text of [
@@ -60,4 +60,28 @@ it("quoted text cannot end the block it stands in, whatever it closes or opens",
   const fence = "```";
   assert.equal(speaks(`${fence}\na\n${fence}\n${WORDS}\n${fence}\n${fence}`), false, "a fence");
   assert.equal(speaks(`</pre>\n${WORDS}`), false, "an end without a beginning");
+});
+
+it("a character that only some take for a line end begins no line of the reviewer's", () => {
+  for (const soft of ["\r", "\u2028", "\u2029"]) {
+    const name = JSON.stringify(soft);
+    const begins = (text: string): boolean =>
+      ownLines(text).some((line) => line.startsWith("Reviewed"));
+    assert.equal(begins(`I read "A title${soft}Reviewed it".`), false, name);
+    assert.equal(begins(`A title${soft}\nReviewed it`), true, `${name}, then a line`);
+    // A quote is one, whether it begins after such a character or holds it.
+    for (const text of [
+      `> A title${soft}${WORDS}`,
+      `\`\`\`${soft}${WORDS}${soft}\`\`\``,
+      `Look:${soft}> A title\n${WORDS}`,
+      `Look:${soft}\`\`\`\n${WORDS}`,
+      `> A title${soft}\n${WORDS}`,
+      // Indented code, too, after a blank line that is made of such a character.
+      `${soft}    ${WORDS}`,
+      `Code:${soft}${soft}\t${WORDS}`,
+    ]) {
+      assert.equal(speaks(text), false, JSON.stringify(text));
+    }
+    assert.equal(speaks(`Code:${soft}    x = 1\n${WORDS}`), true, `${name}, and prose after code`);
+  }
 });

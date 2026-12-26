@@ -1,3 +1,4 @@
+import { isListedBot } from "../forge/types.js";
 import { higherRole } from "./matrix.js";
 import type {
   Account,
@@ -50,11 +51,12 @@ export function sameAccount(a: Account, b: Account): boolean {
 
 /**
  * True when the account's text must never be read as a command: the forge
- * marks it as a bot, app or service account, or its id is a listed identity
- * (Hail's own account, the account it posts as, another bot).
+ * marks it as a bot, app or service account, or it is a listed identity
+ * (Hail's own account, the account it posts as, another bot), by id or by login.
  */
 export function isBotIdentity(actor: Account, sources: RoleSources): boolean {
-  return actor.isBot === true || idListed(actor.id, sources.botIds);
+  const { botIds: ids, botLogins: logins = [] } = sources;
+  return actor.isBot === true || isListedBot(actor, { ids, logins });
 }
 
 /**
@@ -64,7 +66,7 @@ export function isBotIdentity(actor: Account, sources: RoleSources): boolean {
  * Invariants: the role is the highest one granted by a source that was
  * positively read; an unreadable forge permission or team membership grants
  * `none` from that source; a blocked account and a bot identity are always
- * `none`; only the stable account id decides, never the login, a display
+ * `none`; only the stable account id grants, never the login, a display
  * name, an e-mail address or an association string, so a renamed account
  * keeps its role and a re-registered login inherits nothing. With no sources
  * configured, or with no account id, the role is `none`.
@@ -96,10 +98,12 @@ export function resolveRole(
 
   if (sources.forgePermission !== null && facts.forgePermission !== null) {
     if (facts.forgePermission.ok) {
+      const level = facts.forgePermission.value;
       const mapped: Role | undefined = (
         sources.forgePermission as Partial<Record<ForgePermission, Role>>
-      )[facts.forgePermission.value];
-      grant(mapped ?? "none", "forge-permission");
+      )[level];
+      // On a public repository every stranger may read, so reading never grants a role.
+      if (level !== "read" && level !== "none") grant(mapped ?? "none", "forge-permission");
     } else {
       unreadable.push("forge-permission");
     }

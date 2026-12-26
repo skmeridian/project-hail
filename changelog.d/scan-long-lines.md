@@ -1,0 +1,1 @@
+Security: the secret scan reads a long line as a whole. A long token, a URL with a long password or a long quoted password could be missed when it lay across the edge of a part of 8,192 characters. A line that cannot be scanned is a finding of its own (`unscanned-line`), and the notice of the merge gate names the file, the line and the rule of every secret finding.

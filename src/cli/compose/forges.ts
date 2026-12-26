@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
+import type { KeyObject } from "node:crypto";
 
 import { configFor, routeRepo } from "../../config/resolve.js";
-import type { ForgeConfig, HailConfig } from "../../config/types.js";
+import type { ForgeConfig, HailConfig, RepoConfig } from "../../config/types.js";
 import type { Clock, Logger } from "../../core/types.js";
 import {
   GitHubPatTokens,
   createGitHubAppTokens,
   githubApiHeaders,
+  parseAppPrivateKey,
 } from "../../forge/github/auth.js";
 import { DEFAULT_API_URL, createGitHubCodeHost } from "../../forge/github/index.js";
 import { MemoryEtagCache } from "../../forge/etagCache.js";
@@ -17,6 +19,7 @@ import type { CodeHost, ForgeRegistry, RepoRef, TokenProvider } from "../../forg
 import { guardWrites } from "../../forge/writeGuard.js";
 import type { WriteMode } from "../../forge/writeGuard.js";
 import { ComposeError } from "./runtime.js";
+import { readSetting } from "./secrets.js";
 import type { ComposedSecrets } from "./secrets.js";
 
 /** What {@link composeForges} needs. */
@@ -25,6 +28,12 @@ export interface ForgeDeps {
   readonly fetch: FetchFn;
   readonly clock: Clock;
   readonly log: Logger;
+}
+
+/** The settings of a repository, or undefined when it is not listed for the forge it lives on. */
+export function listedRepo(config: HailConfig, repo: RepoRef): RepoConfig | undefined {
+  const found = configFor(config, repo.slug);
+  return found === undefined || found.forge !== repo.forgeId ? undefined : found;
 }
 
 /**
@@ -37,8 +46,7 @@ export interface ForgeDeps {
  */
 export function writeModeFor(config: HailConfig): (repo: RepoRef) => WriteMode {
   return (repo) => {
-    const listed = configFor(config, repo.slug);
-    if (listed === undefined || listed.forge !== repo.forgeId) return "off";
+    if (listedRepo(config, repo) === undefined) return "off";
     const route = routeRepo(config, repo.slug);
     return route === "drop" ? "off" : route;
   };
@@ -75,6 +83,16 @@ interface GitHubTokenSet {
  */
 const READ_CACHE = { maxEntries: 16, maxEntryBytes: 4_000_000 };
 
+/** The key of an App, parsed here so that a wrong file is refused with the name of its setting. */
+function appKey(setting: string, pem: string): KeyObject {
+  try {
+    return parseAppPrivateKey(pem);
+  } catch (error) {
+    // Its errors are written to be printed and hold nothing of the key.
+    throw new ComposeError(`${setting}: ${error instanceof Error ? error.message : "not a key"}`);
+  }
+}
+
 async function githubTokens(
   forgeId: string,
   forge: ForgeConfig,
@@ -82,14 +100,23 @@ async function githubTokens(
   deps: ForgeDeps,
 ): Promise<GitHubTokenSet> {
   const { auth } = forge;
+  const at = `forges.${forgeId}`;
+  const read = (setting: string, value: string | number): Promise<string> =>
+    readSetting(deps.secrets, `${at}.${setting}`, value);
   const operator =
-    forge.operator_token === undefined ? undefined : await deps.secrets.read(forge.operator_token);
+    forge.operator_token === undefined
+      ? undefined
+      : await read("operator_token", forge.operator_token);
   const operatorToken = operator === undefined ? {} : { operatorToken: () => operator };
   if (auth.type === "app") {
+    const issuer = await read("auth.app_id", auth.app_id);
     const tokens = createGitHubAppTokens({
       fetch: deps.fetch,
-      issuer: await deps.secrets.read(auth.app_id),
-      privateKey: await deps.secrets.read(auth.private_key),
+      issuer,
+      privateKey: appKey(
+        `${at}.auth.private_key`,
+        await read("auth.private_key", auth.private_key),
+      ),
       clock: deps.clock,
       apiBaseUrl: apiUrl,
       log: deps.log,
@@ -104,7 +131,7 @@ async function githubTokens(
     };
   }
   if (auth.type === "token") {
-    const bot = await deps.secrets.read(auth.token);
+    const bot = await read("auth.token", auth.token);
     const tokens = new GitHubPatTokens({
       botToken: () => bot,
       botTokenSetting: `forges.${forgeId}.auth.token`,
@@ -115,7 +142,7 @@ async function githubTokens(
       return { read: tokens, write: tokens, push: tokens };
     }
     // A separate read-only token: reads and clones never carry the credential that can write.
-    const readOnly = await deps.secrets.read(auth.read_token);
+    const readOnly = await read("auth.read_token", auth.read_token);
     const reader = new GitHubPatTokens({
       botToken: () => readOnly,
       botTokenSetting: `forges.${forgeId}.auth.read_token`,
@@ -167,7 +194,11 @@ async function githubHost(
     ...(tokens.fetch === undefined ? {} : { fetchTokens: tokens.fetch }),
     pushTokens: tokens.push,
     // A forge that is only polled takes no deliveries: nobody knows this secret, so none can verify.
-    webhookSecrets: [secret === undefined ? randomUUID() : await deps.secrets.read(secret)],
+    webhookSecrets: [
+      secret === undefined
+        ? randomUUID()
+        : await readSetting(deps.secrets, `forges.${forgeId}.webhook.secret`, secret),
+    ],
     selfLogins: forge.bot_login === undefined ? [] : [forge.bot_login],
     botAccount: forge.auth.type === "app" ? "app" : "user",
     clock: deps.clock,

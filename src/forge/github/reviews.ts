@@ -1,9 +1,10 @@
 import { HostError } from "../types.js";
 import type { ApprovalRecord, ApprovalState, ApprovalSummary } from "../types.js";
-import type { ForgeIdentity, PrRef, Review, Sha } from "../types.js";
+import type { ForgeIdentity, PrRef, Review, ReviewText, Sha } from "../types.js";
 import type { GitHubApi } from "./api.js";
-import { at, optSha, optString, reqString } from "./json.js";
+import { at, optBool, optSha, optString, reqString } from "./json.js";
 import { ACTOR_FIELDS, GHOST_LOGIN, graphqlActor, mapReview, reviewState } from "./map.js";
+import { EDITED_TEXT, editState, reviewIdOf } from "./editState.js";
 import type { WritePacer } from "./pacing.js";
 import { pullNode, pullPath, pullVariables } from "./pulls.js";
 import type { GitHubPullRequestReads } from "./pulls.js";
@@ -14,7 +15,19 @@ const WHAT = "GitHub response";
 export interface GitHubReviewReads {
   list(pr: PrRef): Promise<Review[]>;
   approvals(pr: PrRef): Promise<ApprovalSummary>;
+  texts(pr: PrRef): Promise<ReviewText[]>;
 }
+
+const TEXTS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviews(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { fullDatabaseId databaseId ${EDITED_TEXT} }
+      }
+    }
+  }
+}`;
 
 const APPROVALS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -22,7 +35,7 @@ const APPROVALS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $
       reviewDecision
       latestOpinionatedReviews(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { state submittedAt author { ${ACTOR_FIELDS} } commit { oid } }
+        nodes { state submittedAt authorCanPushToRepository author { ${ACTOR_FIELDS} } commit { oid } }
       }
     }
   }
@@ -41,6 +54,8 @@ function approvalState(decision: unknown): ApprovalState {
  * Builds the review reads.
  *
  * - `list` returns every review, oldest first, or throws `truncated`.
+ * - `texts` reads every review's text again, with who changed it: the REST
+ *   answer of `list` does not name an editor.
  * - `approvals` returns GitHub's own verdict plus each reviewer's latest
  *   opinion together with the commit it was given on. An approval binds to
  *   that commit only; a record without a commit binds to nothing.
@@ -54,6 +69,25 @@ export function createReviewReads(api: GitHubApi): GitHubReviewReads {
         repo: pr.repo,
       });
       return raw.map(mapReview);
+    },
+
+    async texts(pr: PrRef): Promise<ReviewText[]> {
+      const nodes = await api.graphqlAll(
+        TEXTS_QUERY,
+        pullVariables(pr),
+        (data) => pullNode(data)["reviews"],
+        { repo: pr.repo },
+      );
+      return nodes.map((node) => {
+        const reviewId = reviewIdOf(node);
+        if (reviewId === undefined) throw new HostError("validation", `${WHAT}: review without id`);
+        return {
+          reviewId,
+          author: graphqlActor(at(node, "author")),
+          body: reqString(node, "body", WHAT),
+          ...editState(node),
+        };
+      });
     },
 
     async approvals(pr: PrRef): Promise<ApprovalSummary> {
@@ -73,10 +107,12 @@ export function createReviewReads(api: GitHubApi): GitHubReviewReads {
         const state = reviewState(reqString(node, "state", WHAT));
         if (state !== "approved" && state !== "changes_requested") continue;
         const commit = optSha(node, "commit.oid", WHAT);
+        const canApprove = optBool(node, "authorCanPushToRepository", WHAT);
         approvers.push({
           approver: graphqlActor(at(node, "author")) ?? { login: GHOST_LOGIN },
           state,
           ...(commit === undefined ? {} : { commit }),
+          ...(canApprove === undefined ? {} : { canApprove }),
           at: optString(node, "submittedAt", WHAT) ?? "",
         });
       }

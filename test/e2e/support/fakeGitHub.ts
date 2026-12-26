@@ -19,6 +19,8 @@ export interface FakeGitHub {
   readonly seen: SeenRequest[];
   /** Requests nothing answers. A test that meets one must teach the server, not guess. */
   readonly unknown: string[];
+  /** The password of each git request, in order; undefined for an anonymous one. */
+  readonly gitPasswords: (string | undefined)[];
   close(): Promise<void>;
 }
 
@@ -30,6 +32,8 @@ export interface FakeGitHubWorld {
   graphql(query: string, variables: Readonly<Record<string, unknown>>): unknown;
   /** The bare repository behind `/<owner>/<name>.git`. */
   readonly gitDir: string;
+  /** The repository is private: git must send this password. Undefined: it is public. */
+  readonly gitPassword?: string | undefined;
 }
 
 const API = "/api/v3";
@@ -58,10 +62,18 @@ function uploadPack(gitDir: string, advertise: boolean, input: Buffer, response:
   git.stdout.pipe(response);
 }
 
+/** The password of a Basic `authorization` header. */
+function passwordOf(request: IncomingMessage): string | undefined {
+  const [, encoded] = /^Basic (.+)$/u.exec(request.headers.authorization ?? "") ?? [];
+  if (encoded === undefined) return undefined;
+  return Buffer.from(encoded, "base64").toString("utf8").split(":").slice(1).join(":");
+}
+
 /** Starts the server on a free port. */
 export async function startFakeGitHub(world: FakeGitHubWorld): Promise<FakeGitHub> {
   const seen: SeenRequest[] = [];
   const unknown: string[] = [];
+  const gitPasswords: (string | undefined)[] = [];
 
   const answer = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = new URL(request.url ?? "/", "http://localhost");
@@ -82,6 +94,11 @@ export async function startFakeGitHub(world: FakeGitHubWorld): Promise<FakeGitHu
     if (url.pathname.includes(".git/")) {
       const fetches = `${url.pathname}${url.search}`.includes("git-upload-pack");
       note(!fetches);
+      gitPasswords.push(passwordOf(request));
+      if (world.gitPassword !== undefined && gitPasswords.at(-1) !== world.gitPassword) {
+        response.writeHead(401, { "www-authenticate": "Basic" }).end();
+        return;
+      }
       if (fetches) uploadPack(world.gitDir, method === "GET", body, response);
       else json(403, { message: "a push reached the server" });
       return;
@@ -117,6 +134,7 @@ export async function startFakeGitHub(world: FakeGitHubWorld): Promise<FakeGitHu
     apiUrl: `http://127.0.0.1:${String(port)}${API}`,
     seen,
     unknown,
+    gitPasswords,
     close: () =>
       new Promise((resolve) => {
         server.close(() => {
