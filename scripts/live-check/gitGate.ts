@@ -1,0 +1,189 @@
+/**
+ * What git may do for the live check. Git does not pass the request gate, so
+ * this looks at the finished argument list and environment of every process
+ * and refuses before one starts. Whatever is not named here is refused.
+ */
+import path from "node:path";
+
+import { isFullCommitId } from "../../src/util/commitId.js";
+import type { Exec, ExecSpec } from "../../src/workspace/exec.js";
+import { GateRefusedError } from "./fetchGate.js";
+import { OWN_PREFIX, RULES_BRANCH } from "./safety.js";
+
+/** The options `GitRunner` puts before every command. A test holds this copy to it. */
+const FIXED: readonly string[] = [
+  "core.hooksPath=/dev/null",
+  "core.fsmonitor=false",
+  "core.untrackedCache=false",
+  "credential.helper=",
+  "core.autocrlf=false",
+  "core.longpaths=true",
+  "gc.auto=0",
+  "maintenance.auto=false",
+  "protocol.ext.allow=never",
+  "submodule.recurse=false",
+  "fetch.recurseSubmodules=false",
+  "push.recurseSubmodules=no",
+  "merge.renormalize=false",
+  "advice.detachedHead=false",
+  "commit.gpgsign=false",
+  "http.sslVerify=true",
+  "core.attributesFile=/dev/null",
+].flatMap((setting) => ["-c", setting]);
+
+/** The commands of one checkout and one push that talk to nobody. */
+const LOCAL: ReadonlySet<string> = new Set([
+  ...["init", "checkout", "clean", "reset", "symbolic-ref", "rev-parse", "rev-list", "merge-base"],
+  ...["cat-file", "diff", "pack-objects", "index-pack", "verify-pack"],
+]);
+
+/** Something git could take for another repository. */
+const ADDRESS = /:\/\/|^[a-z][a-z\d+.-]*::|^[^/\\]+@[^/\\]+:/iu;
+/** Options that make git start a program of somebody's choice, or take a configuration from elsewhere. */
+const PROGRAM =
+  /^(?:-u$|--(?:upload-pack|receive-pack|exec|ext-diff|textconv|template|separate-git-dir)(?:=|$))/u;
+
+/** Values that must be there, as `GitRunner` sets them. */
+const REQUIRED: Readonly<Record<string, string>> = {
+  GIT_TERMINAL_PROMPT: "0",
+  GCM_INTERACTIVE: "never",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_OPTIONAL_LOCKS: "0",
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_GRAFT_FILE: "/dev/null",
+};
+/** Variables that name a place, which must be inside the run's own folder. */
+const PLACES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_ALTERNATE_OBJECT_DIRECTORIES"] as const;
+const PEOPLE = /^GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)$/u;
+const HEADER = {
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+} as const;
+
+/** What the rule needs to know of a run. */
+export interface GitScope {
+  /** `owner/name` of the test repository. */
+  readonly slug: string;
+  readonly run: string;
+  /** As the code host named it. It may be read, and is never pushed to. */
+  readonly defaultBranch: string;
+  /** The folder the run made for itself. */
+  readonly folder: string;
+  /** Whether writes are open: the same switch as the request gate's. */
+  readonly writing: () => boolean;
+}
+
+export interface GitGate extends Exec {
+  /** What was refused: the command and the reason, never an argument. */
+  readonly refused: readonly string[];
+}
+
+const same = (actual: readonly string[], wanted: readonly string[]): boolean =>
+  actual.length === wanted.length && wanted.every((word, index) => word === actual[index]);
+
+/** Whether a path is the folder or below it. */
+function inside(folder: string, place: string): boolean {
+  const way = path.relative(folder, path.resolve(folder, place));
+  return !path.isAbsolute(way) && way.split(path.sep)[0] !== "..";
+}
+
+function branchRules({ slug, run, defaultBranch }: GitScope) {
+  const plain = (name: string): string => name.toLowerCase();
+  const isShared = (name: string): boolean =>
+    [defaultBranch, RULES_BRANCH].some((shared) => plain(shared) === plain(name));
+  const own = `${OWN_PREFIX}${run}/`;
+  const isOwn = (name: string): boolean =>
+    name.startsWith(own) && /^[a-z0-9]+(?:[/-][a-z0-9]+)*$/u.test(name.slice(own.length));
+  return { url: `https://github.com/${slug}.git`, isShared, isOwn };
+}
+
+/** Why a command that talks to the remote may not run, or null. */
+function remoteRefusal(args: readonly string[], scope: GitScope): string | null {
+  const { url, isShared, isOwn } = branchRules(scope);
+  const [command, ...rest] = args;
+  const mayRead = (ref: string): boolean => {
+    const name = ref.startsWith("refs/heads/") ? ref.slice(11) : "";
+    return isOwn(name) || name === scope.defaultBranch;
+  };
+  if (command === "ls-remote") {
+    const symref = rest[0] === "--symref";
+    const ref = rest[symref ? 3 : 2] ?? "";
+    const wanted = symref ? ["--symref", "--", url, ref, "HEAD"] : ["--", url, ref];
+    return same(rest, wanted) && mayRead(ref) ? null : "not the one shape of this command";
+  }
+  if (command === "fetch") {
+    const spec = rest.at(-1) ?? "";
+    const wanted = ["--recurse-submodules=no", "--no-tags", "--force", "--", url, spec];
+    const [, source = ""] = /^\+(.+):refs\/hail\/head$/u.exec(spec) ?? [];
+    return same(rest, wanted) && mayRead(source) ? null : "not the one shape of this command";
+  }
+  const spec = rest.at(-1) ?? "";
+  const [id = "", ref = "", ...more] = spec.split(":");
+  const name = ref.startsWith("refs/heads/") ? ref.slice(11) : "";
+  // First and on its own, so that no change of the shape below can open it.
+  if (isShared(name) || isShared(ref)) return "a push to a shared branch";
+  if (!scope.writing()) return "a push before writes are open";
+  const wanted = ["--recurse-submodules=no", "--no-verify", "--atomic", "--", url, spec];
+  if (!same(rest, wanted)) return "not the one shape of this command";
+  return isFullCommitId(id) && more.length === 0 && isOwn(name)
+    ? null
+    : "a push of something else than one commit to a branch of this run";
+}
+
+/** Why the environment is not the one `GitRunner` builds, or null. */
+function envRefusal(env: ExecSpec["env"], isRemote: boolean, folder: string): string | null {
+  for (const [name, value] of Object.entries(REQUIRED)) {
+    if (env[name] !== value) return "a fixed variable is missing or changed";
+  }
+  for (const [name, value] of Object.entries(env)) {
+    const upper = name.toUpperCase();
+    if (upper.endsWith("_PROXY")) return "a proxy";
+    if (!upper.startsWith("GIT_") || name in REQUIRED || PEOPLE.test(name)) continue;
+    if (PLACES.some((place) => place === name)) {
+      if (!value.split(path.delimiter).every((place) => inside(folder, place))) {
+        return "a place outside the run's own folder";
+      }
+      continue;
+    }
+    const isHeader =
+      isRemote &&
+      (name === "GIT_CONFIG_VALUE_0"
+        ? value.startsWith("Authorization: Basic ")
+        : name in HEADER && HEADER[name as keyof typeof HEADER] === value);
+    if (!isHeader) return "a variable that is not on the list";
+  }
+  return null;
+}
+
+/** Why a process may not start, or null. Pure but for the switch in `scope`. */
+export function gitRefusal(spec: Pick<ExecSpec, "command" | "args" | "env">, scope: GitScope) {
+  if (spec.command !== "git") return "another program";
+  const fixed = spec.args.slice(0, FIXED.length);
+  const [flag, files = "", command = "", ...rest] = spec.args.slice(FIXED.length);
+  const isRemote = command === "ls-remote" || command === "fetch" || command === "push";
+  const wanted = `protocol.file.allow=${isRemote ? "never" : "user"}`;
+  if (!same(fixed, FIXED) || flag !== "-c" || files !== wanted) return "other fixed options";
+  const why = envRefusal(spec.env, isRemote, scope.folder);
+  if (why !== null) return why;
+  if (isRemote) return remoteRefusal([command, ...rest], scope);
+  if (!LOCAL.has(command)) return "a command that is not on the list";
+  if (rest.some((word) => ADDRESS.test(word))) return "an address in a local command";
+  if (rest.some((word) => PROGRAM.test(word)))
+    return "an option that names a program or a template";
+  return null;
+}
+
+/** Wraps the way git is started. A refusal throws, and is counted by its reason. */
+export function createGitGate(exec: Exec, scope: GitScope): GitGate {
+  const refused: string[] = [];
+  return {
+    refused,
+    run: async (spec) => {
+      const why = gitRefusal(spec, scope);
+      if (why === null) return exec.run(spec);
+      refused.push(`git: ${why}`);
+      throw new GateRefusedError(`the live check refused a git command: ${why}`);
+    },
+  };
+}

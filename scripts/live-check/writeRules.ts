@@ -3,6 +3,7 @@
  * not described here is refused, whatever code built it.
  */
 import { at } from "../../src/forge/github/json.js";
+import { isFullCommitId } from "../../src/util/commitId.js";
 import { OWN_PREFIX, OWN_TITLE } from "./safety.js";
 
 /** A branch or label of the tool. No other name passes, so neither the default branch nor {@link RULES_BRANCH} does. */
@@ -12,8 +13,7 @@ const ownPart = (name: string): string =>
   name.startsWith(OWN_PREFIX) ? name.slice(OWN_PREFIX.length) : "";
 
 /** A full commit id. A merge or an update without one would take whatever is there. */
-const isCommit = (value: unknown): boolean =>
-  typeof value === "string" && /^[0-9a-f]{40}$/u.test(value);
+const isCommit = (value: unknown): boolean => typeof value === "string" && isFullCommitId(value);
 
 interface WriteRule {
   readonly method: string;
@@ -121,7 +121,7 @@ const isOwnDeletion = (query: string, variables: unknown): boolean => {
     name.startsWith("refs/heads/") &&
     own(name.slice(11)) &&
     isCommit(at(variables, "expected")) &&
-    /^0{40}$/u.test(String(at(variables, "zero")))
+    /^(?:0{40}|0{64})$/u.test(String(at(variables, "zero")))
   );
 };
 
