@@ -16,6 +16,7 @@ import { parseDuration } from "../../util/duration.js";
 import { isHostProgram } from "../../util/programPath.js";
 import { agentAccounts } from "./accounts.js";
 import type { AccountMember } from "./accounts.js";
+import type { VersionProbe } from "./versionProbe.js";
 
 /** A configured agent that cannot be composed. Names the agent and the setting, never a value. */
 export class RunnerConfigError extends Error {
@@ -63,6 +64,8 @@ export interface RunnersInput {
   readonly platform: NodeJS.Platform;
   /** Starts the allow-listed commands of a `direct` agent. */
   readonly processHost: ProcessHost;
+  /** Asks a CLI for its version. Absent: no runner can be asked. */
+  readonly probe?: VersionProbe;
 }
 
 /**
@@ -191,6 +194,7 @@ export async function composeRunners(
     cli.push({
       id,
       spec: agent.local ? { ...spec, local: true } : spec,
+      ...(input.probe === undefined ? {} : { probe: input.probe }),
       ...(agent.command === undefined ? {} : { command: agent.command }),
       defaults: {
         ...(agent.model === undefined ? {} : { model: agent.model }),

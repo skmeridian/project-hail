@@ -5,11 +5,12 @@ import type {
   EffectLedger,
   EffectRecord,
   EffectStore,
+  Lease,
   Logger,
 } from "../core/types.js";
 import type { JsonValue, OnceOptions, OnceResult } from "../core/types.js";
 import { redact } from "../util/redact.js";
-import { assertMaySend } from "../util/sendCheck.js";
+import { assertMayLeave, assertMaySend, withFurtherSendCheck } from "../util/sendCheck.js";
 import { storable } from "../util/storable.js";
 import { prRefFromThreadKey } from "./types.js";
 import type { CodeHost, PrRef, RepoRef } from "./types.js";
@@ -160,8 +161,9 @@ export type SendResult<T> =
  * the same decider that guards the host's own writes.
  *
  * - `live`: `send` runs and its value is returned.
- *   The job's lease is checked first (`assertMaySend`): a job that was taken
- *   back sends nothing.
+ *   The job's checks are asked first, and once more with the mode directly
+ *   before `send` (`assertMayLeave`): a job that was taken back sends nothing,
+ *   and from then on the write counts as one that left.
  * - `shadow`: `send` does not run; `effect.would` is logged (and passed to the
  *   sink) exactly as for a guarded forge write.
  * - `off`, an undecidable mode, or a host that was never wrapped by
@@ -173,8 +175,16 @@ export async function sendWhenLive<T>(
   write: OutboundWrite,
   send: () => Promise<T>,
 ): Promise<SendResult<T>> {
-  const mode = await modeToSendIn(() => assertWritable(host, repo, write.op));
-  if (mode === "live") return { sent: true, value: await send() };
+  const decide = (): "live" | "shadow" => assertWritable(host, repo, write.op);
+  if ((await modeToSendIn(decide)) === "live") {
+    const result = await whileAllowed(decide, (mode) => mode === "live").send(async () => {
+      await assertMayLeave();
+      return send();
+    });
+    if (result.sent) return result;
+    // Not live any more. Off, or not to be decided, is thrown here.
+    decide();
+  }
   const state = guards.get(host);
   if (state !== undefined) {
     await holdBack(write.op, { repo, target: write.target, detail: write.detail }, state);
@@ -246,7 +256,11 @@ export async function leaveQueueAfterStop(
   const mode = assertWritable(host, pr.repo, op);
   const fields = { op, repo: pr.repo.slug, pr: pr.number, stop, mode };
   guards.get(host)?.deps.log.event("effect.after_stop", fields);
-  await leave(pr);
+  // A request may wait behind others: the same is asked once more right before it leaves.
+  const allowed = whileAllowed(() => assertWritable(host, pr.repo, op));
+  if ((await allowed.send(() => leave(pr))).sent) return;
+  assertWritable(host, pr.repo, op);
+  throw new TransientError(`the write mode changed during ${op}`);
 }
 
 /** {@link OnceResult}, or the statement that the effect was held back by shadow mode. */
@@ -285,6 +299,23 @@ function ledgerOf(effects: Effects): LedgerSteps | null {
 }
 
 /**
+ * Takes back an attempt that ended before anything left the host,
+ * while `lease` still holds. Never throws: when it cannot be done the row
+ * stays `attempted`, which is settled by reading.
+ */
+export async function releaseUnsent(
+  ledger: Pick<EffectLedger, "release">,
+  {
+    threadKey,
+    kind,
+    key,
+  }: { readonly threadKey: string; readonly kind: string; readonly key: string },
+  lease: Lease,
+): Promise<void> {
+  await ledger.release(threadKey, kind, key, true, lease).catch(() => false);
+}
+
+/**
  * `EffectStore.once` for a write through a guarded host, and the ONE rule
  * for what shadow mode does to the effect ledger: shadow makes the same
  * state transition as live and withholds only the outward write.
@@ -309,6 +340,11 @@ function ledgerOf(effects: Effects): LedgerSteps | null {
  * and, without a probe, is answered as `attempted` and left alone. That
  * includes one under `<key>:live`, whose plain key holds a shadow row. So a
  * flip in the middle of a write neither loses it nor sends it twice.
+ *
+ * When anything stopped the write before its first request left (a check, a
+ * read, a missing credential), the attempt is taken back under
+ * `options.lease`: nothing was sent, so nothing has to be settled. Is the lease gone, the row stays
+ * `attempted` for the next holder to settle.
  *
  * Telling a shadow row from a real one needs the ledger's `get`. With a
  * store that has only `once`/`has`/`record`, shadow records NOTHING: a row
@@ -343,15 +379,24 @@ export async function onceWhenLive<T>(
   }
 
   let heldBack = false;
+  let left = false;
   const send = async (): Promise<T> => {
     const before = modeNow();
     const inShadow = (): boolean => before === "shadow" && modeNow() === "shadow";
     let value: T;
     try {
-      value = await fn();
+      value = await withFurtherSendCheck(
+        () => Promise.resolve(),
+        fn,
+        () => {
+          left = true;
+        },
+      );
     } catch (error) {
       // Nothing can have been sent, so the failed attempt does not have to be settled.
       if (inShadow()) await ledger?.release(threadKey, kind, usedKey, true);
+      else if (!left && options?.lease !== undefined && ledger !== null)
+        await releaseUnsent(ledger, { threadKey, kind, key: usedKey }, options.lease);
       throw error;
     }
     if (isShadowed(value) || inShadow()) {
@@ -446,6 +491,44 @@ async function modeToSendIn(decide: () => "live" | "shadow"): Promise<"live" | "
   return decide();
 }
 
+/**
+ * Asks `decide` again right before each request of a write leaves, after the
+ * job's own checks (`assertMayLeave`). The write may have waited behind others
+ * for a while since the mode was decided.
+ *
+ * `sent: false` says for certain that nothing was sent, because the mode was
+ * no longer allowed by then. When an earlier request of the same write had
+ * left already, nobody knows how far it came: that is a {@link TransientError},
+ * and the attempt is settled by reading.
+ */
+function whileAllowed(decide: () => unknown, isAllowed: (mode: unknown) => boolean = () => true) {
+  const refused = new Error("the write mode changed before the request was sent");
+  let left = false;
+  const check = (): Promise<void> => {
+    try {
+      if (isAllowed(decide())) return Promise.resolve();
+    } catch {
+      // Off, or not to be decided: said again by the caller, who asks once more.
+    }
+    return Promise.reject(refused);
+  };
+  const noteLeaving = (): void => {
+    left = true;
+  };
+  return {
+    async send<T>(write: () => T | Promise<T>): Promise<SendResult<T>> {
+      try {
+        const value = await withFurtherSendCheck(check, async () => write(), noteLeaving);
+        return { sent: true, value };
+      } catch (error) {
+        if (error !== refused) throw error;
+        if (left) throw new TransientError(refused.message, { cause: error });
+        return { sent: false, shadowed: true };
+      }
+    },
+  };
+}
+
 /** Logs a write that shadow mode did not send, and tells the sink. */
 async function holdBack(
   op: string,
@@ -464,13 +547,21 @@ async function holdBack(
 function guardedWrite(op: string, send: Method, spec: Spec, state: GuardState): Method {
   return async (...args) => {
     const would = spec(...args);
-    if ((await modeToSendIn(() => decideOrRefuse(op, would.repo, state))) === "live") {
-      const sent: unknown = await send(...args);
-      if (op === PUSH_CREDENTIALS_OP && typeof sent === "object" && sent !== null) {
-        // Frozen, so the issued object cannot be given another secret afterwards.
-        issuedPushCredentials.set(Object.freeze(sent), repoKey(would.repo));
+    const decide = () => decideOrRefuse(op, would.repo, state);
+    if ((await modeToSendIn(decide)) === "live") {
+      const result = await whileAllowed(decide, (mode) => mode === "live").send(() =>
+        send(...args),
+      );
+      if (result.sent) {
+        const { value } = result;
+        if (op === PUSH_CREDENTIALS_OP && typeof value === "object" && value !== null) {
+          // Frozen, so the issued object cannot be given another secret afterwards.
+          issuedPushCredentials.set(Object.freeze(value), repoKey(would.repo));
+        }
+        return value;
       }
-      return sent;
+      // The mode left live while the write waited, and nothing was sent: held back, or refused here.
+      if (decide() === "live") throw new TransientError(`the write mode changed during ${op}`);
     }
     await holdBack(op, would, state);
     const result = would.shadow?.(state.context);
@@ -553,6 +644,7 @@ export function guardWrites(host: CodeHost, decide: WriteDecider, deps: WriteGua
   const queue = host.mergeQueue;
   const leaveQueue = queue === undefined ? undefined : (pr: PrRef) => queue.dequeue(pr);
   const state: GuardState = { forgeId: host.forgeId, decide, deps, context, leaveQueue };
+  const { writeSpacing } = host;
   const services: Record<string, object> = {};
   for (const name of Object.keys(FORGE_METHOD_ACCESS) as ServiceKey[]) {
     const service = host[name];
@@ -563,6 +655,7 @@ export function guardWrites(host: CodeHost, decide: WriteDecider, deps: WriteGua
     forgeId: host.forgeId,
     instance: host.instance,
     capabilities: host.capabilities,
+    ...(writeSpacing === undefined ? {} : { writeSpacing }),
     ...services,
   } as unknown as CodeHost;
   guards.set(guarded, state);

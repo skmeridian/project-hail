@@ -1,0 +1,1 @@
+Fixed: a GraphQL rate limit that GitHub answers with status 200 now holds back the other requests of the same kind, in this process and in every other one of the installation. Until now only the request that met it stopped, and the next one asked again.

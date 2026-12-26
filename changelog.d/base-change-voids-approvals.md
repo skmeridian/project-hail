@@ -1,0 +1,1 @@
+Changed: An approval by a person that was given before a pull request was pointed at another base branch no longer counts. Hail says once which branch it was and which it is now, and asks for a new approval. A request for changes stays

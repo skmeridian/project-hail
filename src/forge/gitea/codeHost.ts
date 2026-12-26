@@ -72,7 +72,11 @@ export function createGiteaCodeHost(options: GiteaOptions): GiteaCodeHost {
     reviews: { ...reads.reviews, ...createReviewWrites(context) },
     threads: { ...reads.threads, ...createThreadWrites(context) },
     checks: reads.checks,
-    repo: { ...reads.repo, deleteBranch: (repo, branch) => deleteBranch(context, repo, branch) },
+    repo: {
+      ...reads.repo,
+      deleteBranch: (repo, branch, expected) =>
+        deleteBranch(context, repo, branch, () => reads.repo.branchHead(repo, branch), expected),
+    },
     identity: {
       ...reads.identity,
       gitCredentials: (repo, as) => gitCredentials(context, repo, as),

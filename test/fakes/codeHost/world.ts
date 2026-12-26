@@ -17,6 +17,7 @@ import type {
 } from "../../../src/forge/types.js";
 import type {
   HostErrorKind,
+  BrokenOffJob,
   PipelineRun,
   PrRef,
   PrSize,
@@ -36,7 +37,7 @@ import type {
 
 /** Every operation of the fake, named `<service>.<method>`. Failure injection and the call log use these names. */
 export type FakeOp =
-  | `prs.${"get" | "list" | "mergeability" | "size" | "files" | "diff" | "create" | "update" | "setDraft" | "merge"}`
+  | `prs.${"get" | "list" | "mergeability" | "behindBase" | "size" | "files" | "commits" | "mergedWith" | "diff" | "create" | "update" | "setDraft" | "merge"}`
   | `comments.${"post" | "list" | "get"}`
   | `labels.${"list" | "add" | "remove" | "ensure" | "find"}`
   | `reviews.${"list" | "texts" | "dismissals" | "approve" | "approvals" | "requestReview"}`
@@ -44,12 +45,12 @@ export type FakeOp =
   | "checks.atCommit"
   | "checks.annotations"
   | "checks.requiredFor"
-  | `repo.${"stableId" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
+  | `repo.${"stableId" | "isPublic" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
   | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
-  | `ci.${"list" | "failedLog"}`
+  | `ci.${"list" | "failedLog" | "brokenOff"}`
   | "ciReruns.rerun"
   | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval"}`
   | `editHistory.${"lastEditors" | "bodyHistory" | "labelAddedAt" | "labelAppliedBy"}`;
@@ -103,6 +104,8 @@ export interface PrRecord {
   diff: string | null;
   size: PrSize | null;
   mergeability: Mergeability;
+  /** Whether the base has commits the head lacks, whatever `mergeability` says about it. */
+  behindBase: boolean;
   /** A scripted policy refusal: merge throws `not_mergeable` with this reason. */
   mergeBlock: string | null;
   reviews: Review[];
@@ -133,6 +136,8 @@ export interface RepoRecord {
   /** The immutable id, invented when the repository is added. */
   readonly id: string;
   readonly slug: string;
+  /** True until a test makes the repository private. */
+  isPublic: boolean;
   defaultBranch: string;
   readonly branches: Map<string, Sha>;
   /** Texts by `<commit>:<path>`. */
@@ -146,11 +151,15 @@ export interface RepoRecord {
   readonly requiredChecks: Map<string, RequiredChecks>;
   /** Remarks by `CheckRun.annotationsId`. */
   readonly annotations: Map<string, readonly CheckAnnotation[]>;
-  readonly commits: Map<Sha, { parents: readonly Sha[]; committedAt: string }>;
+  readonly commits: Map<
+    Sha,
+    { parents: readonly Sha[]; committedAt: string; accountIds?: readonly string[] }
+  >;
   readonly behind: Map<string, number>;
   readonly compare: Map<string, ChangedFile[]>;
   readonly pipelines: PipelineRun[];
   readonly pipelineLogs: Map<string, string>;
+  readonly brokenOffJobs: Map<string, readonly BrokenOffJob[]>;
   readonly queueBranches: Set<string>;
   nextNumber: number;
 }
@@ -164,6 +173,8 @@ export interface WorldConfig {
   readonly bot: Actor;
   readonly operator: Actor;
   readonly webhookSecret: string;
+  /** Ids of the accounts the host says may approve. For any other it does not say. */
+  readonly mayApprove: readonly string[];
 }
 
 /**
@@ -379,7 +390,8 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     files: [],
     diff: null,
     size: null,
-    mergeability: { conflicts: "none", behindBase: false, hostVerdict: "clean" },
+    mergeability: { conflicts: "none", hostVerdict: "clean" },
+    behindBase: false,
     mergeBlock: null,
     reviews: [],
     reviewEdits: new Map(),
@@ -400,6 +412,7 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
   return {
     id: `id-of-${slug.toLowerCase()}`,
     slug,
+    isPublic: true,
     defaultBranch,
     branches: new Map([[defaultBranch, head]]),
     files: new Map(),
@@ -415,6 +428,7 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
     compare: new Map(),
     pipelines: [],
     pipelineLogs: new Map(),
+    brokenOffJobs: new Map(),
     queueBranches: new Set(),
     nextNumber: 1,
   };

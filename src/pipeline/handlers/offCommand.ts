@@ -3,14 +3,15 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { TransientError, isLeaseNotHeld } from "../../core/types.js";
 import type { HandlerContext, NewJob } from "../../core/types.js";
 import type { Comment } from "../../forge/types.js";
-import { isStopOf } from "../consent/index.js";
+import { commentOfStop, isStopOf } from "../consent/index.js";
 import { tagHint } from "../notices.js";
 
 import { accountOf, readPr } from "./common.js";
 import type { Scope } from "./common.js";
 import { refuse } from "./commandAct.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone } from "./effect.js";
+import { isDone, isShadowRow } from "./effect.js";
+import { commentJob } from "./newComments.js";
 import { readConsentOrRetry } from "./post.js";
 import { standDown } from "./route.js";
 import { UNSURE_STOP, activeStops, offSaidAt, placeStop, stopsDue } from "./stops.js";
@@ -20,6 +21,8 @@ import type { DueStop } from "./stops.js";
 export const OFF_ANSWER_EFFECT = "command.off-answer";
 /** Effect kind: the pull request was opted in when the `off` ended that, so an answer is due. Key as for the answer. */
 export const OFF_ANSWER_DUE_EFFECT = "command.off-answer-due";
+/** Effect kind: no answer comes any more, because the opt-in itself was gone when the `off` was handled. Key as for the answer. */
+export const OFF_ANSWER_VOID_EFFECT = "command.off-answer-void";
 /** How often the answer is tried again, a minute apart, after the stop itself is done. */
 const ANSWER_TRIES = 10;
 const ANSWER_RETRY_MS = 60_000;
@@ -114,6 +117,13 @@ async function answer(act: OffAct, unsure: boolean): Promise<NewJob[]> {
   }
 }
 
+/** Closes an answer that is due and not given. */
+async function voidAnswer({ deps, threadKey, off }: OffAct): Promise<void> {
+  const key = answerKey(off.commentId, off.saidAt);
+  if ((await deps.effects.get(threadKey, OFF_ANSWER_DUE_EFFECT, key)) === null) return;
+  await deps.effects.record(threadKey, OFF_ANSWER_VOID_EFFECT, key, {});
+}
+
 /**
  * Puts an `off` on record before anything else. Consent reads it from then
  * on, so nothing is written after it, and it stands without its comment.
@@ -150,7 +160,10 @@ export async function endAfterOff(
   const head = (await deps.threads.get(threadKey))?.headSha ?? null;
   const left = stoodDown ? [] : await standDown(deps, threadKey, "consent-off", head);
   const unsure = stops.some(({ reason }) => reason === UNSURE_STOP);
-  const again = consent.reason === "opted-out" ? await answer(act, unsure) : [];
+  const answered = consent.reason === "opted-out";
+  const again = answered ? await answer(act, unsure) : [];
+  // Without an opt-in nobody waits for the answer, and it must not stay due for ever.
+  if (!answered) await voidAnswer(act);
   ctx.log.event("command.done", { ran: "off", follow_ups: left.length + again.length });
   const summary = "consent was withdrawn by command";
   return { kind: "done", summary, reason: "consent-off", followUps: [...left, ...again] };
@@ -196,28 +209,83 @@ export async function resumeOff(
   commentId: string,
   withdrawn: boolean,
 ): Promise<OutcomeWithFollowUps | null> {
-  const off = await recordedOff(deps, scope, threadKey, commentId);
-  if (off === null) return null;
-  const key = answerKey(commentId, off.saidAt);
-  const due = (await deps.effects.get(threadKey, OFF_ANSWER_DUE_EFFECT, key)) !== null;
-  const told = await isDone(deps, scope, { threadKey, kind: OFF_ANSWER_EFFECT, key });
-  if ((await deps.optIns.get(threadKey)) === null && (told || !due)) return null;
+  const off = (await recordedOffs(deps, scope, threadKey)).find(
+    (recorded) => recorded.commentId === commentId,
+  );
+  if (off === undefined || !(await isUnfinished(deps, scope, threadKey, off))) return null;
   if ((await readPr(scope))?.state !== "open") return null;
   const act: OffAct = { deps, ctx, scope, threadKey, off };
   return endAfterOff(act, { standing: withdrawn, stoodDown: withdrawn });
 }
 
-/** The `off` of a comment as Hail recorded it: a stop in force, or the consent module's own record. */
-async function recordedOff(
+/** What reading the recorded `off`s of a pull request needs to know about its repository. */
+type OffScope = Pick<Scope, "host" | "repo" | "settings">;
+
+/** The `off`s in force as Hail recorded them: the stops, and the consent module's own record. */
+async function recordedOffs(
   deps: HandlerDeps,
-  { settings }: Scope,
+  { settings }: OffScope,
   threadKey: string,
-  commentId: string,
-): Promise<SaidOff | null> {
-  const stop = (await activeStops(deps, threadKey)).find(({ id }) => isStopOf(id, commentId));
-  if (stop !== undefined) return { commentId, login: stop.placedBy.login, saidAt: stop.saidAt };
-  if (settings.consent.mode !== "command") return null;
+): Promise<RecordedOff[]> {
+  const found = (await activeStops(deps, threadKey)).map(({ id, placedBy, saidAt }) => ({
+    ...{ commentId: commentOfStop(id), login: placedBy.login, accountId: placedBy.id, saidAt },
+  }));
+  if (settings.consent.mode !== "command") return found;
   const { record } = await deps.commandConsent.get(threadKey);
-  if (record?.state !== "off" || record.commentId !== commentId) return null;
-  return { commentId, login: record.by, saidAt: new Date(record.at) };
+  if (record?.state !== "off") return found;
+  const { commentId, by: login, byId: accountId, at } = record;
+  return [...found, { commentId, login, accountId, saidAt: new Date(at) }];
+}
+
+/**
+ * Whether the work of an `off` is not done: the opt-in is still open, or the
+ * answer is due and was not given. An answer that shadow mode held back is
+ * not made up for later, nor one that was closed because the opt-in was gone.
+ */
+async function isUnfinished(
+  deps: HandlerDeps,
+  scope: OffScope,
+  threadKey: string,
+  { commentId, saidAt }: SaidOff,
+): Promise<boolean> {
+  if ((await deps.optIns.get(threadKey)) !== null) return true;
+  const key = answerKey(commentId, saidAt);
+  if ((await deps.effects.get(threadKey, OFF_ANSWER_DUE_EFFECT, key)) === null) return false;
+  if ((await deps.effects.get(threadKey, OFF_ANSWER_VOID_EFFECT, key)) !== null) return false;
+  if (await isDone(deps, scope, { threadKey, kind: OFF_ANSWER_EFFECT, key })) return false;
+  return !isShadowRow(await deps.effects.get(threadKey, OFF_ANSWER_EFFECT, key));
+}
+
+/** An `off` on record, with the account that said it. */
+export interface RecordedOff extends SaidOff {
+  /** Empty when the code host named none. */
+  readonly accountId: string;
+}
+
+/**
+ * An `off` in force whose work was lost: its job is gone, or ended without
+ * the answer. Reads the database only. For the scheduled look alone, which
+ * has made sure that no job of the pull request is on its way.
+ */
+export async function unfinishedOff(
+  deps: HandlerDeps,
+  scope: OffScope,
+  threadKey: string,
+): Promise<RecordedOff | null> {
+  for (const off of await recordedOffs(deps, scope, threadKey)) {
+    if (await isUnfinished(deps, scope, threadKey, off)) return off;
+  }
+  return null;
+}
+
+/**
+ * The job that finishes such an `off` ({@link resumeOff}): the one its comment
+ * made, under the same key. It tries the answer once, not for ten minutes
+ * again: the next look comes back to it.
+ */
+export function finishOffJob(scope: OffScope, threadKey: string, off: RecordedOff): NewJob {
+  const { commentId: id, login, accountId } = off;
+  const author = { login, ...(accountId === "" ? {} : { id: accountId }) };
+  const { payload, ...job } = commentJob(scope, threadKey, { id, author });
+  return { ...job, payload: { ...payload, answerTries: ANSWER_TRIES - 1 } };
 }

@@ -9,5 +9,5 @@
     "test/core/usage.test.ts",
     "test/cli/compose/agentStep.dbtest.ts"
   ],
-  "limits": "The review handler reserves and settles budgets through the worker's composition, tested with a scripted agent. No real run was ever charged. A run that is still going counts with its estimate, so a pause can open earlier than the real spend asks for."
+  "limits": "The review handler reserves and settles budgets through the worker's composition, tested with a scripted agent. A run that is still going counts with its estimate, so a pause can open earlier than the real spend asks for."
 }

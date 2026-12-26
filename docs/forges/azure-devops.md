@@ -161,7 +161,7 @@ Every write reads the current state first and writes only the difference, so a r
 | Request a reviewer         | `PUT .../pullRequests/{id}/reviewers/{reviewerId}`       | `vote: 0`, `id`                                                                                                |
 | Add a label                | `POST .../pullRequests/{id}/labels`                      | `name`                                                                                                         |
 | Remove a label             | `DELETE .../pullRequests/{id}/labels/{name}`             |                                                                                                                |
-| Delete a branch            | `POST git/repositories/{repo}/refs`                      | `[{ name, oldObjectId: <head just read>, newObjectId: 000…0 }]`                                                |
+| Delete a branch            | `POST git/repositories/{repo}/refs`                      | `[{ name, oldObjectId: <the expected commit>, newObjectId: 000…0 }]`                                           |
 | Publish a status           | `POST .../pullRequests/{id}/statuses`                    | `state`, `description`, `context { name, genre }`, `iterationId`                                               |
 
 ### Completing a pull request
@@ -171,7 +171,7 @@ Completion is the most guarded write, and the service performs it asynchronously
 1. Read the pull request. If it is already completed at the expected head, return (idempotent). If it is not open, refuse with `not_mergeable`. If its `lastMergeSourceCommit` is not the expected head, or is not reported, refuse with `head_moved`. Nothing is written.
 2. Send the completion, naming `lastMergeSourceCommit` so the service can compare it as well.
 3. If the service refuses (400 or 409), read the pull request again: a moved head is `head_moved`, a completion that happened anyway is success, anything else is `not_mergeable`.
-4. Otherwise read back, a bounded number of times, until the pull request is completed (success, with `lastMergeCommit` as the merge commit), reports `conflicts` (`conflict`), `rejectedByPolicy` or `failure` (`not_mergeable`), or is still queued (`transient`; the retried job starts again at step 1 and never re-sends blindly).
+4. Otherwise read back, a bounded number of times, until the pull request is completed (success, with `lastMergeCommit` as the merge commit), reports `conflicts` (`conflict`), `rejectedByPolicy` or `failure` (`not_mergeable`), or is still queued (`transient`; the retried job starts again at step 1 and never re-sends blindly). An error of that read never counts as the answer to the merge: the outcome stays unknown, and the merge step reads the pull request again.
 
 The capability is declared `mergeHeadGuard: emulated`. The 7.1 reference defines `lastMergeSourceCommit` and the completion status but shows no completion example and does not state what the service answers to a stale commit, so Hail does not rely on the service refusing; the pre-read and the read-back are what enforce the guard. This is the first thing to verify against a live instance.
 
@@ -188,7 +188,7 @@ Merge methods map to `mergeStrategy`: `squash` to `squash`, `merge` to `noFastFo
 - **Approving** casts the bot's vote and, when a body is given, posts it as a comment afterwards (a vote carries no text). With an expected head the adapter re-reads the head first and refuses with `head_moved`; the service does not bind the vote. An existing positive vote by the bot makes the call a no-op.
 - **Requesting reviewers** takes identity ids; the adapter cannot turn a sign-in name into an id. A reviewer already on the pull request is skipped, because adding one again would reset their vote.
 - **Labels** are created by the service on first use, so `ensure` has nothing to do and answers `exists`.
-- **Branch deletion** updates the ref from the commit just read to the zero id, so a branch that moved in between is not deleted. A branch that is already gone is not an error.
+- **Branch deletion** updates the ref from the expected commit to the zero id, so a branch that moved is not deleted. A branch that is already gone is not an error.
 - **Publishing a status** (`extras.publishStatus`) ties the status to the newest iteration, and only if that iteration's source commit is the expected head. A later push leaves the status behind as stale instead of letting it vouch for a commit it never saw. A branch policy of type "status" can then require `hail/gate` or `hail/review`.
 - **Draft flag and retargeting.** The reference lists the updatable properties and says others may be silently ignored; `isDraft` is not on the list. The adapter checks the answer and reports `unsupported` when the flag or the target did not change.
 - **Enum values in requests.** The adapter sends enum names (`closed`, `text`, `fixed`) as the reference defines them. The reference's own request samples send numbers. Unverified that names are accepted in requests.

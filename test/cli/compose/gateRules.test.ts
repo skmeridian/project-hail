@@ -90,10 +90,13 @@ describe("rulesRead", () => {
 
 describe("gateRules", () => {
   it("holds the merge for a commit without a sign-off, and when the commits cannot be read", () => {
-    const signed = `Add\n\nSigned-off-by: Alice <${["alice", "users.example"].join("@")}>`;
+    const alice = ["alice", "users.example"].join("@");
+    const signed = `Add\n\nSigned-off-by: Alice <${alice}>`;
     const of = (commits: Readable<readonly RuleCommit[]>) =>
       against(rulesOf({ rules: { "commit-signoff": "required" } }, [], commits));
-    const commit = (message: string, own = false) => ({ sha: HEAD, message, parents: 1, own });
+    const commit = (message: string, own = false) => ({
+      ...{ sha: HEAD, message, parents: 1, emails: [alice], own },
+    });
     assert.deepEqual(of(readable([commit(signed), commit("Fix the widget", true)])), []);
     assert.deepEqual(of(readable([commit("Fix the widget")])), ["rule-commit-signoff"]);
     assert.equal(of(unreadable("unreadable", "truncated")).length, 1);

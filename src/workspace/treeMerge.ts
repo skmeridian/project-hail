@@ -16,6 +16,8 @@ export interface TreeMerge {
   readonly tree: string;
   /** Empty for a clean merge. */
   readonly conflictedPaths: readonly string[];
+  /** What git says about each conflict, such as a file one side deleted. Untrusted: it names paths. */
+  readonly account: readonly string[];
 }
 
 /** What a merge is made of. */
@@ -52,15 +54,32 @@ export async function mergeTrees(
     const at = { ...local, cwd: dir, workTree: dir, hostWorkTree: true as const };
     if (attributesFrom !== null) await writeAttributes(git, local, dir, attributesFrom);
     const result = await git.run(
-      ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs],
+      ["merge-tree", "--write-tree", "--name-only", "--messages", "-z", ours, theirs],
       { ...at, okExitCodes: [0, 1] },
     );
-    const [tree = "", ...conflicted] = splitOutput(result.stdout, "nul");
+    // The tree and the conflicted files, an empty field, then the messages.
+    const fields = result.stdout.split("\0");
+    const end = fields.indexOf("", 1);
+    const [tree = "", ...conflicted] = end === -1 ? fields : fields.slice(0, end);
     if (tree === "" || (result.exitCode === 0) !== (conflicted.length === 0)) {
       throw new Error("git gave no answer to a merge");
     }
-    return { tree, conflictedPaths: [...new Set(conflicted)] };
+    const account = conflicted.length === 0 ? [] : conflictMessages(fields.slice(end + 1));
+    return { tree, conflictedPaths: [...new Set(conflicted)], account };
   });
+}
+
+/** Each message is a number of paths, those paths, a kind and a text. Only conflicts are kept. */
+function conflictMessages(fields: readonly string[]): string[] {
+  const found: string[] = [];
+  for (let at = 0; at < fields.length;) {
+    const kind = at + 1 + Number(fields[at] === "" ? Number.NaN : fields[at]);
+    const text = fields[kind + 1];
+    if (text === undefined) break;
+    if (fields[kind]?.startsWith("CONFLICT") === true) found.push(text.trim());
+    at = kind + 2;
+  }
+  return found;
 }
 
 /** Writes every `.gitattributes` file of a commit into `dir`, at its own place. */

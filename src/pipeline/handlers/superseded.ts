@@ -7,11 +7,18 @@ import { createHash } from "node:crypto";
 
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { JsonObject, VerdictRecord } from "../../core/types.js";
+import { tagHint } from "../notices.js";
 import type { NoticeContext } from "../notices.js";
 import type { DataBlock } from "../prompts.js";
 import type { Finding } from "../types.js";
 import type { BaseChanges } from "./ports.js";
-import { SUPERSEDED_CATEGORY, isSuperseded, stopNotice, stopWith } from "./shared.js";
+import {
+  INTERNAL_SOURCE,
+  SUPERSEDED_CATEGORY,
+  isSuperseded,
+  stopNotice,
+  stopWith,
+} from "./shared.js";
 
 /** Cap on the list of files, in characters: the one part no setting bounds. */
 const MAX_LIST_CHARS = 4_000;
@@ -28,7 +35,7 @@ The base branch changed some of the same files after this branch left it. "Chang
 Judge whether the base already does what this pull request sets out to do, also when it does so in another way. If it does, report exactly one finding with category \`${SUPERSEDED_CATEGORY}\` and severity \`MAJOR\`, with the base's file and line that does it, and say what of this change would still be needed. If the change is still needed, report nothing about this. If you cannot tell, say so in the summary. Review the change itself as usual.`;
 
 /** What the base did to the same files, as one short id: equal ids are the same question. */
-function questionId(changes: BaseChanges): string {
+export function questionId(changes: BaseChanges): string {
   const { mergeBase, files } = changes;
   const what = files.map(({ path, blob }) => [path, blob]);
   return createHash("sha256")
@@ -40,13 +47,40 @@ function questionId(changes: BaseChanges): string {
 /** The member of a verdict's `detail` that says the change is still needed, given what the base did: a {@link questionId}. */
 const STILL_NEEDED_DETAIL = "stillNeededGiven";
 
-/** What a verdict records about the question: its id when it was asked and the base does not do the change's work yet. */
+/** The same member of a verdict that found the change superseded. */
+const SUPERSEDED_DETAIL = "supersededGiven";
+
+/** What a verdict records about the question: how it was answered, and for what state of the base's files. */
 export function stillNeededDetail(
   asked: BaseChanges | null,
   findings: readonly Finding[],
 ): JsonObject {
-  if (asked === null || findings.some(isSuperseded)) return {};
-  return { [STILL_NEEDED_DETAIL]: questionId(asked) };
+  if (asked === null) return {};
+  const member = findings.some(isSuperseded) ? SUPERSEDED_DETAIL : STILL_NEEDED_DETAIL;
+  return { [member]: questionId(asked) };
+}
+
+/** The question a review answered with "superseded", or null when it did not. */
+export function supersededQuestion({ detail }: Pick<VerdictRecord, "detail">): string | null {
+  const question = detail[SUPERSEDED_DETAIL];
+  return typeof question === "string" ? question : null;
+}
+
+/**
+ * How many reviews of the pull request's commit `headSha` found the change
+ * superseded before `record` was made, or so far. Whatever base they were
+ * made on: so a repeated job counts the same after a change of the base. Pure.
+ */
+export function supersededBefore(
+  history: readonly VerdictRecord[],
+  headSha: string,
+  record?: VerdictRecord,
+): number {
+  const earlier = record === undefined ? history : history.slice(0, history.indexOf(record));
+  return earlier.filter(
+    (row) =>
+      row.source === INTERNAL_SOURCE && row.headSha === headSha && supersededQuestion(row) !== null,
+  ).length;
 }
 
 /** Whether an earlier review answered this very question with "still needed". A later round does not pay for it again. */
@@ -114,7 +148,7 @@ export function withUnknownBaseNote(summary: string): string {
 }
 
 /** The stop when the review says the base already does what the change is for. */
-export function supersededStop(at: NoticeContext): OutcomeWithFollowUps {
+export function supersededStop(at: NoticeContext, reviewTag: string): OutcomeWithFollowUps {
   const notice = stopNotice(
     "gate-blocked",
     at,
@@ -125,7 +159,8 @@ export function supersededStop(at: NoticeContext): OutcomeWithFollowUps {
     },
     [
       "Close the pull request if it is no longer needed.",
-      "If it is still needed, merge the base branch into it. Hail then reviews it again, against the base as it is now.",
+      `If it is still needed, comment ${tagHint(reviewTag)}. Hail then reviews this commit again without asking whether it is needed, and that review counts. It is asked again only when the base branch changes these files once more.`,
+      "Or merge the base branch into it. Hail then reviews the new commit against the base as it is now.",
     ],
   );
   return stopWith(notice, "the change may be superseded; a person decides");

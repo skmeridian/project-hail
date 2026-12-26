@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   failingChecksAt,
-  failingQueueChecks,
+  queueChecksAt,
   requiredChecksOf,
 } from "../../../src/cli/compose/requiredChecks.js";
 import type { CheckRun, CodeHost } from "../../../src/forge/types.js";
@@ -106,7 +106,7 @@ describe("the required checks that fail at a head", () => {
 describe("the checks that failed on the commit of a merge queue", () => {
   const BATCH = "b".repeat(40);
   const at = (...runs: CheckRun[]) =>
-    failingQueueChecks(
+    queueChecksAt(
       hostWith(() => Promise.resolve(runs)),
       repo,
       pull.ref.repo,
@@ -114,12 +114,13 @@ describe("the checks that failed on the commit of a merge queue", () => {
       "main",
     );
   const batch = (over: Partial<CheckRun> = {}): CheckRun => run({ headSha: BATCH, ...over });
-  const names = async (...runs: CheckRun[]) => (await at(...runs)).map(({ name }) => name);
+  const names = async (...runs: CheckRun[]) => (await at(...runs)).failed.map(({ name }) => name);
 
   it("are the required ones where one of them failed", async () => {
-    assert.deepEqual(await at(batch(), batch({ name: "optional" })), [
-      { name: "unit", pipelineId: "77", url: "https://ci.example.test/77" },
-    ]);
+    assert.deepEqual(await at(batch(), batch({ name: "optional" })), {
+      running: false,
+      failed: [{ name: "unit", pipelineId: "77", url: "https://ci.example.test/77" }],
+    });
   });
 
   it("include what the host requires, and leave none out when its rules are not all known", async () => {
@@ -128,8 +129,8 @@ describe("the checks that failed on the commit of a merge queue", () => {
     const seen = async (requiredFor: () => Promise<unknown>) => {
       const atCommit = () => Promise.resolve(checks);
       const host = { checks: { atCommit, requiredFor } } as unknown as Pick<CodeHost, "checks">;
-      const found = await failingQueueChecks(host, repo, pull.ref.repo, BATCH, "main");
-      return found.map(({ name }) => name).sort();
+      const found = await queueChecksAt(host, repo, pull.ref.repo, BATCH, "main");
+      return found.failed.map(({ name }) => name).sort();
     };
     const all = ["e2e", "optional", "unit"];
     const unread = { rules: [], mayBypass: null };
@@ -151,6 +152,12 @@ describe("the checks that failed on the commit of a merge queue", () => {
     assert.deepEqual(found, ["e2e", "docs"]);
   });
 
+  it("say whether one still runs, and name one that ran out of time", async () => {
+    const running: CheckRun = { name: "e2e", status: "in_progress", headSha: BATCH };
+    const seen = await at(batch({ conclusion: "timed_out" }), running);
+    assert.deepEqual([seen.running, seen.failed[0]?.name], [true, "unit"]);
+  });
+
   it("do not include a cancelled one, required or not", async () => {
     assert.deepEqual(await names(batch({ conclusion: "cancelled" })), []);
   });
@@ -158,5 +165,26 @@ describe("the checks that failed on the commit of a merge queue", () => {
   it("are not known when nothing reported there", async () => {
     await assert.rejects(at(), /no check reported/u);
     await assert.rejects(at(run()), /no check reported/u, "a result for another commit");
+  });
+});
+
+describe("the branch whose workflow files say which checks count", () => {
+  it("is the base when it is listed, and otherwise the default branch", async () => {
+    const listed = { ...repo, merge: { ...repo.merge, base_branches: ["release/1"] } };
+    const asked: unknown[] = [];
+    const host = {
+      checks: {
+        atCommit: (_repo: unknown, sha: string, options: unknown) => {
+          asked.push(options);
+          return Promise.resolve([run({ headSha: sha })]);
+        },
+      },
+    } as unknown as Pick<CodeHost, "checks">;
+    for (const baseBranch of ["release/1", "Release/1", "feature/one"]) {
+      await failingChecksAt(host, listed, { ...pull, baseBranch });
+      await queueChecksAt(host, listed, pull.ref.repo, HEAD, baseBranch);
+    }
+    const own = { baseBranch: "release/1" };
+    assert.deepEqual(asked, [own, own, {}, {}, {}, {}]);
   });
 });

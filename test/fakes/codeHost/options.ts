@@ -30,6 +30,8 @@ export interface FakeCodeHostOptions {
   readonly botId?: string;
   readonly operatorLogin?: string;
   readonly webhookSecret?: string;
+  /** Ids of the accounts the host says may approve. */
+  readonly mayApprove?: readonly string[];
   /** Clone URL of every repository, for tests over a real git repository. */
   readonly cloneUrl?: string;
   /** What the forge says about accounts. Without it the host has no such service. */

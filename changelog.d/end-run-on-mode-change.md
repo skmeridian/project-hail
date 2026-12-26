@@ -1,0 +1,1 @@
+Changed: **Behaviour change:** when a repository is set to `off` or to `shadow`, or is taken out of the configuration file, a running worker ends the agents that work on it within seconds instead of letting them finish. What they used is counted.

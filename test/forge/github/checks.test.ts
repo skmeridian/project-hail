@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { latestCheckRuns } from "../../../src/forge/github/checks.js";
-import { HostError } from "../../../src/forge/types.js";
+import { HostError, isHostError } from "../../../src/forge/types.js";
 import { setup } from "./hostSetup.js";
 import { BASE, HEAD, R, checkRunJson, page, pr, repo } from "./restFixtures.js";
 import { data } from "./stubTransport.js";
@@ -54,6 +54,27 @@ describe("GitHub checks: which run is current", () => {
   });
 });
 
+it("GitHub checks: says when a run waits for its environment, and not of any other unfinished run", async () => {
+  const { transport, host } = setup();
+  const open = { conclusion: null, started_at: null, completed_at: null };
+  const names = ["waiting", "queued", "in_progress"];
+  transport
+    .on("GET", /check-runs/u, {
+      json: runs(names.map((status, id) => checkRunJson({ ...open, id, name: status, status }))),
+    })
+    .on("GET", /statuses/u, { json: [] })
+    .on("GET", /actions\/runs/u, { json: workflowRuns([]) });
+  const checks = await host.checks.atCommit(repo, HEAD);
+  assert.deepEqual(
+    checks.map(({ name, status, awaitsPerson }) => [name, status, awaitsPerson]),
+    [
+      ["waiting", "queued", true],
+      ["queued", "queued", undefined],
+      ["in_progress", "in_progress", undefined],
+    ],
+  );
+});
+
 describe("GitHub checks: workflow identity at a commit", () => {
   const two = [
     checkRunJson({ id: 1, name: "build", app: ACTIONS, check_suite: { id: 500 } }),
@@ -101,26 +122,39 @@ describe("GitHub checks: workflow identity at a commit", () => {
     ]);
   });
 
-  it("unbinds a check whose workflow file was edited since the given base", async () => {
-    const { transport, host } = setup();
-    const asked: unknown[] = [];
-    const other = "d".repeat(40);
-    transport
-      .on("GET", /check-runs/u, { json: runs([two[0]]) })
-      .on("GET", /statuses/u, { json: [] })
-      .on("GET", /actions\/runs/u, {
-        json: workflowRuns([{ id: 900, check_suite_id: 500, run_attempt: 1, path: CI }]),
-      })
-      .on("GET", /\/compare\//u, new HostError("not_found", "no common history", 404))
-      .onGraphql("object(expression", blobs([CI], [], asked));
-    const [check] = await host.checks.atCommit(repo, HEAD, { baseSha: other });
+  it("compares with the branch the caller names, as it is now, and never falls back", async () => {
+    const release = "d".repeat(40);
+    const read = async (tip: string | null, changed: string[]) => {
+      const { transport, host } = setup();
+      const asked: unknown[] = [];
+      const refs: unknown[] = [];
+      transport
+        .on("GET", /check-runs/u, { json: runs([two[0]]) })
+        .on("GET", /statuses/u, { json: [] })
+        .on("GET", /actions\/runs/u, {
+          json: workflowRuns([{ id: 900, check_suite_id: 500, run_attempt: 1, path: CI }]),
+        })
+        .on("GET", /\/compare\//u, new HostError("not_found", "no common history", 404))
+        .onGraphql("ref(qualifiedName", ({ ref }) => {
+          refs.push(ref);
+          return data({ repository: { ref: tip === null ? null : { target: { oid: tip } } } });
+        })
+        .onGraphql("object(expression", blobs(changed, [], asked));
+      const checks = await host.checks.atCommit(repo, HEAD, { baseBranch: "release/1" });
+      return { check: checks[0], asked, refs };
+    };
     const withheldSourceId = `app:15:workflow:${CI}`;
-    assert.deepEqual(check?.otherWorkflow, { withheldSourceId, path: CI }, "the side is not known");
-    // The file exists on the base, but the pull request's copy is what ran.
-    assert.equal(check?.workflowMatchesBase, false);
-    assert.equal(check?.sourceId, undefined);
-    assert.deepEqual(asked, [[`${HEAD}:${CI}`, `${other}:${CI}`]]);
-    await assert.rejects(host.checks.atCommit(repo, HEAD, { baseSha: "main" }), HostError);
+    const same = await read(release, []);
+    assert.equal(same.check?.sourceId, withheldSourceId);
+    assert.deepEqual(same.refs, ["refs/heads/release/1"]);
+    assert.deepEqual(same.asked, [[`${HEAD}:${CI}`, `${release}:${CI}`]]);
+
+    const { check } = await read(release, [CI]);
+    const other = { withheldSourceId, path: CI, branch: "release/1" };
+    assert.deepEqual(check?.otherWorkflow, other, "the side is not known");
+    assert.deepEqual([check?.workflowMatchesBase, check?.sourceId], [false, undefined]);
+
+    await assert.rejects(read(null, []), (err) => isHostError(err, "not_found"));
   });
 
   it("says which side changed a workflow file that is not the default branch's", async () => {
@@ -302,6 +336,16 @@ describe("GitHub checks: workflow identity at a pull request head", () => {
       checks.map((check) => check.status),
       ["queued"],
     );
+  });
+
+  it("says when a run waits for its environment", async () => {
+    const { transport, host } = setup();
+    const open = { conclusion: null, startedAt: null, completedAt: null };
+    transport
+      .onGraphql("statusCheckRollup", () => rollup([node(8, CI, { ...open, status: "WAITING" })]))
+      .onGraphql("object(expression", blobs());
+    const { checks } = await host.checks.atPullRequestHead(pr);
+    assert.deepEqual([checks[0]?.status, checks[0]?.awaitsPerson], ["queued", true]);
   });
 });
 

@@ -84,6 +84,8 @@ export interface ChecksInput {
    * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
+  /** On a `pending` verdict: a required check does not start before somebody allows it. */
+  readonly awaitsPerson?: true;
   /**
    * With `required-unbound`: each required check that names no producer, and
    * the ids that reported a result under its name at this commit. Names and
@@ -97,15 +99,17 @@ export interface ChecksInput {
   readonly unread?: readonly UnreadRules[];
   /**
    * With `checks-other-workflow`: the workflow files the branch holds in
-   * another version than the default branch has now, and why. `outdated`: only that
+   * another version than the compared branch has now, and why. `outdated`: only that
    * branch changed them, and the pull request goes into it. `changed`: the
    * pull request changes one of them. `differs`: neither is known.
    */
   readonly otherWorkflow?: {
     /** Untrusted text. */
     readonly paths: readonly string[];
-    /** The default branch. */
+    /** The branch they were compared with. */
     readonly branch?: string;
+    /** Whether that is the branch the pull request goes into. If not, it is the default branch. */
+    readonly ownBase: boolean;
     readonly why: "outdated" | "changed" | "differs";
   };
   /** With `required-workflow` and `unknown-rule`: the rules. The names are untrusted text. */
@@ -192,6 +196,8 @@ export interface GateInputs {
    * it counts, because a role could not be read.
    */
   readonly newComments: Readable<boolean | "role-unread">;
+  /** The external reviewers are past their time or said that they cannot answer now (`isLate`). */
+  readonly externalLate?: boolean;
   /**
    * The wait already on record for this thread and head, from the wait
    * store: which blocker reason it is waiting on and since when. Null or
@@ -252,6 +258,8 @@ export interface GateInputs {
    * again never moves the expiry. Null or absent: measured from the snapshot.
    */
   readonly headSince?: Date | null;
+  /** The end of a pause that ends by itself and holds, or held, the external review up. Null or absent: none does. */
+  readonly externalPausedUntil?: Date | null;
 }
 
 /**

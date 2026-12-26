@@ -60,7 +60,7 @@ describe("ownershipWriteFence", () => {
     const now = new Date("2026-03-01T12:00:00Z");
     const decision = decideAfterError(new OwnershipLostError("r"), {
       attempt: 1,
-      createdAt: now,
+      ageFrom: now,
       now,
     });
     assert.equal(decision.action, "requeue");

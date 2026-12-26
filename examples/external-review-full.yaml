@@ -3,8 +3,8 @@
 # WORKS TODAY: this file loads, and `hail config check` has nothing against it but
 # the choice that `workspace` below leaves to you.
 # DOES NOT WORK YET: Hail is pre-alpha. The worker reads reviewers in shadow
-# mode only, so none is asked for real. Rotating reviewers, and an agent
-# that Hail runs itself as a reviewer, have no setting yet. See docs/status.md.
+# mode only, so none is asked for real. An agent that
+# Hail runs itself: external-review-agent.yaml. Taking turns: external-review-rotation.yaml. See docs/status.md.
 #
 # All accounts, phrases and check names are invented placeholders. What each
 # setting does is in docs/reviewers.md (Full setup).

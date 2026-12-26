@@ -83,7 +83,10 @@ const NOBODY: Readonly<Record<string, string>> = {
   "merge-queued": "It is in the merge queue.",
   "merge-shadowed": "Hail would have merged it. In shadow mode it did not.",
   "merge-turn": "Another pull request for the same base branch was ready first and goes first.",
+  "merge-turn-over": "It held others back for too long, so the next pull request goes first.",
   "mergeability-unknown": "The code host is still computing whether it can be merged.",
+  "merge-waited": "The merge had to wait behind other requests, so Hail checks everything again.",
+  "merge-waited-often": "The merge had to wait too long behind other requests each time.",
   merged: "It was merged.",
   "new-comments": "New comments came, and Hail reads them before it goes on.",
   "no-change": "The fixer changed nothing.",
@@ -138,10 +141,13 @@ const NOBODY: Readonly<Record<string, string>> = {
   "stage-off": "This step is switched off for the repository.",
   stale: "The security result is for an older commit. Hail needs a new one.",
   superseded: "Newer work took its place.",
+  "update-already-shadowed": "The update of this commit was already made in shadow mode.",
   "update-shadowed": "Hail would have updated the branch. In shadow mode it pushes nothing.",
   "vulns-within-policy-pending": "Hail waits for the search for known security problems.",
   "work-was-lost": "Hail found a pull request without any work and planned it again.",
   "worker-shutdown": "The worker was stopped. The work goes back into the queue.",
+  "write-not-visible-yet":
+    "Hail does not know whether something it sent to the code host, such as a comment, arrived. It looks again before it sends it once more.",
   "wrong-start-head": "A new commit arrived during the fix, so it was not used.",
 };
 
@@ -152,17 +158,26 @@ const AUTHOR: Readonly<Record<string, string>> = {
   "changes-requested": "A person asked for changes in a review.",
   "checks-failed": "A required check failed.",
   "checks-other-workflow":
-    "The branch holds another version of a required check's workflow file than the default branch has now.",
+    "The branch holds another version of a required check's workflow file than the branch Hail compares it with.",
   "checks-red": "A required check failed.",
   "checks-workflow-differs":
-    "The branch holds another version of a required check's workflow file than the default branch has now.",
+    "The branch holds another version of a required check's workflow file than the branch Hail compares it with.",
   "checks-workflow-outdated":
-    "The default branch changed the workflow file of a required check. The branch needs an update.",
+    "The base branch changed the workflow file of a required check. The branch needs an update.",
   closed: "The pull request is closed.",
   "commits-not-signed": "The code host wants signed commits, and some are not signed.",
   conflict: "The branch conflicts with its base branch.",
   draft: "The pull request is still a draft.",
   "fork-head": "The branch is in a fork, and Hail never pushes to a fork.",
+  "branch-rule-refused": "The code host refused the push: a rule for the branch does not allow it.",
+  "email-push-refused":
+    "The code host refuses the e-mail address the commits are made with. The bot needs one it accepts.",
+  "secret-push-refused":
+    "The code host found something that looks like a secret in the new commit. A person must look at it.",
+  "workflow-push-refused":
+    "The new commit changes a workflow file, and Hail has no permission to push one.",
+  "shared-branch":
+    "Its branch is one that others work from, such as the default branch, and Hail never pushes to that.",
   "not-open": "The pull request is not open.",
   "pr-closed": "The pull request is closed.",
   "pr-gone": "The pull request does not exist any more.",
@@ -187,6 +202,8 @@ const AUTHOR: Readonly<Record<string, string>> = {
   "threads-unresolved": "Review threads are still open.",
   "vulns-blocked": "The change brings in known security problems.",
   "vulns-over-policy": "The change brings in known security problems.",
+  "update-conflict":
+    "The base branch changed the same places. Somebody has to merge it into the branch and settle the conflict.",
 };
 
 /** What whoever approves, merges and commands can move. */
@@ -198,10 +215,12 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "base-not-allowed": "Hail does not merge into the base branch of this pull request.",
   "base-stacked": "It builds on the branch of another pull request, which comes first.",
   "change-superseded":
-    "The base branch seems to do the same already. Close this, or merge the base in if it is still needed.",
+    "The base branch seems to do the same already. Close this, ask for a new review if it is needed, or merge the base in.",
   "changes-without-findings": "The review asked for changes without naming any.",
   "check-declined": "The fixer says that a failed check cannot be fixed in this pull request.",
   "check-failed": "A command of the project failed on the merge that an AI agent made.",
+  "check-fails-on-base":
+    "A command of the project fails on the base branch too, so the merge that an AI agent made waits.",
   "check-fails-without-fix": "A command of the project fails with the fix and without it.",
   "known-failures-wait":
     "Tests fail without the fix too, and this repository wants a person to look at such a fix.",
@@ -211,7 +230,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
     "A command of the project failed on the fix, and Hail could not find out whether it fails without the fix too.",
   "checks-head-mismatch": "The checks and the wait are for different commits.",
   "checks-need-human": "A required check waits for a person.",
-  "checks-not-run": "The project's own checks could not run on the fix.",
+  "checks-not-run": "The project's own checks could not run on the change that an AI agent made.",
   "checks-rerun-exhausted": "A check failed again after every rerun.",
   "checks-rerun-unavailable": "A check failed, and Hail cannot start it again.",
   "checks-stuck": "A required check runs far too long and looks stuck.",
@@ -272,9 +291,21 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   lockfile: "A conflict in a lockfile needs a person.",
   "loop-governor": "The loop stopped at a limit.",
   "lost-again": "Hail lost its work on this pull request twice and stopped.",
+  "nothing-follows": "A step ended and nothing followed it, so Hail does not go on by itself.",
   manual: "All conditions hold. A person has to merge it.",
   "markers-left": "The AI agent left conflict markers in a file.",
   "merge-freeze": "Merging is stopped for a freeze.",
+  "on-editor-not-trusted":
+    "A comment switched Hail on, but somebody else changed it. Write a new comment.",
+  "on-editor-unknown":
+    "A comment switched Hail on, but Hail cannot tell who changed it last. Write a new comment.",
+  "on-hidden": "A comment switched Hail on, but it is hidden. Write a new comment.",
+  "on-not-allowed": "A comment switched Hail on, and it did not count.",
+  "on-rate-limited":
+    "A comment switched Hail on, but there were too many commands. Try again later.",
+  "on-role-too-low": "A comment switched Hail on, but its author may not do that.",
+  "on-role-unread":
+    "A comment switched Hail on, but the role of its author could not be read. Write a new comment.",
   "merge-marked-ready": "It is ready. A person has to merge it.",
   "merge-outcome-unknown": "Hail asked for the merge and does not know whether it happened.",
   "merge-rejected": "The code host refused the merge.",
@@ -292,6 +323,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "outside-conflict": "The AI agent changed files that were not in conflict.",
   "policy-never": "The settings say that a person must update this branch.",
   "policy-require-human": "The settings ask for a person before this merge.",
+  "update-refused": "The update of the branch was not pushed, because it broke a rule for pushes.",
   "push-refused": "The fix was not pushed, because it broke a rule for pushes.",
   "queue-check-pending": "Something stands in the way of the merge while it is in the merge queue.",
   "queue-entry-gone": "It left the merge queue without a merge.",
@@ -327,6 +359,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "unchecked-on-this-forge":
     "Hail cannot read the merge rules of this code host, so nobody has checked them.",
   "uncovered-files": "The review did not cover every changed file.",
+  "conflict-protected": "A file that only a person may change is in conflict with the base branch.",
   undecided:
     "The AI agent could not settle the conflict. Somebody has to choose between the two sides.",
   "unknown-scope": "The review named something outside this change.",
@@ -339,7 +372,11 @@ const MAINTAINER: Readonly<Record<string, string>> = {
 
 /** What only whoever runs Hail can move. */
 const OPERATOR: Readonly<Record<string, string>> = {
+  "agent-reads-outside":
+    "The AI agent may be able to read files outside its checkout, so it was not started.",
   "agent-paused": "The AI agent for this step is paused.",
+  "external-agent-waits":
+    "The external review keeps waiting for a budget or a usage limit that opens again by itself.",
   auth: "The sign-in of an AI agent does not work any more.",
   budget: "A budget ran out.",
   "budget-agent_runs": "The budget for runs of AI agents ran out.",

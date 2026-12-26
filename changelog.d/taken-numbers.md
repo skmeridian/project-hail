@@ -1,0 +1,1 @@
+Added: a review says when a new file of the pull request has a path, or a leading number in its folder, that the base branch uses by now, for example a second migration `0470`. Hail finds it without a model, tells the reviewer and lists it as a `MINOR` finding, which blocks nothing.

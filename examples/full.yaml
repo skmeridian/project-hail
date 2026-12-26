@@ -1,6 +1,6 @@
 # Project Hail: a configuration that uses most of what the schema offers.
 #
-# Two forges, three agents (two CLI agents that rotate, one local model),
+# Two forges, four agents (three CLI agents that rotate, one local model),
 # an external reviewer, budgets, the security gate, checks and merge windows,
 # declared secrets, roles and permissions, and a policy plugin. Settings that
 # have no effect yet are left out; docs/configuration.md marks them.
@@ -74,6 +74,12 @@ agents:
       mode: api-key
       api_key_env: [EXAMPLE_BETA_API_KEY]
     timeout: 45m
+  # A third CLI agent. Two roles that both rotate and must differ need three.
+  gamma:
+    type: cli
+    adapter: example-cli-a
+    model: example-model-medium
+    auth: { mode: subscription }
   # A self-hosted model behind an OpenAI-compatible endpoint. No key, no CLI.
   local:
     type: direct
@@ -216,14 +222,15 @@ defaults:
     label: hail
 
   roles:
-    # Reviewers rotate every round; the reviewer is never the agent that wrote the fix.
+    # Both roles rotate. The reviewer is never the agent that wrote the fix, and
+    # the fixer never answers its own findings (see review and fix below).
     review:
-      agents: [alpha, beta]
+      agents: [alpha, beta, gamma]
       rotate_every_rounds: 1
       failover: [local]
       min_enforcement: tool-policy
     fix:
-      agents: [beta, alpha]
+      agents: [beta, gamma, alpha]
       rotate_every_rounds: 2
 
   review:

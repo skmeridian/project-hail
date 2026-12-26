@@ -62,7 +62,7 @@ export const commentWaitKey = (threadKey: string, head: string) => ({
 export function commentJob(
   scope: Pick<Scope, "repo">,
   threadKey: string,
-  comment: Comment,
+  comment: Pick<Comment, "author" | "id">,
 ): NewJob {
   const { author, id } = comment;
   return {

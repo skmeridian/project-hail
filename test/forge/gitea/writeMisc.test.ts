@@ -179,16 +179,24 @@ describe("gitea code host", () => {
 
   it("deletes a branch and treats a missing one as done", async () => {
     const { codeHost, transport } = host();
+    const at = (id: string) => ({ json: { commit: { id } } });
     transport
+      .on("GET", `${R}/branches/feature/widget`, at(HEAD))
+      .on("GET", `${R}/branches/moved`, at("d".repeat(40)))
+      .on("GET", `${R}/branches/main`, at(HEAD))
+      .on("GET", `${R}/branches/gone`, { error: new HostError("not_found", "gone", 404) })
       .on("DELETE", `${R}/branches/feature/widget`, { json: undefined, status: 204 })
       .on("DELETE", `${R}/branches/gone`, { error: new HostError("not_found", "gone", 404) })
       .on("DELETE", `${R}/branches/main`, { error: new HostError("forbidden", "protected", 403) });
-    await codeHost.repo.deleteBranch(repo, "feature/widget");
-    await codeHost.repo.deleteBranch(repo, "gone");
-    await assert.rejects(codeHost.repo.deleteBranch(repo, "main"), (err) =>
+    await codeHost.repo.deleteBranch(repo, "feature/widget", HEAD);
+    await codeHost.repo.deleteBranch(repo, "gone", HEAD);
+    await assert.rejects(codeHost.repo.deleteBranch(repo, "moved", HEAD), (err) =>
+      isHostError(err, "head_moved"),
+    );
+    await assert.rejects(codeHost.repo.deleteBranch(repo, "main", HEAD), (err) =>
       isHostError(err, "forbidden"),
     );
-    await assert.rejects(codeHost.repo.deleteBranch(repo, " "), invalid);
+    await assert.rejects(codeHost.repo.deleteBranch(repo, " ", HEAD), invalid);
   });
 
   it("hands out git credentials for the host only, per identity", async () => {
@@ -236,7 +244,7 @@ describe("gitea code host", () => {
       codeHost.comments.post({ kind: "pr", repo: foreign, number: 7 }, "x"),
       invalid,
     );
-    await assert.rejects(codeHost.repo.deleteBranch(foreign, "main"), invalid);
+    await assert.rejects(codeHost.repo.deleteBranch(foreign, "main", HEAD), invalid);
     await assert.rejects(
       codeHost.prs.merge({ repo: foreign, number: 7 }, { method: "merge", expectedHead: HEAD }),
       invalid,

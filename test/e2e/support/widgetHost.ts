@@ -114,6 +114,14 @@ export class WidgetHost implements FakeGitHubWorld {
           ...{ status: "added", changes: file.additions + file.deletions },
           patch: this.git("diff", range, "--", file.filename).replace(/^[^]*?(?=^@@)/mu, ""),
         }));
+      case `${PULL}/commits`:
+        // Alice pushed them all: none is by an agent of Hail's.
+        return this.git("rev-list", "--reverse", `${this.base}..${this.head}`)
+          .split("\n")
+          .map((sha) => ({
+            ...{ sha, author: ALICE, committer: ALICE, parents: [{ sha: this.base }] },
+            commit: { message: "add a widget", verification: { verified: true } },
+          }));
       case `${PULL}/reviews`:
         return [];
       case `${ISSUE}/labels`:

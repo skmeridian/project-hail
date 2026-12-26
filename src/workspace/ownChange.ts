@@ -2,12 +2,12 @@ import path from "node:path";
 import { isFullCommitId } from "../util/commitId.js";
 
 import type { GitRunner, GitRunOptions } from "./git.js";
-import { splitOutput } from "./git.js";
 import type { PushedFile } from "./policy.js";
 import type { Insertion } from "./testChanges.js";
 import { addsOnlyTests, filesOfTestScripts } from "./testChanges.js";
 import type { TestHelper } from "./testHelpers.js";
 import { findTestHelpers } from "./testHelpers.js";
+import { mergeTrees } from "./treeMerge.js";
 
 /**
  * What the new head is compared with, so that only the run's own changes are
@@ -18,6 +18,8 @@ import { findTestHelpers } from "./testHelpers.js";
  * - `baseTip` comes from the remote, never from the workspace. A merge of
  *   any other commit counts as the run's own change, all of it.
  * - A conflict the run settled is its own change.
+ * - It is the merge the host itself makes ({@link mergeTrees}), by the
+ *   attributes of the base branch, so a merge the host made equals it.
  */
 export async function comparisonTree(
   git: GitRunner,
@@ -38,11 +40,9 @@ export async function comparisonTree(
   if (merged === "" || (await git.test(["merge-base", "--is-ancestor", merged, remoteHead], at))) {
     return remoteHead;
   }
-  const result = await git.run(
-    ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", remoteHead, merged],
-    { ...at, okExitCodes: [0, 1] },
-  );
-  const [tree = ""] = splitOutput(result.stdout, "nul");
+  const { tree } = await mergeTrees(git, at, {
+    ...{ ours: remoteHead, theirs: merged, attributesFrom: merged },
+  });
   if (!isFullCommitId(tree)) throw new Error("the merged tree could not be read");
   return tree;
 }

@@ -6,7 +6,10 @@ import type { BudgetRule } from "../../pipeline/budget.js";
 import type { ChecksConfig } from "../../pipeline/checks/types.js";
 import { defaultConsentPolicy } from "../../pipeline/consent/policy.js";
 import type { ExhaustionConfig, ExhaustionStep, PolicyKey } from "../../pipeline/exhaustion.js";
+import type { SyncSettings } from "../../pipeline/handlers/syncPorts.js";
+import { matchesAnyPath } from "../../pipeline/limits/pathGlob.js";
 import type { MergeConfig, MergeWindow } from "../../pipeline/merge/types.js";
+import type { MergeOrder } from "../../pipeline/ordering/turn.js";
 import { parseDuration } from "../../util/duration.js";
 import { fillHead } from "../../util/headPlaceholder.js";
 
@@ -122,6 +125,19 @@ export function externalWaitMs(config: HailConfig, repo: RepoConfig): number {
       : parseDuration(reviewer.silence) * reviewer.max_summons_per_head;
   });
   return waits.length === 0 ? UNBOUNDED_REVIEWER_WAIT_MS : Math.max(...waits);
+}
+
+/**
+ * Maps `sync` onto what the branch update decides from. A fast-forward merge
+ * needs an up-to-date branch whatever `sync` says, as it does at the gate.
+ */
+export function toSyncSettings({ merge, sync }: Pick<RepoConfig, "merge" | "sync">): SyncSettings {
+  return {
+    policy: sync.policy,
+    requireUpToDate: sync.require_up_to_date || merge.strategy === "fast-forward",
+    maxAttempts: sync.max_attempts,
+    backoffMs: parseDuration(sync.backoff),
+  };
 }
 
 /**
@@ -244,5 +260,13 @@ export function toExhaustionConfig(config: HailConfig): ExhaustionConfig {
       maxSeconds: Math.ceil(parseDuration(exhaustion.reprobe.max_interval) / 1000),
     },
     webhook: exhaustion.notify.webhook !== undefined,
+  };
+}
+
+/** How overlapping pull requests of a repository take turns. Pure. */
+export function toMergeOrder({ queue }: RepoConfig): MergeOrder {
+  return {
+    ...{ order: queue.conflict_order, maxWaitMs: parseDuration(queue.conflict_wait) },
+    ignores: (path) => matchesAnyPath(queue.conflict_ignore, path),
   };
 }

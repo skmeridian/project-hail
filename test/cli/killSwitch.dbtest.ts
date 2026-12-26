@@ -79,6 +79,11 @@ describe("hail kill-switch against Postgres", () => {
            ('octo-org/widgets#' || $3::text, 'notice.terminal', 'c1', 'c1', 'confirmed', $2::jsonb)`,
         [...row, reason === "kill-switch" ? 1 : 2],
       );
+      await db.query(
+        `INSERT INTO effect (thread_key, kind, key, head, state)
+         VALUES ('octo-org/widgets#3', 'notice.mention', $1, 'any-head', 'confirmed')`,
+        [`gate-blocked:${reason}:any-head`],
+      );
     }
     assert.equal((await hail(["on"])).code, EXIT_OK);
     assert.equal((await hail(["off"])).text, "kill switch off, 1 waiting merge(s) due now\n");
@@ -89,12 +94,14 @@ describe("hail kill-switch against Postgres", () => {
     const dropped = await db.query("SELECT dedupe_key FROM job WHERE state = 'done'");
     assert.deepEqual(dropped.rows, [{ dedupe_key: "run.notice:4" }]);
     const left = await db.query<{ kind: string; thread_key: string }>(
-      "SELECT kind, thread_key FROM effect ORDER BY kind",
+      "SELECT kind, thread_key FROM effect WHERE kind <> 'notice.mention' ORDER BY kind",
     );
     assert.deepEqual(left.rows, [
       { kind: "notice", thread_key: "octo-org/widgets#1" },
       { kind: "notice.terminal", thread_key: "octo-org/widgets#2" },
     ]);
+    const told = await db.query("SELECT key FROM effect WHERE kind = 'notice.mention'");
+    assert.deepEqual(told.rows, [{ key: "gate-blocked:checks-red:any-head" }]);
   });
 
   it("on makes the look at Hail's entries in a merge queue due now, and no other job", async () => {

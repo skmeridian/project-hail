@@ -1,6 +1,8 @@
 import { FakeClock } from "../fakes/clock.js";
+import { MemoryEffectLedger } from "../fakes/memoryEffectLedger.js";
 import { MemoryJobStore } from "../fakes/memoryJobStore.js";
 import { jobStoreConformance } from "./jobStoreConformance.js";
+import { enqueueIfIdleSuite } from "./suites/enqueueIfIdle.suite.js";
 
 // The in-memory fake must behave like the real store, or worker tests prove nothing.
 jobStoreConformance("in-memory fake", ({ mergers }) => {
@@ -12,4 +14,10 @@ jobStoreConformance("in-memory fake", ({ mergers }) => {
       clock.advance(ms);
     },
   };
+});
+
+enqueueIfIdleSuite("in-memory fake", () => {
+  const clock = new FakeClock();
+  const effects = new MemoryEffectLedger(clock);
+  return Promise.resolve({ store: new MemoryJobStore(clock, {}, () => effects), effects });
 });

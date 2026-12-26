@@ -165,6 +165,8 @@ export interface Mergeability {
   readonly conflicts: "none" | "conflicting" | "unknown";
   /** The head lacks base commits. Undefined: the forge does not report it. */
   readonly behindBase?: boolean;
+  /** The base branch uses a merge queue. Undefined: not asked, or not known. No adapter sets it. */
+  readonly baseHasQueue?: boolean;
   /** The forge's own protection verdict. Advisory: Hail's gate decides. */
   readonly hostVerdict?: "clean" | "blocked" | "unstable" | "unknown";
   /** Raw forge value, for logs and notices only. */
@@ -209,12 +211,20 @@ export interface PrSize {
   readonly deletions: number | null;
 }
 
-/** One commit of a pull request, as the forge lists it. `message` is untrusted text. */
+/** One commit of a pull request, as the forge lists it. `message` and `emails` are untrusted text. */
 export interface PullCommit {
   readonly sha: Sha;
   readonly message: string;
   /** The parent commits, first parent first; two or more is a merge. */
   readonly parents: readonly Sha[];
+  /**
+   * The accounts the forge matches to the commit's author and committer.
+   * Weak: whoever makes a commit chooses the names in it. Good enough to
+   * become suspicious, never to trust.
+   */
+  readonly accountIds: readonly string[];
+  /** The addresses the commit states for its author and its committer. Personal data: for a comparison in memory, never logged, stored or posted. */
+  readonly emails: readonly string[];
 }
 
 /** One file changed by a pull request. */
@@ -402,6 +412,8 @@ export interface CheckRun {
   readonly otherWorkflow?: OtherWorkflow;
   readonly name: string;
   readonly status: CheckStatus;
+  /** The host says that this unfinished check does not start before somebody allows it. Absent: it does not say so. */
+  readonly awaitsPerson?: true;
   readonly conclusion?: CheckConclusion;
   /** The system that produced it, so configuration can ignore ambient checks. */
   readonly source?: string;
@@ -440,8 +452,9 @@ export interface CheckAnnotation {
 }
 
 /**
- * A result from a commit with another version of its workflow file than the default
- * branch has now, or with one that branch does not have.
+ * A result from a commit with another version of its workflow file than the
+ * branch it is compared with has now (`Checks.atCommit`), or with one that
+ * branch does not have.
  *
  * Invariant: this explains why the result does not count. It is never a reason
  * to count it, so nothing may use `withheldSourceId` as a producer.
@@ -451,7 +464,7 @@ export interface OtherWorkflow {
   readonly withheldSourceId: string;
   /** The workflow file. Untrusted text; quote it. */
   readonly path: string;
-  /** The branch whose version was compared: the default branch. Absent when a commit was given instead. */
+  /** The branch whose version was compared. Absent when a commit was given instead. */
   readonly branch?: string;
   /**
    * Which side changed the file since the two parted. `head`: the commits that
@@ -546,4 +559,10 @@ export function prRefFromThreadKey(threadKey: string, defaultForgeId: string): P
     repo: { forgeId: parsed.forgeId ?? defaultForgeId, slug: parsed.repo },
     number: parsed.number,
   };
+}
+
+/** Whether a thread key names a pull request of `repo`: the same slug on the same forge. A key that does not parse does not. */
+export function isThreadOf(repo: RepoRef, threadKey: string, defaultForgeId: string): boolean {
+  const of = prRefFromThreadKey(threadKey, defaultForgeId)?.repo;
+  return of?.slug === repo.slug && of.forgeId === repo.forgeId;
 }

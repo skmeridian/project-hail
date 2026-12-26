@@ -104,21 +104,34 @@ describe("composeAgentStep", () => {
       readonly timeout?: string;
       readonly fix?: boolean;
       readonly mode?: "live" | "shadow";
+      /** What the adapter says about reading outside the checkout in a review. */
+      readonly reads?: "yes";
       /** The `checks` section of the repository. */
       readonly checks?: Record<string, unknown>;
       readonly instructions?: { readonly file: string };
+      /** External reviewers that are agents; the first mode alone reviews then. */
+      readonly reviewers?: Record<string, { agents: string[]; failover?: string[] }>;
     } = {},
   ): Promise<AgentStepPorts> => {
     const agents: Record<string, unknown> = {};
     for (const mode of modes) {
       const adapter = path.join(root.dir, `${mode}-${String(runNo)}.json`);
+      // Node stands in for the CLI, so its version is the one that was tried.
+      const inside = {
+        ...{ enforcement: "sandboxed", reads_outside: "no" },
+        refusal_tried_on: { platforms: [process.platform], from_version: "22.0" },
+      };
       const spec = {
         command: process.execPath,
+        version_args: ["--version"],
         prompt: { via: "stdin" },
         args: [[AGENT, mode, record]],
         profiles: {
-          "read-only": { enforcement: "sandboxed" },
-          "workspace-write": { enforcement: "sandboxed" },
+          "read-only":
+            options.reads === undefined
+              ? inside
+              : { enforcement: "sandboxed", reads_outside: "yes" },
+          "workspace-write": inside,
         },
         auth: { api_key_env: ["EXAMPLE_AGENT_KEY"], "api-key": {} },
         output: { format: "text", final: { from: ["stdout"] } },
@@ -138,14 +151,21 @@ describe("composeAgentStep", () => {
     const config = parseConfig({
       ...base,
       agents,
+      reviewers: Object.fromEntries(
+        Object.entries(options.reviewers ?? {}).map(([id, one]) => [id, { type: "agent", ...one }]),
+      ),
       repos: { "octo-org/widgets": { mode: options.mode ?? "live" } },
       defaults: {
         trust: { maintainers: [{ id: "1001", login: "alice" }] },
         roles: {
-          review: { agents: modes.slice(0, 1), failover: modes.slice(1) },
+          review: {
+            agents: modes.slice(0, 1),
+            failover: options.reviewers === undefined ? modes.slice(1) : [],
+          },
           ...(options.fix === true ? { fix: { agents: modes.slice(0, 1) } } : {}),
         },
         fix: { enabled: options.fix === true },
+        external_review: { reviewers: Object.keys(options.reviewers ?? {}) },
         ...(options.checks === undefined ? {} : { checks: options.checks }),
         ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
       },
@@ -388,6 +408,48 @@ describe("composeAgentStep", () => {
     await assertNothingLeft();
   });
 
+  it("gives an exhausted external agent only the stand-ins of its own reviewer", async () => {
+    const w = await realWorld();
+    const actionWith = async (failover: string[]): Promise<unknown> => {
+      const log = new MemoryLogger();
+      const reviewers = {
+        one: { agents: ["exhausted"], failover },
+        two: { agents: ["hang"], failover: ["pass"] },
+      };
+      const ports = await compose(w, ["review", "exhausted", "hang", "pass"], { reviewers, log });
+      const subject = { threadKey: "octo-org/widgets#7", role: "external", runner: "exhausted" };
+      const event = { kind: "provider", runner: "exhausted", reason: "usage-exhausted" } as const;
+      await ports.onExhaustion(event, subject);
+      await testDb.db.query("TRUNCATE breaker");
+      return log.events.find(({ name }) => name === "breaker.opened")?.fields["action"];
+    };
+    assert.equal(await actionWith(["review"]), "failover");
+    assert.equal(await actionWith([]), "pause", "the other reviewer's agents do not count");
+  });
+
+  it("knows the size of an external agent's run when a budget is nearly used up", async () => {
+    const w = await realWorld();
+    const pausesAll = async (agents: string[]): Promise<boolean> => {
+      const ports = await compose(w, ["review", "pass"], { reviewers: { one: { agents } } });
+      const limit = {
+        scope: "runner",
+        scopeId: "pass",
+        unit: "tokens",
+        limit: 1e9,
+        softRatio: 0.8,
+        window: { kind: "per_day" },
+      } as const;
+      const resetsAt = new Date(Date.now() + 60_000);
+      const status = { limit, used: 1, level: "exhausted", resetsAt } as const;
+      const subject = { threadKey: "octo-org/widgets#7", role: "external", runner: "pass" };
+      const paused = await ports.onExhaustion({ kind: "budget", status }, subject);
+      await testDb.db.query("TRUNCATE breaker");
+      return paused;
+    };
+    assert.equal(await pausesAll(["pass"]), false, "a smaller run still fits");
+    assert.equal(await pausesAll(["review"]), true, "nobody else uses this agent");
+  });
+
   /** Runs the fixer on a head with one finding against it, in shadow mode. */
   const fix = async (w: World, mode: string, checks: Record<string, unknown> = {}) => {
     w.harness.mode = "shadow";
@@ -401,6 +463,7 @@ describe("composeAgentStep", () => {
       ...{
         verdict: "changes",
         cycle: 1,
+        runner: "review",
         detail: { ...verdictDetail("A problem.", [finding], false), ...ON_MAIN },
       },
     });
@@ -536,7 +599,13 @@ describe("composeAgentStep", () => {
     assert.deepEqual(await settings.failingChecks(w.pull()), [{ name: "unit" }]);
   });
 
-  it("refuses the fix role for a repository that is not in shadow mode", async () => {
+  it("does not start for a live repository with an agent that reads outside its checkout", async () => {
+    const w = await realWorld();
+    await assert.rejects(compose(w, ["review"], { reads: "yes" }), /can read files outside/u);
+    await compose(w, ["review"], { reads: "yes", mode: "shadow" });
+  });
+
+  it("refuses the fix role and branch updates for a repository that is not in shadow mode", async () => {
     const w = await realWorld();
     const live = await compose(w, ["review"], { fix: true });
     assert.throws(() => live.fixSettingsFor(w.pr.repo), /not in shadow mode/u);
@@ -550,6 +619,7 @@ describe("composeAgentStep", () => {
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },
     };
     await assert.rejects(live.fixCheckouts.acquire(request), /not in shadow mode/u);
+    await assert.rejects(live.sync.acquire(request), /not in shadow mode/u);
     const none = await compose(w, ["review"]);
     assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
     assert.equal(none.fixUnsupported(w.pr.repo), false, "its findings go to a person, as before");

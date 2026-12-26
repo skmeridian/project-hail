@@ -5,7 +5,9 @@ import path from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { fixedConfig } from "../../../src/cli/compose/configNow.js";
 import { composeHandlerDeps } from "../../../src/cli/compose/handlerDeps.js";
+import { JobModes } from "../../../src/cli/compose/jobModes.js";
 import { toLoopLimits } from "../../../src/cli/compose/limits.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
@@ -13,6 +15,7 @@ import { commandsIn } from "../../../src/pipeline/handlers/commandRead.js";
 import type { CommandName } from "../../../src/pipeline/handlers/commandRead.js";
 import { usualActions } from "../../../src/pipeline/notices.js";
 import { minimal } from "../../config/fixtures.js";
+import { MemoryLogger } from "../../fakes/logger.js";
 import { createHarness } from "../../pipeline/handlers/harness.js";
 
 const SLUG = "octo-org/widgets";
@@ -30,6 +33,7 @@ function renamed() {
   const { deps } = createHarness({ host: { forgeId: "main" } });
   const composed = composeHandlerDeps({
     config,
+    modes: new JobModes(config, fixedConfig(config), new MemoryLogger()),
     forges: deps.forges,
     stores: deps,
     ownership: { owner: () => Promise.resolve(null) },

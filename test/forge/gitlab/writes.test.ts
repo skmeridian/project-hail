@@ -169,13 +169,23 @@ describe("gitlab comments, labels and branches", () => {
 
   it("deletes a branch and treats a missing one as done", async () => {
     const path = `${PROJECT}/repository/branches/feature%2Fwidget`;
+    const at = "a".repeat(40);
+    let tip: string | null = at;
     const transport = new StubTransport().on("DELETE", path, ok(undefined, {}, 204));
-    const meta = writes.gitlabBranchDelete(apiOver(transport));
-    await meta.deleteBranch(repo, "feature/widget");
+    const meta = writes.gitlabBranchDelete(apiOver(transport), {
+      branchHead: () => Promise.resolve(tip),
+    });
+    await meta.deleteBranch(repo, "feature/widget", at);
+    tip = "d".repeat(40);
+    await assert.rejects(meta.deleteBranch(repo, "feature/widget", at), kind("head_moved"));
+    tip = null;
+    await meta.deleteBranch(repo, "feature/widget", at);
+    assert.equal(transport.requests.length, 1);
+    tip = at;
     transport.on("DELETE", path, new HostError("not_found", "404", 404));
-    await meta.deleteBranch(repo, "feature/widget");
+    await meta.deleteBranch(repo, "feature/widget", at);
     transport.on("DELETE", path, new HostError("forbidden", "protected", 403));
-    await assert.rejects(meta.deleteBranch(repo, "feature/widget"), kind("forbidden"));
+    await assert.rejects(meta.deleteBranch(repo, "feature/widget", at), kind("forbidden"));
   });
 });
 

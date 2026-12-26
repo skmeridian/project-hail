@@ -118,7 +118,7 @@ Most conflicts come from a few shared files: lockfiles, shared configuration fil
 - **Split by module, not by step.** One pull request changes one part of the code.
 - **Put new work in new files.** Keep the edit to a shared file to one line.
 - **Stop sharing the file at all where you can.** One small changelog file per pull request replaces a changelog everyone edits. The optional `changelog-fragment-required` [rule](rules.md) can enforce it; set its `paths` to the fragment folder only, because by default an edit to the shared file counts too.
-- **Regenerate lockfiles; never merge them as text** (`sync.lockfiles`). A text merge can produce a lockfile that looks right and is not. The setting has no effect yet: do it yourself until Hail updates branches.
+- **Regenerate lockfiles; never merge them as text** (`sync.lockfiles`). A text merge can produce a lockfile that looks right and is not. The setting has no effect yet: do it yourself.
 - **Order the ones that must overlap.** Finish and merge the first, then opt in the second. The same goes for a pull request built on top of another: hold it until its parent has merged.
 - **Reserve numbers early,** for example for migrations.
 - **Bring in the base branch before a review, not after it.** Otherwise the review is spent on a commit that is about to change.
@@ -145,7 +145,7 @@ In the order we met them. Fix the first one that hurts; the next one then shows.
 4. **Model allowance.** More agents use up a subscription window sooner.
    - **Setting:** `failover` for each role, budgets, and the `exhaustion` policy (next section).
 5. **The code host's limits on writes.** Many comments, labels and pushes in a short time get an account slowed down.
-   - **Setting:** none has an effect yet. `forges.<id>.pacing` is accepted for later.
+   - **Setting:** `forges.<id>.pacing`: `write_spacing` is the gap between two writes, and `min_remaining` keeps some requests back.
 6. **Disk.** Checkouts, caches and logs add up. A full disk often looks like a loop that has stalled.
    - **Setting:** keep `workspace.mode: ephemeral`. `workspace.max_disk` and `workspace.min_free_disk` keep new checkouts away from a full disk, and `cleanup.transcripts` bounds the logs of agent runs.
    - **Your side:** an alert on free disk. See [cleanup.md](cleanup.md).

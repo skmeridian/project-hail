@@ -140,17 +140,22 @@ describe("a result that ran with another version of the workflow file", () => {
       [{ changedBy: "head" }, "feature/one", "changed", /A person has to look/u],
       // Bringing in the base helps only where the base is the branch that moved on.
       [{ changedBy: "branch" }, "feature/one", "differs", /Compare the file/u],
+      // A listed base is compared with itself.
+      [{ changedBy: "branch", branch: "release/1" }, "release/1", "outdated", /merge the base/u],
       [{}, "main", "differs", /Compare the file/u],
     ] as const) {
       const found = decide([other(more)], checks, baseBranch);
       assert.deepEqual([found.reason, found.stop], [`checks-workflow-${reason}`, "refuse"]);
       assert.match(found.message, says);
-      assert.match(found.message, /than the default branch \(`main`\) has now: `\.github/u);
+      const [which, name] =
+        baseBranch === "feature/one" ? ["default", "main"] : ["base", baseBranch];
+      const compared = `than the ${which} branch (\`${name}\`) has now: \`.github`;
+      assert.ok(found.message.includes(compared), found.message);
       assert.equal(/running|not reported/u.test(found.message), false);
       const line = againstLine({ condition: "checks-green", reason: found.reason });
       assert.match(
         line,
-        /the branch holds another version of a required check's workflow file than the default branch has now/iu,
+        /the branch holds another version of a required check's workflow file than the branch Hail compares it with/iu,
       );
     }
   });

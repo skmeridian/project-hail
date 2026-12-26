@@ -60,7 +60,7 @@ export function createBitbucketCodeHost(deps: BitbucketDeps): BitbucketCodeHost 
       ...createChecks(client),
       publish: (repo, sha, status) => publishStatus(client, repo, sha, status),
     },
-    repo: { ...createRepoReads(client), ...createBranchDelete(client) },
+    repo: { ...createRepoReads(client), ...createBranchDelete(client, createRepoReads(client)) },
     identity,
     webhooks: createBitbucketWebhookSource(options),
     permissionLookup: createPermissionLookup(client),

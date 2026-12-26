@@ -74,6 +74,8 @@ export const retention = z
     usage: duration.default("400d"),
     /** Patches of interrupted agent runs. Paid work: take what you want to keep before it goes. */
     preserved_work: duration.default("30d"),
+    /** Counted from the closing. Then the pull request is forgotten, but not its limits or a hold in force. */
+    closed_pull_requests: duration.default("180d"),
   })
   .prefault({});
 

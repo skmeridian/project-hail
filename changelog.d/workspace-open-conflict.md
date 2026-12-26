@@ -1,0 +1,1 @@
+Added: Host git can lay out a merge that conflicts, and conclude it once somebody has settled the files. It refuses a result that leaves a conflict marker, changes a file that did not conflict, or settles a file that is not text. It regenerates the lockfiles that conflict or that both sides changed, and makes the merge commit itself. Nothing uses it yet.

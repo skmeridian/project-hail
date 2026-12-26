@@ -132,7 +132,7 @@ Two limits: a budget for everything under the managed directories together, and 
 
 ## Database retention
 
-`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effects, running times, conflict attempts, decisions and commits of shadow mode, usage, patches of interrupted runs, accepted commands, audit rows (commands, runtime settings, pauses), worker generations, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
+`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effects, running times, conflict attempts, decisions and commits of shadow mode, usage, patches of interrupted runs, accepted commands, audit rows (commands, runtime settings, pauses), worker generations, what is known about closed pull requests, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
 
 **An open pull request keeps its history, whatever its age.** These rows go only when they are old and the pull request has been closed for at least as long, as far as Hail has read from the code host (`thread.closed_at`). When it is open again, that waiting time starts anew; what the limits count for a pull request does not. `hail tick` finds a closing that Hail missed, by asking about open pull requests that were silent for a day.
 
@@ -148,6 +148,26 @@ Two limits: a budget for everything under the managed directories together, and 
 | `processed_event` | webhook and polling ingest, so that a comment is taken in once                                                                   | age decides                              |
 
 **An act whose outcome Hail does not know is never deleted.** Such an `effect` row says `attempted`: the request may have reached the code host, and without the row Hail could do the same thing a second time. `hail gc` says how many of them are past the limit.
+
+### Closed pull requests
+
+`retention.closed_pull_requests` (180 days) after Hail saw a pull request closed or merged, it forgets what it knows about it, all at once: the opt-in, the state of commands, holds that were lifted, pauses of this pull request, waits, verdicts, unused extensions, the kept commits, their patches and the decisions of shadow mode, and the records of what Hail already did, even when `retention.effects` is longer. Finished jobs, agent runs, usage, patches and audit rows go by their own settings.
+
+It is kept longer while a job for it waits, runs or ended within the last day, while an agent runs, or while a directory of it is still to be removed.
+
+Four things stay, because a pull request can be opened again after years:
+
+- **A hold in force.** Its row keeps who placed it and why, until somebody lifts it. It is also found when the repository was renamed meanwhile.
+- **An act whose outcome Hail does not know** (`effect` in state `attempted`), so that Hail never does it a second time.
+- **Which words of people Hail already acted on:** the ids of comments whose commands ran, of reviews that started the fixer and of findings in them that were settled, until when an `unhold` and an `on` answered earlier comments, that taking a hold out of the description did not lift it, that a person called a superseded change still needed, and when the base branch changed. Otherwise an old `fix` would start another paid run, and an approval for another base branch would count again. These rows name no person. `retention.effects` does not delete them either.
+- **What the limits count over the life of a pull request:** the rounds of each step and the commits they ran at, the working time as a sum, the number of conflict attempts, the time of the first opt-in, and the extensions that were used, without the name of who gave them. So a pull request that is opened again after years is still the same one to the limits: it goes on with the rounds and the working time it had, and the notice about a reached limit counts them as well.
+
+**A pull request that is opened again after that needs an opt-in like a new one.** Hail reads it from the code host:
+
+- A label that is still on the pull request counts, as it does for one that is opened again earlier. Take it off when you do not want that.
+- With consent by command, nothing happens until somebody comments. Then all comments are read again, and an `on` that nobody took back counts.
+
+Reviews start anew: no verdict is left, and findings of earlier rounds are not recognised. An approval by command and a request for changes that was cleared by command name a person, so both are forgotten: the approval has to be given again, and the request blocks the merge until it is cleared again. `retention.effects` can delete these two earlier.
 
 Deleting old deliveries also forgets their ids. The comments in them are still known by `processed_event`. Keep the delivery limit at least as long as your code host may redeliver a webhook.
 

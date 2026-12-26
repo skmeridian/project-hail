@@ -134,6 +134,16 @@ describe("the reader account", () => {
       HIDDEN,
     );
     await run(
+      `INSERT INTO hold (thread_key, id, reason, placed_by_id, placed_by_login, said_at)
+       VALUES ('octo-org/widgets#13', 'stop:' || $1, $1, $1, $1, now())`,
+      HIDDEN,
+    );
+    await run(
+      `INSERT INTO command_consent (thread_key, shadow, stale, generation, state, by_id, by_login, comment_id, commented_at)
+       VALUES ('octo-org/widgets#13', false, false, 1, 'off', $1, $1, $1, now())`,
+      HIDDEN,
+    );
+    await run(
       `INSERT INTO verdict (id, thread_key, shadow, seq, head_sha, source, verdict, cycle, detail, runner)
        VALUES (gen_random_uuid(), $1, false, 1, $2, 'internal', 'pass', 1, $3::jsonb, $4)`,
       ...[KEY, HEAD, bad, HIDDEN],
@@ -189,6 +199,39 @@ describe("the reader account", () => {
     assert.deepEqual(limited.pullRequests, full.pullRequests);
     assert.deepEqual([full.access, limited.access, limited.err], ["full", "read-only", ""]);
     assert.match(full.err, /can change everything.*HAIL_READ_DATABASE_URL/u);
+  });
+
+  it("tells whom a merge waits for, and not which files a pull request changes", async () => {
+    const key = "octo-org/gizmos#14";
+    const run = (sql: string, ...params: string[]) => scratch.db.query(sql, params);
+    await run(
+      `INSERT INTO thread (thread_key, repo, pr, head_sha) VALUES ($1, 'octo-org/gizmos', 14, $2)`,
+      ...[key, HEAD],
+    );
+    await run(
+      "INSERT INTO opt_in (thread_key, shadow, opted_in_at) VALUES ($1, false, now())",
+      key,
+    );
+    await run(
+      `INSERT INTO thread_wait (thread_key, head, reason, expires_at)
+       VALUES ($1, $2, 'merge-turn', now() + interval '1 hour')`,
+      ...[key, HEAD],
+    );
+    const place = { paths: ["plans/launch.md"], behind: "octo-org/gizmos#12" };
+    await run(
+      `INSERT INTO effect (thread_key, kind, key, state, detail)
+       VALUES ($1, 'merge-line', 'place', 'confirmed', $2::jsonb)`,
+      ...[key, JSON.stringify({ ...place, front: 12, shared: true })],
+    );
+    const seen = await reader.query("SELECT detail FROM effect WHERE kind = 'merge-line'");
+    assert.equal(seen.rows.length, 1);
+    assert.doesNotMatch(JSON.stringify(seen.rows), /launch|gizmos/u);
+    const { context, out, err } = testContext({ env: { HAIL_READ_DATABASE_URL: url }, connectDb });
+    assert.equal(await runCli(["status", key, "--schema", views], context), EXIT_OK, err());
+    assert.match(
+      out(),
+      /It waits for #12, which changes the same files \(`queue\.conflict_order`\)\./u,
+    );
   });
 
   it("lets no word pass that only looks like a code", async () => {

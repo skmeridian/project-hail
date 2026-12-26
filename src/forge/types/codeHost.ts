@@ -26,6 +26,11 @@ export interface CodeHost {
   /** Instance base URL; tells a cloud service from a self-hosted one. */
   readonly instance: string;
   readonly capabilities: ForgeCapabilities;
+  /**
+   * The gap between two writes of the bot's account that holds now, in
+   * milliseconds. Absent where the adapter does not space its writes.
+   */
+  readonly writeSpacing?: () => number;
 
   readonly prs: PullRequests;
   readonly comments: Comments;

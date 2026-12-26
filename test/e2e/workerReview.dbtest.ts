@@ -71,6 +71,8 @@ describe("hail worker with an agent, in shadow mode", () => {
   /** Comments on the pull request, as GraphQL nodes. A test adds one to play the reviewer. */
   const comments: CommentNode[] = [];
   let pull: Record<string, unknown>;
+  /** The pull request's place in the merge queue, as GraphQL returns it. */
+  let queueEntry: Record<string, unknown> | null = null;
   /** The required check at the head. A test changes it to play the CI system. */
   let build: Record<string, unknown>;
   /** What git must send; undefined while the repository is public. */
@@ -122,6 +124,9 @@ describe("hail worker with an agent, in shadow mode", () => {
       },
       rest: (requested, accept) =>
         ({
+          "/repos/octo-org/gadgets": {
+            ...{ id: 12, full_name: "octo-org/gadgets", default_branch: "main" },
+          },
           [`/repos/${SLUG}`]: { id: 11, full_name: SLUG, default_branch: "main" },
           [`/repos/${SLUG}/pulls`]: [pull],
           [`/repos/${SLUG}/pulls/7`]: accept.includes("diff") ? diff : pull,
@@ -135,37 +140,45 @@ describe("hail worker with an agent, in shadow mode", () => {
           [`/repos/${SLUG}/actions/runs`]: { total_count: 0, workflow_runs: [] },
           ...restComments(comments),
         })[requested],
-      graphql: (query) => ({
-        repository: {
-          pullRequest: {
-            headRefOid: head,
-            isDraft: false,
-            mergeable: "MERGEABLE",
-            mergeStateStatus: "CLEAN",
-            isInMergeQueue: false,
-            reviewDecision: null,
-            latestOpinionatedReviews: { pageInfo: PAGE, nodes: [] },
-            reviewThreads: { pageInfo: PAGE, nodes: [] },
-          },
-          issueOrPullRequest: {
-            __typename: "PullRequest",
-            comments: { pageInfo: PAGE, nodes: comments },
-            labels: { pageInfo: PAGE, nodes: [{ name: "hail" }] },
-            timelineItems: {
-              pageInfo: PAGE,
-              nodes: query.includes("LABELED_EVENT")
-                ? [
-                    {
-                      createdAt: "2026-01-02T00:00:00Z",
-                      actor: { __typename: "User", login: "alice", databaseId: 101 },
-                      label: { name: "hail" },
-                    },
-                  ]
-                : [],
+      graphql: (query) => {
+        if (query.includes("dequeuePullRequest")) {
+          queueEntry = null;
+          return { dequeuePullRequest: { mergeQueueEntry: null } };
+        }
+        return {
+          repository: {
+            pullRequest: {
+              id: "PR_node7",
+              mergeQueueEntry: queueEntry,
+              headRefOid: head,
+              isDraft: false,
+              mergeable: "MERGEABLE",
+              mergeStateStatus: "CLEAN",
+              isInMergeQueue: false,
+              reviewDecision: null,
+              latestOpinionatedReviews: { pageInfo: PAGE, nodes: [] },
+              reviewThreads: { pageInfo: PAGE, nodes: [] },
+            },
+            issueOrPullRequest: {
+              __typename: "PullRequest",
+              comments: { pageInfo: PAGE, nodes: comments },
+              labels: { pageInfo: PAGE, nodes: [{ name: "hail" }] },
+              timelineItems: {
+                pageInfo: PAGE,
+                nodes: query.includes("LABELED_EVENT")
+                  ? [
+                      {
+                        createdAt: "2026-01-02T00:00:00Z",
+                        actor: { __typename: "User", login: "alice", databaseId: 101 },
+                        label: { name: "hail" },
+                      },
+                    ]
+                  : [],
+              },
             },
           },
-        },
-      }),
+        };
+      },
     });
     record = path.join(root.dir, "seen.jsonl");
     await writeFile(
@@ -414,12 +427,56 @@ describe("hail worker with an agent, in shadow mode", () => {
     assertNothingWritten(text);
   });
 
-  it("a repository taken out of the file during its review is left alone until it is back", async () => {
+  it("plans a review again whose job was lost, once, and leaves a stop that was told alone", async () => {
+    assert.equal((await hail("poll", "--once")).code, 0);
+    await hail("worker", "--mode", "once", "--capabilities", "agent");
+    // That worker may have queued a look of its own. The test says when an hour has passed.
+    await scratch.db.query("DELETE FROM job WHERE kind = 'reconcile.repo'");
+    const lost = await scratch.db.query(
+      "DELETE FROM job WHERE kind = 'run.internal-review' AND state = 'queued'",
+    );
+    assert.equal(lost.rowCount, 1);
+    /** An hour passes: one worker queues the look at the repository, and the next one does it. */
+    const hourPasses = async (): Promise<string> => {
+      await scratch.db.query("DELETE FROM scheduled_task WHERE task = 'reconcile.enqueue'");
+      await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      return (await hail("worker", "--mode", "drain", "--capabilities", "agent")).text;
+    };
+    const kinds = async () =>
+      (await jobs()).map((job) => {
+        const { kind, reason } = job as { kind: string; reason: string };
+        return `${kind} ${reason}`;
+      });
+
+    const text = await hourPasses();
+    const planned = eventsOf(text).filter(({ event }) => event === "reconcile.planned");
+    assert.deepEqual(
+      planned.map(({ thread_key, head: at }) => [thread_key, at]),
+      [[`${SLUG}#7`, head]],
+      text,
+    );
+    const looked = (await kinds()).filter((kind) => !kind.startsWith("run.notice"));
+    assert.deepEqual(looked.slice(-4), [
+      "reconcile.repo work-was-lost",
+      "pr.synchronize job",
+      "run.internal-review review-changes",
+      "run.fixer no-fixer",
+    ]);
+    assert.equal((await agentRuns()).length, 1, "one review");
+
+    const later = await hourPasses();
+    assert.equal((await kinds()).at(-1), "reconcile.repo all-carried", later);
+    assert.equal((await agentRuns()).length, 1, "and no second one");
+    assertNothingWritten(text + later);
+  });
+
+  /** Runs a worker whose agent takes the repository out of the file, and answers or never does. */
+  async function takenOutDuring(agent: "review" | "hang"): Promise<string> {
     const helper = path.join(root.dir, "helper.json");
     const [good, runner] = [await readFile(configFile, "utf8"), await readFile(helper, "utf8")];
     const without = path.join(root.dir, "without.yaml");
     await writeFile(without, good.replace(`"${SLUG}"`, '"octo-org/gadgets"'));
-    const edits = JSON.stringify(["review", record, configFile, without]).slice(1);
+    const edits = JSON.stringify([agent, record, configFile, without]).slice(1);
     assert.equal((await hail("poll", "--once")).code, 0);
     try {
       await writeFile(
@@ -440,7 +497,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       );
       // What it had noted before the agent started, and nothing of the review.
       const effects = await scratch.db.query("SELECT kind FROM effect ORDER BY kind");
-      const noted = ["base-seen", "head-at", "size-measure"];
+      const noted = ["base-moved", "base-seen", "head-at", "size-measure"];
       assert.deepEqual(
         effects.rows,
         noted.map((kind) => ({ kind })),
@@ -455,10 +512,195 @@ describe("hail worker with an agent, in shadow mode", () => {
       const ended = (await jobs()) as { reason: string }[];
       assert.equal(ended[1]?.reason, "review-changes", back.text);
       assertNothingWritten(back.text);
+      return text;
     } finally {
       await writeFile(helper, runner);
       await writeFile(configFile, good);
     }
+  }
+
+  it("a repository taken out of the file during its review is left alone until it is back", async () => {
+    await takenOutDuring("review");
+  });
+
+  it("an agent that works on it at that moment is ended", { timeout: 60_000 }, async () => {
+    const text = await takenOutDuring("hang");
+    const { pid } = (await agentRuns())[0] ?? {};
+    assert.ok(typeof pid === "number");
+    assert.throws(() => process.kill(pid, 0), /ESRCH/u);
+    const stops = eventsOf(text).filter(({ event }) => event === "run.stopped");
+    assert.deepEqual(
+      stops.map(({ reason }) => reason),
+      ["mode-changed"],
+    );
+    const runs = await scratch.db.query(
+      // The newest one is of the return.
+      "SELECT state, ended FROM agent_run ORDER BY started_at DESC OFFSET 1 LIMIT 1",
+    );
+    assert.deepEqual(runs.rows, [{ state: "killed", ended: "stopped" }]);
+  });
+
+  /** An entry of Hail's in the merge queue, on record from an earlier live run: this build starts no live worker. */
+  const queued = async (): Promise<void> => {
+    const enqueuedAt = "2026-01-02T00:00:00Z";
+    const thread = `${SLUG}#7`;
+    queueEntry = {
+      ...{ id: "MQE_1", state: "QUEUED", enqueuedAt },
+      enqueuer: { __typename: "Bot", login: "hail-bot", databaseId: 4000 },
+    };
+    await scratch.db.query(
+      `INSERT INTO thread (thread_key, repo, pr, repo_id) VALUES ($1, $2, 7, '11')
+       ON CONFLICT (thread_key) DO UPDATE SET repo_id = '11'`,
+      [thread, SLUG],
+    );
+    await scratch.db.query(
+      `INSERT INTO effect (thread_key, kind, key, head, state, detail)
+       VALUES ($1, 'merge', $2, $2, 'confirmed', $3::jsonb)`,
+      [
+        thread,
+        head,
+        JSON.stringify({ mode: "queue", state: "requested", enqueuedAt, entryId: "MQE_1" }),
+      ],
+    );
+    await scratch.db.query(
+      `INSERT INTO job (kind, dedupe_key, thread_key, payload, available_at)
+       VALUES ('run.merge', 'look', $1, $2::jsonb, now() + interval '5 minutes'),
+              ('run.internal-review', 'review', $1, $3::jsonb, now())`,
+      [
+        thread,
+        JSON.stringify({ headSha: head, execute: true, waitsFor: "merge-queue" }),
+        JSON.stringify({ headSha: head }),
+      ],
+    );
+  };
+
+  it("takes Hail's own merge-queue entry out when the repository leaves the file, and does no more", async () => {
+    await queued();
+    // The person edits the file right after the worker read it.
+    const good = await readFile(configFile, "utf8");
+    let edited = false;
+    const base = contextOf();
+    const context = {
+      ...base.context,
+      files: {
+        readText: async (file: string) =>
+          edited && file === configFile
+            ? good.replace(`"${SLUG}"`, '"octo-org/gadgets"')
+            : nodeConfigFiles.readText(file),
+      },
+      connectDb: (...args: Parameters<typeof connectDb>) => {
+        edited = true;
+        return connectDb(...args);
+      },
+    };
+    const args = ["--mode", "drain", "--capabilities", "agent"];
+    const code = await runCli(
+      ["worker", ...args, "--config", configFile, "--schema", scratch.schema],
+      context,
+    );
+    const text = base.out() + base.err();
+    assert.equal(code, 0, text);
+    assert.equal(queueEntry, null, text);
+    assert.deepEqual(
+      github.seen.filter(({ write }) => write).map(({ path: at }) => at),
+      ["/api/graphql"],
+      text,
+    );
+    assert.deepEqual(github.unknown, []);
+    assert.deepEqual(await agentRuns(), []);
+    assert.match(text, /"event":"merge\.queue_leaving"/u);
+    const ran = (await jobs()) as { kind: string; state: string; reason: string | null }[];
+    assert.deepEqual(
+      ran.map(({ kind, state, reason }) => `${kind} ${reason ?? state}`),
+      // What is left waits for two weeks, in case the repository comes back.
+      ["run.merge shadow", "run.internal-review queued", "run.merge queued"],
+      text,
+    );
+  });
+
+  describe("a worker that starts after the repository was given up", () => {
+    const key = (): string => `${new URL(github.apiUrl).origin}#id:11`;
+    const heldBy = (instance: string, until: string) =>
+      scratch.db.query(
+        `INSERT INTO repo_ownership (repo_id, instance_id, epoch, claimed_at, expires_at)
+         VALUES ($1, $2, 1, now() - interval '2 hours', now() + $3::interval)
+         ON CONFLICT (repo_id) DO UPDATE
+           SET instance_id = $2, claimed_at = EXCLUDED.claimed_at, expires_at = EXCLUDED.expires_at`,
+        [key(), instance, until],
+      );
+    const holder = async () => {
+      const sql =
+        "SELECT instance_id, expires_at > now() AS live FROM repo_ownership WHERE repo_id = $1";
+      return (await scratch.db.query(sql, [key()])).rows[0];
+    };
+    /** Drains the queue with the repository written as `entry` in the file. */
+    const start = async (entry: object): Promise<{ code: number; text: string }> => {
+      const good = await readFile(configFile, "utf8");
+      const config = JSON.parse(good) as Record<string, unknown>;
+      try {
+        await writeFile(configFile, JSON.stringify({ ...config, repos: entry }));
+        return await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      } finally {
+        await writeFile(configFile, good);
+      }
+    };
+    const OFF = { [SLUG]: { mode: "off" } };
+    const GONE = { "octo-org/gadgets": { mode: "shadow" } };
+
+    for (const [how, entry] of [
+      ["switched off", OFF],
+      ["taken out of the file", GONE],
+    ] as const) {
+      it(`takes the entry out of a repository that was ${how}, and does no more`, async () => {
+        await queued();
+        await heldBy("hail-e2e", "-1 hour");
+        const { code, text } = await start(entry);
+        assert.equal(code, 0, text);
+        assert.equal(queueEntry, null, text);
+        const writes = github.seen.filter(({ write }) => write).map(({ path: at }) => at);
+        assert.deepEqual(writes, ["/api/graphql"], text);
+        assert.deepEqual(await agentRuns(), []);
+        assert.match(text, /"event":"merge\.queue_leaving"/u);
+        assert.doesNotMatch(text, /queue_left_behind/u);
+        assert.deepEqual(await holder(), { instance_id: "hail-e2e", live: false });
+      });
+    }
+
+    for (const [who, until, event] of [
+      ["holds", "1 hour", "merge.queue_left_elsewhere"],
+      ["held last", "-1 hour", "merge.queue_left_behind.warn"],
+    ] as const) {
+      it(`leaves it alone and says so once when another instance ${who} the lease`, async () => {
+        await queued();
+        await heldBy("hail-other", until);
+        const { text } = await start(GONE);
+        assert.notEqual(queueEntry, null, text);
+        assert.deepEqual(
+          github.seen.filter(({ write }) => write),
+          [],
+        );
+        const said = eventsOf(text).filter(({ event: name }) =>
+          String(name).startsWith("merge.queue_"),
+        );
+        assert.deepEqual(
+          said.map(({ event: name, repo, prs }) => [name, repo, prs]),
+          [[event, SLUG, "7"]],
+          text,
+        );
+        assert.equal((await holder())?.["instance_id"], "hail-other");
+        queueEntry = null;
+      });
+    }
+
+    it("names the entry when no lease proves that it was this instance's, and does not start for nothing", async () => {
+      await queued();
+      await scratch.db.query("DELETE FROM repo_ownership WHERE repo_id = $1", [key()]);
+      const { code, text } = await start(OFF);
+      assert.equal(code, 1, text);
+      assert.match(text, /merge\.queue_left_behind\.warn/u);
+      assert.match(text, /serves no repository/u);
+      queueEntry = null;
+    });
   });
 
   it("near the end of its time limit it leaves a review in the queue, and a later worker runs it", async () => {

@@ -19,8 +19,9 @@ import { judgeClaims } from "./fixAfter.js";
 import type { JudgedClaim } from "./fixAfter.js";
 import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
+import { defaultBranchText } from "./defaultBranchText.js";
 import { effect, markDone } from "./effect.js";
-import { recordAuthors } from "./fixAuthor.js";
+import { FIX_PUSH_OUTCOME_EFFECT, recordAuthors } from "./fixAuthor.js";
 import { isHostFault, noAnswerStop } from "./fixCheckStop.js";
 import type { CheckNotes, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
@@ -39,10 +40,13 @@ import {
   withAdvice,
   withoutConsent,
 } from "./shared.js";
+import { SHARED_BRANCH, sharedHead } from "./sharedHead.js";
 import { leftBehind, stillUnpushed } from "./reviewSubject.js";
 import { watchRuns } from "./runWatch.js";
 import { unpushedFixJob } from "./shadowLoop.js";
 import { stepJob } from "./stages.js";
+import { noteLeftQueue } from "./leftQueue.js";
+import { refusedPush } from "./remoteRefused.js";
 
 /** The step name under which unusable fix results are counted per head. */
 export const FIX_STEP = "fix";
@@ -86,6 +90,24 @@ function helperText(
     ` ${why}${held}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
     ` (\`test-helper-changed\`) with \`fix.allow: [${setting}]\`.`
   );
+}
+
+/** How many files a notice names. */
+const NAMED_FILES = 5;
+
+/** Which changes of the merged base branch were not found. */
+function lostBaseText(
+  violations: Extract<FixPushOutcome, { kind: "refused" }>["violations"],
+): string {
+  const lost = violations.filter(({ rule }) => rule === "base-change-lost");
+  if (lost.length === 0) return "";
+  const files = lost.flatMap(({ basePath }) => (basePath === undefined ? [] : [basePath]));
+  if (files.length === 0) {
+    return " Hail could not check whether the new commit holds the changes of the base branch it merged.";
+  }
+  const more = files.length - NAMED_FILES;
+  const named = files.slice(0, NAMED_FILES).map(shownPath).join(", ");
+  return ` Hail could not find these changes of the base branch in the new commit: ${named}${more > 0 ? ` and ${String(more)} more` : ""}.`;
 }
 
 /** What a pushed fix leaves for the outward writes that follow the checkout. */
@@ -146,19 +168,27 @@ export interface AnsweredRound extends FixScene {
 }
 
 /**
- * Takes the pull request out of the forge's merge queue before a push.
+ * Takes the pull request out of the forge's merge queue, before a fixer
+ * starts and again before a push.
  *
  * Invariant: returns only when the queue was read and does not hold the pull
  * request, or the forge has no queue. A failed read, a failed dequeue and an
  * entry that is still there afterwards all throw, so the push does not happen
  * and the job is retried from a fresh read.
  */
-async function leaveMergeQueue(deps: AgentStepDeps, scene: FixScene): Promise<void> {
+export async function leaveMergeQueue(
+  deps: AgentStepDeps,
+  scene: Pick<FixScene, "ctx" | "scope" | "threadKey" | "pull">,
+): Promise<void> {
   const { ctx, scope, threadKey, pull } = scene;
   const { mergeQueue } = scope.host;
   if (mergeQueue === undefined) return;
   const entry = await mergeQueue.entry(scope.pr);
   if (beforePush({ ok: true, value: entry }) === "push") return;
+  // Before it is taken out: afterwards nobody could tell whose it was.
+  if (entry !== null) {
+    await noteLeftQueue({ kit: deps.kit, ctx, scope, threadKey, head: pull.headSha }, entry);
+  }
   // Keyed by the entry, not only the head: the same head may be queued again later.
   const key = `${pull.headSha}:${entry?.enqueuedAt ?? ""}`;
   const left = await effect(
@@ -354,8 +384,15 @@ export async function finishInCheckout(
   if (size !== null && "stopped" in size) return size.stopped;
 
   // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
-  const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
+  const now = await host.prs.get(pr);
+  const held = await heldStop(deps.kit, scope, at, ctx.log, "push", now);
   if (held !== null) return held;
+  // The default branch and the base branch may have changed since the start.
+  const shared = await sharedHead(scope, now);
+  if (shared !== null) {
+    const notice = fixRejectedNotice(at, SHARED_BRANCH, shared);
+    return stopWith(notice, "the head is a branch others work from; nothing was pushed");
+  }
   const gone = await requestGone();
   if (gone !== null) return gone;
   // Read here too, so a repository that changed hands ends the job by name and not as a refused write.
@@ -380,6 +417,11 @@ export async function finishInCheckout(
     checkout.push(live ? "send" : "dry-run", commit),
   );
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
+  if (live && commit !== headSha && push.kind !== "unknown") {
+    // Without this, a push that was refused looks like one nobody knows the end of (`headAuthors`).
+    const ended = { threadKey, kind: FIX_PUSH_OUTCOME_EFFECT, key: commit, head: commit };
+    await markDone(deps.kit, scope, ended, { outcome: push.kind });
+  }
   // An unknown outcome stays unknown: whoever adds up the rounds asks the code host.
   if (live && push.kind !== "unknown") await size?.record(push.kind === "pushed");
   switch (push.kind) {
@@ -454,9 +496,22 @@ export async function finishInCheckout(
           (rules.some((rule) => JUDGED_BY.has(rule))
             ? " A fixer may not change the tests that judge its work, so these findings are yours to settle."
             : "") +
-          helperText(push.violations),
+          helperText(push.violations) +
+          lostBaseText(push.violations) +
+          defaultBranchText(rules),
       );
       return stopWith(notice, "the push policy refused the change");
+    }
+    case "remote-refused": {
+      const refused = await refusedPush(host, pr, push);
+      if (refused.kind === "wait") {
+        // Somebody queued it again since. The retry takes it out before anything is run.
+        throw new TransientError("the pull request may be in the merge queue; nothing was pushed");
+      }
+      // The commits may hold a secret: they are discarded, not stored.
+      if (push.because === "secret-found") keep.work = false;
+      const notice = fixRejectedNotice(at, refused.reason, refused.why);
+      return stopWith(notice, "the code host refused the push");
     }
     case "head-moved":
       return replan(push.remoteHead);

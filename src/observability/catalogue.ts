@@ -68,6 +68,13 @@ export const METRIC_CATALOGUE = [
     labels: ["reason"],
   },
   {
+    name: "hail_pull_requests_off_for_long",
+    type: "gauge",
+    unit: "count",
+    help: "Open pull requests that a person switched off with a comment longer ago than notices.stop_reminder. Read from the database.",
+    labels: [],
+  },
+  {
     name: "hail_webhook_deliveries_total",
     type: "counter",
     unit: "count",
@@ -80,6 +87,13 @@ export const METRIC_CATALOGUE = [
     unit: "count",
     help: "Jobs ended because their repository is not in the configuration. The log event repo.unconfigured.warn names it.",
     labels: [],
+  },
+  {
+    name: "hail_reconcile_total",
+    type: "counter",
+    unit: "count",
+    help: "Opted-in pull requests found without any work, by result (planned, lost-again after a plan at the same commit, idle when nothing followed a step that ran, or off-resumed for a stop whose work was lost). Each is a lost event or a defect.",
+    labels: ["result"],
   },
   {
     name: "hail_agent_runs_total",

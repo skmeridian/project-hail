@@ -2,11 +2,14 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 
+import { fixedConfig } from "../../../src/cli/compose/configNow.js";
 import { composeHandlerDeps } from "../../../src/cli/compose/handlerDeps.js";
+import { JobModes } from "../../../src/cli/compose/jobModes.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import type { HandlerDeps } from "../../../src/pipeline/handlers/deps.js";
 import { minimal } from "../../config/fixtures.js";
+import { MemoryLogger } from "../../fakes/logger.js";
 import { createHarness } from "../../pipeline/handlers/harness.js";
 
 const WIDGETS = { forgeId: "main", slug: "octo-org/widgets" };
@@ -15,6 +18,7 @@ function compose(config: HailConfig): HandlerDeps {
   const { deps } = createHarness({ host: { forgeId: "main" } });
   return composeHandlerDeps({
     config,
+    modes: new JobModes(config, fixedConfig(config), new MemoryLogger()),
     forges: deps.forges,
     stores: deps,
     ownership: { owner: () => Promise.resolve(null) },

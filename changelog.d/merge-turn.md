@@ -1,0 +1,1 @@
+Added: The merge gate can let pull requests that change the same files take turns to merge (`src/pipeline/handlers/mergeTurn.ts`). It is not switched on: the worker gives it no order yet, so nothing changes.

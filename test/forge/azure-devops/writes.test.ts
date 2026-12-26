@@ -448,7 +448,7 @@ describe("azure devops label, branch and status writes", () => {
     assert.equal(await repo.ensureLabel(), "exists");
   });
 
-  it("deletes a branch from the commit it just read, and treats a missing branch as done", async () => {
+  it("deletes a branch at the expected commit only, and treats a missing branch as done", async () => {
     const refs = /\/refs\?filter=heads%2Ffeature%2Fwidget&/u;
     const post = new RegExp(`^${REPO_PATH}/refs\\?api-version=7\\.1$`, "u");
     const transport = new StubTransport()
@@ -459,20 +459,30 @@ describe("azure devops label, branch and status writes", () => {
         listBody([{ name: "refs/heads/feature/widget", success: true, updateStatus: "succeeded" }]),
       );
     const { repo, sent } = setup(transport);
-    await repo.deleteBranch(REPO, "feature/widget");
+    await repo.deleteBranch(REPO, "feature/widget", HEAD);
     assert.deepEqual(sent("POST")[0]?.body, [
       { name: "refs/heads/feature/widget", oldObjectId: HEAD, newObjectId: "0".repeat(40) },
     ]);
 
     const gone = new StubTransport().on("GET", refs, listBody([]));
     const second = setup(gone);
-    await second.repo.deleteBranch(REPO, "feature/widget");
+    await second.repo.deleteBranch(REPO, "feature/widget", HEAD);
     assert.equal(second.sent("POST").length, 0);
+
+    const moved = new StubTransport().on(
+      "GET",
+      refs,
+      listBody([{ name: "refs/heads/feature/widget", objectId: OTHER }]),
+    );
+    const third = setup(moved);
+    const stale = await rejection(third.repo.deleteBranch(REPO, "feature/widget", HEAD));
+    assert.equal(kindOf(stale), "head_moved");
+    assert.equal(third.sent("POST").length, 0);
 
     const refused = new StubTransport()
       .on("GET", refs, listBody([{ name: "refs/heads/feature/widget", objectId: HEAD }]))
       .on("POST", post, listBody([{ success: false, updateStatus: "staleOldObjectId" }]));
-    const err = await rejection(setup(refused).repo.deleteBranch(REPO, "feature/widget"));
+    const err = await rejection(setup(refused).repo.deleteBranch(REPO, "feature/widget", HEAD));
     assert.equal(kindOf(err), "conflict");
     assert.ok(err instanceof Error && err.message.includes("staleOldObjectId"));
   });

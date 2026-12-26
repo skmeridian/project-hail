@@ -1,6 +1,6 @@
 # Checks
 
-Project Hail (HAIL: Human AI Loop) treats the checks on a pull request as a typed model, not as a single "CI is green" flag. This page describes that model and the rules Hail applies to it. Hail is pre-alpha: what is described here is the pure decision logic in [`src/pipeline/checks`](../src/pipeline/checks). The handlers that read checks from a code host and act on the decisions are not built yet.
+Project Hail (HAIL: Human AI Loop) treats the checks on a pull request as a typed model, not as a single "CI is green" flag. This page describes that model and the rules Hail applies to it. Hail is pre-alpha: what is described here is the pure decision logic in [`src/pipeline/checks`](../src/pipeline/checks). The merge gate of `hail worker` applies it to the checks it reads from the code host, in shadow mode only.
 
 Everything on this page is decided by rule. No model is asked whether checks passed, whether to wait, or what kind of failure something is.
 
@@ -138,15 +138,15 @@ Every block has a stable reason code and says what a person can do. The notice i
 
 ## A result with another version of the workflow file
 
-A pull request can change a workflow and with it its own checks. A result counts only when the branch holds the same version of that file as the default branch has now; see [GitHub](forges/github.md#check-identity). Otherwise the check looks green on the pull request and still counts for nothing. No waiting changes that, so the gate does not wait: it refuses at once, also while other checks run, and says which file it is. A passing check of the same name from another workflow does not stand in for it.
+A pull request can change a workflow and with it its own checks. A result counts only when the branch holds the same version of that file as the default branch has now. For a pull request into a branch listed in `merge.base_branches` it is that base branch instead; see [GitHub](forges/github.md#check-identity). Otherwise the check looks green on the pull request and still counts for nothing. No waiting changes that, so the gate does not wait: it refuses at once, also while other checks run, and says which file it is. A passing check of the same name from another workflow does not stand in for it.
 
-| Reason                     | What is known                                                                                                     | What helps                                                                                               |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `checks-workflow-outdated` | The pull request goes into the default branch and does not change the file. Only the default branch has moved on. | Bring the branch up to date: merge the base into it and push. The checks then run with the current file. |
-| `checks-workflow-changed`  | The pull request changes the file (or adds it).                                                                   | A person has to look at that change and merge. The pull request's own checks cannot vouch for it.        |
-| `checks-workflow-differs`  | Neither is known, or the pull request goes into another branch than the default one.                              | Compare the two versions. Bring the default branch's into this branch, or let a person merge.            |
+| Reason                     | What is known                                                                                                            | What helps                                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `checks-workflow-outdated` | The pull request does not change the file. Only its base branch has moved on, and that is the branch Hail compares with. | Bring the branch up to date: merge the base into it and push. The checks then run with the current file. |
+| `checks-workflow-changed`  | The pull request changes the file (or adds it).                                                                          | A person has to look at that change and merge. The pull request's own checks cannot vouch for it.        |
+| `checks-workflow-differs`  | Neither is known, or the pull request goes into a branch that is neither the default one nor listed.                     | Compare the two versions. Bring the one Hail compares with into this branch, or let a person merge.      |
 
-- **Hail does not update the branch by itself yet.** No handler for branch updates exists.
+- **Hail does not update the branch for this.** It updates a branch only where [`sync`](configuration.md#sync) asks for one that contains the tip of its base.
 - **A check that has not started is something else.** It is waited for (`checks-pending`), with one waiting time for all checks.
 - In shadow mode the decision is `would-not-merge` with one of these reasons, also for a stored fix: Hail asks for no permission to push a workflow file, so its commit would run the same version.
 
@@ -161,7 +161,7 @@ The prefix is configurable. Descriptions are built from fixed words, counts and 
 
 ## Configuration keys
 
-These are the keys the logic expects. The configuration loader is a separate module and may not exist yet.
+These are the keys the logic expects. [configuration.md](configuration.md) is the reference: it has the defaults and marks each key that has no effect yet.
 
 | Key                                | Meaning                                                            |
 | ---------------------------------- | ------------------------------------------------------------------ |

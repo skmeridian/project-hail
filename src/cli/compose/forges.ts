@@ -81,6 +81,8 @@ interface GitHubTokenSet {
    */
   readonly fetch?: TokenProvider;
   readonly push: TokenProvider;
+  /** For starting a failed CI run again. Present only where the operator allowed it. */
+  readonly rerun?: TokenProvider;
   /** For an App: whether its installation grants to write contents. A personal token is asked about by the adapter. */
   readonly mayWriteContents?: (repo: RepoRef) => Promise<boolean>;
 }
@@ -138,6 +140,7 @@ async function githubTokens(
       write: tokens.forUse("write"),
       fetch: tokens.forUse("git-fetch"),
       push: tokens.forUse("git-push"),
+      ...(forge.allow_ci_reruns ? { rerun: tokens.forUse("ci-rerun") } : {}),
       mayWriteContents: (repo) => tokens.mayWriteContents(repo),
     };
   }
@@ -149,8 +152,9 @@ async function githubTokens(
       operatorTokenSetting: `forges.${forgeId}.operator_token`,
       ...operatorToken,
     });
+    const rerun = forge.allow_ci_reruns ? { rerun: tokens } : {};
     if (auth.read_token === undefined) {
-      return { read: tokens, write: tokens, push: tokens };
+      return { read: tokens, write: tokens, push: tokens, ...rerun };
     }
     // A separate read-only token: reads and clones never carry the credential that can write.
     const readOnly = await read("auth.read_token", auth.read_token);
@@ -160,7 +164,7 @@ async function githubTokens(
       operatorTokenSetting: `forges.${forgeId}.operator_token`,
       ...operatorToken,
     });
-    return { read: reader, write: tokens, fetch: reader, push: tokens };
+    return { read: reader, write: tokens, fetch: reader, push: tokens, ...rerun };
   }
   throw new ComposeError(`forges.${forgeId}.auth.type must be app or token for a GitHub forge`);
 }
@@ -235,6 +239,7 @@ async function githubHost(
     tokens: tokens.read,
     ...(tokens.fetch === undefined ? {} : { fetchTokens: tokens.fetch }),
     pushTokens: tokens.push,
+    ...(tokens.rerun === undefined ? {} : { ciRerunTransport: transport(tokens.rerun) }),
     ...(tokens.mayWriteContents === undefined ? {} : { mayWriteContents: tokens.mayWriteContents }),
     // A forge that is only polled takes no deliveries: nobody knows this secret, so none can verify.
     webhookSecrets: [
@@ -268,6 +273,8 @@ async function githubHost(
  *   question whether it may push to a protected branch, which is about itself.
  * - A forge whose kind has no composed adapter is an error when a served
  *   repository needs it, never a silent skip.
+ * - One of `wanted`, which no served repository needs, is left out when it
+ *   cannot be built. The caller sees that in `ids()`.
  *
  * @throws {ComposeError} for a forge kind that is not composed yet or a missing setting.
  */
@@ -275,10 +282,11 @@ export async function composeForges(
   config: HailConfig,
   deps: ForgeDeps,
   modeOf: (repo: RepoRef) => WriteMode = writeModeFor(config),
+  wanted: readonly string[] = [],
 ): Promise<ForgeRegistry> {
   const hosts = new Map<string, CodeHost>();
   const pauses = deps.pauses ?? new SharedPauses(deps);
-  for (const forgeId of forgesInUse(config)) {
+  const build = async (forgeId: string): Promise<void> => {
     const forge = config.forges[forgeId];
     if (forge === undefined) throw new ComposeError(`forge ${forgeId} is not configured`);
     if (forge.kind !== "github") {
@@ -288,6 +296,10 @@ export async function composeForges(
     }
     const host = await githubHost(forgeId, forge, config.default_forge, deps, pauses);
     hosts.set(forgeId, guardWrites(host, modeOf, { log: deps.log, clock: deps.clock }));
+  };
+  for (const forgeId of forgesInUse(config)) await build(forgeId);
+  for (const forgeId of new Set(wanted)) {
+    if (!hosts.has(forgeId)) await build(forgeId).catch(() => undefined);
   }
   return {
     defaultForgeId: config.default_forge,

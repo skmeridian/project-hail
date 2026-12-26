@@ -4,7 +4,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { LeaseLostError, LeaseUnreadableError, RunnersPausedError } from "../../src/core/types.js";
-import { withSendCheck } from "../../src/util/sendCheck.js";
+import { withFurtherSendCheck, withSendCheck } from "../../src/util/sendCheck.js";
 import type { PushAuth } from "../../src/workspace/types.js";
 import { guardWrites } from "../../src/forge/writeGuard.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
@@ -66,6 +66,45 @@ describe("GitHost: what is looked at before a push", () => {
       // On top of the merge, a change of its own is still seen.
       await commitFiles(root.git, ws.path, { "test/own.test.js": test("three();") }, "agent");
       assert.deepEqual(await rulesOf(true), ["test-expectation-changed"]);
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("refuses a merge of the base branch that leaves out what the base changed", async () => {
+    await origin.commit("main", { "src/kept.txt": "one\n", "src/hand.txt": "one\n" }, "base");
+    const topic = await freshBranch({ "src/hand.txt": "ours\n" });
+    const moved = { "src/kept.txt": "two\n", "src/hand.txt": "theirs\n" };
+    const tip = await origin.commit("main", moved, "base changes both");
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      const options = { cwd: ws.path, identity: TEST_IDENTITY };
+      await root.git.run(["fetch", "--quiet", origin.url, "main"], options);
+      const merge = ["merge", "--quiet", "--strategy=ours", "-m", "merge base", tip];
+      await root.git.run(merge, options);
+      await commitFiles(root.git, ws.path, { "src/hand.txt": "ours and theirs\n" }, "by hand");
+      const push = () =>
+        rig.host.push(ws, {
+          ...{ auth, host: liveHost },
+          baseTip: () => rig.host.baseTip(ws, "main", auth),
+        });
+      const counted = () =>
+        rig.log.events
+          .filter(({ name }) => name === "workspace.pushed.settled-by-hand")
+          .map(({ fields }) => [fields["files"], fields["gone"], fields["gone_paths"]]);
+      const outcome = await push();
+      assert.ok(outcome.kind === "refused");
+      assert.deepEqual(
+        outcome.violations.map(({ rule, path: file }) => [rule, file]),
+        [["base-change-lost", "src/kept.txt"]],
+      );
+      assert.equal(await remoteSha(topic.name), topic.sha);
+      assert.deepEqual(counted(), [], "only what was pushed is counted");
+
+      await commitFiles(root.git, ws.path, { "src/kept.txt": "two\n" }, "put it back");
+      assert.equal((await push()).kind, "pushed");
+      assert.deepEqual(counted(), [[1, 0, []]]);
     } finally {
       await lease.release();
     }
@@ -208,4 +247,32 @@ describe("GitHost: what is looked at before a push", () => {
       }
     });
   }
+
+  it("reports that a push leaves, and sends none that is stopped at the last moment", async () => {
+    const topic = await freshBranch({ "src/topic.txt": "v1\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      await commitFiles(root.git, ws.path, { "src/fix.txt": "agent\n" }, "agent fix");
+      let left = 0;
+      const push = (check: (leaving: boolean) => Promise<void>) =>
+        withFurtherSendCheck(
+          check,
+          () => rig.host.push(ws, { auth, host: liveHost }),
+          () => {
+            left += 1;
+          },
+        );
+      const late = new LeaseLostError();
+      await assert.rejects(
+        push((leaving) => (leaving ? Promise.reject(late) : Promise.resolve())),
+        (error) => error === late,
+      );
+      assert.deepEqual([left, await remoteSha(topic.name)], [0, topic.sha]);
+      assert.equal((await push(() => Promise.resolve())).kind, "pushed");
+      assert.equal(left, 1);
+    } finally {
+      await lease.release();
+    }
+  });
 });

@@ -34,7 +34,7 @@ describe("review 4: a stale head is a re-plan, not a failure", () => {
     for (const attempt of [1, 99]) {
       const disposition = decideAfterError(new HostError("head_moved", "head moved", 409), {
         attempt,
-        createdAt: now,
+        ageFrom: now,
         now,
       });
       assert.equal(disposition.action, "replan");

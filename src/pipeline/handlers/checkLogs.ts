@@ -4,7 +4,8 @@
 import type { Clock, Logger } from "../../core/types.js";
 import { isHostError } from "../../forge/types.js";
 import type { CodeHost, RepoRef } from "../../forge/types.js";
-import { failureLogText } from "../checks/failureText.js";
+import { readFailureLog } from "../checks/failureText.js";
+import type { FailureLog } from "../checks/failureText.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
 
 /** The longest all logs of one fix round may take to read. */
@@ -36,7 +37,7 @@ export interface CheckLogInput {
  *   not, the log expired, the time is up) never fails the job: the text says
  *   that it is not available, and an event says why. Only the end of the job
  *   itself is passed on.
- * - Every log is redacted (`failureLogText`) before it is returned, so no
+ * - Every log is redacted (`readFailureLog`) before it is returned, so no
  *   raw log text reaches a prompt, a transcript, an event or the store.
  * - All logs share one time limit and `maxBytes`.
  * - The result is untrusted text, whoever opened the pull request: whatever
@@ -46,7 +47,7 @@ export async function readCheckLogs(input: CheckLogInput): Promise<string> {
   const outputs = await readCheckOutputs(input);
   return input.checks
     .map((check, index) => {
-      const text = outputs[index] ?? null;
+      const text = outputs[index]?.text ?? null;
       return text === null
         ? `${titleOf(check)} ${LOG_NOT_AVAILABLE}`
         : `${titleOf(check)}\n${text}`;
@@ -62,7 +63,9 @@ function titleOf(check: FailingCheck): string {
  * The output of each failing check, in the order given; null where it is not
  * available. The invariants of {@link readCheckLogs} hold for each of them.
  */
-export async function readCheckOutputs(input: CheckLogInput): Promise<readonly (string | null)[]> {
+export async function readCheckOutputs(
+  input: CheckLogInput,
+): Promise<readonly (FailureLog | null)[]> {
   const { host, repo, checks, log } = input;
   if (checks.length === 0) return [];
   const late = new AbortController();
@@ -82,7 +85,7 @@ export async function readCheckOutputs(input: CheckLogInput): Promise<readonly (
 
   const share = Math.floor(input.maxBytes / checks.length);
   const runs = new Map<string, string | null>();
-  const outputs: (string | null)[] = [];
+  const outputs: (FailureLog | null)[] = [];
   try {
     for (const check of checks) {
       const id = check.pipelineId;
@@ -106,7 +109,7 @@ export async function readCheckOutputs(input: CheckLogInput): Promise<readonly (
       outputs.push(
         raw === null || room <= 0
           ? null
-          : failureLogText(raw, {
+          : readFailureLog(raw, {
               check: check.name,
               maxBytes: room,
               locate: input.settings.locateSecrets,

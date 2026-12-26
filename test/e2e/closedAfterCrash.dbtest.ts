@@ -84,7 +84,10 @@ describe("a pull request that is closed after its worker was killed", () => {
     // is kept on purpose, because it explains the end; `cleanup.transcripts` limits it.
     assert.deepEqual(await unreleased(), [{ kind: "cache" }, { kind: "transcript" }], why);
     assert.ok(!alive(agent), "the agent of the killed worker still runs");
-    const open = await db.query("SELECT kind, state FROM job WHERE state NOT IN ('done')");
+    // The hourly look for lost work is the repository's, and not left by the pull request.
+    const open = await db.query(
+      "SELECT kind, state FROM job WHERE state NOT IN ('done') AND kind <> 'reconcile.repo'",
+    );
     assert.deepEqual(open.rows, [], why);
     assert.doesNotMatch(drain.text, /"level":"error"/u);
     assert.deepEqual(running.writes(), []);

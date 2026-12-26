@@ -11,12 +11,20 @@ import { isDone, markDone } from "./effect.js";
 import { postOnce } from "./post.js";
 import type { EarlierPost, PostResult } from "./post.js";
 
-/**
- * The effect kind recording that a notice mentioned people (key: the notice's
- * key). Not bound to the head, so a retry command, which clears the notice,
- * leaves it standing.
- */
+/** The effect kind recording that people were mentioned for a stop: once per pull request and reason. */
 export const MENTION_EFFECT = "notice.mention";
+
+/**
+ * Stands where these rows would name a commit, so that they outlast every
+ * commit and {@link mentionAgain} can clear them together. It is no
+ * hexadecimal text, so no real commit equals it.
+ */
+const ANY_HEAD = "any-head";
+
+/** A person took the pull request up again: its next stop mentions people again, whatever the reason. */
+export async function mentionAgain(deps: HandlerDeps, threadKey: string): Promise<void> {
+  await deps.effects.clearHead(threadKey, MENTION_EFFECT, ANY_HEAD);
+}
 
 /**
  * The notice as versions before the step was part of the key posted it: one
@@ -91,10 +99,11 @@ function comparable(body: string): string {
  * - Consent is re-read immediately before posting, and everything posted
  *   passes the outbound guard (`renderNotice`).
  * - Only a notice that waits for a person mentions anybody, and only the
- *   people and teams the operator configured. It does so once per notice
- *   key: when a retry command makes the same stop happen again at the same
- *   head, the new notice mentions nobody. A row recorded in shadow mode,
- *   where nothing is posted, does not count.
+ *   people and teams the operator configured. It does so once per pull
+ *   request and reason (and failed step): the notice of the same stop at a
+ *   later commit mentions nobody, until a person takes the pull request up
+ *   again ({@link mentionAgain}). A row recorded in shadow mode, where
+ *   nothing is posted, does not count.
  * - With `once`, that key takes the place of the notice's own: the notice is
  *   then posted once whatever the commit, and a retry command does not clear
  *   it. If the head moves while the outcome of a post is unknown, it may be
@@ -109,9 +118,14 @@ export async function postNotice(
 ): Promise<PostResult> {
   const namespace = scope.settings.markerNamespace;
   const key = once ?? noticeKey(notice);
-  const mention = { threadKey: notice.threadKey, kind: MENTION_EFFECT, key };
+  const { threadKey } = notice;
+  const stop = once ?? noticeKey({ ...notice, head: ANY_HEAD });
+  const mention = { threadKey, kind: MENTION_EFFECT, key: stop, head: ANY_HEAD };
   const wanted = INFORMATIONAL_NOTICES.includes(notice.kind) ? [] : mentionsOf(scope);
   const mentions = wanted.length > 0 && !(await isDone(deps, scope, mention)) ? wanted : [];
+  // A notice known before this call says nothing about a mention that was cleared since.
+  const known =
+    mentions.length > 0 && (await isDone(deps, scope, { threadKey, kind: NOTICE_EFFECT, key }));
   const body = renderNotice(notice, {
     commandTags: Object.values(scope.settings.tags),
     markerNamespace: namespace,
@@ -123,7 +137,7 @@ export async function postNotice(
     return fields !== undefined && isAbout(fields, notice);
   };
   const result = await postOnce(deps, ctx, scope, {
-    threadKey: notice.threadKey,
+    threadKey,
     effectKind: NOTICE_EFFECT,
     effectKey: key,
     ...(once === undefined ? { head: notice.head } : {}),
@@ -131,8 +145,8 @@ export async function postNotice(
     isThisPost,
     ...(notice.step === undefined ? {} : { earlier: withoutStep(notice, body, namespace) }),
   });
-  // `already` too: an earlier attempt may have posted the notice and stopped before this row.
-  if (mentions.length > 0 && (result === "posted" || result === "already")) {
+  // `already` too, when reading the comments back proved an earlier attempt of this post.
+  if (mentions.length > 0 && !known && (result === "posted" || result === "already")) {
     await markDone(deps, scope, mention);
   }
   return result;

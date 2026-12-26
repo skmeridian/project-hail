@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { classifyError } from "../../src/core/types.js";
 import { HostError, RateLimited, deliveryOf, isHostError, jobOf } from "../../src/forge/types.js";
-import { prRefFromThreadKey, repoKeyFor, threadKeyFor } from "../../src/forge/types.js";
+import { isThreadOf, prRefFromThreadKey, repoKeyFor, threadKeyFor } from "../../src/forge/types.js";
 import type {
   CodeHost,
   ConsentPolicy,
@@ -175,6 +175,9 @@ describe("forge contracts", () => {
     assert.deepEqual(prRefFromThreadKey("group/sub/project#3@lab", "main"), other);
     assert.deepEqual(prRefFromThreadKey("octo-org/widgets#7", "main"), pr);
     assert.equal(prRefFromThreadKey("not a key", "main"), null);
+    for (const key of ["octo-org/widgets#8", "octo-org/widgets#7@lab", "octo-org/gadgets#7", "x"]) {
+      assert.equal(isThreadOf(pr.repo, key, "main"), key === "octo-org/widgets#8", key);
+    }
   });
 
   it("turns one event into one delivery and one job with the event's own keys", () => {

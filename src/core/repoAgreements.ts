@@ -74,7 +74,7 @@ export async function agreeToRepoId(
 }
 
 /** Every name with a stored repository, by name. */
-export async function listRepoAgreements(db: Db): Promise<RepoAgreement[]> {
+export async function listRepoAgreements(db: Pick<Db, "query">): Promise<RepoAgreement[]> {
   const { rows } = await db.query<{ key: string; value: JsonValue }>(
     `SELECT key, value FROM runtime_config WHERE starts_with(key, $1) ORDER BY key`,
     [PREFIX],

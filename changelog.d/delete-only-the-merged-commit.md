@@ -1,0 +1,1 @@
+Changed: The head branch is deleted after a merge only when it still points at the merged commit at that moment. GitHub and Azure DevOps compare the commit themselves; for the other code hosts Hail reads the branch directly before the request.

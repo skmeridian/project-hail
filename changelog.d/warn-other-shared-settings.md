@@ -1,0 +1,1 @@
+Added: a worker says at its start when its configuration differs from that of another running worker of the same instance (`worker.settings.differ.warn`), once for each worker that differs. It names the settings that every worker must share (`repos`, `mode`, `consent`, `commands`, `default_forge`, `budgets`), never a value. It is a warning only.

@@ -1,6 +1,6 @@
 # 0010. Leaving the merge queue after a stop
 
-- Status: Accepted
+- Status: Accepted, replaced in part by [ADR 0012](0012-ending-what-hail-started-before-a-repository-is-dropped.md)
 - Date: 2026-12-25
 
 ## Context

@@ -1,5 +1,5 @@
 import type { PreservedWork } from "../../core/types.js";
-import type { AgentExecutor, RunResult, Runner } from "../types.js";
+import type { AgentExecutor, FailureClass, RunResult, Runner } from "../types.js";
 import { runCli } from "./cliRun.js";
 import type { ExecutorDeps, HostRunRequest, RunEnding } from "./executorTypes.js";
 import { runInProcess } from "./inProcessRun.js";
@@ -13,6 +13,27 @@ function describe(error: unknown): string {
 
 /** The shape of a result-block nonce: the same rule the result protocol applies. */
 const RESULT_NONCE = /^[A-Za-z0-9_-]{16,64}$/u;
+
+/** Failures that can come before the model does anything. */
+const REFUSALS: readonly FailureClass[] = ["usage-exhausted", "capacity", "auth", "outdated"];
+
+/**
+ * Whether it is certain that the model never started. An ordinary failure
+ * proves nothing, and neither does a run the host ended: its last request
+ * may have been under way.
+ */
+function neverStarted(
+  { ok, failure, timedOut, idleKilled, interrupted }: RunEnding,
+  observer: Pick<RunObserver, "provesNoOutput">,
+): boolean {
+  if (ok) return false;
+  if (failure.class === "launch") return true;
+  if (timedOut || idleKilled) return false;
+  if (interrupted !== undefined && interrupted !== "usage-exhausted") return false;
+  return (
+    failure.replyLost !== true && REFUSALS.includes(failure.class) && observer.provesNoOutput()
+  );
+}
 
 /**
  * Builds the {@link AgentExecutor}: the single entry point for running an
@@ -205,6 +226,7 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
         ...(ending.resultPath === undefined ? {} : { resultPath: ending.resultPath }),
         ...(request.headSha === undefined ? {} : { headSha: request.headSha }),
         ...(ending.finalMessageTruncated === true ? { finalMessageTruncated: true } : {}),
+        ...(neverStarted(ending, observer) ? { neverStarted: true } : {}),
       };
     },
   };

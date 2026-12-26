@@ -140,6 +140,7 @@ describe("hail config check", () => {
     });
     assert.equal(result.code, EXIT_OK, result.err);
     assert.match(result.out, /^checked file "hail\.yaml"\nconfiguration is valid\n/);
+    assert.match(result.out, /\nagents of octo-org\/widgets:\n {2}review: /);
     assert.match(result.out, /\ninstallation:\n/);
     assert.match(result.out, /\nrepo octo-org\/widgets:\n/);
     assert.equal(result.err, "");

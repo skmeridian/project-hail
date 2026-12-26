@@ -21,8 +21,9 @@
 | `types.ts`           | Additive, optional extensions to the shared forge contracts (to be moved into `src/forge/types`)                 |
 | `api.ts`             | `GitHubApi`: REST and GraphQL over `HttpTransport`, headers, complete pagination, GraphQL error mapping          |
 | `map.ts`             | Pure mappers from GitHub JSON to domain types                                                                    |
-| `pulls.ts`           | Pull request reads: get, list, mergeability, size, files, diff                                                   |
+| `pulls.ts`           | Pull request reads: get, list, mergeability, size, files, diff, and the merged one that brought in a commit      |
 | `lastPusher.ts`      | Who pushed the current head of a pull request, from the repository activity                                      |
+| `behindBase.ts`      | Whether the base branch has commits a head lacks, from the comparison of the two                                 |
 | `unsignedCommits.ts` | The commits of a pull request GitHub does not call verified                                                      |
 | `bodyHistory.ts`     | Who last edited a pull request body, and every version of it; absent when not certain or not complete            |
 | `comments.ts`        | Comment reads with edit state, last editor and minimized flag; posting a comment                                 |
@@ -70,7 +71,7 @@ An event whose sender is one of the configured `selfAccountIds` or `selfLogins` 
 - Logins have one spelling: GraphQL reports an App account without the `[bot]` suffix that REST and webhooks use, so the mappers restore it.
 - Actors carry the stable account id as well as the login.
 - A comment's edit state is explicit: `edited` says whether it changed, `lastEditor` names who. An edit by an account that no longer exists is `edited: true` with no editor, and is never a command.
-- Checks are read at a full commit id, never at a branch name. Every result carries that commit and a stable `sourceId`, never a display name: `app:<id>:workflow:<path>` for a GitHub Actions check, `app:<id>` for another App's check run, `user:<id>` for a commit status. A workflow check keeps its source id only when its workflow file is identical on the default branch, whatever the base of the pull request is; one whose workflow was added or edited since has none.
+- Checks are read at a full commit id, never at a branch name. Every result carries that commit and a stable `sourceId`, never a display name: `app:<id>:workflow:<path>` for a GitHub Actions check, `app:<id>` for another App's check run, `user:<id>` for a commit status. A workflow check keeps its source id only when its workflow file is identical on the default branch, or on the branch the caller names (a base listed in `merge.base_branches`); one whose workflow was added or edited since has none.
 - Mergeability keeps "still computing" as its own `unknown` state.
 
 ## Writes

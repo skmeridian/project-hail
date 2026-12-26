@@ -116,8 +116,9 @@ export function fakeLabels(world: World): Labels {
  */
 export function fakeChecks(world: World): Checks {
   const checks: Checks = {
-    atCommit: (repo, sha) => {
-      world.enter("checks.atCommit", repo, sha);
+    atCommit: (repo, sha, options) => {
+      const { baseBranch } = options ?? {};
+      world.enter("checks.atCommit", repo, sha, ...(baseBranch === undefined ? [] : [baseBranch]));
       return Promise.resolve(copy(world.repo(repo).checks.get(sha) ?? []));
     },
     annotations: (repo, id) => {
@@ -145,6 +146,10 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
         world.enter("repo.stableId", repo);
         return Promise.resolve(world.repo(repo).id);
       },
+      isPublic: (repo) => {
+        world.enter("repo.isPublic", repo);
+        return Promise.resolve(world.repo(repo).isPublic);
+      },
       defaultBranch: (repo) => {
         world.enter("repo.defaultBranch", repo);
         return Promise.resolve(world.repo(repo).defaultBranch);
@@ -162,8 +167,12 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
           bytes > maxBytes ? { kind: "too-large", bytes } : { kind: "text", text, bytes },
         );
       },
-      deleteBranch: (repo, branch) => {
-        world.enter("repo.deleteBranch", repo, branch);
+      deleteBranch: (repo, branch, expectedHead) => {
+        world.enter("repo.deleteBranch", repo, branch, expectedHead);
+        const tip = world.repo(repo).branches.get(branch);
+        if (tip !== undefined && tip !== expectedHead) {
+          throw new HostError("head_moved", "the branch moved", 409);
+        }
         if (!world.repo(repo).branches.delete(branch)) {
           throw new HostError("not_found", `no branch ${branch}`, 404);
         }
@@ -187,8 +196,8 @@ export function fakeIdentity(world: World): Identity {
   const bare = (login: string): string => login.toLowerCase().replace(/\[bot\]$/u, "");
   return settled<Identity>(
     {
-      whoami: (as) => {
-        world.enter("identity.whoami", as);
+      whoami: (as, repo) => {
+        world.enter("identity.whoami", as, repo);
         return Promise.resolve(copy(world.actor(as)));
       },
       account: (id, repo) => {
@@ -343,6 +352,10 @@ export function fakeCiPipelines(world: World): CiPipelines {
         bytes.length <= maxBytes ? log : bytes.subarray(bytes.length - maxBytes).toString("utf8"),
       );
     },
+    brokenOff: (repo, runId) => {
+      world.enter("ci.brokenOff", repo, runId);
+      return Promise.resolve(copy([...(world.repo(repo).brokenOffJobs.get(runId) ?? [])]));
+    },
   });
 }
 
@@ -361,6 +374,7 @@ export function fakeCiReruns(world: World): CiReruns {
         ref: run.ref,
         headSha: run.headSha,
         status: "queued",
+        ...(run.attempt === undefined ? {} : { attempt: run.attempt + 1 }),
       };
       return Promise.resolve();
     },

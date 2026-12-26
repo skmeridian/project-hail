@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, SqlParam } from "../../core/db.js";
+import { countLongOff } from "../../core/statusRead.js";
 import type { Clock, Logger } from "../../core/types.js";
 import type { FetchFn } from "../../forge/transport.js";
 import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue.js";
@@ -20,6 +21,7 @@ import { createStatsdExporter } from "../../observability/statsd.js";
 import type { Metrics, MetricsExporter, MetricsReader } from "../../observability/types.js";
 import { parseDuration } from "../../util/duration.js";
 import type { ComposedSecrets } from "./secrets.js";
+import { stopReminderMs } from "./stopReminder.js";
 
 /** The longest the end of a process waits for its metrics to leave. */
 export const FINAL_FLUSH_MS = 5_000;
@@ -234,6 +236,18 @@ export function composeMetrics(input: MetricsInput): ProcessMetrics {
     failed: "metrics.snapshot.failed",
     recovered: "metrics.snapshot.recovered",
   });
+  /** Sets the number of pull requests that are off for long. False when it could not be read: the last number stays. */
+  const setLongOff = async (db: Pick<Db, "query">): Promise<boolean> => {
+    const after = stopReminderMs(input.configNow?.() ?? config);
+    try {
+      const count = after === null ? null : await countLongOff(db, after / 1000);
+      const points = count === null ? [] : [{ labels: {}, value: count }];
+      registry.replace("hail_pull_requests_off_for_long", points);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   let reading: Promise<void> | null = null;
   let readAt = -Infinity;
   /** Copies the numbers that live in the database into the registry. One read at a time, whoever asks. */
@@ -245,11 +259,13 @@ export function composeMetrics(input: MetricsInput): ProcessMetrics {
           (await db.query(text, values as readonly SqlParam[])).rows,
       };
       reading = readSnapshot({ runner, now })
-        .then((snapshot) => {
+        .then(async (snapshot) => {
+          const counted = await setLongOff(db);
           applySnapshot(registry, snapshot);
           readAt = now().getTime();
-          if (snapshot.unreadable.length === 0) snapshots.succeeded();
-          else snapshots.failed({ sections: [...snapshot.unreadable] });
+          const sections = [...snapshot.unreadable, ...(counted ? [] : ["off"])];
+          if (sections.length === 0) snapshots.succeeded();
+          else snapshots.failed({ sections });
         })
         .finally(() => {
           reading = null;

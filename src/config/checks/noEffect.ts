@@ -30,9 +30,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "exhaustion.preserve_work", normal: true },
   { path: "exhaustion.notify.pr_notice", normal: true },
   { path: "exhaustion.notify.webhook" },
-  { path: "reconcile.enabled", normal: true },
-  { path: "reconcile.lookback", normal: "24h" },
-  { path: "reconcile.settle", normal: "2m" },
   { path: "notices.max_size", normal: "48KB" },
   { path: "notices.quote_limit", normal: "4KB" },
   { path: "notices.post_attempts", normal: 3 },
@@ -69,8 +66,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "repos.*.merge.close_linked_issues", normal: false },
   { path: "repos.*.merge.notify_on_red_default_branch", normal: false },
   { path: "repos.*.sync.resolve_conflicts", normal: true },
-  { path: "repos.*.sync.max_attempts", normal: 3 },
-  { path: "repos.*.sync.backoff", normal: "10m" },
   { path: "repos.*.sync.lockfiles", normal: [] },
 ];
 

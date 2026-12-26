@@ -34,6 +34,13 @@ export type CapabilityProfile =
  */
 export type Enforcement = "sandboxed" | "tool-policy" | "prompt-only";
 
+/**
+ * Whether an agent can read files of the worker's user outside its checkout.
+ * `no` only where that was seen to be refused, `unknown` wherever nobody has
+ * looked. It is not part of {@link Enforcement}, which is about writing.
+ */
+export type ReadsOutside = "no" | "yes" | "unknown";
+
 /** Rank of each enforcement level; higher is stronger. Used to compare against a role's minimum. */
 export const ENFORCEMENT_RANK: Readonly<Record<Enforcement, number>> = {
   "prompt-only": 0,
@@ -169,6 +176,8 @@ export interface FailureVerdict {
   readonly advice?: string;
   /** The provider's stated reset time, when one could be read. */
   readonly resetAt?: Date;
+  /** The reply was lost or broke off, so what the model did for it is not known. */
+  readonly replyLost?: true;
 }
 
 /**
@@ -207,6 +216,12 @@ export interface RunResult {
   readonly resultPath?: string;
   /** Echoed from {@link RunRequest.headSha}, so a result is never applied to a different head than it was planned on. */
   readonly headSha?: string;
+  /**
+   * True when it is certain that the model never started: the process was not
+   * started, or the provider refused before any output (a usage limit, an
+   * overload, a rejected login). Absent whenever there is any doubt.
+   */
+  readonly neverStarted?: true;
   /** True when the final answer exceeded the size cap and was cut. A cut answer has no valid result block. */
   readonly finalMessageTruncated?: boolean;
 }

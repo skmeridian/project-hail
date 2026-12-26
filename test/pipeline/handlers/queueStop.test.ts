@@ -78,8 +78,10 @@ function unanswered(): Promise<Scene> {
       const marked = await mark(...args);
       // The request arrives, and Hail sees only failures.
       await h.host.need("mergeQueue").enqueue(pr.ref, pr.headSha);
-      h.host.fail("mergeQueue.enqueue", "transient", { times: 1 });
-      h.host.fail("prs.get", "transient", { times: 1 });
+      h.host.whenSent("mergeQueue.enqueue", () => {
+        h.host.fail("mergeQueue.enqueue", "transient", { times: 1 });
+        h.host.fail("prs.get", "transient", { times: 1 });
+      });
       return marked;
     };
   });

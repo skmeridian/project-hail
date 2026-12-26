@@ -1,5 +1,6 @@
 import type { SecretKind } from "../util/redact.js";
 import { pathMatcher } from "./glob.js";
+import type { MergedBase } from "./lostBase.js";
 import type { HelperBasis, TestHelper } from "./testHelpers.js";
 
 /** How a file differs from the remote head because of the run, in the commit about to be pushed. */
@@ -56,12 +57,16 @@ export interface PushFacts {
   /** Files the run changed between `remoteHead` and `newHead`; not what a merge of the base branch brought in. */
   readonly files: readonly PushedFile[];
   readonly secrets: readonly SecretHit[];
+  /** Changed lockfiles that hold exactly the bytes the host's own rebuild left. */
+  readonly rebuiltByHost: readonly string[];
   /** Added lines that look like a way to switch a test off (skip, only, an early return). */
   readonly disableMarkers: readonly LineRef[];
   /** Changed files that a test script names. */
   readonly testScripts: readonly string[];
   /** Changed files that are, or may be, helpers of the tests. */
   readonly testHelpers: readonly TestHelper[];
+  /** What became of the base branch's changes, when the run merged it. */
+  readonly mergedBase: MergedBase;
 }
 
 /** A lockfile and the manifests that justify changing it. Names are file names, matched in any directory. */
@@ -96,6 +101,9 @@ export type PushRule =
   | "git-dir-changed"
   | "unreadable-head"
   | "commit-changed"
+  | "default-branch"
+  | "default-branch-unknown"
+  | "base-change-lost"
   | "test-disabled"
   | "mode-changed"
   | "git-internal-path"
@@ -147,12 +155,13 @@ const nameOf = (file: string): string => file.slice(file.lastIndexOf("/") + 1);
  *
  * - history must only grow: the new head descends from the head the run
  *   started on and from the remote head, on the expected branch;
+ * - a merge of the base branch keeps what the base changed;
  * - nothing an agent could use to run code on the host or weaken a gate:
  *   git directory changes, protected paths;
  * - nothing that hides a failing test: deleted tests, a change to an
  *   existing test, to its data or to what runs the tests;
- * - no lockfile change without a manifest change, no secret-shaped
- *   literal, no oversized change.
+ * - no lockfile change without a manifest change, unless the host rebuilt
+ *   that very content; no secret-shaped literal, no oversized change.
  */
 export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushViolation[] {
   const found: PushViolation[] = [];
@@ -168,6 +177,18 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
       rule: "wrong-branch",
       action: "refuse",
       detail: "the workspace is not on the pull request branch",
+    });
+  }
+  const { lost } = facts.mergedBase;
+  for (const path of lost === "unknown" ? [undefined] : lost) {
+    found.push({
+      rule: "base-change-lost",
+      action: "needs-human",
+      ...(path === undefined ? {} : { path }),
+      detail:
+        path === undefined
+          ? "whether the changes of the merged base branch are there could not be checked"
+          : "a change of the merged base branch was not found in the new commit",
     });
   }
   for (const hit of facts.secrets) {
@@ -280,6 +301,7 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
     }
     for (const rule of policy.lockfiles) {
       if (nameOf(file.path).toLowerCase() !== rule.lockfile.toLowerCase()) continue;
+      if (facts.rebuiltByHost.includes(file.path)) continue;
       const scope = dirOf(file.path);
       const justified = changedNames.some(
         (other) =>

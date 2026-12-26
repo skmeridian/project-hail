@@ -408,6 +408,17 @@ describe("GitHub repository facts", () => {
     await assert.rejects(createRepoReads(other.api).stableId(repo));
   });
 
+  it("calls a repository private only when GitHub says so", async () => {
+    const answer = (json: Record<string, unknown>): Promise<boolean> => {
+      const { transport, api } = setup();
+      transport.on("GET", R, { json });
+      return createRepoReads(api).isPublic(repo);
+    };
+    assert.equal(await answer({ private: true }), false);
+    assert.equal(await answer({ private: false }), true);
+    await assert.rejects(answer({ full_name: "octo-org/widgets" }));
+  });
+
   it("answers null only for a branch GitHub says is missing", async () => {
     const { transport, api } = setup();
     transport

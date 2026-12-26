@@ -112,9 +112,10 @@ function rejected(code: Extract<MergeCallOutcome, { kind: "rejected" }>["code"])
  *   by a call that reported success until a later read confirms it.
  * - An unknown call outcome is settled by reading, never by calling again.
  *   While it cannot be settled the result is `unconfirmed`.
- * - A definite rejection or rate limit needs no confirmation: nothing was
- *   written. An entry already in the merge queue is still followed, whatever
- *   the call said.
+ * - A definite rejection or rate limit counts when the read shows nothing
+ *   else, or when there is no read: nothing was written. A merge that the read
+ *   shows and an entry already in the merge queue are followed, whatever the
+ *   call said.
  * - A merge at any other commit than the expected one is never reported as success.
  */
 export function interpretMergeResult(
@@ -122,8 +123,8 @@ export function interpretMergeResult(
   call: MergeCallOutcome,
   after: Readable<MergeAfter>,
 ): MergeOutcome {
-  if (call.kind === "rate-limited") return notMerged("rate-limited", "retry", false);
   if (!after.ok) {
+    if (call.kind === "rate-limited") return notMerged("rate-limited", "retry", false);
     // A queue refuses what it already holds, so its refusal is final only once the entry was looked for.
     return call.kind === "rejected" && before.mode !== "queue"
       ? rejected(call.code)
@@ -143,6 +144,7 @@ export function interpretMergeResult(
   if (before.mode === "queue" && pr.inQueue === true)
     return { kind: "requested", what: "enqueued" };
   if (call.kind === "rejected") return rejected(call.code);
+  if (call.kind === "rate-limited") return notMerged("rate-limited", "retry", false);
 
   // The call either reported success or did not answer.
   if (before.mode === "manual" && call.kind === "ok")

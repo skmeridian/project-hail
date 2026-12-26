@@ -1,16 +1,25 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Job } from "../../../src/core/types.js";
+import { TransientError } from "../../../src/core/types.js";
+import type { Job, Lease } from "../../../src/core/types.js";
+import { RateLimited } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
+import { DEFAULT_RETRY_POLICY } from "../../../src/core/retry.js";
+import { MemoryRetryBudget } from "../../fakes/memoryRetryBudget.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import { finishedAt } from "../../../src/pipeline/handlers/finished.js";
 import { isDone } from "../../../src/pipeline/handlers/effect.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
-import { READY_EFFECT } from "../../../src/pipeline/handlers/merge.js";
+import { READY_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { BRANCH_DELETE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
+import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
+import { composeGate } from "../../../src/policy/compose.js";
+import { toRulePredicates } from "../../../src/policy/rules/index.js";
+import type { RuleFacts } from "../../../src/policy/rules/index.js";
 import type { MemoryEffectLedger } from "../../fakes/memoryEffectLedger.js";
 import type { RunReport } from "./harness.js";
 import { storeState } from "./parity.js";
@@ -18,6 +27,8 @@ import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
 const MINUTE = 60_000;
+/** The claim of the next holder. */
+const B: Lease = { jobId: "1", workerId: "host-b:1:g1", attempt: 1, token: "t" };
 
 interface Scene {
   readonly h: StageHarness;
@@ -84,6 +95,42 @@ function atTheEnd(change: (s: Scene) => unknown, config: Partial<MergeConfig> = 
 }
 
 describe("run.merge handler: the merge executor", () => {
+  for (const [what, onRelease] of [
+    [
+      "the changed files",
+      (s: Scene) => s.h.host.setFiles(s.pr.ref, [{ path: "package.json", status: "modified" }]),
+    ],
+    ["the scans", (s: Scene) => (s.h.world.secrets = "blocked")],
+  ] as const) {
+    it(`goes back to the gate, which reads ${what} again, when the base changed since the plan`, async () => {
+      const s = scene();
+      s.h.world.baseBranches = ["release"];
+      s.h.composeRules = (facts) => {
+        const { required } = toRulePredicates({ "dependency-added-needs-approval": "required" }, {
+          ...facts,
+          bots: { ids: [], logins: [] },
+        } as RuleFacts);
+        const invariantIds = UNIVERSAL_PREDICATES.map(({ id }) => id);
+        return {
+          predicates: composeGate([...UNIVERSAL_PREDICATES, ...required], [], { invariantIds }),
+          advisories: () => [],
+          notice: (notice) => notice,
+        };
+      };
+      s.h.host.setFiles(s.pr.ref, [{ path: "README.md", status: "modified" }]);
+      betweenPlanAndWrite(s, () => {
+        s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+        onRelease(s);
+      });
+      const { job, queued } = await s.merge();
+      assert.equal(job.outcome?.reason, "base-changed");
+      assert.equal(s.sent("prs.merge"), 0);
+      assert.equal(merges(queued)[0]?.payload["execute"], undefined, "back to the gate");
+      const gate = await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }));
+      assert.notEqual(gate.job.outcome?.reason, "gate-pass");
+    });
+  }
+
   it("is reached from a gate pass, merges once at the expected head and deletes the branch", async () => {
     const s = scene();
     const gate = await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }));
@@ -356,6 +403,50 @@ describe("run.merge handler: the merge executor", () => {
     });
   }
 
+  for (const kind of ["forbidden", "protected_branch", "validation"] as const) {
+    it(`ends the merge when the code host refuses the deletion (${kind}), and says why the branch stays`, async () => {
+      const s = scene();
+      s.h.host.fail("repo.deleteBranch", kind);
+      const { job, queued } = await s.merge();
+      assert.deepEqual([job.outcome?.kind, job.outcome?.reason], ["done", "merged"]);
+      assert.deepEqual(notices(queued), []);
+      assert.equal(s.h.log.events.filter(({ name }) => name === "merge.done").length, 1);
+      const reason = `refused-${kind.replace("_", "-")}`;
+      assert.equal(
+        s.h.log.events.filter(({ name }) => name === "merge.branch").at(-1)?.fields["reason"],
+        reason,
+      );
+      assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
+    });
+  }
+
+  it("never fails a finished merge for a deletion that goes wrong, whatever was spent at this head", async () => {
+    const limited = new RateLimited("slow down", "primary", new Date(0));
+    for (const failure of ["transient", limited, new Error("a bug")] as const) {
+      const s = scene();
+      const retryBudget = new MemoryRetryBudget();
+      const at = { threadKey: s.key, head: s.pr.headSha, step: "run.merge" };
+      for (let n = 0; n < DEFAULT_RETRY_POLICY.maxAttempts; n += 1) {
+        await retryBudget.spend(at, "attempt");
+      }
+      s.h.host.fail("repo.deleteBranch", failure);
+      const { job, queued } = await s.h.run(
+        s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha, execute: true }, "x"),
+        { retryBudget, headReader: { headOf: () => Promise.resolve(s.pr.headSha) } },
+      );
+      assert.deepEqual([job.state, job.outcome?.reason, notices(queued)], ["done", "merged", []]);
+      const told = s.h.log.events.filter(({ name }) => /^merge\.(done|branch)$/u.test(name));
+      assert.deepEqual(
+        told.map(({ name, fields }) => [name, fields["reason"]]),
+        [
+          ["merge.done", undefined],
+          ["merge.branch", "safe"],
+          ["merge.branch", "outcome-unknown"],
+        ],
+      );
+    }
+  });
+
   it("deletes a branch although a fork has an open pull request from one of that name", async () => {
     const s = scene();
     s.h.host.addPr({ headBranch: s.pr.headBranch, headIsFork: true });
@@ -363,25 +454,93 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal(s.sent("repo.deleteBranch"), 1);
   });
 
-  it("keeps a branch that another pull request is pointed at between the first read and the deletion", async () => {
-    const s: Scene = scene({}, (h) => ({
-      // Consent is read after the first read of the pull request.
-      readConsent: async (pr) => {
-        const consent = await h.deps.readConsent(pr);
-        if (h.host.peekPr(pr).state === "merged") {
-          h.host.editPr(other.ref, { baseBranch: s.pr.headBranch });
+  it("an ending that leaves the pull request open with nothing queued counts as finished", async () => {
+    const endings: [string, Partial<MergeConfig>, ((s: Scene) => unknown)?][] = [
+      ["merge-dry-run", { mode: "dry-run" }],
+      ["merge-marked-ready", { mode: "manual" }],
+      ["merge-shadowed", {}, ({ h }) => (h.mode = "shadow")],
+      [
+        "already-armed",
+        { mode: "auto-merge" },
+        // Somebody else asked the code host to merge it.
+        ({ h, pr }) => h.host.editPr(pr.ref, { autoMerge: true }),
+      ],
+    ];
+    for (const [reason, config, prepare] of endings) {
+      const s = scene(config);
+      prepare?.(s);
+      const at = { host: s.h.deps.forges.get("main"), repo: s.pr.ref.repo };
+      const finished = () => finishedAt(s.h.deps, at, s.key, s.pr.headSha);
+      assert.equal(await finished(), false, reason);
+      const { job, queued } = await s.merge();
+      assert.deepEqual([job.outcome?.reason, queued.length], [reason, 0]);
+      assert.equal(await finished(), true, reason);
+      // What was only held back in shadow mode is not finished for a live run.
+      s.h.mode = "live";
+      assert.equal(await finished(), reason !== "merge-shadowed", reason);
+    }
+    // Whoever reopens it may count on a look, also when that event is lost.
+    const s = scene();
+    s.h.host.editPr(s.pr.ref, { state: "closed" });
+    assert.equal((await s.merge()).job.outcome?.reason, "closed");
+    const at = { host: s.h.deps.forges.get("main"), repo: s.pr.ref.repo };
+    assert.equal(await finishedAt(s.h.deps, at, s.key, s.pr.headSha), false, "closed");
+  });
+
+  describe("a branch that changes while its deletion is prepared", () => {
+    /** Merges, and runs `change` when consent is read before the deletion. */
+    async function mergeAndChange(change: (s: Scene) => void): Promise<Scene> {
+      const s: Scene = scene({}, (h) => ({
+        readConsent: async (pr) => {
+          const consent = await h.deps.readConsent(pr);
+          if (h.host.peekPr(pr).state === "merged") change(s);
+          return consent;
+        },
+      }));
+      s.h.host.addPr({ baseBranch: "main" });
+      assert.equal((await s.merge()).job.outcome?.reason, "merged");
+      return s;
+    }
+
+    it("is kept when another pull request is pointed at it", async () => {
+      const s = await mergeAndChange(({ h, pr }) => {
+        h.host.editPr({ ...pr.ref, number: pr.ref.number + 1 }, { baseBranch: pr.headBranch });
+      });
+      assert.equal(s.sent("repo.deleteBranch"), 0);
+    });
+
+    it("is kept when somebody pushes to it", async () => {
+      const s = await mergeAndChange(({ h, pr }) => {
+        h.host.setBranch(pr.ref.repo, pr.headBranch, "f".repeat(40));
+      });
+      assert.equal(s.sent("repo.deleteBranch"), 0);
+    });
+
+    it("is kept when somebody pushes to it after the last read", async () => {
+      const s = scene();
+      const once = s.h.effects.once.bind(s.h.effects);
+      // The deletion is recorded as the next thing to do: every read before it is over.
+      s.h.effects.once = (threadKey, kind, ...rest) => {
+        if (kind === BRANCH_DELETE_EFFECT) {
+          s.h.host.setBranch(s.pr.ref.repo, s.pr.headBranch, "f".repeat(40));
         }
-        return consent;
-      },
-    }));
-    const other = s.h.host.addPr({ baseBranch: "main" });
-    assert.equal((await s.merge()).job.outcome?.reason, "merged");
-    assert.equal(s.h.host.peekPr(other.ref).baseBranch, s.pr.headBranch);
-    assert.equal(s.sent("repo.deleteBranch"), 0);
-    const ops = s.h.host.calls.map(({ op }) => op);
-    const use = ops.lastIndexOf("repo.defaultBranch");
-    assert.ok(ops.lastIndexOf("prs.get") < use, "who uses the branch is read last");
-    assert.deepEqual(ops.slice(use + 1), ["prs.list", "prs.list"]);
+        return once(threadKey, kind, ...rest);
+      };
+      assert.equal((await s.merge()).job.outcome?.reason, "merged");
+      assert.equal(s.sent("repo.deleteBranch"), 1, "the code host refused it");
+      const tip = await s.h.host.repo.branchHead(s.pr.ref.repo, s.pr.headBranch);
+      assert.equal(tip, "f".repeat(40));
+      assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
+    });
+
+    it("is read last, its tip and who uses it together", async () => {
+      const s = await mergeAndChange(() => undefined);
+      assert.equal(s.sent("repo.deleteBranch"), 1);
+      const ops = s.h.host.calls.map(({ op }) => op);
+      const deletion = ops.indexOf("repo.deleteBranch");
+      const last = ["prs.get", "repo.branchHead", "repo.defaultBranch", "prs.list", "prs.list"];
+      assert.deepEqual(ops.slice(deletion - last.length, deletion), last);
+    });
   });
 
   it("shadow: forecasts no deletion of a branch another open pull request targets or that it cannot check", async () => {
@@ -396,7 +555,7 @@ describe("run.merge handler: the merge executor", () => {
     }
   });
 
-  it("dry run: plans, logs, and records and sends nothing", async () => {
+  it("dry run: plans, logs, records no merge and sends nothing", async () => {
     const s = scene({ mode: "dry-run" });
     const { job, queued } = await s.merge();
     assert.equal(job.outcome?.reason, "merge-dry-run");
@@ -534,10 +693,10 @@ describe("run.merge handler: the merge executor", () => {
     });
 
     it("live to shadow after a call without an answer: shadow settles it by reading", async () => {
-      const s = flipping("live", ["live", "live", "live", "shadow"]); // the guard asks twice
+      const s = scene();
+      s.h.host.whenSent("prs.merge", () => (s.h.mode = "shadow"));
       s.h.host.fail("prs.merge", "transient", { times: 1 });
       await s.merge();
-      s.h.mode = "shadow";
       assert.equal((await s.merge()).job.outcome?.reason, "merge-unconfirmed");
       assert.equal((await s.row())?.state, "attempted");
       assert.equal(s.sent("prs.merge"), 1);
@@ -547,34 +706,135 @@ describe("run.merge handler: the merge executor", () => {
       const s = scene();
       const { store, effects } = s.h;
       const mark = effects.markAttempted.bind(effects);
+      const beat = store.heartbeat.bind(store);
       effects.markAttempted = async (...args) => {
         const marked = await mark(...args);
-        if (args[1] === MERGE_EFFECT) store.heartbeat = () => Promise.resolve(false);
+        if (args[1] === MERGE_EFFECT) {
+          store.heartbeat = () => Promise.resolve(false);
+          effects.leaseLost = true;
+        }
         return marked;
       };
       await s.merge();
       assert.equal(s.sent("prs.merge"), 0);
-      assert.equal((await s.row())?.state, "attempted", "the next holder settles it by reading");
+      assert.equal((await s.row())?.state, "attempted", "this worker may not write any more");
       assert.ok(s.h.events().includes("job.lease-lost"), s.h.events().join(" "));
       assert.ok(!s.h.events().some((name) => name.startsWith("merge.")), s.h.events().join(" "));
+
+      Object.assign(effects, { markAttempted: mark, leaseLost: false });
+      store.heartbeat = beat;
+      s.h.clock.advance(10 * MINUTE);
+      assert.equal((await store.reap(300)).requeued.length, 1);
+      assert.equal((await s.merge()).job.outcome?.reason, "merged", "the next holder sends it");
+      assert.equal(s.sent("prs.merge"), 1);
+      assert.ok(s.h.events().includes("merge.attempt-taken-back"));
     });
 
-    it("live: an unreadable lease at the merge sends nothing and settles nothing in this run", async () => {
+    for (const [ending, stop] of [
+      ["is stopped", (s: Scene) => void (s.h.world.killSwitch = true)],
+      ["cannot be read", (s: Scene) => s.h.host.fail("prs.get", "transient", { times: 1 })],
+      ["finds shadow mode", (s: Scene) => void (s.h.mode = "shadow")],
+    ] as const) {
+      it(`live: a job that lost its claim while its last look ${ending} leaves the next holder's request alone`, async () => {
+        const s = scene();
+        const { effects } = s.h;
+        const mark = effects.markAttempted.bind(effects);
+        const release = effects.release.bind(effects);
+        effects.markAttempted = async (...args) => {
+          const marked = await mark(...args);
+          if (args[1] === MERGE_EFFECT) stop(s);
+          return marked;
+        };
+        let taken = 0;
+        effects.release = async (...args) => {
+          if (args[1] === MERGE_EFFECT && taken === 0) {
+            taken += 1;
+            // Now the next holder has taken the row back, made its own attempt and sent it.
+            await effects.takeBackNeverLeft(s.key, MERGE_EFFECT, s.pr.headSha, B);
+            await effects.reserve(s.key, MERGE_EFFECT, s.pr.headSha, s.pr.headSha);
+            await mark(s.key, MERGE_EFFECT, s.pr.headSha, B, true);
+            await effects.markLeaving(s.key, MERGE_EFFECT, s.pr.headSha, B);
+            effects.leaseLost = true;
+          }
+          return release(...args);
+        };
+        await s.merge();
+        assert.equal(taken, 1, "it came to give its attempt back");
+        assert.deepEqual(
+          (await s.row())?.detail,
+          { left: true },
+          "the row of the next holder stays",
+        );
+
+        Object.assign(effects, { markAttempted: mark, release, leaseLost: false });
+        Object.assign(s.h, { mode: "live" });
+        s.h.world.killSwitch = false;
+        s.h.clock.advance(10 * MINUTE);
+        await s.h.store.reap(300);
+        for (let n = 0; n < 4; n += 1) await s.merge();
+        assert.equal(s.sent("prs.merge"), 0, "the one request is that of the next holder");
+      });
+    }
+
+    for (const [when, says] of [
+      ["the mark is written, before the request", true],
+      ["the attempt, by a version that writes no mark", false],
+    ] as const) {
+      it(`live: after a crash when ${when}, nothing is sent a second time`, async () => {
+        const s = scene();
+        const { effects } = s.h;
+        await effects.reserve(s.key, MERGE_EFFECT, s.pr.headSha, s.pr.headSha);
+        const lease = B;
+        await effects.markAttempted(s.key, MERGE_EFFECT, s.pr.headSha, lease, says);
+        if (says) await effects.markLeaving(s.key, MERGE_EFFECT, s.pr.headSha, lease);
+        for (let n = 0; n < 5; n += 1) await s.merge();
+        assert.equal(s.sent("prs.merge"), 0);
+        assert.equal((await s.row())?.state, "attempted", "settled by reading only");
+      });
+    }
+
+    it("live: sends nothing when it cannot be recorded that the request leaves", async () => {
       const s = scene();
-      const { store, effects } = s.h;
-      const mark = effects.markAttempted.bind(effects);
-      effects.markAttempted = async (...args) => {
-        const marked = await mark(...args);
-        if (args[1] === MERGE_EFFECT) {
-          store.heartbeat = () => Promise.reject(new Error("the database is away"));
-        }
-        return marked;
-      };
-      const { job } = await s.merge();
-      assert.equal(job.state, "queued");
-      assert.equal(s.sent("prs.merge"), 0);
-      assert.equal((await s.row())?.state, "attempted");
+      const { effects } = s.h;
+      const leaving = effects.markLeaving.bind(effects);
+      effects.markLeaving = () => Promise.reject(new TransientError("the database is away"));
+      assert.equal((await s.merge()).job.state, "queued");
+      assert.deepEqual([s.sent("prs.merge"), await s.row()], [0, null]);
+      effects.markLeaving = leaving;
+      assert.equal((await s.merge()).job.outcome?.reason, "merged");
+      assert.equal(s.sent("prs.merge"), 1);
     });
+
+    for (const [back, left] of [
+      ["is back at once", undefined],
+      ["stays away", "attempted"],
+    ] as const) {
+      it(`live: an unreadable lease at the merge sends nothing, and the database ${back}`, async () => {
+        const s = scene();
+        const { store, effects } = s.h;
+        const away = () => Promise.reject(new Error("the database is away"));
+        const mark = effects.markAttempted.bind(effects);
+        const release = effects.release.bind(effects);
+        const beat = store.heartbeat.bind(store);
+        effects.markAttempted = async (...args) => {
+          const marked = await mark(...args);
+          if (args[1] === MERGE_EFFECT) {
+            store.heartbeat = away;
+            if (left !== undefined) effects.release = away;
+          }
+          return marked;
+        };
+        const { job } = await s.merge();
+        assert.equal(job.state, "queued");
+        assert.equal(s.sent("prs.merge"), 0);
+        assert.equal((await s.row())?.state, left, "taken back only while the job is still ours");
+
+        Object.assign(effects, { markAttempted: mark, release });
+        store.heartbeat = beat;
+        assert.equal((await s.merge()).job.outcome?.reason, "merged");
+        assert.equal(s.sent("prs.merge"), 1);
+      });
+    }
 
     it("shadow: a lost lease sends nothing", async () => {
       const s = scene();
@@ -684,11 +944,18 @@ describe("run.merge handler: the merge executor", () => {
       it("is followed; when it leaves without a merge, one notice says so and Hail does not queue the head", async () => {
         const s = await foreign();
         drop(s);
+        const at = s.h.clock.now().toISOString();
+        s.h.host.setQueueRemoval(s.pr.ref, { at, reason: "conflict" });
         const once = await s.merge();
         assert.equal(once.job.outcome?.reason, "merge-queue-unknown");
         assert.deepEqual(notices(once.queued), []);
         s.h.clock.advance(60_000);
-        assert.deepEqual(notices((await s.merge()).queued), ["queue-entry-gone"]);
+        const told = (await s.merge()).queued;
+        assert.deepEqual(notices(told), ["queue-entry-gone"]);
+        assert.match(
+          JSON.stringify(told),
+          /conflict.*No request on Hail's record had put it there/,
+        );
         assert.deepEqual((await s.row(QUEUE_FAILURE_EFFECT))?.detail, {
           reason: "queue-entry-gone",
         });
@@ -776,7 +1043,10 @@ describe("run.merge handler: the merge executor", () => {
         Object.assign(s.h.stage.facts, {
           queueChecks: (_repo: unknown, commit: string) => {
             assert.equal(commit, BATCH, "the commit the queue tested, not the head");
-            return Promise.resolve([{ name: "unit", pipelineId: "77" }]);
+            return Promise.resolve({
+              failed: [{ name: "unit", pipelineId: "77" }],
+              running: false,
+            });
           },
           checkLog: () => ({ maxBytes: 32_768, locateSecrets: () => [] }),
         });
@@ -816,7 +1086,10 @@ describe("run.merge handler: the merge executor", () => {
           const s = await dropped();
           Object.assign(s.h.stage.facts, {
             queueChecks: () =>
-              Promise.resolve([{ name: "unit", pipelineId: "77", annotationsId: "5" }]),
+              Promise.resolve({
+                failed: [{ name: "unit", pipelineId: "77", annotationsId: "5" }],
+                running: false,
+              }),
           });
           const path = "test/cart.test.ts";
           s.h.host.setAnnotations(s.pr.ref.repo, "5", [

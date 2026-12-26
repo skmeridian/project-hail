@@ -1,0 +1,1 @@
+Added: The log event `workspace.pushed.settled-by-hand` names the files that the base branch changed and the pull request no longer has at that path (`gone`, `gone_paths`). A file that was moved and largely rewritten looks like that, and the base's change may be missing in its new place.

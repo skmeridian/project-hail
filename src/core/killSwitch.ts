@@ -40,6 +40,24 @@ const WAKE = `UPDATE job SET available_at = now(), updated_at = now()
   WHERE kind = 'run.merge' AND state = 'queued' AND available_at > now()
     AND payload->>'waitsFor' = $1`;
 
+/**
+ * Makes the looks due now that follow Hail's merge-queue entries in these
+ * threads. Like the kill switch it only makes due what is queued already, and
+ * each of those jobs checks for itself what it may do. Safe to repeat.
+ *
+ * @returns how many jobs it made due.
+ */
+export async function wakeQueueLooks(
+  db: Pick<Db, "query">,
+  threadKeys: readonly string[],
+): Promise<number> {
+  const { rowCount } = await db.query(`${WAKE} AND thread_key = ANY($2)`, [
+    FOLLOWS_QUEUE,
+    [...threadKeys],
+  ]);
+  return rowCount;
+}
+
 /** What {@link setKillSwitch} did. */
 export interface KillSwitchChange {
   /** False when the switch already stood as asked. */
@@ -92,8 +110,9 @@ export function setKillSwitch(
     await tx.query(
       `DELETE FROM effect WHERE state = 'confirmed'
          AND ((kind = $1 AND key = 'gate-blocked:' || $3 || ':' || head)
-           OR (kind = $2 AND detail->>'reason' = $3))`,
-      [stops.notice, stops.terminal, KILL_SWITCH_REASON],
+           OR (kind = $2 AND detail->>'reason' = $3)
+           OR (kind = $4 AND starts_with(key, 'gate-blocked:' || $3 || ':')))`,
+      [stops.notice, stops.terminal, KILL_SWITCH_REASON, stops.mention],
     );
     const woken = await tx.query(WAKE, [KILL_SWITCH_REASON]);
     return { changed, woken: woken.rowCount };

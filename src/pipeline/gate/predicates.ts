@@ -54,6 +54,10 @@ function route(
   return { predicate, reason, message, stop: "route", routeTo };
 }
 
+/** Marks a stop that keeps no place in the merge line this time. */
+const holdsNobodyIf = (so: boolean | undefined, blocker: StrictBlocker): StrictBlocker =>
+  so === true ? { ...blocker, holdsNobody: true } : blocker;
+
 /**
  * The author is on the trusted-author allowlist. First in the list: nothing
  * else is worth evaluating for a pull request Hail may not act on. Not being
@@ -239,11 +243,14 @@ export const externalReview: Predicate = {
     }
     const verdict = read.value;
     if (verdict === null) {
-      return route(
-        "external-review",
-        "external-missing",
-        "No external review is recorded for the current commit.",
-        "run.external-review",
+      return holdsNobodyIf(
+        context.inputs.externalLate,
+        route(
+          "external-review",
+          "external-missing",
+          "No external review is recorded for the current commit.",
+          "run.external-review",
+        ),
       );
     }
     switch (verdict.kind) {
@@ -264,11 +271,14 @@ export const externalReview: Predicate = {
           "run.fixer",
         );
       case "waiting":
-        return block(
-          "external-review",
-          "external-pending",
-          "An external review is still pending.",
-          "park",
+        return holdsNobodyIf(
+          context.inputs.externalLate,
+          block(
+            "external-review",
+            "external-pending",
+            "An external review is still pending.",
+            "park",
+          ),
         );
       case "stalled":
         return block(
@@ -417,7 +427,7 @@ const MAX_WORKFLOWS = 3;
 const WORKFLOW_DIFFERS = {
   outdated: {
     reason: "checks-workflow-outdated",
-    help: "The pull request does not change that file; the default branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
+    help: "The pull request does not change that file; its base branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
   },
   changed: {
     reason: "checks-workflow-changed",
@@ -425,7 +435,7 @@ const WORKFLOW_DIFFERS = {
   },
   differs: {
     reason: "checks-workflow-differs",
-    help: "Compare the file with the one on the default branch. Bring that version into this branch, or let a person merge this pull request.",
+    help: "Compare the file with the one on that branch. Bring that version into this branch, or let a person merge this pull request.",
   },
 } as const;
 
@@ -436,7 +446,7 @@ const WORKFLOW_DIFFERS = {
  */
 function otherWorkflowBlocker(
   id: string,
-  { paths, branch, why }: NonNullable<ChecksInput["otherWorkflow"]>,
+  { paths, branch, ownBase, why }: NonNullable<ChecksInput["otherWorkflow"]>,
 ): StrictBlocker {
   const more =
     paths.length > MAX_WORKFLOWS ? ` and ${String(paths.length - MAX_WORKFLOWS)} more` : "";
@@ -446,7 +456,7 @@ function otherWorkflowBlocker(
   return block(
     id,
     reason,
-    `A required check reported a result that does not count: the branch holds another version of this workflow file than the default branch${where} has now: ${files}. ${help}`,
+    `A required check reported a result that does not count: the branch holds another version of this workflow file than the ${ownBase ? "base" : "default"} branch${where} has now: ${files}. ${help}`,
     "refuse",
   );
 }
@@ -488,13 +498,16 @@ export const checksGreen: Predicate = {
         return "pass";
       case "pending":
         // One reason code for both, so a check that starts late does not start a new waiting time.
-        return block(
-          id,
-          "checks-pending",
-          checks.reason === "checks-not-reported"
-            ? "A required check has not reported yet."
-            : "Required checks are still running.",
-          "park",
+        return holdsNobodyIf(
+          checks.awaitsPerson,
+          block(
+            id,
+            "checks-pending",
+            checks.reason === "checks-not-reported"
+              ? "A required check has not reported yet."
+              : "Required checks are still running.",
+            "park",
+          ),
         );
       case "missing":
         if (checks.reason === "required-unbound") {
@@ -671,6 +684,7 @@ export const mergeable: Predicate = {
     // The strategy's own need for an up-to-date branch is already folded into `requireUpToDate`.
     const drift = decideBaseDrift({
       behindBase: state.behindBase,
+      ...(state.baseHasQueue === undefined ? {} : { baseHasQueue: state.baseHasQueue }),
       policy: context.config.sync,
       requireUpToDate: context.config.requireUpToDate,
       strategy: "merge",
@@ -733,7 +747,7 @@ export const baseBranch: Predicate = {
     if (mergesInto) return "pass";
     const base = { branch: cleanName(branch), stackedOn };
     if (stackedOn !== null) {
-      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself. It asks for approvals only after that.`;
+      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself. It asks for approvals only after that. An early approval is welcome, but it will not count after the change of the base branch.`;
       return { ...block("base-branch", BASE_STACKED, message, "park"), base };
     }
     const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`.`;

@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) acts on a pull request only when a human has opted that pull request in and its author is on the installation's trusted-author allowlist. This page describes how the opt-in is expressed on different code hosts and how Hail reads it.
 
-**Status: pre-alpha.** The decision logic in `src/pipeline/consent/` is implemented and tested. It is not yet wired into job handlers or the CLI, though the Postgres store for `command` consent exists (`src/pipeline/stores`).
+**Status: pre-alpha.** The decision logic is in `src/pipeline/consent/`, and the handlers of `hail worker` ask it, in shadow mode only.
 
 ## The two checks
 
@@ -56,7 +56,7 @@ Under `label`, the label is not consent just by being there. On most code hosts 
 
 The account is identified by the code host, on every consent read, never by the event that reported the label. A code host that cannot say who applied a label cannot support `label` consent, and the configuration is refused at startup.
 
-No adapter implements this read yet (`EditHistory.labelAppliedBy`); until one does, `label` consent grants nothing through the consent reader.
+The read is `EditHistory.labelAppliedBy`, and the GitHub adapter implements it. Where an adapter does not, `label` consent grants nothing.
 
 ### Default policy
 
@@ -90,6 +90,7 @@ A trusted author posts a comment with the `on` tag. A later comment with the `of
 - The bot's own comments are never commands.
 - A comment that contains both tags means `off`, and so do an `on` and an `off` of the same second.
 - Comments are read as they are now. A trusted person who edits the tag out of a comment withdraws that command. When that gives consent back, Hail starts again at the current head.
+- **An `on` that did not count after an `off` is not answered on the pull request.** [`hail status`](ask-hail.md) says why. An `on` of an account that may not opt in at all is left out where consent is given by command.
 - **`on` counts only from a text that is surely a trusted person's.** Everybody with write access can edit or hide somebody else's comment. So the comment must be shown, and either unchanged or last changed by a trusted account, by id. If not, it gives no consent, and the log event `consent.on-refused` says why: `hidden`, `editor-not-trusted` or `editor-unknown`. The remedy is a new comment.
 - **`off` counts from any comment of a trusted author,** also a changed or hidden one. Once Hail has recorded an `off`, only a newer `on` ends it, or a trusted person who edits the tag out. Deleting the comment, or an edit by somebody else, does not (`consent.off-kept` in the log).
 - Hiding a comment sends no event. Hail notices it when the next comment on the pull request arrives.
@@ -107,6 +108,8 @@ Whether a changed `on` can count depends on what the code host tells Hail:
 - The person who opted in must still be trusted when consent is checked. The stored state keeps their account id (and their login, for readers only); removing that account from the allowlist withdraws the consent it gave, and a stored state without an account id grants nothing.
 
 The current state is stored by Hail, one row per pull request, so checking it does not mean re-reading every comment. It is recomputed from the full comment list whenever a comment on the pull request is created, edited or deleted. The row is marked stale before the comments are read and the mark is cleared only when the new state is written; a stale row reads as "no consent". If the refresh fails half-way, consent stays closed until a later refresh succeeds.
+
+Long after a pull request was closed, Hail forgets this row and most of what it knew about it. What that means for one that is opened again stands in [Closed pull requests](cleanup.md#closed-pull-requests).
 
 Limit: where a code host lets people other than the author edit a comment, such a person could edit a tag into a trusted author's comment. That requires write permission on the repository, which is already beyond what this policy defends against.
 

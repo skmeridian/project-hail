@@ -264,7 +264,7 @@ export function decideReaction(input: ReactionInput): ChecksReaction {
         return block(
           head,
           "checks-other-workflow",
-          "The branch holds another version of a required check's workflow file than the default branch has now, so its result does not count.",
+          "The branch holds another version of a required check's workflow file than the branch Hail compares it with, so its result does not count.",
           verdict.absent.filter(({ detail }) => detail === "other-workflow"),
           [
             "Bring the branch up to date with its base, or let a person look when the pull request changes the workflow file.",

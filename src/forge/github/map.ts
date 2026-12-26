@@ -219,6 +219,16 @@ export function mapReview(json: unknown): Review {
   });
 }
 
+/** The accounts GitHub matches to a commit's author and committer. One it cannot match is left out. */
+export function commitAccounts(json: unknown): string[] {
+  const ids = ["author", "committer"].flatMap((role) => {
+    const user = at(json, role);
+    const id = isRecord(user) ? optInt(user, "id", WHAT) : undefined;
+    return id === undefined ? [] : [String(id)];
+  });
+  return [...new Set(ids)];
+}
+
 /**
  * Maps a `review_dismissed` event. A `dismissal_commit_id` means a new commit
  * made the review stale; the actor is then whoever pushed, not a decision.
@@ -245,6 +255,14 @@ export function checkStatus(value: string): CheckStatus {
   // queued, waiting, requested, pending: accepted but not started.
   return "queued";
 }
+
+/**
+ * Whether a run that is not finished stands before a protection rule of its
+ * environment (`waiting`). That is an approval as a rule; a timer or an app
+ * can stand there too, and GitHub does not say which.
+ */
+const awaitsPerson = (status: string): true | undefined =>
+  status === "waiting" ? true : undefined;
 
 const CONCLUSIONS = [
   "success",
@@ -295,13 +313,15 @@ export function checkSourceId(
  * the caller found one; it supplies the workflow path and the run attempt.
  */
 export function mapCheckRun(json: unknown, workflow?: WorkflowOrigin): GitHubCheckRun {
-  const status = checkStatus(reqString(json, "status", WHAT));
+  const said = reqString(json, "status", WHAT);
+  const status = checkStatus(said);
   const appId = optInt(json, "app.id", WHAT);
   const slug = optString(json, "app.slug", WHAT);
   const suite = optInt(json, "check_suite.id", WHAT);
   return withoutUndefined<GitHubCheckRun>({
     name: reqString(json, "name", WHAT),
     status,
+    awaitsPerson: awaitsPerson(said),
     conclusion:
       status === "completed" ? conclusion(optString(json, "conclusion", WHAT)) : undefined,
     source: slug,
@@ -407,7 +427,8 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
       required,
     });
   }
-  const status = checkStatus(reqString(node, "status", WHAT).toLowerCase());
+  const said = reqString(node, "status", WHAT).toLowerCase();
+  const status = checkStatus(said);
   const appId = optInt(node, "checkSuite.app.databaseId", WHAT);
   const slug = optString(node, "checkSuite.app.slug", WHAT);
   const suite = optInt(node, "checkSuite.databaseId", WHAT);
@@ -422,6 +443,7 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
   return withoutUndefined<GitHubCheckRun>({
     name: reqString(node, "name", WHAT),
     status,
+    awaitsPerson: awaitsPerson(said),
     conclusion:
       status === "completed"
         ? conclusion(optString(node, "conclusion", WHAT)?.toLowerCase())

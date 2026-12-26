@@ -6,7 +6,7 @@ import type { PrRef, PullRequest, Target } from "../../forge/types.js";
 import type { Readable } from "../types.js";
 import { readable, unreadable } from "../types.js";
 import { commandIn, countsFrom, deriveCommandConsent, unsureText } from "./command.js";
-import type { CommandPolicy } from "./command.js";
+import type { CommandPolicy, UnsureText } from "./command.js";
 import { evaluateConsent } from "./evaluate.js";
 import { isOutlived } from "./stops.js";
 import type { OffStop } from "./stops.js";
@@ -45,6 +45,7 @@ interface Failure {
   readonly read: Readable<never>;
   readonly retryAt?: Date;
   readonly lasting?: true;
+  readonly passing?: true;
 }
 
 function failureOf(err: unknown, what: string): Failure {
@@ -53,16 +54,18 @@ function failureOf(err: unknown, what: string): Failure {
   }
   const kind = isHostError(err) ? err.kind : "error";
   const read = unreadable("unreadable", `${what}: ${kind}`);
+  if (isHostError(err, "transient")) return { read, passing: true };
   return isHostError(err) && err.retryClass === "fatal" ? { read, lasting: true } : { read };
 }
 
 /** The decision with what is known about the failed read behind it. */
 function after(decision: ConsentDecision, failure: Omit<Failure, "read">): ConsentDecision {
-  const { retryAt, lasting } = failure;
+  const { retryAt, lasting, passing } = failure;
   return {
     ...decision,
     ...(retryAt === undefined ? {} : { retryAt }),
     ...(lasting === undefined ? {} : { lasting }),
+    ...(passing === undefined ? {} : { passing }),
   };
 }
 
@@ -219,6 +222,8 @@ export interface CommandRefreshDeps extends ConsentContext {
   readonly optInByRole?: OptInByRole;
   /** Says why a comment did not count. */
   readonly log?: Pick<Logger, "event">;
+  /** Told of each `on` that gives no consent although its author may opt in. */
+  readonly onRefused?: (commentId: string, reason: UnsureText) => Promise<void>;
 }
 
 /**
@@ -360,6 +365,7 @@ export async function refreshCommandConsent(
   const { record: found, refused } = deriveCommandConsent(deps.policy, threadKey, comments, ctx);
   for (const { commentId, reason } of refused) {
     deps.log?.event("consent.on-refused", { comment: commentId, reason });
+    await deps.onRefused?.(commentId, reason);
   }
   const record = before !== null && offStands(before, found, comments, ctx) ? before : found;
   if (record !== null && record !== found) {

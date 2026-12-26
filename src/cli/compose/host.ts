@@ -65,6 +65,7 @@ export function toRetentionDays(config: HailConfig): RetentionDays {
     shadowPatch: days(retention.shadow_patches),
     usage: days(retention.usage),
     preservedWork: days(retention.preserved_work),
+    closedPullRequest: days(retention.closed_pull_requests),
   };
 }
 

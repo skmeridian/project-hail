@@ -22,7 +22,7 @@ const INPUT: Omit<AssignmentInput, "breakers"> = {
     runners: ["hosted"],
     failover: ["local"],
   },
-  round: 1,
+  turns: [],
   enforcement: { hosted: "sandboxed", local: "sandboxed" },
 };
 
@@ -69,7 +69,12 @@ describe("failover after exhaustion, through assignment", () => {
     assert.equal(await carryOut(store, event), "failover");
 
     const next = await assignFromStore(store, SUBJECT, NOW, INPUT);
-    assert.deepEqual(next, { kind: "run", runnerId: "local", failoverFrom: "hosted" });
+    assert.deepEqual(next, {
+      kind: "run",
+      runnerId: "local",
+      turnOf: "hosted",
+      failoverFrom: "hosted",
+    });
     // And it stays that way on a later run, until the breaker ends.
     const later = new Date(NOW.getTime() + 5 * 60_000);
     const again = await assignFromStore(store, SUBJECT, later, INPUT);
@@ -88,7 +93,7 @@ describe("failover after exhaustion, through assignment", () => {
     const during = await assignFromStore(store, SUBJECT, new Date("2026-03-15T17:59:00Z"), INPUT);
     assert.equal(during.kind === "run" && during.runnerId, "local");
     const after = await assignFromStore(store, SUBJECT, resetAt, INPUT);
-    assert.deepEqual(after, { kind: "run", runnerId: "hosted" });
+    assert.deepEqual(after, { kind: "run", runnerId: "hosted", turnOf: "hosted" });
   });
 
   for (const reason of ["auth", "outdated"] as const) {
@@ -109,11 +114,16 @@ describe("failover after exhaustion, through assignment", () => {
       const lease = new Date(later.getTime() + 60_000);
       assert.equal(await store.claimProbe("runner", "hosted", later, lease), null);
       const during = await assignFromStore(store, SUBJECT, later, INPUT);
-      assert.deepEqual(during, { kind: "run", runnerId: "local", failoverFrom: "hosted" });
+      assert.deepEqual(during, {
+        kind: "run",
+        runnerId: "local",
+        turnOf: "hosted",
+        failoverFrom: "hosted",
+      });
 
       assert.equal(await store.close("runner", "hosted", "alice"), true);
       const resumed = await assignFromStore(store, SUBJECT, later, INPUT);
-      assert.deepEqual(resumed, { kind: "run", runnerId: "hosted" });
+      assert.deepEqual(resumed, { kind: "run", runnerId: "hosted", turnOf: "hosted" });
     });
   }
 
@@ -130,6 +140,6 @@ describe("failover after exhaustion, through assignment", () => {
     await carryOut(store, { kind: "provider", runner: "hosted", reason: "auth" });
     assert.equal(await store.close("runner", "hosted", "alice"), true);
     const next = await assignFromStore(store, SUBJECT, NOW, INPUT);
-    assert.deepEqual(next, { kind: "run", runnerId: "hosted" });
+    assert.deepEqual(next, { kind: "run", runnerId: "hosted", turnOf: "hosted" });
   });
 });

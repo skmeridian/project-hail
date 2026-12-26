@@ -321,6 +321,7 @@ test("a result block missing twice re-runs once, then stops with exactly one not
   assert.equal(first.reason, "review-unusable-retry");
   assert.deepEqual(followUpKinds(first), [KIND]);
   assert.equal(w.agents.calls.length, 2, "one run and one repair turn, no more");
+  assert.equal(w.agent.looks, 1, "one look at what the agent may read, for both");
 
   const second = await run(w);
   assert.equal(second.kind, "done");

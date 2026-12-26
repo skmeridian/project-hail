@@ -9,5 +9,5 @@
     "test/pipeline/verdict/verdict.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "Parsed from invented agent output, never from a real agent's."
+  "limits": "The tests parse invented agent output. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. No write to a real code host has been made."
 }

@@ -3,10 +3,12 @@ import type { Comments, Labels, PrRef, PullRequests, RepoMeta } from "../types.j
 import type { ReviewThreads, Reviews, Target } from "../types.js";
 import { isFullCommitId } from "../../util/commitId.js";
 import type { GitLabApi } from "./api.js";
+import { stillAt } from "../branchTip.js";
 import { titleForDraft } from "./draft.js";
 import { commentOf, pullRequestOf } from "./map.js";
 import { mergeRequestPath } from "./reads.js";
 import { asObject, int, list, optBool, optStr, str } from "./wire.js";
+import { readAccepted } from "../accepted.js";
 
 /** The write half of `PullRequests`. */
 export type PullRequestWrites = Pick<PullRequests, "create" | "update" | "setDraft" | "merge">;
@@ -117,7 +119,9 @@ export function gitlabPullRequestWrites(api: GitLabApi): PullRequestWrites {
           422: ["not_mergeable", "GitLab could not merge the branch"],
         },
       );
-      const mergeCommit = optStr(asObject(answer, "merge request"), "merge_commit_sha");
+      const mergeCommit = await readAccepted(() =>
+        optStr(asObject(answer, "merge request"), "merge_commit_sha"),
+      );
       return mergeCommit === undefined ? {} : { mergeCommit };
     },
   };
@@ -284,10 +288,14 @@ export function gitlabThreadWrites(api: GitLabApi): ThreadWrites {
   };
 }
 
-/** Deletes a branch. A branch that is already gone is success, so a repeated cleanup job is harmless. */
-export function gitlabBranchDelete(api: GitLabApi): Pick<RepoMeta, "deleteBranch"> {
+/** Deletes a branch that is still at the expected commit. A branch that is already gone is success, so a repeated cleanup job is harmless. */
+export function gitlabBranchDelete(
+  api: GitLabApi,
+  reads: Pick<RepoMeta, "branchHead">,
+): Pick<RepoMeta, "deleteBranch"> {
   return {
-    deleteBranch: async (repo, branch) => {
+    deleteBranch: async (repo, branch, expectedHead) => {
+      if (!(await stillAt(() => reads.branchHead(repo, branch), expectedHead))) return;
       const path = api.project(repo, `/repository/branches/${encodeURIComponent(branch)}`);
       try {
         await api.json({ method: "DELETE", path, repo });

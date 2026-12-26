@@ -1,0 +1,1 @@
+Added: the setting `retention.closed_pull_requests` (default 180 days). That long after a pull request was closed, Hail forgets it: opt-in, verdicts, waits, and the records of what it did. A hold in force and what the limits count stay, so one that is opened again is still on hold and does not get its limits anew.

@@ -16,11 +16,12 @@ import { BUDGET_PAUSE } from "../exhaustion.js";
 import { enforcementTable, trustedRepoConfigTable } from "../../runners/registry.js";
 import type {
   AssignmentDecision,
+  Bar,
   CapabilityProfile,
   RunResult,
   Runner,
 } from "../../runners/types.js";
-import type { AgentStepDeps, RoleSettings } from "./ports.js";
+import type { AgentStepDeps, ReadingLook, ReadingRefusal, RoleSettings } from "./ports.js";
 import type { RunWatch, Watched } from "./runWatch.js";
 
 /** What a turn runs with. Everything is decided by the host before the model is called. */
@@ -32,27 +33,34 @@ export interface TurnInput {
   readonly role: string;
   readonly profile: CapabilityProfile;
   readonly settings: RoleSettings;
-  /** The thread's round, for runner rotation. */
-  readonly round: number;
+  /** Whose turns the role's earlier rounds used, oldest first, for rotation. See `turns.ts`. */
+  readonly turns: readonly string[];
   /**
    * True only when the pull request is not from a fork and its author is on
    * the allowlist. Anything else keeps runners that read configuration from
    * the checkout away from it.
    */
   readonly repoConfigTrusted: boolean;
-  /** Runners that may not take the turn, failover included: those that wrote the change under review. */
-  readonly exclude?: readonly string[];
-  /** When no other runner can run now, one of `exclude` takes the turn after all. */
-  readonly excludeIsPreference?: boolean;
+  /** Runners kept from the turn for independence, failover and repair turns included. See `barsFor`. */
+  readonly bars: readonly Bar[];
   /** Called before the job goes back to waiting for a pause only a person can end. */
   readonly onHeld?: (held: readonly BreakerRecord[]) => Promise<void>;
   /** Called before the job goes back to waiting for the cleanup of `count` checkouts. */
   readonly onCheckoutsLeft?: (count: number) => Promise<void>;
+  /** The job's look at what its agents may read, shared by all its turns. Absent: a look of this ticket's own. */
+  readonly look?: ReadingLook;
   /** When the job was made: the longer it waits for a free account, the less often it looks. */
   readonly queuedAt?: Date;
   readonly now: Date;
   readonly log: Logger;
 }
+
+/**
+ * Every agent of the role is paused, at a limit or out of budget. The other
+ * pauses (a busy account, checkouts to clean up, a run that was stopped) say
+ * nothing about the agents and are not this error.
+ */
+export class NoAgentNowError extends RunnersPausedError {}
 
 /**
  * How many checkouts one pull request may leave on a machine. Each one is a
@@ -83,13 +91,16 @@ export interface Ticket {
   readonly transcriptPath: string;
   readonly reservationId: string;
   readonly runner: Runner;
+  /** Whose turn in the rotation the run uses. */
+  readonly turnOf: string;
   readonly model?: string;
   readonly effort?: string;
 }
 
-/** Why no run may start. Both are stops that need one notice. A budget whose policy pauses is not one. */
+/** Why no run may start. Each is a stop that needs one notice. A budget whose policy pauses is not one. */
 export type TicketRefusal =
-  | { readonly kind: "halt"; readonly reason: string }
+  | { readonly kind: "halt"; readonly reason: string; readonly barred?: true }
+  | { readonly kind: "reads-outside"; readonly refusal: ReadingRefusal }
   | { readonly kind: "budget"; readonly status: BudgetStatus };
 
 /** What one run is given beyond the ticket. */
@@ -106,6 +117,11 @@ export interface TurnRun {
   readonly workspaceId: string;
   /** Called when a run's process could not be ended, before anything else is done with its result. */
   readonly onProcessLeft: () => void;
+  /**
+   * Set to false by the caller; true as soon as a model may have started in
+   * one of the runs. A run that threw counts as one that may have.
+   */
+  readonly evidence?: { mayHaveStarted: boolean };
 }
 
 type TurnDeps = Pick<
@@ -115,6 +131,7 @@ type TurnDeps = Pick<
   | "runnerAuth"
   | "accountOf"
   | "leftCheckouts"
+  | "readingLook"
   | "runs"
   | "budget"
   | "agents"
@@ -138,6 +155,10 @@ type TurnDeps = Pick<
  * - While `MAX_LEFT_CHECKOUTS` checkouts of the pull request could not be
  *   removed from this machine, no run starts: `onCheckoutsLeft` is called and
  *   the job waits (`CheckoutsLeftError`, no attempt spent).
+ * - Whether an agent that may read outside its checkout may work here is asked
+ *   by every job, before anything is recorded, reserved or started: a private
+ *   repository can become public. When it may not, no other agent is tried
+ *   and the refusal is returned.
  * - The run's row is written before the reservation and before anything is
  *   started; a refused reservation ends the row again.
  * - Nothing is reserved when a budget would be exceeded. The exhaustion
@@ -149,7 +170,7 @@ export async function openTicket(
   deps: TurnDeps,
   input: TurnInput,
 ): Promise<Ticket | TicketRefusal> {
-  const { role, threadKey, repo } = input;
+  const { role, threadKey, repo, look = deps.readingLook() } = input;
   const left = await deps.leftCheckouts(threadKey);
   if (left >= MAX_LEFT_CHECKOUTS) {
     input.log.event("assignment.checkouts-left", { role, count: left });
@@ -171,6 +192,12 @@ export async function openTicket(
         kind: "halt",
         reason: `Runner ${decision.runnerId} is assigned but not configured.`,
       };
+    }
+    const { profile } = input;
+    const refusal = await look({ threadKey, role, profile, runner: runner.id });
+    if (refusal !== null) {
+      input.log.event("assignment.reads-outside", { role, runner: runner.id, refusal });
+      return { kind: "reads-outside", refusal };
     }
     const model = decision.model ?? runner.defaults.model;
     const transcriptPath = deps.transcriptFor({ threadKey, role });
@@ -201,13 +228,14 @@ export async function openTicket(
       }
       refusals += 1;
       if (refusals <= deps.runners.ids().length) continue;
-      throw new RunnersPausedError("no runner for the role has budget left");
+      throw new NoAgentNowError("no runner for the role has budget left");
     }
     return {
       runId: row.id,
       transcriptPath,
       reservationId: reserved.reservation.id,
       runner,
+      turnOf: decision.turnOf,
       ...(model === undefined ? {} : { model }),
       ...(decision.effort === undefined ? {} : { effort: decision.effort }),
     };
@@ -227,10 +255,11 @@ async function decide(
   input: TurnInput,
   busy: readonly string[],
 ): Promise<Exclude<AssignmentDecision, { kind: "paused" }>> {
-  const { role, threadKey, repo, exclude = [] } = input;
-  const candidates = {
+  const { role, threadKey, repo } = input;
+  const decision = await assignFromStore(deps.breakers, { threadKey, repo }, input.now, {
     assignment: input.settings.assignment,
-    round: input.round,
+    turns: input.turns,
+    bars: input.bars,
     enforcement: enforcementTable(deps.runners, input.profile),
     requiresTrustedRepoConfig: trustedRepoConfigTable(
       deps.runners,
@@ -238,19 +267,12 @@ async function decide(
     ),
     repoConfigTrusted: input.repoConfigTrusted,
     busy,
-  };
-  const subject = { threadKey, repo };
-  let decision = await assignFromStore(deps.breakers, subject, input.now, {
-    ...candidates,
-    exclude,
   });
-  // The place of a busy agent becomes free by itself, so an excluded agent does not stand in for it.
+  // The place of a busy agent becomes free by itself, so an agent that is kept away does not stand in for it.
   if (decision.kind !== "run" && busy.length > 0) throw accountBusy(input, busy);
-  if (decision.kind !== "run" && exclude.length > 0 && input.excludeIsPreference === true) {
-    decision = await assignFromStore(deps.breakers, subject, input.now, candidates);
-    if (decision.kind === "run") {
-      input.log.event("assignment.same-agent", { role, runner: decision.runnerId });
-    }
+  if (decision.kind === "run" && decision.waived !== undefined) {
+    const { runnerId: runner, waived: setting } = decision;
+    input.log.event("assignment.same-agent", { role, runner, setting });
   }
   const logged = assignmentLogEvent(role, decision);
   if (logged !== null) input.log.event(logged.event, logged.fields);
@@ -262,7 +284,7 @@ async function decide(
     // A budget of the operator opens again by itself, however long that takes.
     const untilReset =
       ends && held?.some(({ reason, until }) => reason === BUDGET_PAUSE && until !== null) === true;
-    throw new RunnersPausedError(decision.reason, retryAt, { untilReset });
+    throw new NoAgentNowError(decision.reason, retryAt, { untilReset });
   }
   return decision;
 }
@@ -371,7 +393,11 @@ export async function runTurn(
     ticket ??= await openTicket(deps, input);
     if ("kind" in ticket) return ticket;
     started.push(ticket.runner.id);
+    const { evidence = { mayHaveStarted: true } } = run;
+    const before = evidence.mayHaveStarted;
+    evidence.mayHaveStarted = true;
     const result = await runTicket(deps, input, ticket, run);
+    if (result.neverStarted === true) evidence.mayHaveStarted = before;
     const failure = result.failure;
     const event = result.ok
       ? null
@@ -387,5 +413,5 @@ export async function runTurn(
     }
     return { kind: "ran", ticket, result, started };
   }
-  throw new RunnersPausedError("every runner for the role reported exhaustion");
+  throw new NoAgentNowError("every runner for the role reported exhaustion");
 }

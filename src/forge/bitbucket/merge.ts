@@ -1,6 +1,7 @@
 import { HostError, isHostError } from "../types.js";
 import type { MergeMethod, MergeOptions, PrRef, Sha } from "../types.js";
 import { isFullCommitId } from "../../util/commitId.js";
+import { readAccepted } from "../accepted.js";
 import type { BitbucketClient } from "./client.js";
 import { commitId, prPath } from "./config.js";
 import { asRecord, dig, digString, needString, toPrState } from "./wire.js";
@@ -29,7 +30,8 @@ function sourceHash(raw: Wire): string {
  * head, and returns its merge commit. The comparison is by prefix against the
  * hash Bitbucket reports, with no further request: after a merge the source
  * branch may be gone, and a failed lookup must not turn a completed merge into
- * an error that is retried for ever.
+ * an error that is retried for ever. For the same reason a merge commit whose
+ * full id cannot be read is left out.
  */
 async function confirmMerged(
   client: BitbucketClient,
@@ -45,7 +47,8 @@ async function confirmMerged(
   }
   const hash = digString(raw, "merge_commit", "hash");
   if (hash === null) return {};
-  return { mergeCommit: await client.fullSha(pr.repo.slug, hash, pr.repo.forgeId) };
+  const full = await client.fullSha(pr.repo.slug, hash, pr.repo.forgeId).catch(() => null);
+  return full === null ? {} : { mergeCommit: full };
 }
 
 /**
@@ -124,11 +127,12 @@ export async function mergePullRequest(
   }
 
   // A 202, or a 200 whose body is not the merged pull request: read the outcome.
-  const after =
-    merged !== null && merged["state"] === "MERGED"
-      ? merged
-      : await client.getObject(path, pr.repo);
-  if (toPrState(after["state"]) === "merged") return confirmMerged(client, pr, after, expectedHead);
+  const { after, state: now } = await readAccepted(async () => {
+    const read = merged?.["state"] === "MERGED" ? merged : await client.getObject(path, pr.repo);
+    sourceHash(read);
+    return { after: read, state: toPrState(read["state"]) };
+  });
+  if (now === "merged") return confirmMerged(client, pr, after, expectedHead);
   if (after["queued"] === true) {
     throw refuse("Bitbucket placed the pull request in a merge queue, which Hail does not drive");
   }

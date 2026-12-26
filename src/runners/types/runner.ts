@@ -1,8 +1,10 @@
+import type { TriedOn } from "../readsOutside.js";
 import type { AuthMode, ChildEnvPlan } from "./auth.js";
 import type {
   AgentEvent,
   CapabilityProfile,
   Enforcement,
+  ReadsOutside,
   FailureVerdict,
   RunRequest,
   UsageReport,
@@ -66,6 +68,10 @@ export interface RunnerInfo {
   readonly id: string;
   /** Profiles this runner offers and how strongly each is enforced on this host. */
   readonly profiles: Readonly<Partial<Record<CapabilityProfile, Enforcement>>>;
+  /** Whether it can read outside its checkout, per profile. Absent: `unknown`. */
+  readonly readsOutside?: Readonly<Partial<Record<CapabilityProfile, ReadsOutside>>>;
+  /** Where a `no` was tried; see `readsOutsideHere`. Absent: it holds wherever Hail runs. */
+  readonly refusalTriedOn?: Readonly<Partial<Record<CapabilityProfile, TriedOn>>>;
   /** Auth modes this runner supports. */
   readonly authModes: readonly AuthMode[];
   /** Defaults from configuration; a request's own values win. */

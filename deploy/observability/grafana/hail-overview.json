@@ -1208,6 +1208,48 @@
       ]
     },
     {
+      "id": 37,
+      "type": "timeseries",
+      "title": "Switched off for long",
+      "description": "Open pull requests that a person switched off with a comment longer ago than notices.stop_reminder.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 68
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(hail_pull_requests_off_for_long)",
+          "legendFormat": "pull requests"
+        }
+      ]
+    },
+    {
       "id": 29,
       "type": "row",
       "title": "Cleanup and host",
@@ -1469,6 +1511,48 @@
           },
           "expr": "sum by (reason) (increase(hail_metrics_rejected_total[1h]))",
           "legendFormat": "{{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "type": "timeseries",
+      "title": "Lost work found",
+      "description": "Open pull requests nobody worked on, found by the hourly look: planned again, or lost a second time at the same commit. Each is a lost event or a defect.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 93
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (result) (increase(hail_reconcile_total[1h]))",
+          "legendFormat": "{{result}}"
         }
       ]
     }

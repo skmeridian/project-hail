@@ -31,8 +31,8 @@ export async function ruleCommits(
     }
     for (const one of at?.sha === start ? pushed : [sha]) own.add(one);
   }
-  return commits.map(({ sha, message, parents }) => ({
-    ...{ sha, message, parents: parents.length },
+  return commits.map(({ sha, message, parents, emails }) => ({
+    ...{ sha, message, parents: parents.length, emails },
     own: own.has(sha),
   }));
 }

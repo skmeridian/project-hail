@@ -121,6 +121,21 @@ export interface ApproverRole {
   readonly accountId: string;
   /** `unread`: a source of roles could not be read, and none that was read allows it. Never an approval. */
   readonly mayApprove: "yes" | "no" | "unread";
+  /** What kept a source from being read may pass by itself: a rate limit or a fault of the code host. */
+  readonly mayPass?: true;
+}
+
+/** Approvals that were given before the pull request was pointed at another base branch. */
+export interface VoidedApprovals {
+  /** The branch it pointed at before. */
+  readonly from: string;
+  readonly to: string;
+  /** Whether the change is on record. Until then the thread is about to start over, so nothing is told yet. */
+  readonly noted: boolean;
+  /** When Hail saw the change. Tells one change from the next. */
+  readonly at: string;
+  /** All approvals as the code host gave them. */
+  readonly before: ApprovalSummary;
 }
 
 /**
@@ -137,7 +152,10 @@ export interface PrSnapshot {
   readonly labels: Readable<readonly string[]>;
   readonly consent: Readable<ConsentState>;
   readonly bodyTrust: Readable<BodyTrust>;
+  /** Without the approvals a change of the base branch voided; those are in {@link voided}. */
   readonly approval: Readable<ApprovalSummary>;
+  /** Set when the base branch changed after somebody approved. */
+  readonly voided?: VoidedApprovals | undefined;
   /** The reviews by people that request changes and still stand. */
   readonly changeRequests: Readable<ChangeRequests>;
   /**
@@ -159,4 +177,4 @@ export interface PrSnapshot {
 }
 
 /** The names of the snapshot fields a predicate can declare as inputs. */
-export type SnapshotField = Exclude<keyof PrSnapshot, "ref" | "threadKey" | "takenAt">;
+export type SnapshotField = Exclude<keyof PrSnapshot, "ref" | "threadKey" | "takenAt" | "voided">;

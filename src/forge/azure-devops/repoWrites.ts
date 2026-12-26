@@ -3,6 +3,7 @@ import { z } from "zod";
 import { HostError, isHostError } from "../types.js";
 import type { PrRef, RepoRef, Sha, Target } from "../types.js";
 import type { AdoContext } from "./context.js";
+import { stillAt } from "../branchTip.js";
 import { prOfTarget } from "./conversationReads.js";
 import type { AdoPullRequestReads } from "./prReads.js";
 import { prSubPath, refOfBranch, repoApiPath } from "./slug.js";
@@ -84,14 +85,14 @@ export class AdoRepoWrites {
   }
 
   /**
-   * Deletes a branch by updating its ref from the commit just read to the
-   * zero id, so a branch that moved in between is not deleted. A branch that
+   * Deletes a branch by updating its ref from the expected commit to the zero
+   * id, so a branch that moved is not deleted. A branch that
    * is already gone is not an error. The caller has checked that no open
    * pull request targets it.
    */
-  async deleteBranch(repo: RepoRef, branch: string): Promise<void> {
-    const head = await this.prs.branchHead(repo, branch);
-    if (head === null) return;
+  async deleteBranch(repo: RepoRef, branch: string, expectedHead: Sha): Promise<void> {
+    const head = expectedHead.toLowerCase();
+    if (!(await stillAt(() => this.prs.branchHead(repo, branch), head))) return;
     const result = await this.ctx.client.json(
       listOf(refUpdateSchema),
       "ref update",

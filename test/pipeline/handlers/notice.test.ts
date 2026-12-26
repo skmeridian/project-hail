@@ -134,6 +134,9 @@ describe("notice handler", () => {
       "attempted",
       pr.headSha,
     );
+    await harness.run(job());
+    assert.equal(posts(harness, pr.ref).length, 1, "it may still appear");
+    harness.clock.advance(45_000);
     const report = await harness.run(job());
     assert.equal(report.job.outcome?.reason, "posted");
     assert.equal(posts(harness, pr.ref).length, 2);
@@ -348,7 +351,11 @@ describe("notice handler", () => {
       await outcomes(s, ["route"]);
       const key = `job-failed:run.fixer:handler-error:${s.pr.headSha}`;
       s.harness.effects.seed(s.threadKey, NOTICE_EFFECT, key, "attempted", s.pr.headSha);
-      assert.deepEqual(await outcomes(s, ["run.fixer"]), ["posted"]);
+      const lost = failure(s.threadKey, s.pr.headSha, "run.fixer");
+      const first = (await s.harness.run(lost)).job;
+      assert.deepEqual([first.state, posts(s.harness, s.pr.ref).length], ["queued", 1]);
+      s.harness.clock.advance(30_000);
+      assert.equal((await s.harness.run(lost)).job.outcome?.reason, "posted");
     });
 
     it("tells a limit once, whatever step the job names", async () => {

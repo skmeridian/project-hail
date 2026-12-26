@@ -7,6 +7,7 @@ import { toActor, toComment, toPullRequest } from "./mappers.js";
 import { listAll } from "./paginate.js";
 import { issuePath } from "./readMisc.js";
 import { fetchPull, pullPath } from "./readPulls.js";
+import { stillAt } from "../branchTip.js";
 import { asWire, optInt, sha, str } from "./wire.js";
 
 /** The write half of {@link Comments}. */
@@ -220,14 +221,17 @@ export function createThreadWrites(context: GiteaContext): ThreadWrites {
   };
 }
 
-/** Deletes a branch. A branch that is already gone is the wanted state, not an error. */
+/** Deletes a branch whose `tip` is still `expectedHead`. A branch that is already gone is the wanted state, not an error. */
 export async function deleteBranch(
   context: GiteaContext,
   repo: RepoRef,
   branch: string,
+  tip: () => Promise<Sha | null>,
+  expectedHead: Sha,
 ): Promise<void> {
   assertOwnRepo(context, repo);
   if (branch.trim() === "") throw new HostError("validation", "no branch name");
+  if (!(await stillAt(tip, expectedHead))) return;
   try {
     await context.transport.request({
       method: "DELETE",

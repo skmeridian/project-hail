@@ -10,10 +10,13 @@ import type {
 
 /**
  * The members of a `CodeHost` that are services (objects with methods). The
- * four scalar members are named here, so a new member of `CodeHost` is a
- * service until someone says otherwise and must be classified below.
+ * other members are named here, so a new member of `CodeHost` is a service
+ * until someone says otherwise and must be classified below.
  */
-export type ServiceKey = Exclude<keyof CodeHost, "kind" | "forgeId" | "instance" | "capabilities">;
+export type ServiceKey = Exclude<
+  keyof CodeHost,
+  "kind" | "forgeId" | "instance" | "capabilities" | "writeSpacing"
+>;
 
 /** A service of a `CodeHost` with its optional members made visible. */
 type ServiceOf<S extends ServiceKey> = Required<NonNullable<CodeHost[S]>>;
@@ -57,9 +60,11 @@ export const FORGE_METHOD_ACCESS = {
     lastPusher: "read",
     unsignedCommits: "read",
     commits: "read",
+    behindBase: "read",
     size: "read",
     files: "read",
     diff: "read",
+    mergedWith: "read",
     create: "write",
     update: "write",
     setDraft: "write",
@@ -78,6 +83,7 @@ export const FORGE_METHOD_ACCESS = {
   checks: { atCommit: "read", requiredFor: "read", annotations: "read" },
   repo: {
     stableId: "read",
+    isPublic: "read",
     defaultBranch: "read",
     branchHead: "read",
     fileAt: "read",
@@ -100,7 +106,7 @@ export const FORGE_METHOD_ACCESS = {
   issues: { get: "read", list: "read", create: "write", update: "write" },
   branchSync: { updateFromBase: "write" },
   graph: { behindBy: "read", isAncestor: "read", commit: "read", changedFiles: "read" },
-  ci: { list: "read", failedLog: "read" },
+  ci: { list: "read", failedLog: "read", brokenOff: "read" },
   ciReruns: { rerun: "write" },
   mergeQueue: {
     enabledFor: "read",
@@ -240,7 +246,11 @@ export const WRITE_SPECS: WriteSpecs = {
   },
   checks: {},
   repo: {
-    deleteBranch: (repo, branch) => ({ repo, target: repo.slug, detail: { branch } }),
+    deleteBranch: (repo, branch, expectedHead) => ({
+      repo,
+      target: repo.slug,
+      detail: { branch, expectedHead },
+    }),
   },
   identity: {
     // The stand-in's password is a shadow id: it opens nothing, and a push refuses it.

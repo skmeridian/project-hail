@@ -1,0 +1,1 @@
+Added: The merge order (not in use yet) knows which reasons to wait end by themselves and which need a person, so that only a pull request that a machine still works on keeps its place, and it can skip one that holds the others back for too long.

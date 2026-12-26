@@ -73,9 +73,33 @@ describe("a running agent", () => {
     const logged = w.log.events.filter(({ name }) => name === "run.stopped");
     assert.deepEqual(
       logged.map(({ fields }) => fields),
-      [{ reason: "consent-withdrawn" }],
+      [{ reason: "consent-withdrawn", consent: "not-opted-in" }],
     );
   });
+
+  for (const why of ["consent-withdrawn", "mode-changed"]) {
+    it(`keeps its checkout when ${why} ended it and one of its processes lives on`, async () => {
+      const w = world();
+      let holds = true;
+      w.agents.script(async () => {
+        if (why === "mode-changed") holds = false;
+        else w.revokeConsent();
+        await event(w, "pr.unlabeled");
+        await later(w, RUN_LOOK_MS);
+        await later(w, RUN_LOOK_MS);
+        return { ok: false, failure: { class: "failed" }, finalMessage: "", processLeft: true };
+      });
+      const deps = { ...w.deps, modeHolds: () => Promise.resolve(holds) };
+      const handler = registerHandlers(deps).get(KIND);
+      assert.ok(handler);
+      await Promise.resolve(handler(w.context(KIND))).catch((error: unknown) => {
+        assert.ok(error instanceof RunnersPausedError);
+      });
+      const stop = w.log.events.find(({ name }) => name === "run.stopped");
+      assert.equal(stop?.fields?.["reason"], why);
+      assert.deepEqual(w.checkouts.left, [true], "nobody gets this checkout next");
+    });
+  }
 
   describe("under the consent label", () => {
     const say = (w: World, body: string, author = MONA): Comment => {

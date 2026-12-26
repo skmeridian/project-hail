@@ -18,7 +18,7 @@ import {
 } from "../../src/core/types.js";
 
 const now = new Date("2026-03-01T12:00:00.000Z");
-const fresh = { attempt: 1, createdAt: now, now };
+const fresh = { attempt: 1, ageFrom: now, now };
 
 describe("backoffSeconds", () => {
   it("grows by 45 s per attempt and stops at 300 s", () => {
@@ -128,7 +128,7 @@ describe("decideAfterError", () => {
 
   it("a wait that names its own end counts against no bound before it, and against all after it", () => {
     const old = new Date(0);
-    const input = { attempt: 6, createdAt: old, now, notNowCount: 9_999 };
+    const input = { attempt: 6, ageFrom: old, now, notNowCount: 9_999 };
     const until = (ms: number) =>
       decideAfterError(
         new RepositoryNotListedError(
@@ -147,13 +147,13 @@ describe("decideAfterError", () => {
     const old = new Date(now.getTime() - DEFAULT_RETRY_POLICY.notNowBudgetSeconds * 1000);
     const spent = decideAfterError(new RunnersPausedError("paused"), {
       attempt: 2,
-      createdAt: old,
+      ageFrom: old,
       now,
     });
     assert.equal(spent.action, "retry");
     const last = decideAfterError(new RunnersPausedError("paused"), {
       attempt: 6,
-      createdAt: old,
+      ageFrom: old,
       now,
     });
     assert.equal(last.action === "fail" && last.outcome.reason, "runners-paused-too-long");
@@ -162,7 +162,7 @@ describe("decideAfterError", () => {
   it("lets a job wait for a budget to open again, however old it is and however often it waited", () => {
     const month = 31 * 24 * 3600 * 1000;
     const opens = new Date(now.getTime() + 60_000);
-    const input = { attempt: 6, createdAt: new Date(now.getTime() - month), now, notNowCount: 500 };
+    const input = { attempt: 6, ageFrom: new Date(now.getTime() - month), now, notNowCount: 500 };
     const budget = new RunnersPausedError("used up", opens, { untilReset: true });
     const decision = decideAfterError(budget, input);
     assert.equal(decision.action, "requeue");

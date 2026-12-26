@@ -7,8 +7,27 @@ import type { AgentStepDeps } from "./ports.js";
 import type { Scope } from "./common.js";
 import { markDone } from "./effect.js";
 
-/** The record of a pushed head, keyed by that head: its agents and the commit the fix began at, `{ runners: [id, ...], startHead }`. */
+/** The record of the agents behind a pushed head, keyed by that head: `{ runners: [id, ...], startHead }`. */
 export const FIX_AUTHOR_EFFECT = "fix-author";
+
+/**
+ * How the push of a recorded commit ended, keyed by that commit: `{ outcome }`.
+ * Absent when the outcome is not known (the push said so, or the job died).
+ */
+export const FIX_PUSH_OUTCOME_EFFECT = "fix-push-outcome";
+
+/**
+ * The record of a branch update, keyed by the merge commit it makes:
+ * `{ from, base }`. Written before the push, when the commit id is known, so
+ * a job that died right after its push finds out what it had done.
+ */
+export const UPDATE_PUSH_EFFECT = "update-push";
+
+/**
+ * The same record for a merge whose conflict an agent settled. A kind of its
+ * own, because such a commit names somebody new: that agent wrote part of it.
+ */
+export const RESOLVE_PUSH_EFFECT = "resolve-push";
 
 /**
  * Records who wrote `head`, which must be a commit the host is about to push,
@@ -51,7 +70,7 @@ export async function authorsOf(
   return ids;
 }
 
-/** The commit at which the fix that pushed `head` began; null when Hail's fixer did not push it. */
+/** The commit from which Hail made `head`, by a fix or an update from the base; null when Hail did not push it. */
 export async function startOfOwnPush(
   effects: Pick<EffectLedger, "get">,
   threadKey: string,
@@ -60,5 +79,9 @@ export async function startOfOwnPush(
   const row = await effects.get(threadKey, FIX_AUTHOR_EFFECT, head);
   // Unconfirmed: the job died before it pushed.
   const from = row?.state === "confirmed" ? row.detail?.["startHead"] : undefined;
-  return typeof from === "string" ? from : null;
+  if (typeof from === "string") return from;
+  // An update of a head that a person wrote has no agent to record as its author.
+  const update = await effects.get(threadKey, UPDATE_PUSH_EFFECT, head);
+  const start = update?.state === "confirmed" ? update.detail?.["from"] : undefined;
+  return typeof start === "string" ? start : null;
 }

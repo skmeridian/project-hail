@@ -99,8 +99,8 @@ export interface GitHubCheckRun extends CheckRun {
   readonly workflowPath?: string;
   /**
    * Whether the workflow file at this commit is identical (same blob) to the
-   * one it was compared with: the default branch's head for `atCommit`, unless
-   * a commit is given. False means that one side added or edited it, for
+   * one it was compared with: for `atCommit` the head of the default branch,
+   * or of the branch a caller names. False means that one side added or edited it, for
    * example the pull request itself, whose own copy is what a pull request
    * run executes; such a check carries no
    * `sourceId` and must not satisfy a required check. Undefined means "not a

@@ -1,0 +1,1 @@
+Changed: the fixer takes a pull request out of the merge queue before it starts, not only before its push. When the entry was not Hail's own, the round's comment or notice says so, and says whether the pull request can be queued again.

@@ -25,21 +25,18 @@ import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
 import { startOfOwnPush } from "../../pipeline/handlers/fixAuthor.js";
 import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
-import { gateForMerge } from "../../pipeline/merge/eligibility.js";
+import type { MergeLineStore } from "../../pipeline/ordering/line.js";
+import { gateForMerge, needsUpToDate } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
-import { listedBots, trustedPeopleIds } from "./access.js";
+import { listedBots, trustedPeople, trustedPeopleIds } from "./access.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
+import { parseDuration } from "../../util/duration.js";
 import { toCheckLogSettings } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { gateRules, rulesRead } from "./gateRules.js";
-import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
-import {
-  failingQueueChecks,
-  hiddenRules,
-  requiredChecksOf,
-  unboundChecks,
-} from "./requiredChecks.js";
+import { toBudgetRules, toExhaustionConfig, toMergeConfig, toMergeOrder } from "./loop.js";
+import { hiddenRules, queueChecksAt, requiredChecksOf, unboundChecks } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 import { ruleCommits } from "./ruleCommits.js";
 
@@ -67,6 +64,13 @@ export interface GateStepInput {
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
   /** Finds known credentials in the output of a check before a notice quotes it. */
   readonly registry: Pick<SecretValueRegistry, "spans">;
+  /** The pull requests that are ready to merge. */
+  readonly mergeLine: MergeLineStore;
+  /**
+   * The prompt of a review. Every worker needs it, also one that runs no
+   * agent: the external stage decides from the whole setup who is asked.
+   */
+  readonly reviewerTemplate: string;
 }
 
 /**
@@ -118,7 +122,7 @@ function allConditionsComposed(missing: readonly string[]): AnyPredicate {
  * The workflow files behind the results that do not count, and what is true of
  * all of them. Pure.
  *
- * That only the default branch moved on is said just for a pull request into
+ * That only the compared branch moved on is said just for a pull request into
  * that branch: for any other one it helps nobody to bring in the base.
  */
 function otherWorkflowOf(
@@ -128,10 +132,12 @@ function otherWorkflowOf(
   const found = absent.flatMap(({ otherWorkflow }) => otherWorkflow ?? []);
   const paths = [...new Set(found.map(({ path }) => path))].sort();
   const branch = found[0]?.branch;
-  const behind = branch === baseBranch && found.every(({ changedBy }) => changedBy === "branch");
+  const ownBase = branch === baseBranch;
+  const behind = ownBase && found.every(({ changedBy }) => changedBy === "branch");
   return {
     paths,
     ...(branch === undefined ? {} : { branch }),
+    ownBase,
     why: found.some(({ changedBy }) => changedBy === "head")
       ? "changed"
       : behind
@@ -147,7 +153,7 @@ export function checksInputOf(
   runs: Readable<readonly CheckRun[]>,
   host: Readable<RequiredChecks> | null = null,
 ): Omit<ChecksInput, "hostRules"> {
-  const { head, verdict, reason, transient, absent } = requiredChecksOf(
+  const { head, verdict, reason, transient, absent, waiting } = requiredChecksOf(
     repo,
     pull.headSha,
     runs,
@@ -161,6 +167,7 @@ export function checksInputOf(
     ...{ head, verdict, reason },
     ...(unbound === null ? {} : { unbound }),
     ...(transient === true ? { transient } : {}),
+    ...(waiting.some((check) => check.awaitsPerson) ? { awaitsPerson: true } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
     ...(reason === "checks-other-workflow"
       ? { otherWorkflow: otherWorkflowOf(absent, pull.baseBranch) }
@@ -229,7 +236,7 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  */
 export function composeGateStep(input: GateStepInput): MergeStepPorts {
   const { config, forges, db, clock } = input;
-  const externalReviewOf = composeExternalReviewers(config);
+  const externalReviewOf = composeExternalReviewers(config, input.reviewerTemplate);
   const requiredByHost = hostRequirements(forges, input.log);
   const listed = (repo: RepoRef): RepoConfig => {
     const found = configFor(config, repo.slug);
@@ -294,6 +301,15 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
       return { stopped, statuses };
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
+    titleTrusted: async (pull) => {
+      // Absent where the code host does not say who changed a title: then nobody is trusted with it.
+      const editors = await forges.get(pull.ref.repo.forgeId).editHistory?.lastEditors({
+        kind: "pr",
+        ...pull.ref,
+      });
+      const editor = editors?.title ?? null;
+      return editor !== null && trustedPeople(config, listed(pull.ref.repo))(editor);
+    },
     asksForApproval: (repo) => asksForApproval(config, listed(repo)),
     rulesRead: (repo, need) => rulesRead(listed(repo), need),
     ruleCommits: async (pull, threadKey) => {
@@ -304,16 +320,22 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
       const start = (head: string) => startOfOwnPush(input.effects, threadKey, head);
       return ruleCommits(await prs.commits(pull), start);
     },
+    needsUpToDate: (repo) => needsUpToDate(toMergeConfig(config, listed(repo), clock.now())),
     baseBranches: (repo) => listed(repo).merge.base_branches,
     trustedIds: (repo) => trustedPeopleIds(config, listed(repo)),
     bots,
     queueChecks: (repo, commit, baseBranch) =>
-      failingQueueChecks(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
+      queueChecksAt(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
+    queueRerun: (repo) => {
+      const { rerun, wait_timeout } = listed(repo).checks;
+      return { maxRounds: rerun.infrastructure, waitMs: parseDuration(wait_timeout) };
+    },
     checkLog: (repo) => toCheckLogSettings(listed(repo), input.registry),
     killSwitch: () => killSwitchOn(input.runtimeConfig),
   };
 
   return {
+    mergeLine: input.mergeLine,
     facts,
     externalReview: (ref) => externalReviewOf(listed(ref)),
     gateFor: (ref, ruleFacts) => {
@@ -323,7 +345,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
       const { capabilities } = forges.get(ref.forgeId);
       const base = { ...DEFAULT_GATE_CONFIG, ...toGateReviewConfig(config, repo.slug) };
       return {
-        ...{ merge, advisories, notice },
+        ...{ merge, advisories, notice, order: toMergeOrder(repo) },
         // The strategy is the configured one; the forge refuses it at the merge if it does not accept it.
         capabilities: {
           strategies: [merge.strategy],

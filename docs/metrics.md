@@ -65,6 +65,6 @@ In shadow mode, `hail_gate_blocks_total` counts what the gate decided. Merges an
 
 ## What is counted today
 
-The dashboard has a panel for every metric in the catalogue. Not every part of Hail records yet, so some panels stay empty: today there are the numbers from the database, `hail_repositories`, `hail_jobs_total`, `hail_job_duration_seconds`, `hail_webhook_deliveries_total`, `hail_gate_blocks_total`, `hail_merges_total`, `hail_merge_queue_not_left_total`, `hail_notices_total`, `hail_notices_failed_total`, `hail_unconfigured_repo_events_total` and `hail_metrics_rejected_total`.
+The dashboard has a panel for every metric in the catalogue. Not every part of Hail records yet, so some panels stay empty: today there are the numbers from the database, `hail_repositories`, `hail_repositories_held`, `hail_pull_requests_off_for_long`, `hail_reconcile_total`, `hail_budget_exhaustions_total`, `hail_jobs_total`, `hail_job_duration_seconds`, `hail_webhook_deliveries_total`, `hail_gate_blocks_total`, `hail_merges_total`, `hail_merge_queue_not_left_total`, `hail_notices_total`, `hail_notices_failed_total`, `hail_unconfigured_repo_events_total` and `hail_metrics_rejected_total`.
 
 No label holds a pull request, a title, a branch, a login or a repository. Look in the log for those.

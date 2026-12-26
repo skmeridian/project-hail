@@ -18,7 +18,9 @@ import {
 import type { Scope } from "./common.js";
 import { coverageOf, WORK_KINDS } from "./carried.js";
 import type { HandlerDeps, OptInTime } from "./deps.js";
+import { leaveLine, wakeBehind } from "./mergeTurn.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
+import { mentionAgain } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 import { noteBase } from "./baseSeen.js";
 import { arriveAtHead } from "./commandTime.js";
@@ -76,7 +78,7 @@ export async function standDown(
   await deps.waits.clear(threadKey);
   await deps.jobs.supersedeQueued(threadKey, reason, WORK_KINDS);
   await deps.optIns.close(threadKey);
-  return look;
+  return [...look, ...(await leaveLine(deps, threadKey))];
 }
 
 /** The facts of an opt-in: when it began and, where the forge names one, the account id that gave it. */
@@ -253,16 +255,20 @@ async function routeConsented(
     // Consent stands, so this opt-in is newer than whatever stopped the pull request before.
     await liftStops(deps, threadKey, new Date(at), { id: byId ?? "", login: "" });
     await deps.optIns.open(threadKey, at, byId, stated);
+    await mentionAgain(deps, threadKey);
     // Whoever opts in starts paid work, so the log names the account, by its id.
     ctx.log.event("consent.opted-in", { by: byId ?? "unknown" });
   }
   const moved = await arriveAtHead(deps, scope, threadKey, thread.headSha, pr, allowed);
   // Another base branch is another change: the thread starts over at the same commit.
   const seen = { ...deps, verdicts: deps.agentStep.verdicts };
+  let behind: readonly NewJob[] = [];
   const rebased = await noteBase(seen, scope, threadKey, pr, async (askAgain) => {
     await allowed();
     await deps.waits.clear(threadKey);
     await voidStops(deps, threadKey, head, askAgain);
+    // It is in nobody's way on the former branch. Before the change is on record, so that a crash repeats it.
+    behind = await leaveLine(deps, threadKey);
   });
   // Recorded at the first sight, so that it outlives its line. A hold only stops.
   await descriptionHold(deps, scope, threadKey, pr);
@@ -297,7 +303,8 @@ async function routeConsented(
     );
   }
   // A hold written or a review given while the pull request sits in the merge queue: look now, whatever else follows.
-  if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarkers).length > 0) {
+  const held = bodyHolds(pr.body, scope.settings.holdMarkers).length > 0;
+  if (ctx.job.kind === "review" || held) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
   }
   if (ctx.job.kind === "review" && followUps.length === 0) {
@@ -308,6 +315,15 @@ async function routeConsented(
     }
   }
   const state = await covered(followUps);
+  // Jobs of other pull requests: added only now, because they do not carry this one.
+  if (rebased) followUps = [...followUps, ...behind];
+  if (held) followUps = [...followUps, ...(await leaveLine(deps, threadKey))];
+  // The one in front may change other files now, so those behind it look again.
+  const { mergeLine } = deps.mergeStep;
+  if (moved && mergeLine !== undefined) {
+    await mergeLine.forgetPaths(threadKey);
+    followUps = [...followUps, ...(await wakeBehind(mergeLine, threadKey))];
+  }
   if (state === "uncovered") {
     // Every opted-in open pull request is carried by a job, a wait with an expiry or a terminal notice.
     throw new Error("routing left an opted-in pull request with no job, wait or notice");
@@ -358,12 +374,15 @@ export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
     return ignore(ctx, "route.ignored", "pr-gone", "the pull request no longer exists");
   if (pr.state !== "open") {
     const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
-    await standDown(deps, threadKey, "pr-closed");
+    const followUps = await standDown(deps, threadKey, "pr-closed");
     await deps.threads.setClosed(threadKey, true);
     ctx.log.event("route.closed", { state: pr.state });
     // No job removes files: a job releases what it made when it ends, and what a crashed worker
     // left can only be removed on its own host, by the cleaning pass there.
-    return { kind: "done", summary: `the pull request is ${pr.state}`, reason: "pr-closed" };
+    return {
+      ...{ kind: "done", summary: `the pull request is ${pr.state}`, reason: "pr-closed" },
+      followUps,
+    };
   }
   await deps.threads.setClosed(threadKeyFor(scope.pr, deps.forges.defaultForgeId), false);
   return routeOpen(deps, ctx, scope, pr);

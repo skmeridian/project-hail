@@ -33,7 +33,11 @@ async function setup() {
     ...{ config, instanceId: "hail-a" },
     configNow: followStops(
       config,
-      { origin: FILE, files: { readText: () => Promise.resolve(file.text) } },
+      {
+        origin: FILE,
+        files: { readText: () => Promise.resolve(file.text) },
+        clock: { sleep: () => Promise.resolve() },
+      },
       { log, warn: () => undefined },
     ).reread,
     forges: { defaultForgeId: "main", ids: () => ["main"], get: () => assert.fail("not asked") },

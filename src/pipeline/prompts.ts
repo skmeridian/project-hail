@@ -33,7 +33,8 @@ export type DataKind =
   | "failed-host-check"
   | "conflicts"
   | "preserved-patch"
-  | "base-diff";
+  | "base-diff"
+  | "taken-names";
 
 const HEADINGS: Readonly<Record<DataKind, string>> = {
   "pr-title": "Pull request title",
@@ -50,6 +51,7 @@ const HEADINGS: Readonly<Record<DataKind, string>> = {
   conflicts: "Conflicted files",
   "preserved-patch": "Preserved patch",
   "base-diff": "Changes on the base branch",
+  "taken-names": "Names taken on the base branch",
 };
 
 /** One piece of untrusted text for the "Data" section. */

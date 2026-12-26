@@ -1,2 +1,2 @@
-Added: A worker warns at its start about pull requests that Hail left in the merge queue of a repository that is now off or no longer listed, and `hail config check` says in which order to switch a repository off: `mode: shadow` first, then `mode: off`.
+Added: A worker warns at its start about pull requests that Hail left in the merge queue of a repository that is now off or no longer listed, when it cannot take them out itself, and `hail config check` says what happens to them when a repository is switched off, and that workers that run once need `mode: shadow` first, then `mode: off`.
 Fixed: When the id of a merge-queue entry was not recorded, an entry for another commit that the same account queued within two minutes no longer counts as the one Hail made.

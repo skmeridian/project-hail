@@ -54,4 +54,4 @@ The hash is stricter than git's patch id, which ignores line numbers and white s
 - A diff that cannot be read proves nothing: nothing merges on it, and the read is tried again. It is needed only when a review of the same commit names another branch.
 - Hail knows only the base branches it saw. A change from before it first looked at a commit leaves no trace, and the external answers of that time count.
 - An external answer that was begun before the change and posted after it counts. Nothing on the code host tells the two apart.
-- Built in three parts: Hail's own reviews first, then the answers of external reviewers and the fresh start after a change of the base, then the approvals by people. Until the last part is in, an approval by a person still counts after a change of the base.
+- Built in three parts: Hail's own reviews first, then the answers of external reviewers and the fresh start after a change of the base, then the approvals by people.

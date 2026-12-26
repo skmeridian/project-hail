@@ -1,0 +1,1 @@
+Added: `hail worker` runs an agent as the external reviewer (`type: agent` under `reviewers`), in shadow mode only: the agent really runs, its result reaches the merge gate, and nothing is posted. Its runs count against every budget. `hail config check` lists these agents too, and no longer refuses such a file. No real model has ever produced a review this way.

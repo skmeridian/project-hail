@@ -1,17 +1,22 @@
 import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
 import { canMention } from "../util/mentions.js";
 import { looksLikeSecret } from "../util/redact.js";
+import { able, familyNotes } from "./checks/families.js";
+import { sameToolWarnings } from "./checks/sameTool.js";
 import { botsAsPeopleWarnings } from "./checks/botsAsPeople.js";
+import { ciRerunNotes } from "./checks/ciReruns.js";
 import { claimTestNotes } from "./checks/claimTests.js";
 import { fixCheckNotes, uncheckedFixWarnings } from "./checks/fixChecks.js";
 import { geminiSettingsNotes } from "./checks/geminiSettings.js";
 import { unreadHostRuleNotes } from "./checks/hostRules.js";
 import { repoOffNotes } from "./checks/repoOff.js";
+import { mergeMessageWarnings } from "./checks/mergeMessage.js";
 import { noEffectWarnings } from "./checks/noEffect.js";
 import { noPassWarnings } from "./checks/noPass.js";
 import { readTokenNotes } from "./checks/readToken.js";
 import { noRequiredCheckFindings } from "./checks/noRequiredCheck.js";
 import { secretDeclarations } from "./checks/secrets.js";
+import { shortTurnWarnings } from "./checks/shortTurn.js";
 import { sharedWordNotes } from "./checks/sharedWords.js";
 import { unboundCheckWarnings } from "./checks/unboundChecks.js";
 import { workerStartProblems } from "./checks/workerStart.js";
@@ -19,7 +24,7 @@ import { ConfigError, formatPath, issueLines } from "./errors.js";
 import type { ConfigIssue } from "./errors.js";
 import { isPlainObject } from "./merge.js";
 import { parseConfig, readYaml } from "./parse.js";
-import { anyReviewRequired, reviewStagesOf } from "./reviewStages.js";
+import { anyReviewRequired, reviewStagesOf, externalFixerRule } from "./reviewStages.js";
 import { formatStages, personMerges, stagesOf } from "./stages.js";
 import type { StageSummary } from "./stages.js";
 import type { HailConfig } from "./types.js";
@@ -51,10 +56,23 @@ export interface ConfigCheck {
   readonly notes: readonly ConfigIssue[];
   /** Which stages run for each repository and who merges, in file order. Empty unless `ok`. */
   readonly stages: readonly StageSummary[];
+  /** Per repository, by slug: which agents take which role, one line per role. Empty unless `ok`. */
+  readonly agents: Readonly<Record<string, readonly string[]>>;
   /** The installation-wide settings with every default applied. Empty unless `ok`. */
   readonly installation: readonly EffectiveSetting[];
   /** Per repository, by slug: its settings with defaults and overrides applied. Empty unless `ok`. */
   readonly effective: Readonly<Record<string, readonly EffectiveSetting[]>>;
+}
+
+/**
+ * Who works on each repository. Built by the caller, because assignment is
+ * not this module's to know.
+ */
+export interface AgentStaffing {
+  /** Per repository, by slug: one line per role. */
+  readonly agents: Readonly<Record<string, readonly string[]>>;
+  readonly warnings: readonly ConfigIssue[];
+  readonly notes: readonly ConfigIssue[];
 }
 
 /** Printed in place of the value of a secret-like setting. */
@@ -221,35 +239,49 @@ function reviewStageFindings(config: HailConfig): {
 }
 
 /**
- * One warning per repository whose review would stop after a fix because the
- * only agents that may review are also the ones that fix.
- *
- * `review.distinct_from_fixer: require` keeps an agent from reviewing its own change,
- * so for every agent that may fix there must be another that may review.
+ * One warning per repository and external reviewer that is an agent, when its
+ * `require` rules can bar every agent it has. Hail then says the review is
+ * unavailable, which never counts as a pass.
  */
-function selfReviewWarnings(config: HailConfig): ConfigIssue[] {
+function agentReviewerWarnings(config: HailConfig): ConfigIssue[] {
   const warnings: ConfigIssue[] = [];
   for (const repo of Object.values(config.repos)) {
-    const { review, fix } = repo.roles;
-    if (repo.mode === "off" || !repo.fix.enabled || repo.review.distinct_from_fixer !== "require") {
-      continue;
+    const stages = reviewStagesOf(repo);
+    if (repo.mode === "off" || stages.external === "off") continue;
+    const seats = {
+      fix: repo.fix.enabled && repo.roles.fix !== undefined ? able(repo.roles.fix) : [],
+      review:
+        stages.internal !== "off" && repo.roles.review !== undefined ? able(repo.roles.review) : [],
+    };
+    for (const id of repo.external_review.reviewers) {
+      const reviewer = config.reviewers[id];
+      if (reviewer?.type !== "agent") continue;
+      const fixerRule = externalFixerRule(stages.external, reviewer.distinct_from_fixer);
+      if (fixerRule !== reviewer.distinct_from_fixer) {
+        warnings.push({
+          path: formatPath(["reviewers", id, "distinct_from_fixer"]),
+          message:
+            `is ${reviewer.distinct_from_fixer}, which has no effect in ${repo.slug}: its external review is required, ` +
+            "and a pass that counts for a merge never comes from the agent that wrote the change. " +
+            "Set it to require, or set review.external to advisory there",
+        });
+      }
+      const fixers = fixerRule === "require" ? seats.fix : [];
+      const reviewers = reviewer.distinct_from_reviewer === "require" ? seats.review : [];
+      const barsAll = (barred: readonly (string | undefined)[]): boolean =>
+        able(reviewer).every((agent) => barred.includes(agent));
+      const pairs = [undefined, ...fixers].flatMap((fixer) =>
+        [undefined, ...reviewers].map((other) => [fixer, other]),
+      );
+      if (!pairs.some(barsAll)) continue;
+      warnings.push({
+        path: formatPath(["repos", repo.slug, "external_review", "reviewers"]),
+        message:
+          `${id} can be left with no agent: its distinct_from_fixer and distinct_from_reviewer rules can bar all of ` +
+          `${[...new Set(able(reviewer))].join(", ")}, and its review is then unavailable, never a pass. ` +
+          `Name another agent in reviewers.${id} (agents or failover)`,
+      });
     }
-    if (reviewStagesOf(repo).internal === "off" || review === undefined || fix === undefined) {
-      continue;
-    }
-    const able = (role: typeof review): string[] => [
-      ...(role.pinned === undefined ? role.agents : [role.pinned]),
-      ...role.failover,
-    ];
-    const stuck = [...new Set(able(fix))].filter((id) => able(review).every((one) => one === id));
-    if (stuck.length === 0) continue;
-    warnings.push({
-      path: formatPath(["repos", repo.slug, "review", "distinct_from_fixer"]),
-      message:
-        `is require, and ${stuck.join(", ")} is the only agent that may review what it fixed: ` +
-        "every review after such a fix stops with a notice. Add a second agent to roles.review " +
-        "(agents or failover), or set this to prefer to accept a review by the change's own author when there is no other",
-    });
   }
   return warnings;
 }
@@ -265,8 +297,13 @@ function selfReviewWarnings(config: HailConfig): ConfigIssue[] {
  * only as present.
  *
  * @param source the YAML text of the configuration, or the same document as plain data
+ * @param staffing reads who works on each repository from the loaded configuration; it must be pure.
+ *   Left out, the report says nothing about them.
  */
-export function checkConfig(source: unknown): ConfigCheck {
+export function checkConfig(
+  source: unknown,
+  staffing: (config: HailConfig) => AgentStaffing = () => ({ agents: {}, warnings: [], notes: [] }),
+): ConfigCheck {
   let config: HailConfig;
   try {
     config = parseConfig(typeof source === "string" ? readYaml(source) : source);
@@ -279,22 +316,28 @@ export function checkConfig(source: unknown): ConfigCheck {
       warnings: [],
       notes: [],
       stages: [],
+      agents: {},
       installation: [],
       effective: {},
     };
   }
   const { repos, ...installation } = config;
   const stageFindings = reviewStageFindings(config);
+  const staff = staffing(config);
   const checkFindings = noRequiredCheckFindings(config);
   const warnings = [
     ...secretWarnings(config),
     ...stageFindings.warnings,
-    ...selfReviewWarnings(config),
+    ...staff.warnings,
+    ...agentReviewerWarnings(config),
+    ...sameToolWarnings(config),
     ...noPassWarnings(config),
     ...checkFindings.warnings,
     ...startWarnings(config),
     ...uncheckedFixWarnings(config),
     ...noEffectWarnings(config),
+    ...mergeMessageWarnings(config),
+    ...shortTurnWarnings(config),
   ];
   for (const repo of Object.values(repos)) {
     const kind = config.forges[repo.forge]?.kind;
@@ -321,13 +364,17 @@ export function checkConfig(source: unknown): ConfigCheck {
       ...checkFindings.notes,
       ...fixCheckNotes(config),
       ...claimTestNotes(config),
+      ...ciRerunNotes(config),
       ...unreadHostRuleNotes(config),
       ...repoOffNotes(config),
       ...sharedWordNotes(config),
       ...readTokenNotes(config),
       ...geminiSettingsNotes(config),
+      ...familyNotes(config),
+      ...staff.notes,
     ],
     stages: Object.values(repos).map(stagesOf),
+    agents: staff.agents,
     installation: flattenSettings(installation),
     effective: Object.fromEntries(
       Object.entries(repos).map(([slug, repo]) => [slug, flattenSettings(repo)]),
@@ -337,7 +384,7 @@ export function checkConfig(source: unknown): ConfigCheck {
 
 /**
  * The text `hail config check` prints: problems, warnings and notes, then
- * the stages of each repository, then one block of `path = value` lines for the installation and for each
+ * the stages, the agents of each repository, then one block of `path = value` lines for the installation and for each
  * repository. Lines end with `\n` only.
  */
 export function formatConfigCheck(check: ConfigCheck): string {
@@ -357,6 +404,9 @@ export function formatConfigCheck(check: ConfigCheck): string {
     for (const setting of settings) lines.push(`  ${setting.path} = ${setting.value}`);
   };
   if (check.ok) lines.push("", "stages:", ...formatStages(check.stages));
+  for (const [slug, roles] of Object.entries(check.agents)) {
+    if (roles.length > 0) lines.push("", `agents of ${slug}:`, ...roles.map((role) => `  ${role}`));
+  }
   if (check.ok) block("installation", check.installation);
   for (const [slug, settings] of Object.entries(check.effective)) block(`repo ${slug}`, settings);
   return `${lines.join("\n")}\n`;

@@ -1,0 +1,1 @@
+Added: A checkout in which the host merges the base branch into a pull request's branch and pushes that one merge commit. No agent runs in it and nothing is rebased or force-pushed. `hail worker` composes it for shadow mode only. No step uses it yet.

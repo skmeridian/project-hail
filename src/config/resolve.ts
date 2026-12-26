@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { checkInstallation, settleDefaultForge } from "./checks/installation.js";
-import { checkRepo } from "./checks/repo.js";
+import { checkRepo, checkSeat } from "./checks/repo.js";
 import { checkSecrets } from "./checks/secrets.js";
 import { IssueList } from "./issues.js";
 import { deepFreeze, hasPath, isPlainObject, mergeOverrides } from "./merge.js";
@@ -16,7 +16,7 @@ type Root = z.output<typeof root>;
 const REPLACE_WHOLE: ReadonlySet<string> = new Set(["consent"]);
 
 /** Keys of a repository entry that are not settings. */
-const ENTRY_ONLY = new Set(["forge", "enabled", "mode"]);
+const ENTRY_ONLY = new Set([...["forge", "enabled", "mode"], "accept_agents_read_worker_files"]);
 
 /**
  * Builds each repository's resolved view and checks the rules that span
@@ -40,6 +40,12 @@ export function resolveConfig(
 
   const rawRoot = isPlainObject(raw) ? raw : {};
   checkSecrets(rawRoot, issues);
+  for (const [id, reviewer] of Object.entries(parsed.reviewers)) {
+    if (reviewer.type !== "agent") continue;
+    checkSeat(reviewer, parsed.agents, (path, message) => {
+      issues.add(["reviewers", id, ...path], message);
+    });
+  }
   const owned = parsed.routing.owned_repos?.map((slug) => slug.toLowerCase());
   const rawDefaults = rawRoot["defaults"] ?? {};
   const rawRepos = isPlainObject(rawRoot["repos"]) ? rawRoot["repos"] : {};
@@ -85,29 +91,43 @@ export function resolveConfig(
     }
     if (forgeId === null) continue;
     const mode = entry.mode ?? (entry.enabled ? "live" : "off");
-    const authz = resolveAuthz(settings);
     repos[slug] = {
-      ...settings,
+      ...viewOf(settings, mode, owned === undefined || owned.includes(slug.toLowerCase())),
       slug,
       forge: forgeId,
-      enabled: mode !== "off",
-      mode,
-      owned: owned === undefined || owned.includes(slug.toLowerCase()),
-      trust: {
-        maintainers: authz.roles.maintainer.users,
-        command_authors:
-          settings.trust.command_authors === undefined
-            ? authz.roles.maintainer.users
-            : uniqueAccounts(settings.trust.command_authors),
-        body_trust: settings.trust.body_trust,
-      },
-      authz,
+      accept_agents_read_worker_files: entry.accept_agents_read_worker_files,
     };
   }
 
   if (!issues.empty || defaultForge === null) return { issues };
   const installation = omit(parsed, ["defaults", "repos", "default_forge"]);
-  return { config: deepFreeze({ ...installation, default_forge: defaultForge, repos }) };
+  const unlisted = viewOf(parsed.defaults, "off", true);
+  return { config: deepFreeze({ ...installation, default_forge: defaultForge, repos, unlisted }) };
+}
+
+/** A repository's settings with everything that is derived from them. */
+function viewOf(
+  settings: z.output<typeof repoSettings>,
+  mode: RepoConfig["mode"],
+  owned: boolean,
+): HailConfig["unlisted"] {
+  const authz = resolveAuthz(settings);
+  return {
+    ...settings,
+    enabled: mode !== "off",
+    mode,
+    accept_agents_read_worker_files: [],
+    owned,
+    trust: {
+      maintainers: authz.roles.maintainer.users,
+      command_authors:
+        settings.trust.command_authors === undefined
+          ? authz.roles.maintainer.users
+          : uniqueAccounts(settings.trust.command_authors),
+      body_trust: settings.trust.body_trust,
+    },
+    authz,
+  };
 }
 
 /**

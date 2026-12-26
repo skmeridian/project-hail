@@ -8,6 +8,7 @@
  * and secrets appear only as references.
  */
 import type { z } from "zod";
+import type { AGENT_ROLES } from "./schema/agents.js";
 import type { AUTHZ_ACTIONS, GrantableRole } from "./schema/access.js";
 import type { REPO_MODES } from "./schema/platform.js";
 import type { repoSettings, root } from "./schema/root.js";
@@ -101,6 +102,8 @@ export type RepoConfig = DeepReadonly<Omit<Settings, "trust" | "authz">> & {
   readonly slug: string;
   /** The id of the forge instance it lives on; always a key of `forges`. */
   readonly forge: string;
+  /** The roles whose agents may read the files of the worker's user. Never from `defaults`. */
+  readonly accept_agents_read_worker_files: readonly (typeof AGENT_ROLES)[number][];
   /** False exactly when `mode` is `off`. */
   readonly enabled: boolean;
   /** `live`: act. `shadow`: decide and log every effect, write nothing. `off`: ignore. */
@@ -120,4 +123,10 @@ export type HailConfig = DeepReadonly<Omit<Root, "defaults" | "repos" | "default
   /** The forge whose thread keys carry no suffix; always a key of `forges`. */
   readonly default_forge: string;
   readonly repos: Readonly<Record<string, RepoConfig>>;
+  /**
+   * What holds for a repository that is not listed: `defaults` alone, and
+   * `off`. Only for ending what Hail started there before it was taken out
+   * (ADR 0012); it never makes a repository served.
+   */
+  readonly unlisted: Omit<RepoConfig, "slug" | "forge">;
 };

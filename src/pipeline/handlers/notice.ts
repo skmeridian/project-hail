@@ -1,18 +1,20 @@
 import { KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import { LeaseLostError, TransientError } from "../../core/types.js";
-import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
+import type { HandlerContext, JsonObject, NewJob, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { HOLD_REMINDER, INFORMATIONAL_NOTICES, buildNotice, usualActions } from "../notices.js";
+import { endsUpdates } from "../ordering/turn.js";
 import type { Notice, NoticeKind } from "../types.js";
 
-import { TERMINAL_NOTICE_EFFECT } from "./common.js";
+import { TERMINAL_NOTICE_EFFECT, UPDATE_ENDED_EFFECT } from "./common.js";
 import { ignore, isOutcome, ownershipLost, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, recordShadow, standingRow } from "./effect.js";
 import { gateDepsOf } from "./gateFacts.js";
 import { remindOfHold } from "./holdReminder.js";
+import { leaveLine } from "./mergeTurn.js";
 import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
@@ -41,6 +43,8 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
+  "work-lost":
+    "Hail lost its work on this pull request twice and does not start it again by itself.",
   merged: "The pull request was merged.",
   resumed: "The pause that had stopped this pull request was ended.",
   "step-waiting": "The next step of this pull request has not started.",
@@ -209,7 +213,10 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   if (result === "no-consent") {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
   }
+  let followUps: NewJob[] = [];
   if (!informational) {
+    // A person has the next move, so it holds nobody back in the merge line.
+    followUps = await leaveLine(deps, threadKey);
     let lost = false;
     try {
       await recordStop({ deps: gateDepsOf(deps), ctx, scope, threadKey, head }, notice);
@@ -221,6 +228,9 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     // The same transition in shadow and live: a stop was announced at this head, so a human
     // has the next move. In shadow the row is flagged and nothing was posted.
     await markDone(deps, scope, terminal, stopped);
+    if (endsUpdates(notice.kind, text(payload, "endedStep") ?? text(payload, "failedKind"))) {
+      await markDone(deps, scope, { ...terminal, kind: UPDATE_ENDED_EFFECT });
+    }
     if (lost && ctx.job.attempts < RECORD_TRIES) {
       throw new TransientError("the stop stands; its row in the list could not be written yet");
     }
@@ -231,6 +241,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
       kind: "done",
       summary: "shadow mode: the notice was logged, not posted",
       reason: result,
+      followUps,
     };
   }
   if (result === "posted") deps.metrics.inc("hail_notices_total", { kind: notice.kind });
@@ -244,5 +255,6 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     summary:
       result === "posted" ? `posted the ${notice.kind} notice` : "the notice was already posted",
     reason: result,
+    followUps,
   };
 };

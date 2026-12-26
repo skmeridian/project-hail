@@ -1,6 +1,7 @@
 import { RUNTIME_KEY_KILL_SWITCH, killSwitchOn, setKillSwitch } from "../../core/killSwitch.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../pipeline/handlers/common.js";
+import { MENTION_EFFECT } from "../../pipeline/handlers/postNotice.js";
 import type { FlagSpec } from "../args.js";
 import type { Command } from "../commands.js";
 import { EXIT_OK, EXIT_USAGE } from "../commands.js";
@@ -58,6 +59,7 @@ function change(on: boolean): Command {
         const { changed, woken } = await setKillSwitch(db, on, actor, {
           notice: NOTICE_EFFECT,
           terminal: TERMINAL_NOTICE_EFFECT,
+          mention: MENTION_EFFECT,
         });
         const state = changed ? (on ? "on: nothing is merged" : "off") : `was already ${word}`;
         const due = on ? "" : `, ${String(woken)} waiting merge(s) due now`;

@@ -11,7 +11,7 @@ import type { Readable } from "../../authz/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
 import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfEvents.js";
-import { TransientError } from "../../core/types.js";
+import { neverLeft, TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import { wordsAfterTag } from "../../util/tags.js";
@@ -43,12 +43,17 @@ import { askedFor } from "./fixAnswer.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { endByOff, noteOptedIn, resumeOff, saidIn } from "./offCommand.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
+import { leaveLine } from "./mergeTurn.js";
 import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
+import { mentionAgain } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
 import { lookAtQueueNow } from "./queueHold.js";
+import { RESOLVE_ENDED_EFFECT } from "./resolveConflict.js";
+import { noteRefusedOn } from "./refusedOn.js";
 import { firstStage } from "./stages.js";
 import { voidStops } from "./startOver.js";
+import { takeStillNeeded } from "./stillNeeded.js";
 import { answerStops, stopToLift } from "./stops.js";
 import { lookAfterComment, startUncarried } from "./wake.js";
 
@@ -85,6 +90,8 @@ async function mergeRecord(act: Act): Promise<"attempted" | "evicted" | null> {
   const key = { threadKey, kind: MERGE_EFFECT, key: pr.headSha, head: pr.headSha };
   // The live record in either mode, as the merge handler reads it: a held-back row was never a call.
   const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, key));
+  // One that never left asked nobody for anything: the next merge job takes it back.
+  if (neverLeft(row)) return null;
   if (row?.state === "attempted") return "attempted";
   return row?.state === "confirmed" && row.detail?.["state"] === "evicted" ? "evicted" : null;
 }
@@ -121,10 +128,13 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
     return [];
   }
   if (merge === "evicted") {
-    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT, DEQUEUE_EFFECT]) {
+    for (const kind of [MERGE_EFFECT, DEQUEUE_EFFECT]) {
       await deps.effects.clearHead(threadKey, kind, head);
     }
   }
+  // Also recorded without a merge record: the queue threw the head out just before a stop.
+  await deps.effects.clearHead(threadKey, QUEUE_FAILURE_EFFECT, head);
+  await deps.effects.clearHead(threadKey, RESOLVE_ENDED_EFFECT, head);
   await voidStops(deps, threadKey, head, true);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];
@@ -193,12 +203,16 @@ async function clearReviews(a: Act): Promise<NewJob[]> {
   return tryAgain(a);
 }
 
+/** The commands that hold or stop the pull request. Every other one takes it up again. */
+const STOPPING: readonly CommandName[] = ["hold", "off"];
+
 /** Runs one authorised command. Returns the jobs that continue the thread. */
 async function act(name: CommandName, a: Act): Promise<NewJob[]> {
   const { deps, ctx, scope, threadKey, pr, actor, comment } = a;
   const head = pr.headSha;
   const by = { id: actor.id, login: actor.login };
   const tag = tagHint(scope.settings.tags[name]);
+  if (!STOPPING.includes(name)) await mentionAgain(deps, threadKey);
   switch (name) {
     case "review": {
       const stages = deps.stages(scope.repo);
@@ -207,6 +221,10 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         const why = "review is turned off for this repository by configuration";
         await refuse(a, STAGE_OFF_EFFECT, name, `The command ${tag} was not run: ${why}.`);
         return [];
+      }
+      if (stages.internal === "required") {
+        const answered = await takeStillNeeded(a);
+        if (answered !== null) return answered === "again" ? tryAgain(a) : [...answered];
       }
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
       return planStep(deps, ctx, threadKey, head, stage, a.allowed, () => baseTipOf(scope, pr));
@@ -250,7 +268,10 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         writtenAt(comment),
       );
       // It may sit in the merge queue already: take it out now, not at the next planned look.
-      return lookAtQueueNow(deps, threadKey, head);
+      return [
+        ...(await lookAtQueueNow(deps, threadKey, head)),
+        ...(await leaveLine(deps, threadKey)),
+      ];
     case "unhold":
       return (await liftHolds(a)) ? tryAgain(a) : [];
     case "clearReview":
@@ -380,6 +401,11 @@ async function runComment(
     const id = ctx.job.payload["commentId"];
     const of = { kind: "pr" as const, ...scope.pr };
     const read = typeof id === "string" ? await scope.host.comments.get(scope.repo, id, of) : null;
+    if (read === null && typeof id === "string") {
+      // An `off` on record needs no author any more.
+      const at = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
+      return (await resumeOff({ deps, ctx, scope, threadKey: at }, id, false)) ?? self;
+    }
     if (read === null) return self;
     return { ...self, followUps: await lookAfterComment(deps, ctx, scope, read) };
   }
@@ -402,6 +428,7 @@ async function runComment(
         listComments: (of) => host.comments.list(of),
         threadKeyOf: () => threadKey,
         log: ctx.log,
+        onRefused: (id, reason) => noteRefusedOn(deps, ctx.log, threadKey, id, reason),
       },
       scope.pr,
     );
@@ -529,6 +556,9 @@ async function runComment(
       threadKey,
     });
     if (!decision.allowed) {
+      if (name === "on") {
+        await noteRefusedOn(deps, ctx.log, threadKey, commentId, decision.reason);
+      }
       const noticeKey = denialNoticeKey(actor);
       let alreadyNoticed: Readable<boolean>;
       try {
