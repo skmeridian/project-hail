@@ -102,6 +102,7 @@ describe("composeAgentStep", () => {
       readonly mode?: "live" | "shadow";
       /** The `checks` section of the repository. */
       readonly checks?: Record<string, unknown>;
+      readonly instructions?: { readonly file: string };
     } = {},
   ): Promise<AgentStepPorts> => {
     const agents: Record<string, unknown> = {};
@@ -142,6 +143,7 @@ describe("composeAgentStep", () => {
         },
         fix: { enabled: options.fix === true },
         ...(options.checks === undefined ? {} : { checks: options.checks }),
+        ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
       },
       budgets: {
         limits:
@@ -216,6 +218,21 @@ describe("composeAgentStep", () => {
     assert.equal(usage?.["state"], "settled");
     assert.match(w.posted()[0] ?? "", /The widget is not closed/u);
     await assertNothingLeft();
+  });
+
+  it("gives an agent the repository's own rules from the base branch when they are set", async () => {
+    const w = await realWorld();
+    const pull = await w.host.prs.get(w.pr);
+    const base = (await w.host.repo.branchHead(pull.ref.repo, pull.baseBranch)) ?? "";
+    w.host.setFile(pull.ref.repo, base, "AGENTS.md", "Name every widget in lower case.");
+    const given = async (instructions?: { readonly file: string }) => {
+      const set = instructions === undefined ? {} : { instructions };
+      return (await compose(w, ["review"], set)).instructionsFor(pull);
+    };
+    const { overlay } = await given({ file: "AGENTS.md" });
+    assert.equal(overlay?.text, "Name every widget in lower case.");
+    assert.deepEqual(overlay.source, { kind: "base-branch", sha: base });
+    assert.equal((await given()).overlay, undefined);
   });
 
   it("keeps the log of the run where its row says, and in the ledger", async () => {

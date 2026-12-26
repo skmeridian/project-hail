@@ -172,8 +172,10 @@ export interface ReviewThreads {
 
 /** A check the code host itself requires before a merge into a branch. */
 export interface RequiredCheck {
-  /** The exact name the host waits for. */
+  /** The name the host waits for, taken literally unless `pattern` is set. */
   readonly name: string;
+  /** `name` is a pattern (`*` any run of characters, `?` one): at least one check must match, and all that do must pass. */
+  readonly pattern?: true;
   /**
    * The producer the host accepts, when it names one. It covers a more
    * specific `CheckRun.sourceId` that starts with this id and a colon: a host
@@ -327,6 +329,8 @@ export interface RepoMeta {
   /**
    * The file at `path` as it is at `commit`, a full commit id. Null only when
    * that commit exists and has nothing there; a read that failed throws.
+   * A code host may follow a symbolic link inside the repository, so the
+   * content is no proof that a file of its own stands at that path.
    * Absent on an adapter that cannot read one.
    */
   fileAt?(repo: RepoRef, path: string, commit: Sha, maxBytes: number): Promise<RepoFile | null>;
