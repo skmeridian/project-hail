@@ -258,6 +258,12 @@ export interface GateFacts {
   readonly scans: ScanFacts;
   /** What is behind `inputs.newComments`, with the jobs to queue. Null when it was not read. */
   readonly newComments: NewComments | null;
+  /**
+   * Whether a person switched Hail off here with a comment, handled or not.
+   * Null when that could not be read. Without consent it is only asked where
+   * a merge queue may wait for Hail's own check, and is false elsewhere.
+   */
+  readonly off: boolean | null;
 }
 
 /**
@@ -335,7 +341,7 @@ export async function readGateFacts(
         replyAuthors,
       },
       rules: { head: "", files: none, commits: none, waivers: none },
-      ...{ scans, newComments: null },
+      ...{ scans, newComments: null, off: decision.reason === "opted-out" ? true : null },
     };
   }
 
@@ -407,11 +413,16 @@ export async function readGateFacts(
     decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
   const scans = kept?.scans ?? (await readStored());
 
+  // Without consent Hail merges nothing, and no command waits to be heard. But a queue may still
+  // merge on Hail's own check, which an `off` takes back (ADR 0011).
+  const mayStillMerge =
+    scope.settings.reviewCheck !== undefined &&
+    host.mergeQueue?.line !== undefined &&
+    pull.inMergeQueue !== false;
   const [checksInput, news, pendingInstruction, verifiedFixes, settledThreads] = await Promise.all([
     deps.facts.checks(pull, checks),
-    // Without consent nothing is merged, and no command waits to be heard.
     attempt(async () =>
-      decision.granted
+      decision.granted || mayStillMerge
         ? readNewComments(deps, scope, threadKey, head, await listed)
         : Promise.resolve(null),
     ),
@@ -426,6 +437,7 @@ export async function readGateFacts(
     readVerifiedFixes(deps, scope, threadKey, threads, botId),
     readSettledThreads(deps, scope, threadKey, threads, botId),
   ]);
+  const heard = decision.granted ? news : readable(null);
 
   return {
     snapshot: {
@@ -452,7 +464,7 @@ export async function readGateFacts(
       vulnerabilities: scans.vulnerabilities,
       budget: budgetInput,
       pendingInstruction,
-      newComments: news.ok ? readable(news.value?.waits === true) : news,
+      newComments: heard.ok ? readable(heard.value?.waits === true) : heard,
       waitingSince: null,
       replyAuthors: {
         ...replyAuthors,
@@ -463,6 +475,7 @@ export async function readGateFacts(
     },
     rules,
     scans,
-    newComments: news.ok ? news.value : null,
+    newComments: heard.ok ? heard.value : null,
+    off: decision.reason === "opted-out" ? true : news.ok ? news.value?.off === true : null,
   };
 }

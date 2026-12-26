@@ -13,7 +13,9 @@ import { isDone } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { QUEUE_POLL_MS, RECHECK_MS } from "./mergeRun.js";
-import { blockNotice, blockWords, mayAct, queueBlocks } from "./queueBlock.js";
+import { COMMENT_LOOK_MS } from "./newComments.js";
+import { blockNotice, blockWords, hasUnheard, isSwitchedOff } from "./queueBlock.js";
+import { mayAct, queueBlocks } from "./queueBlock.js";
 import type { QueueBlock } from "./queueBlock.js";
 import { publishReviewCheck, reviewCheckState, standingState } from "./reviewCheck.js";
 import { stopJob } from "./stageKit.js";
@@ -39,7 +41,11 @@ function publishes({ host, repo, settings }: Scope): boolean {
 }
 
 /** How soon an entry is looked at again: sooner while the queue may wait for Hail's own check. */
-export function queueLookMs(scope: Scope, answered = false): number {
+export function queueLookMs(
+  scope: Scope,
+  { answered, unheard }: Pick<AtQueue, "answered" | "unheard"> = NOTHING,
+): number {
+  if (unheard) return COMMENT_LOOK_MS;
   return publishes(scope) && !answered ? RECHECK_MS : QUEUE_POLL_MS;
 }
 
@@ -49,6 +55,10 @@ export interface AtQueue {
   readonly answered: boolean;
   /** Something that was read is in the way, and the check says pending because of it. */
   readonly blocked: boolean;
+  /** A success is due but for a comment that waits for its job. */
+  readonly unheard: boolean;
+  /** A person's `off` is in the way: nothing more is said on the pull request. */
+  readonly off: boolean;
   /** Whether a success of Hail's stands there now, which only another look can take back. */
   readonly success: boolean;
   /** A notice says, or is about to say, that the entry waits for a request for changes or an open review thread. */
@@ -58,7 +68,8 @@ export interface AtQueue {
 }
 
 const NOTHING: AtQueue = {
-  ...{ answered: false, blocked: false, success: false, explained: false },
+  ...{ answered: false, blocked: false, unheard: false, off: false },
+  ...{ success: false, explained: false },
   told: [],
 };
 
@@ -76,11 +87,13 @@ const NOTHING: AtQueue = {
  *   conditions, and Hail's own check is a success at this head and at the
  *   head of every entry ahead. The reviews and the entries are read again
  *   right before the write; any difference publishes nothing.
- * - `success` also needs the opt-in, a trusted author, no hold, no request for changes, no open
+ * - `success` also needs the opt-in, a trusted author, no hold, no `off`, no request for changes, no open
  *   thread and the kill switch off. The queue merges without asking the gate again.
- * - A hold, a person's request for changes, an open thread or the kill switch takes a success back, also
- *   without consent, and so does each of them that cannot be read (ADR 0011).
+ * - A hold, an `off`, a person's request for changes, an open thread or the kill switch takes a success
+ *   back, also without consent, and so does each of them that cannot be read (ADR 0011).
  *   A withdrawn opt-in alone takes nothing back and publishes nothing new.
+ * - A hold and an `off` count although no job handled their comment yet. Any other comment or event
+ *   that waits for its job only delays a new success, because it may be a command.
  * - A list of entries that came back cut off never leads to a success.
  * - A success that no longer holds, of this head or of one ahead, is taken
  *   back at the same commit. A new commit of the queue is decided anew; nothing is carried over.
@@ -211,7 +224,8 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
       ctx.log.event("checks.queue-taken-back", { repo: repo.slug, head, reason });
     }
     const blocked = blocks.some(({ detail }) => detail !== null);
-    return { ...NOTHING, blocked, ...(await tellWhy(look, head, known, blocks)) };
+    const off = isSwitchedOff(blocks);
+    return { ...NOTHING, blocked, off, ...(await tellWhy(look, head, known, blocks)) };
   }
   // Without consent Hail does nothing new here. What stands was given for this very commit.
   if (facts === null || !mayAct(facts)) return { ...NOTHING, success: stands === "success" };
@@ -230,6 +244,7 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
   if (stands === due) return answer;
   if (due === "pending" && stands === null) return NOTHING;
   if (due === "success") {
+    if (hasUnheard(facts)) return { ...NOTHING, unheard: true };
     if (!line.complete) {
       ctx.log.event("checks.queue-incomplete", { repo: repo.slug, head });
       return NOTHING;
@@ -239,6 +254,7 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
     const now = await readGateFacts(deps, scope, threadKey);
     if (stateOf(now) !== state || headOf(now) !== head || !mayAct(now)) return NOTHING;
     if ((await blocksOf(deps, now)).length > 0) return NOTHING;
+    if (hasUnheard(now)) return { ...NOTHING, unheard: true };
   }
   const result = await publishReviewCheck(deps, ctx, scope, {
     ...{ threadKey, head, state: due, queueCommit: commit },

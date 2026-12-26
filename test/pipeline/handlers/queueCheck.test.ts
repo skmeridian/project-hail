@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { COMMAND_EFFECT_KIND, commandEffectKey } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
+import { THREAD_SETTLED_EFFECT } from "../../../src/pipeline/handlers/fixAfter.js";
 import { QUEUE_POLL_MS, RECHECK_MS } from "../../../src/pipeline/handlers/mergeRun.js";
+import { COMMENT_LOOK_MS } from "../../../src/pipeline/handlers/newComments.js";
 import { REVIEW_CHECK_EFFECT } from "../../../src/pipeline/handlers/reviewCheck.js";
 import { BOB } from "./harness.js";
 import type { RunReport } from "./harness.js";
@@ -106,6 +109,18 @@ function between(s: Scene, change: () => unknown): () => boolean {
   return () => done;
 }
 
+const MONA = { login: "mona", id: "u-mona" };
+/** A comment whose event did not arrive. */
+const says = ({ h, pr }: Scene, body: string, by: { login: string; id: string } = MONA) =>
+  h.host.addComment({ kind: "pr", ...pr.ref }, by, body);
+/** Puts the comments on record as handled, as their jobs do, which are gone then. */
+async function handled({ h, pr }: Scene): Promise<void> {
+  await h.store.supersedeQueued(h.threadKey(pr.ref), "test", ["comment"]);
+  for (const { id } of h.host.peekComments({ kind: "pr", ...pr.ref })) {
+    await h.effects.record(h.threadKey(pr.ref), COMMAND_EFFECT_KIND, commandEffectKey(id), {});
+  }
+}
+
 /** What gets in the way of a queued merge, and what lifts it. */
 const BLOCKS: Readonly<
   Record<
@@ -143,6 +158,8 @@ const BLOCKS: Readonly<
       assert.ok(thread !== undefined);
       await h.host.threads.reply(pr.ref, thread.id, "Declined: as designed. Spec: README.md");
       await h.host.threads.setResolved?.(pr.ref, thread.id, true);
+      // A reply in Hail's form counts only with the host's own record of it.
+      await h.effects.record(h.threadKey(pr.ref), THREAD_SETTLED_EFFECT, thread.id, {});
     },
     words: /A review thread is open, or was resolved without an answer\. Answer and resolve it\.$/u,
     told: "queue-check-pending",
@@ -151,6 +168,13 @@ const BLOCKS: Readonly<
     stop: ({ h }) => (h.world.killSwitch = true),
     lift: ({ h }) => (h.world.killSwitch = false),
     words: /An operator stopped all merging\. It goes on when an operator allows merging again\.$/u,
+    told: null,
+  },
+  off: {
+    stop: (s) => says(s, "bot:off"),
+    lift: handled,
+    words:
+      /A person switched Hail off for this pull request with a comment\. Opt the pull request in again\.$/u,
     told: null,
   },
 };
@@ -326,6 +350,117 @@ describe("Hail's own check on the commit of a merge queue", () => {
       }
     });
   }
+
+  it("goes back for a hold in a comment that no job handled, with and without the label", async () => {
+    for (const labelled of [true, false]) {
+      const s = await succeeded();
+      if (!labelled) await unlabel(s);
+      const { id } = says(s, "bot:hold");
+      const report = await s.look();
+      assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+      assert.deepEqual(
+        notices(report).map(({ payload }) => payload["reason"]),
+        labelled ? ["hold"] : [],
+      );
+      // It is on record now, so that only lifting it helps.
+      await handled(s);
+      await s.look();
+      assert.equal(s.atQueue().length, 2);
+      await s.h.holds.lift(s.h.threadKey(s.pr.ref), `comment:${id}`, MONA);
+      await s.look();
+      assert.equal(s.atQueue().length, labelled ? 3 : 2);
+    }
+  });
+
+  it("does not go back for the words of somebody who may not give the command", async () => {
+    for (const labelled of [true, false]) {
+      const s = await succeeded();
+      if (!labelled) await unlabel(s);
+      const eve = { login: "eve", id: "u-eve" };
+      says(s, "bot:off", eve);
+      says(s, "bot:hold", eve);
+      says(s, "I would not use bot:off here.");
+      assert.equal(nextLook(s, await s.look()), QUEUE_POLL_MS);
+      assert.deepEqual(s.atQueue(), ["success@built"]);
+    }
+  });
+
+  it("goes back for consent that a command took away, but not for one that was never given", async () => {
+    for (const reason of ["opted-out", "not-opted-in"] as const) {
+      const s = await succeeded();
+      const { readConsent } = s.h.stage;
+      Object.assign(s.h.stage, {
+        readConsent: async (pr: PullRequest["ref"]) => ({
+          ...(await readConsent(pr)),
+          ...{ granted: false, reason },
+        }),
+      });
+      const report = await s.look();
+      const gone = reason === "opted-out";
+      assert.deepEqual(s.atQueue(), gone ? ["success@built", "pending@built"] : ["success@built"]);
+      assert.deepEqual(takenBack(s).length, gone ? 1 : 0);
+      assert.deepEqual(notices(report), []);
+    }
+  });
+
+  it("goes back when the comments cannot be read, also without the label", async () => {
+    for (const labelled of [true, false]) {
+      const s = await succeeded();
+      if (!labelled) await unlabel(s);
+      s.h.host.fail("comments.list", "transient", { times: 9 });
+      assert.deepEqual(notices(await s.look()), []);
+      assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+    }
+  });
+
+  it("waits a few seconds for another command, whose job is queued, and then goes on", async () => {
+    for (const by of ["hail", "bob"] as const) {
+      const s = await queued({ reviewCheck: NAME, by });
+      s.h.host.setQueueCommit(s.pr.ref, BUILT);
+      const { id } = says(s, "bot:retry");
+      const report = await s.look();
+      assert.equal(nextLook(s, report), COMMENT_LOOK_MS, by);
+      assert.deepEqual(s.atQueue(), [], by);
+      const jobs = report.queued.filter(({ kind }) => kind === "comment");
+      assert.deepEqual(
+        jobs.map(({ payload }) => payload["commentId"]),
+        [id],
+        "its event got lost",
+      );
+      await handled(s);
+      await s.look();
+      assert.deepEqual(s.atQueue(), ["success@built"], by);
+    }
+  });
+
+  it("is not published when a command comes between the first read and the write", async () => {
+    const s = await queued();
+    s.h.host.setQueueCommit(s.pr.ref, BUILT);
+    const happened = between(s, () => says(s, "bot:retry"));
+    assert.equal(nextLook(s, await s.look()), COMMENT_LOOK_MS);
+    assert.deepEqual([happened(), s.atQueue()], [true, []]);
+  });
+
+  it("is not taken back by another command", async () => {
+    for (const by of ["hail", "bob"] as const) {
+      const s = await succeeded(by);
+      says(s, "bot:retry");
+      const { queued: jobs } = await s.look();
+      assert.deepEqual(s.atQueue(), ["success@built"], by);
+      assert.ok(jobs.some(({ kind }) => kind === "run.merge"));
+      assert.ok(jobs.some(({ kind }) => kind === "comment"));
+    }
+  });
+
+  it("queues the job of an `off` whose event got lost, and says nothing about an open thread", async () => {
+    const s = await succeeded();
+    await BLOCKS["off"]?.stop(s);
+    await BLOCKS["threads-resolved"]?.stop(s);
+    const report = await s.look();
+    assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+    assert.equal(report.queued.filter(({ kind }) => kind === "comment").length, 1);
+    assert.deepEqual(notices(report), []);
+  });
 
   it("stays when only the label is gone, and nothing new is written", async () => {
     const s = await succeeded();

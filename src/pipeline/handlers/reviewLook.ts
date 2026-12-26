@@ -100,7 +100,10 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
     const told =
       pull.inMergeQueue === false
         ? []
-        : (await showAtQueue({ deps, ctx, scope, threadKey }, facts)).told;
+        : [
+            ...(facts.newComments?.jobs ?? []),
+            ...(await showAtQueue({ deps, ctx, scope, threadKey }, facts)).told,
+          ];
     if (shown === "unread") {
       throw new TransientError("the reviews behind Hail's own check could not be read");
     }

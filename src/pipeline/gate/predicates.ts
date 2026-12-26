@@ -737,6 +737,8 @@ const UNIVERSAL: readonly (readonly [condition: Predicate, atQueue: QueueRole])[
   [budgetAvailable, "not-asked"],
   [reviewPolicy, "not-asked"],
   [reviewAtHead, "reviews"],
+  // Comments nobody handled yet delay a new success, and a hold or an `off` among them takes one
+  // back: `queueBlock.ts` asks that. Fix work that is queued is not asked for.
   [noPendingInstruction, "not-asked"],
   [externalReview, "reviews"],
   [threadsResolved, "takes-back"],
