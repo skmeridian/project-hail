@@ -117,8 +117,9 @@ function codes({ condition, reason }: ShadowReason): string {
 /** One open condition: what has to become true, and why it is open. Pure. */
 export function openLine(open: ShadowReason): string {
   const holds = CONDITIONS[open.condition]?.holds ?? "one more condition of this repository holds";
+  const known = open.missing === undefined ? WHY[open.reason] : visible(open.missing);
   const why = [
-    ...(WHY[open.reason] === undefined ? [] : [WHY[open.reason]]),
+    ...(known === undefined ? [] : [known.replace(/\.$/u, "")]),
     ...(open.names === undefined || open.names.length === 0
       ? []
       : [`Hail would ask ${open.names.map(visible).join(", ")}`]),

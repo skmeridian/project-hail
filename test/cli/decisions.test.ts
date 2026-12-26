@@ -9,6 +9,7 @@ import {
   parseSince,
 } from "../../src/cli/commands/decisions.js";
 import { EXIT_USAGE, runCli } from "../../src/cli/run.js";
+import { openLine } from "../../src/cli/shadowWords.js";
 import type { ShadowListEntry } from "../../src/core/shadowDecisionList.js";
 import type { StoredShadowDecision } from "../../src/core/shadowDecisions.js";
 import { testContext } from "./support.js";
@@ -79,6 +80,10 @@ describe("hail decisions", () => {
       decision: { ...decision, onlyIf: [{ condition: reason, reason, missing }] },
     });
     assert.equal(columnsOf(waits)[4], `open: ${reason} (${missing})`);
+    assert.equal(
+      openLine({ condition: reason, reason, missing }),
+      `- one more condition of this repository holds (${missing.slice(0, -1)}) [${reason}]`,
+    );
   });
 
   it("tells a stored fix from the pushed head, in the line and in JSON", () => {
