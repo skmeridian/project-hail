@@ -10,6 +10,7 @@ import {
   LIVE_KEY_SUFFIX,
   onceWhenLive,
   SHADOW_EFFECT_FLAG,
+  shadowText,
   writeModeOf,
 } from "../../forge/writeGuard.js";
 import type { CodeHost, RepoRef } from "../../forge/types.js";
@@ -24,6 +25,8 @@ export interface EffectKey {
   readonly key: string;
   /** The head the effect is about, so a trusted retry can clear it for that head. */
   readonly head?: string;
+  /** The whole text the write sends. Kept on the row only when shadow mode holds the write back. */
+  readonly text?: string;
 }
 
 /**
@@ -123,6 +126,8 @@ export async function effect<T>(
   if (result.state === "attempted" && probe === undefined) throw new EffectUnsettledError(key.kind);
   throw new TransientError(`effect ${key.kind} is ${result.state ?? "pending"}; settling later`);
 }
+
+export { shadowText };
 
 /** The flag on an effect row that was recorded in shadow mode: the write guard's, so there is one rule. */
 export const SHADOW_FLAG = SHADOW_EFFECT_FLAG;

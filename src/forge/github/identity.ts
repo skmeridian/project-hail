@@ -1,5 +1,6 @@
 import type { Actor, ForgeIdentity, GitCredentials, Identity, PushCredentials } from "../types.js";
 import type { AccessToken, RateBudget, RepoRef, TokenProvider } from "../types.js";
+import { isHostError } from "../types.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optInt, reqInt, reqRecord, reqString } from "./json.js";
 import { canonicalLogin } from "./types.js";
@@ -61,6 +62,20 @@ export function createIdentity(options: GitHubIdentityOptions): Identity {
         ...(id === undefined ? {} : { id: String(id) }),
         isBot: viewer["__typename"] === "Bot" || login.endsWith("[bot]"),
       };
+    },
+
+    async account(id: string, repo: RepoRef): Promise<Actor | null> {
+      // Every id of GitHub is a number; anything else must not become a path.
+      if (!/^[0-9]+$/u.test(id)) return null;
+      try {
+        const found = await api.json({ method: "GET", path: `/user/${id}`, repo });
+        const login = reqString(found, "login", "GitHub response");
+        const isBot = reqString(found, "type", "GitHub response") === "Bot";
+        return { login, id: String(reqInt(found, "id", "GitHub response")), isBot };
+      } catch (err) {
+        if (isHostError(err, "not_found")) return null;
+        throw err;
+      }
     },
 
     isSelf(login: string): boolean {

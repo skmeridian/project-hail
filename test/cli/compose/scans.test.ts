@@ -1,14 +1,16 @@
 // The scans of a head on real git repositories, with a small invented audit
 // tool started as a real process.
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { composeScans, scanPushFor } from "../../../src/cli/compose/scans.js";
 import type { ComposeScansInput } from "../../../src/cli/compose/scans.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
+import { isAuditInput } from "../../../src/cli/compose/unpushedVulns.js";
 import { unfenced } from "../../../src/core/ownershipFence.js";
+import type { ShadowCommit } from "../../../src/core/shadowCommits.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
 import { minimal, widgets } from "../../config/fixtures.js";
@@ -16,9 +18,12 @@ import type { Raw } from "../../config/fixtures.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { neverGone } from "../../fakes/processHost.js";
 import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import { MemoryScanResultStore } from "../../fakes/scanResultStore.js";
+import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
 import { AUDIT_PRESETS } from "../../../src/security/vuln/presets.js";
+import { bundleCommit } from "../../../src/workspace/commitBundle.js";
 import { SAMPLES } from "../../security/samples.js";
 import type { Origin, TempRoot } from "../../workspace/support/harness.js";
 import {
@@ -28,6 +33,8 @@ import {
   systemClock,
   TEST_IDENTITY,
 } from "../../workspace/support/harness.js";
+import { makeHostRig } from "../../workspace/support/rig.js";
+import type { HostRig } from "../../workspace/support/rig.js";
 
 /**
  * Reports each line of deps.lock as an advisory unless audit.widget names it,
@@ -56,6 +63,8 @@ describe("composeScans", () => {
   let tracker: MemoryResourceTracker;
   let store: MemoryScanResultStore;
   let log: MemoryLogger;
+  let rig: HostRig;
+  let kept: Map<string, ShadowCommit>;
   let branchNo = 0;
   const token = SAMPLES.find((sample) => sample.ruleId === "github-token");
   assert.ok(token !== undefined);
@@ -70,8 +79,10 @@ describe("composeScans", () => {
     seenEnv = path.join(root.dir, "env.txt");
     await writeFile(tool, TOOL, "utf8");
     await origin.commit("main", { "deps.lock": "OLD-1\n", "audit.widget": "" }, "dependencies");
+    rig = await makeHostRig(root, origin, "fixes");
   });
   beforeEach(() => {
+    kept = new Map();
     host = new FakeCodeHost();
     host.addRepo("octo-org/widgets");
     Object.assign(host.repo, {
@@ -113,6 +124,7 @@ describe("composeScans", () => {
       ...{ tracker, clock: systemClock, log, hostname: "host-a", identity: TEST_IDENTITY, roots },
       platform: process.platform,
       leaseKeyOf: () => "https://forge.example#id:101",
+      shadowCommits: { read: (_key, sha) => Promise.resolve(kept.get(sha) ?? null) },
       env: { ...process.env, WIDGET_API_TOKEN: "invented", HAIL_APP_KEY: "invented" },
       boundaries: { store },
       ...overrides,
@@ -150,6 +162,90 @@ describe("composeScans", () => {
     assert.deepEqual(answer.vulnerabilities, { head: pull.headSha, outcome: "not-scanned" });
     assert.ok(!JSON.stringify([log.events, [...store.rows.values()]]).includes(token.secret));
     await nothingLeft();
+  });
+
+  /** A fix of shadow mode on top of `pull`: made in another checkout, kept as a bundle, pushed nowhere. */
+  const storedFix = async (pull: PullRequest, files: Record<string, string>): Promise<string> => {
+    const lease = await rig.checkout(pull.headBranch, pull.headSha);
+    try {
+      await commitFiles(root.git, lease.workspace.path, files, "a fix");
+      const headSha = await rig.host.head(lease.workspace);
+      const commit = { headSha, remoteSha: pull.headSha };
+      const bundle = await bundleCommit(root.git, lease.workspace, commit, { maxBytes: 100_000 });
+      assert.ok(bundle !== "too-large");
+      kept.set(headSha, { ...bundle, parentSha: pull.headSha });
+      return headSha;
+    } finally {
+      await lease.release();
+    }
+  };
+
+  it("checks a stored fix that the code host never saw, and stores no result for it", async () => {
+    const { unpushedVulns } = await compose(audited());
+    const pull = await pullWith({ "src/a.ts": "one\n", "deps.lock": "OLD-1\nNEW-1\n" });
+    const adds = await storedFix(pull, { "deps.lock": "OLD-1\nNEW-1\nNEW-2\n" });
+    const removes = await storedFix(pull, { "deps.lock": "OLD-1\n" });
+    assert.equal(await unpushedVulns.run(pull, adds, job()), "blocked");
+    assert.equal(await unpushedVulns.run(pull, removes, job()), "clean", "not that of its parent");
+    const done = log.events.filter(({ name }) => name === "scan.done");
+    assert.deepEqual(
+      done.map(({ fields }) => [fields?.["head"], fields?.["outcome"]]),
+      [
+        [adds, "blocked"],
+        [removes, "clean"],
+      ],
+    );
+    assert.equal(store.rows.size, 0);
+    assert.deepEqual(host.writes(), []);
+    await nothingLeft();
+  });
+
+  it("is no result for a stored fix that is damaged, gone or of another head, or a tool that fails", async () => {
+    const { unpushedVulns } = await compose(audited());
+    const pull = await pullWith({ "src/a.ts": "one\n" });
+    const fix = await storedFix(pull, { "src/a.ts": "two\n" });
+    const good = kept.get(fix);
+    assert.ok(good !== undefined);
+    assert.equal(await unpushedVulns.run(pull, "f".repeat(40), job()), "gone");
+    kept.set(fix, { ...good, remoteSha: "e".repeat(40) });
+    assert.equal(await unpushedVulns.run(pull, fix, job()), "gone");
+    kept.set(fix, { ...good, bundle: good.bundle.slice(0, -20) });
+    assert.equal(await unpushedVulns.run(pull, fix, job()), "gone");
+    kept.set(fix, good);
+    const missing = await compose(audited("60s", ["widget-audit-that-is-not-installed"]));
+    assert.equal(await missing.unpushedVulns.run(pull, fix, job()), "unreadable");
+    await origin.commit(pull.headBranch, { "src/a.ts": "three\n" }, "a push");
+    assert.equal(await unpushedVulns.run(pull, fix, job()), "moved");
+    const short = await compose(audited(), { roots: undefined as never });
+    await assert.rejects(short.unpushedVulns.run(pull, fix, job()), /no workspace/u);
+    await nothingLeft();
+  });
+
+  it("takes over the result of the pushed head only when it knows every changed file", async () => {
+    const pull = await pullWith({ "src/a.ts": "one\n" });
+    const same = async (files: readonly string[] | null, count = files?.length ?? 0) => {
+      const rows =
+        files === null ? [] : [{ files: files.map((file) => ({ path: file })), file_count: count }];
+      const db = { query: () => Promise.resolve({ rows, rowCount: rows.length }) } as never;
+      const { unpushedVulns } = await compose(audited(), { db });
+      return unpushedVulns.sameInput("octo-org/widgets#7", "f".repeat(40), pull.headSha);
+    };
+    assert.equal(await same(["src/a.ts", "docs/deps.md"]), true);
+    assert.equal(await same(["src/a.ts", "tools/package.json"]), false);
+    assert.equal(await same(["src/a.ts"], 501), false, "the list was cut");
+    assert.equal(await same(null), false, "nothing is on record");
+    for (const file of ["package-lock.json", "a/pnpm-lock.yaml", "go.mod", "Cargo.lock"]) {
+      assert.ok(isAuditInput(file), file);
+    }
+  });
+
+  it("has settings for a stored fix only where an audit command is configured", async () => {
+    const { repo } = (await pullWith({ "src/a.ts": "one\n" })).ref;
+    assert.equal((await compose({})).unpushedVulns.settingsOf(repo), null);
+    const one = (await compose(audited())).unpushedVulns.settingsOf(repo);
+    const other = (await compose(audited("61s"))).unpushedVulns.settingsOf(repo);
+    assert.ok(one !== null && one.maxAgeMs > 0);
+    assert.notEqual(one.config, other?.config);
   });
 
   it("does not let a pull request allow its own secret", async () => {
@@ -195,6 +291,19 @@ describe("composeScans", () => {
     assert.equal((await slow.runScans(hanging, job())).vulnerabilities.outcome, "unreadable");
     assert.equal(store.rows.size, 2, "only the secret scans are remembered");
     await nothingLeft();
+  });
+
+  it("keeps the checkout while an audit that could not be ended may still use it", async () => {
+    const pull = await pullWith({ "src/a.ts": "still\n" });
+    const boundaries = { store, host: neverGone(createNodeProcessHost()) };
+    const scans = await compose(audited(), { boundaries });
+    assert.equal((await scans.runScans(pull, job())).vulnerabilities.outcome, "unreadable");
+    const rows = tracker.active();
+    const checkouts = rows.filter(({ kind }) => kind === "workspace");
+    assert.equal(checkouts.length, 2);
+    assert.ok(rows.some(({ kind }) => kind === "process"));
+    for (const { owner } of rows) assert.deepEqual(owner, { kind: "job", id: "job-1" });
+    for (const { locator } of checkouts) await rm(locator, { recursive: true });
   });
 
   it("never runs a program that the pull request brings along", async () => {

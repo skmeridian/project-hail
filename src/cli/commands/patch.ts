@@ -38,7 +38,7 @@ function line(entry: PreservedWorkEntry): string {
  * read, so no allowance applies and files that only the configuration forbids
  * are not named. A finding holds no matched text.
  */
-function scanLines(patch: Uint8Array): string[] {
+export function scanLines(patch: Uint8Array): string[] {
   const { findings, incomplete } = scanDiff(new TextDecoder().decode(patch), EMPTY_ALLOW_LIST);
   const lines = findings
     .slice(0, FINDINGS_SHOWN)

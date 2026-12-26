@@ -9,6 +9,7 @@
     "observability:otlp.ts",
     "observability:otlpMetrics.ts",
     "observability:otlpLogs.ts",
-    "observability:otlpTraces.ts"
+    "observability:otlpTraces.ts",
+    "observability:outage.ts"
   ]
 }

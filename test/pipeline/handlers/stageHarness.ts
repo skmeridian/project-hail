@@ -4,7 +4,7 @@ import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKi
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
-import { scanHandler } from "../../../src/pipeline/handlers/scan.js";
+import { scanHandler } from "../../../src/pipeline/handlers/scanStep.js";
 import type {
   GateAdvisory,
   GateDeps,
@@ -50,7 +50,6 @@ export interface StageHarness extends Harness {
     secrets: ScanInput["outcome"];
     vulnerabilities: ScanInput["outcome"];
     budgetStopped: boolean;
-    verifiedFixes: string[];
     killSwitch: boolean;
   };
   /** The repository's gate settings, merge policy, capabilities and predicate list. */
@@ -119,7 +118,6 @@ export function createStageHarness(
       secrets: "clean",
       vulnerabilities: "clean",
       budgetStopped: false,
-      verifiedFixes: [],
       killSwitch: false,
     },
     gateConfig: { ...DEFAULT_GATE_CONFIG, internalReview: "off", allowUnreviewed: true },
@@ -177,8 +175,6 @@ export function createStageHarness(
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),
     trustedIds: () => ["u-alice", "u-mona"],
     bots: () => ({ ids: ["u-bot"], logins: [] }),
-    fixVerified: (_scope, _threadKey, sha) =>
-      Promise.resolve(harness.world.verifiedFixes.some((known) => known.startsWith(sha))),
     killSwitch: () => Promise.resolve(harness.world.killSwitch),
   };
   const stage: GateDeps = {

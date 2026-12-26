@@ -10,8 +10,8 @@ import type { IdSource } from "./tracing.js";
 /**
  * The thin Node adapters of this module's IO interfaces. Everything else in
  * `src/observability` is pure or takes one of these as a dependency, so this
- * file is the only place that touches the file system, a socket or the
- * random source.
+ * file and `metricsServer.ts` are the only places that touch the file system,
+ * a socket or the random source.
  */
 
 function isMissing(error: unknown): boolean {
@@ -61,11 +61,16 @@ export function udpSender(host: string, port: number): DatagramSender {
   });
   socket.unref();
   let closed = false;
+  let pending = 0;
+  let onIdle = (): void => undefined;
   return {
     send: (payload) => {
       if (closed) return;
+      pending += 1;
+      // The callback also takes a send error, which would be thrown without it.
       socket.send(payload, port, host, () => {
-        // The callback only exists so a send error is not thrown.
+        pending -= 1;
+        if (pending === 0) onIdle();
       });
     },
     close: () =>
@@ -75,9 +80,14 @@ export function udpSender(host: string, port: number): DatagramSender {
           return;
         }
         closed = true;
-        socket.close(() => {
-          resolve();
-        });
+        const close = (): void => {
+          socket.close(() => {
+            resolve();
+          });
+        };
+        // A datagram whose address is still being looked up would be lost with the socket.
+        if (pending === 0) close();
+        else onIdle = close;
       }),
   };
 }
