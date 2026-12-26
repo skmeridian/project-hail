@@ -197,7 +197,7 @@ A map from a forge id of your choosing (letters, digits, `.`, `_`, `-`) to one c
 | `polling.interval`        | `2m`    | How often to poll. For more than 500 open pull requests, see the request counts in [the polling README](../src/pipeline/poll/README.md#requests-per-poll).                                                                                                                                                                                                                                                                                                                                                                 |
 | `polling.lookback`        | `1h`    | Every poll lists every open pull request, whatever its age. **No effect yet.**                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `pacing.write_spacing`    | `1s`    | Minimum gap between two writes of one account to the forge.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `pacing.min_remaining`    | `100`   | Below this many remaining rate-limit calls, optional reads are postponed. **No effect yet.**                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `pacing.min_remaining`    | `100`   | Requests of the hourly limit that are kept for finishing what was begun: at least this many, at least 5 % of the limit, at most half of it. With fewer left, no review, fix or poll starts until the reset; results, holds, notices, the gate and merges go on.                                                                                                                                                                                                                                                            |
 
 Each forge needs `webhook` or `polling` enabled; otherwise no event would ever arrive.
 
@@ -462,9 +462,11 @@ Structured JSON lines on stdout always work and are the default. Everything else
 | `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference. **No effect yet.**                             |
 | `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1. **No effect yet.**                               |
 
+A header whose name says that it carries a credential (`authorization`, `x-api-key` and the like) must be a secret reference. Text in its place stops loading.
+
 Log sinks: `file` takes `path`, `max_size` (default `50MB`) and `max_files` (default `5`) and rotates; `otlp` takes `endpoint` and `headers`.
 
-Metrics exporters: `prometheus` takes `path` (default `/metrics`); `otlp` takes `endpoint`, `headers` and `interval` (default `60s`); `statsd` takes `host` (default `127.0.0.1`), `port` (default `8125`), `dialect` (`statsd` or `dogstatsd`) and `prefix` (default `hail`).
+Metrics exporters: `prometheus` takes `host` (default `127.0.0.1`; the endpoint has no login), `port` (default `9464`) and `path` (default `/metrics`); `otlp` takes `endpoint`, `headers` and `interval` (default `60s`); `statsd` takes `host` (default `127.0.0.1`), `port` (default `8125`), `dialect` (`statsd` or `dogstatsd`) and `prefix` (default `hail`).
 
 ## `policy`
 
@@ -626,7 +628,7 @@ Whom Hail mentions when it stops and needs an answer from a person. Nobody by de
 | `people` | `[]`    | Up to 10 people, written as the table below says.                            |
 | `teams`  | `[]`    | Up to 10 teams, or groups on GitLab, where the code host can mention a team. |
 
-The mentions stand in one line at the end of the notice: `Needs an answer from: ...`. Only notices that wait for a person carry it, such as a stop, a park at a limit or a failed job. A budget warning, the message after a merge and other messages that only inform never do.
+The mentions stand in one line at the end of the notice: `Needs an answer from: ...`. Only notices that wait for a person carry it, such as a stop, a park at a limit or a failed job. A budget warning, the message after a merge and other messages that only inform never do, with one exception: the comment about a [request for changes that does not block](merging.md#whose-request-blocks) ends with `Please look: ...`, because Hail goes on without an answer.
 
 - **Only the names listed here are ever mentioned.** An `@name` in anything else Hail posts is made harmless, so text from a pull request cannot notify anybody.
 - **One stop mentions people once.** A repeated job posts nothing new, and when a retry command ends in the same stop at the same commit, the new notice mentions nobody. A stop at a new commit is a new notice and does mention.
@@ -767,10 +769,11 @@ In every mode, a reviewer that asks for changes on the current commit blocks app
 
 ### `approval`
 
-| Key                   | Default | Meaning                                                                                                                                                                                                               |
-| --------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `human_approvals`     | `0`     | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
-| `carry_on_base_merge` | `true`  | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                            |
+| Key                   | Default   | Meaning                                                                                                                                                                                                               |
+| --------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `human_approvals`     | `0`       | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
+| `change_requests`     | `writers` | Whose "Request changes" review [blocks the merge](merging.md#whose-request-blocks): `writers` (write access on the code host, or a role in Hail) or `everyone`.                                                       |
+| `carry_on_base_merge` | `true`    | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                            |
 
 ### `gate`
 

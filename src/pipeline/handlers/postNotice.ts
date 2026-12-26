@@ -61,7 +61,7 @@ function isAbout(
 }
 
 /** The configured names as this code host writes a mention, each once. Names come from the operator's configuration only. */
-function mentionsOf(scope: Scope): readonly string[] {
+export function mentionsOf(scope: Scope): readonly string[] {
   const { people, teams } = scope.settings.mentions;
   const { kind } = scope.host;
   const written = [
