@@ -180,6 +180,15 @@ export function exhaustedOutcome(reason: ClaimStopReason, limit: number): Outcom
   return { kind: "failed", summary, reason };
 }
 
+/** The outcome of a waiting job whose kind this version of Hail no longer has. */
+export function retiredOutcome(): Outcome {
+  return {
+    kind: "failed",
+    summary: "ended: this version of Hail no longer has jobs of this kind, and needs none",
+    reason: "kind-retired",
+  };
+}
+
 /** The outcome stored when a job is superseded on purpose. */
 export function supersededOutcome(reason: string): Outcome {
   return { kind: "superseded", summary: clipError(`superseded: ${reason}`), reason };

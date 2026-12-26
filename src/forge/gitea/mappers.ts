@@ -11,6 +11,7 @@ import type {
 import { asWire, child, int, list, optBool, optInt, optSha, optStr, optWire } from "./wire.js";
 import { sha, str, text, unexpected } from "./wire.js";
 import type { Wire } from "./wire.js";
+import { ownValue } from "../../util/ownValue.js";
 
 /**
  * Title prefixes that mark a work-in-progress pull request on a default
@@ -79,8 +80,13 @@ export function toPullRequest(value: unknown, repo: RepoRef): PullRequest {
   const title = str(wire, "title", what);
   const mergedAt = optStr(wire, "merged_at");
   const mergeCommit = merged ? optSha(wire["merge_commit_sha"]) : undefined;
+  // The id of the repository that has the name now: what the lease is checked against.
+  const repoId = optInt(base, "repo_id") ?? optInt(optWire(base, "repo") ?? {}, "id");
   return {
-    ref: { repo, number: int(wire, "number", what) },
+    ref: {
+      repo: repoId === undefined ? repo : { ...repo, id: String(repoId) },
+      number: int(wire, "number", what),
+    },
     hostId: String(int(wire, "id", what)),
     state: merged ? "merged" : rawState,
     draft: optBool(wire, "draft") ?? hasDraftPrefix(title),
@@ -164,7 +170,7 @@ export function toReview(value: unknown): Review | null {
   const wire = asWire(value, what);
   const rawState = str(wire, "state", what);
   if (rawState === "REQUEST_REVIEW") return null;
-  const state = REVIEW_STATES[rawState];
+  const state = ownValue(REVIEW_STATES, rawState);
   if (state === undefined) throw unexpected("review state");
   const commit = optSha(wire["commit_id"]);
   const submittedAt = optStr(wire, "submitted_at") ?? optStr(wire, "updated_at");
@@ -196,7 +202,7 @@ export function toChangedFile(value: unknown): ChangedFile {
   const previousPath = optStr(wire, "previous_filename");
   return {
     path: str(wire, "filename", what),
-    status: FILE_STATUSES[optStr(wire, "status") ?? ""] ?? "other",
+    status: ownValue(FILE_STATUSES, optStr(wire, "status") ?? "") ?? "other",
     ...(previousPath === undefined || previousPath === "" ? {} : { previousPath }),
   };
 }
@@ -277,6 +283,8 @@ export interface WireReviewComment {
   readonly createdAt: string | null;
   readonly updatedAt: string | null;
   readonly resolved: boolean;
+  /** Who resolved the conversation, or null while it is open. */
+  readonly resolver: Actor | null;
 }
 
 /** Maps the documented `PullReviewComment` object. `resolver` is set exactly when the conversation is resolved. */
@@ -286,6 +294,7 @@ export function toReviewComment(value: unknown): WireReviewComment {
   const position = optInt(wire, "position");
   const original = optInt(wire, "original_position");
   const reviewId = optInt(wire, "pull_request_review_id");
+  const resolver = optActor(wire, "resolver");
   return {
     id: int(wire, "id", what),
     reviewId: reviewId === undefined ? undefined : String(reviewId),
@@ -295,6 +304,7 @@ export function toReviewComment(value: unknown): WireReviewComment {
     body: text(wire, "body"),
     createdAt: optStr(wire, "created_at") ?? null,
     updatedAt: optStr(wire, "updated_at") ?? null,
-    resolved: optActor(wire, "resolver") !== null,
+    resolved: resolver !== null,
+    resolver,
   };
 }

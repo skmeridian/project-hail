@@ -7,7 +7,8 @@ import type {
   MergeTerms,
   RulesLeftToHost,
 } from "../../../src/forge/types.js";
-import { hostRules } from "../../../src/pipeline/gate/hostRules.js";
+import type { BotAccounts } from "../../../src/forge/types.js";
+import { hostRules, openPush } from "../../../src/pipeline/gate/hostRules.js";
 import { NO_HOST_RULES } from "../../../src/pipeline/gate/inputs.js";
 import type { ChecksInput, GateConfig, HostRules } from "../../../src/pipeline/gate/inputs.js";
 import { rateLimited, readable, unreadable } from "../../../src/pipeline/types.js";
@@ -54,6 +55,8 @@ interface Case {
   readonly botId?: string | null;
   readonly hidden?: Host["hidden"];
   readonly unpushed?: true;
+  readonly pushUnknown?: Host["pushUnknown"];
+  readonly bots?: BotAccounts;
 }
 const DIRECT = { mode: "direct", strategy: "squash" };
 
@@ -69,12 +72,13 @@ function decide(c: Case): { readonly result: unknown; readonly message: string }
     ...{ state: "read", sources: c.sources, hidden: c.hidden ?? null },
     lastPusher: c.lastPusher ?? readable(PUSHER),
     ...(c.unpushed === true ? { unpushed: true } : {}),
+    ...(c.pushUnknown === undefined ? {} : { pushUnknown: c.pushUnknown }),
     unsigned: c.unsigned ?? null,
   };
   const checks: ChecksInput = { head: HEAD, verdict: "green", hostRules: host };
   const botId = c.botId === undefined ? BOT_ID : c.botId;
   const gate = context(
-    { checks, replyAuthors: { botId, trustedIds: [] } },
+    { checks, replyAuthors: { botId, trustedIds: [], ...(c.bots ? { bots: c.bots } : {}) } },
     { plannedMerge: c.plan ?? DIRECT },
   );
   const found = hostRules.check(snapshot, gate);
@@ -120,6 +124,18 @@ describe("the code host's rules, where Hail may be able to bypass them", () => {
       const { result } = decide({ sources: two, approvers: [approves("1"), record] });
       assert.deepEqual(result, PARKED, name);
     }
+  });
+
+  it("never count another bot that works from the account of a person", () => {
+    const approvers = [
+      approves("1"),
+      approves("2", { approver: { ...person("2"), login: "Old" } }),
+    ];
+    const counted = (ids: string[], logins: string[]) =>
+      decide({ sources: two, approvers, bots: { ids, logins } }).result;
+    assert.equal(counted([BOT_ID], ["other"]), "pass");
+    assert.deepEqual(counted(["2"], []), PARKED);
+    assert.deepEqual(counted([], ["old"]), PARKED);
   });
 
   it("take each person's latest word", () => {
@@ -355,6 +371,31 @@ describe("a commit that was never pushed", () => {
     for (const [over, reason] of refusals) {
       const { result } = decide({ sources: [source({ approvals: 1 })], ...unpushed, ...over });
       assert.deepEqual(result, [reason, "refuse"]);
+    }
+  });
+});
+
+describe("a right to push that nobody can know", () => {
+  it("refuses, and says why without naming a rule", () => {
+    const { result, message } = decide({ sources: [], pushUnknown: "refuse" });
+    assert.deepEqual(result, ["push-permission-unknown", "refuse"]);
+    assert.match(message, /may only read can push nowhere/u);
+    assert.match(message, /permission to write contents/u);
+    assert.equal(message.includes("restricted pushes"), false);
+  });
+
+  it("is left to whoever carries out the pass in shadow mode, and hides no other rule", () => {
+    const pushUnknown = "leave-open";
+    assert.equal(decide({ sources: [], pushUnknown }).result, "pass");
+    const { result } = decide({ sources: [source({ approvals: 1 })], pushUnknown });
+    assert.deepEqual(result, PARKED);
+    const open = openPush({ ...EMPTY, pushUnknown });
+    assert.deepEqual(
+      [open?.predicate, open?.reason, open?.stop],
+      ["host-rules", "push-permission-unknown", "park"],
+    );
+    for (const rules of [EMPTY, { ...EMPTY, pushUnknown: "refuse" } as const]) {
+      assert.equal(openPush(rules), null);
     }
   });
 });

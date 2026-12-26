@@ -98,6 +98,7 @@ test("the prompt carries untrusted text only as data and always a result nonce",
   assert.ok(prompt.indexOf("+const b = 2;") > dataAt, "the diff is pre-computed context");
   assert.match(prompt, /HAIL-RESULT-BEGIN nonce-000000000001/u);
   assert.equal(w.agents.calls[0]?.request.resultNonce, "nonce-000000000001");
+  assert.ok(w.agents.calls[0].request.jobId, "the log names the job");
 });
 
 test("blocking findings send the thread to the fixer and model text is defanged", async () => {
@@ -168,6 +169,38 @@ test("consent revoked during the run: the verdict is kept, nothing is posted or 
   assert.deepEqual(outcome.followUps ?? [], []);
   assert.equal(w.budget.settled.length, 1, "the paid run is still accounted for");
   assert.equal(w.checkouts.released, 1);
+});
+
+test("a review records the base branch and its newest commit, as they were when it started", async () => {
+  const w = world();
+  const { repo } = w.pr;
+  const branch = w.pull().baseBranch;
+  const tip = await w.host.repo.branchHead(repo, branch);
+  assert.ok(tip !== null);
+  w.agents.script((runner, request) => {
+    w.host.setBranch(repo, branch, "b".repeat(40));
+    return review("pass")(runner, request);
+  });
+  await run(w);
+  assert.deepEqual(w.verdicts.rows[0]?.detail["base"], { branch, tip });
+});
+
+test("a base that cannot be read, or changed during the run, is left out and stops nothing", async () => {
+  const unread = world();
+  unread.host.fail("repo.branchHead", "transient");
+  unread.agents.script(review("pass"));
+  assert.equal((await run(unread)).reason, "review-pass");
+  assert.equal("base" in (unread.verdicts.rows[0]?.detail ?? { base: 0 }), false);
+  const told = unread.log.events.find((event) => event.name === "review.base-unknown");
+  assert.equal(told?.fields?.["head"], unread.head());
+
+  const moved = world();
+  moved.agents.script((runner, request) => {
+    moved.host.editPr(moved.pr, { baseBranch: "release" });
+    return review("pass")(runner, request);
+  });
+  assert.equal((await run(moved)).reason, "review-pass");
+  assert.equal("base" in (moved.verdicts.rows[0]?.detail ?? { base: 0 }), false);
 });
 
 test("a head that moved during the run discards the result and plans again", async () => {
@@ -243,6 +276,27 @@ test("a post whose outcome is unknown is settled by reading back, not by posting
 
   assert.equal(w.posted().length, 1);
   assert.deepEqual(followUpKinds(again), ["run.external-review"]);
+});
+
+test("a run whose process could not be ended: its checkout is given back as still in use", async () => {
+  const w = world();
+  w.agents.script(() => ({
+    ...{ ok: false, failure: { class: "failed" }, finalMessage: "", processLeft: true },
+  }));
+  await run(w);
+  assert.equal(w.agents.calls.length, 1);
+  assert.deepEqual(w.checkouts.left, [true]);
+  assert.equal(w.agents.calls[0]?.request.workspaceId, "res-1");
+});
+
+test("a run that throws with its process still there: the checkout is given back as still in use", async () => {
+  const w = world();
+  w.agents.script((_runner, request) => {
+    request.onProcessLeft?.();
+    return Promise.reject(new Error("host failure"));
+  });
+  await assert.rejects(run(w), /host failure/u);
+  assert.deepEqual(w.checkouts.left, [true]);
 });
 
 test("a missing result block gets exactly one repair turn that does not repeat the context", async () => {
@@ -660,14 +714,18 @@ test("shadow mode: the review runs and routes, nothing is posted and the held-ba
   assert.deepEqual(followUpKinds(outcome), ["run.fixer"]);
   assert.ok(w.log.names().includes("effect.would"));
   const held = await w.effects.get(THREAD, "review-post", w.head());
-  assert.deepEqual(held?.detail, { shadow: true }, "recorded, flagged, with no forge id");
+  const { text, ...rest } = held?.detail ?? {};
+  assert.deepEqual(rest, { shadow: true }, "recorded, flagged, with no forge id");
 
   // Once the repository goes live, the recorded verdict is posted for real, without a second run.
   w.harness.mode = "live";
   await run(w);
   assert.equal(w.agents.calls.length, 1);
   assert.equal(w.posted().length, 1);
-  assert.equal(await w.effects.has(THREAD, "review-post", `${w.head()}:live`), true);
+  assert.equal(w.posted()[0], text, "the whole text was kept while it was held back");
+  const sent = await w.effects.get(THREAD, "review-post", `${w.head()}:live`);
+  assert.equal(sent?.state, "confirmed");
+  assert.equal(sent.detail?.["text"], undefined, "a comment that exists is not kept twice");
 });
 
 test("writes off: no model call and nothing posted", async () => {

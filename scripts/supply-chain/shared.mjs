@@ -6,6 +6,13 @@ export const RUNTIME_ALLOW_LIST = Object.freeze(["pg", "yaml", "zod"]);
 /** Dependencies allowed to run install scripts. Empty on purpose; adding a name is a maintainer decision. */
 export const BUILD_SCRIPT_ALLOW_LIST = Object.freeze([]);
 
+/**
+ * Actions a workflow may use: an owner with all its actions (`owner/*`) or one
+ * action. The repository's settings on the code host hold the same list; change
+ * both together. Changing it is a maintainer decision.
+ */
+export const ACTION_ALLOW_LIST = Object.freeze(["actions/*", "github/*", "ossf/scorecard-action"]);
+
 /** Cooldown before a newly published version may be adopted (7 days, in minutes as pnpm counts it). */
 export const MIN_RELEASE_AGE_MINUTES = 7 * 24 * 60;
 

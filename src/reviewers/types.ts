@@ -2,6 +2,7 @@ import type {
   Actor,
   CheckRun,
   Comment,
+  EditState,
   ForgeIdentity,
   PrRef,
   Review,
@@ -19,7 +20,11 @@ export interface PrActivity {
   /** When the current head was pushed, if known. Needed only for time-bound approval. */
   readonly headPushedAt?: string;
   readonly comments: readonly Comment[];
-  readonly reviews: readonly Review[];
+  /**
+   * Submitted reviews. The edit state and the body come from one read of the
+   * code host; without an edit state nobody can tell whose words the body is.
+   */
+  readonly reviews: readonly (Review & EditState)[];
   readonly threads: readonly ReviewThread[];
   /** Checks at `head`. */
   readonly checks: readonly CheckRun[];

@@ -5,7 +5,7 @@ import type { Checks, CiPipelines, CiReruns } from "../../../src/forge/types.js"
 import type { Comments, EditHistory } from "../../../src/forge/types.js";
 import type { Identity, Issue, Issues, Labels, NormalisedEvent } from "../../../src/forge/types.js";
 import type { RepoGraph, RepoMeta, Sha, WebhookSource } from "../../../src/forge/types.js";
-import { copy, settled } from "./world.js";
+import { copy, lastEditorOf, settled } from "./world.js";
 import type { World } from "./world.js";
 
 /** The header the fake's webhook source reads its shared secret from. */
@@ -99,6 +99,14 @@ export function fakeLabels(world: World): Labels {
       });
       return Promise.resolve("created" as const);
     },
+    // As on GitHub: found whatever the letter case, and answered as it is spelled.
+    find: (repo, name) => {
+      world.enter("labels.find", repo, name);
+      const names = [...world.repo(repo).labelDefs.keys()];
+      return Promise.resolve(
+        names.find((label) => label.toLowerCase() === name.toLowerCase()) ?? null,
+      );
+    },
   });
 }
 
@@ -173,6 +181,10 @@ export function fakeIdentity(world: World): Identity {
       whoami: (as) => {
         world.enter("identity.whoami", as);
         return Promise.resolve(copy(world.actor(as)));
+      },
+      account: (id, repo) => {
+        world.enter("identity.account", id, repo);
+        return Promise.resolve(copy(world.accounts.get(id) ?? null));
       },
       isSelf: (login) => bare(login) === bare(world.config.bot.login),
       isBotAccount: (actor) => actor.isBot === true || actor.login.toLowerCase().endsWith("[bot]"),
@@ -356,7 +368,13 @@ export function fakeEditHistory(world: World): EditHistory {
         return Promise.resolve({ body: copy(author), title: copy(author) });
       }
       const record = world.pr(target);
-      return Promise.resolve({ body: copy(record.bodyEditor), title: copy(record.titleEditor) });
+      const body = record.bodies[0]?.editor ?? null;
+      return Promise.resolve({ body: copy(body), title: copy(record.titleEditor) });
+    },
+    bodyHistory: (pull, options) => {
+      world.enter("editHistory.bodyHistory", pull.ref, options);
+      const record = world.pr(pull.ref);
+      return Promise.resolve({ editor: lastEditorOf(record), revisions: copy(record.bodies) });
     },
     labelAddedAt: (target, label) => {
       world.enter("editHistory.labelAddedAt", target, label);

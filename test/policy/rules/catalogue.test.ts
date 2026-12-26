@@ -19,10 +19,11 @@ const REQUIRED: Readonly<Record<string, unknown>> = {
 };
 
 const ALL: Required<RuleFactValues> = {
-  botLogins: [],
+  bots: { ids: [], logins: [] },
   pr: pullRequest(),
   labels: [],
   approval: { state: "none", approvers: [] },
+  approverRoles: [],
   files: [],
   commits: [],
 };
@@ -73,7 +74,7 @@ describe("the rules catalogue", () => {
 
   it("runs every rule on exactly the facts it declares", () => {
     for (const rule of RULES) {
-      const facts: Record<string, unknown> = { botLogins: [] };
+      const facts: Record<string, unknown> = { bots: { ids: [], logins: [] } };
       for (const need of rule.needs) facts[need] = ALL[need];
       const outcome = evaluateRule(rule.id, REQUIRED[rule.id] ?? {}, facts as RuleFactValues);
       assert.equal(outcome.kind, "evaluated", rule.id);
@@ -88,10 +89,13 @@ describe("the rules catalogue", () => {
         assert.deepEqual(outcome, { kind: "unreadable", missing: [need] }, rule.id);
       }
     }
-    const none: readonly RuleNeed[] = ["pr", "approval", "files"];
-    assert.deepEqual(evaluateRule("dependency-added-needs-approval", {}, { botLogins: [] }), {
-      kind: "unreadable",
-      missing: none,
-    });
+    const none: readonly RuleNeed[] = ["pr", "approval", "approverRoles", "files"];
+    assert.deepEqual(
+      evaluateRule("dependency-added-needs-approval", {}, { bots: { ids: [], logins: [] } }),
+      {
+        kind: "unreadable",
+        missing: none,
+      },
+    );
   });
 });

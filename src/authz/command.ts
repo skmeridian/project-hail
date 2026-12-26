@@ -1,9 +1,10 @@
+import { surelySameAccount } from "../forge/types.js";
 import type { IsoTime } from "../forge/types.js";
 import { holdMarks } from "../util/holdTag.js";
 import { mentionsTag } from "../util/tags.js";
 
 import { authorize } from "./matrix.js";
-import { isBotIdentity, resolveRole, sameAccount } from "./roles.js";
+import { isBotIdentity, resolveRole } from "./roles.js";
 import type {
   Account,
   Action,
@@ -64,8 +65,15 @@ export interface CommandRequest {
   readonly policy: CommandPolicy;
 }
 
-/** Actions that create the opt-in and so cannot be required to come after it. */
-const STARTS_CONSENT: readonly Action[] = ["opt-in", "consent.on"];
+/**
+ * Actions that only stop. They are read widely, because one that is missed
+ * lets a pull request go on: they count from any text of an author with the
+ * role, also a changed or hidden one, and whenever it was written.
+ */
+const STOPS: readonly Action[] = ["hold", "consent.off"];
+
+/** Actions that count whatever the opt-in is. Two create it, the others only stop. */
+const ANY_TIME: readonly Action[] = ["opt-in", "consent.on", ...STOPS];
 
 function deny(action: Action, role: Role, reason: DenyReason): Decision {
   return { allowed: false, action, role, reason };
@@ -82,7 +90,8 @@ function deny(action: Action, role: Role, reason: DenyReason): Decision {
  * positively reports that it was never edited (or, under `trusted-editor`,
  * names a last editor who is not a bot and holds the role too); the author
  * holds the action's minimum role now; and the comment was created after the
- * pull request's current opt-in.
+ * pull request's current opt-in. For an action that only stops, the tag, the
+ * author and the role decide alone.
  *
  * Invariants: an account with role `none` is refused for every action, so an
  * outsider's comment causes no work; a comment whose edit history is unknown
@@ -97,20 +106,23 @@ export function authorizeCommand(request: CommandRequest): Decision {
     mentionsTag(comment.body, request.tag) ||
     holds.some((tag) => holdMarks(comment.body, tag).length > 0);
   if (!given) return deny(action, "none", "not-a-command");
-  if (comment.minimized === true) return deny(action, "none", "not-a-command");
+  const stops = STOPS.includes(action);
+  if (comment.minimized === true && !stops) return deny(action, "none", "not-a-command");
   if (isBotIdentity(comment.author, sources)) return deny(action, "none", "bot-actor");
 
   const author = resolveRole(comment.author, sources, request.authorFacts);
   const role = author.role;
 
   const createdAt = Date.parse(comment.createdAt);
-  if (Number.isNaN(createdAt)) return deny(action, role, "bad-timestamp");
+  if (Number.isNaN(createdAt) && !stops) return deny(action, role, "bad-timestamp");
 
   const edit = comment.edit;
-  if (edit.kind === "edited") {
+  if (stops) {
+    // Who changed the text last does not matter here.
+  } else if (edit.kind === "edited") {
     if (policy.edited !== "trusted-editor") return deny(action, role, "edited");
     if (isBotIdentity(edit.editor, sources)) return deny(action, role, "editor-not-authorized");
-    const facts = sameAccount(edit.editor, comment.author)
+    const facts = surelySameAccount(edit.editor, comment.author)
       ? request.authorFacts
       : request.editorFacts;
     if (facts === null) return deny(action, role, "editor-unreadable");
@@ -131,7 +143,7 @@ export function authorizeCommand(request: CommandRequest): Decision {
     return deny(action, role, author.unreadable.length > 0 ? "role-unreadable" : "role-too-low");
   }
 
-  if (!STARTS_CONSENT.includes(action)) {
+  if (!ANY_TIME.includes(action)) {
     if (!request.optIn.ok) return deny(action, role, "opt-in-unreadable");
     if (request.optIn.value === null) return deny(action, role, "not-opted-in");
     const optedInAt = Date.parse(request.optIn.value.at);
