@@ -50,6 +50,7 @@
 | `conflictOrigins.ts`  | The old name of a conflicted file, and the base commit that brought in the other side                                                |
 | `conflict.ts`         | `holdsMarkers`: recognising the conflict markers git left (pure)                                                                     |
 | `toolSettings.ts`     | Whether a merge changes what chooses a package manager's program, plugins, hooks or registries (pure)                                |
+| `rebuildLockfile.ts`  | `rebuildLockfile`: one lockfile of a merge, rebuilt in a clean copy by a command it is given; takes only that file                   |
 | `treeCalls.ts`        | Which git commands may be given a working tree, and what every call says about submodules                                            |
 | `stage.ts`            | `stageTree`: stages a working tree file by file; counts what new ignore rules hide                                                   |
 | `restoreTree.ts`      | `restoreTree`: puts a working tree back to its index, never through a link; ignored files stay                                       |
