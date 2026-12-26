@@ -1,15 +1,16 @@
 {
   "item": "GitHub: writes, review threads, merge, merge queue, the assembled `CodeHost`",
-  "level": "docs",
+  "level": "live",
   "wired": "yes",
-  "date": "2026-12-25",
+  "date": "2026-12-26",
   "evidence": [
     "docs/forges/github.md",
+    "docs/live-check.md",
     "test/forge/github/writes.test.ts",
     "test/forge/github/threads.test.ts",
     "test/forge/github/queue.test.ts",
     "test/forge/github/conformance.test.ts",
     "test/e2e/shadowOnce.dbtest.ts"
   ],
-  "limits": "No command sends a write: `hail worker` runs in shadow mode only and logs what it would write. No write was ever sent to GitHub: request shapes were checked against the documentation only. Reading review threads and the merge queue ran live but met only empty answers."
+  "limits": "Wrote on github.com on 2026-12-26 via scripts/live-check, three runs on a private repository made for that (docs/live-check.md), with a ruleset, with the App on its bypass list, and with classic branch protection as well: pull requests, comments, labels, a review thread, a branch update, a merge, a branch deletion, a push, and putting into and taking out of the merge queue. An approval of the App's own pull request was refused (validation); no approving review was stored. Not tried: a real passage through the queue to a merge, asking for a review, rerunning CI, a merge that brings in a workflow file. `hail worker` still sends no write. No worker has written to a real code host."
 }

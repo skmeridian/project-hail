@@ -5,7 +5,7 @@ Hail lets AI agents review your pull requests, fix what they find, and decide wh
 This page takes you from nothing to the first result, on one machine. Allow about an hour.
 
 > [!WARNING]
-> **You would be among the first.** Hail is pre-alpha. The steps on this page have been followed on Linux with a simulated GitHub, except for the GitHub pages in step 4. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. No write to a real code host has been made. Use a repository where a surprise does no harm.
+> **You would be among the first.** Hail is pre-alpha. The steps on this page have been followed on Linux with a simulated GitHub, except for the GitHub pages in step 4. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host. Use a repository where a surprise does no harm.
 
 **Before you start, know this:**
 
@@ -20,7 +20,7 @@ This page takes you from nothing to the first result, on one machine. Allow abou
 - A machine with Linux or macOS that stays on, with 4 GB of free memory and 10 GB of free disk. (Windows is meant to work too; the commands here are for a Linux or macOS shell.)
 - `git`, Docker, and Node.js 22.14 or newer. Check with `node --version`.
 - What your project needs to run its tests.
-- Two agent command lines, installed and signed in: Claude Code (`claude`) and Codex (`codex`). You have only one? See [the table in step 5](#5-write-the-configuration).
+- An agent command line, installed and signed in. The configuration below uses Claude Code (`claude`) and Codex (`codex`). You have only one of those, or only Grok? See [the table in step 5](#5-write-the-configuration). Grok is not a bundled adapter; [docs/runners.md](runners.md#an-example-for-a-cli-that-is-not-bundled-grok) has its file.
 - A GitHub repository that you administer. If it belongs to an organisation, an owner of the organisation has to help with [step 4](#4-give-hail-read-access-to-the-repository), unless you are one. Its commit ids must have 40 digits, as nearly all do: a repository with SHA-256 ids (64 digits) cannot be checked out yet.
 
 ## 2. Get Hail
@@ -94,10 +94,10 @@ The second one is `bot_id`. It is not the App ID. The address has the same form 
 You also need the exact name of a check that must be green before a merge, and who reports it. With the [GitHub command line](https://cli.github.com):
 
 ```sh
-gh api repos/OWNER/REPO/commits/main/check-runs --jq '.check_runs[] | {name, source: "app:\(.app.id)"}'
+gh api repos/OWNER/REPO/commits/COMMIT/check-runs --jq '.check_runs[] | {name, source: "app:\(.app.id)"}'
 ```
 
-For a check from GitHub Actions, add the workflow file to the source: `app:ID:workflow:.github/workflows/ci.yml`.
+`COMMIT` is one that has the check (a commit of a pull request, or the tip of the default branch when the check runs there). The number in `app:…` is the app that published the check, the `app.id` that command prints. It is not the App ID from step 4, which goes only in `forges.main.auth.app_id`. For a check from GitHub Actions the source is `app:<that id>:workflow:<the workflow path>`, for example `app:ID:workflow:.github/workflows/ci.yml`. Without the workflow path Hail keeps no source id for an Actions check, and a required check matches the name and the source together, so the decision never reaches `would-merge` on it. The `4242` in the example's `source` below is that check app, a second placeholder, not your Hail App ID.
 
 ## 5. Write the configuration
 
@@ -188,13 +188,14 @@ repos:
 
 If your set-up differs:
 
-| Case                                 | Change                                                                                                                                                                                                                                                              |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| You have only Codex                  | Set `adapter: codex` for `checker` too.                                                                                                                                                                                                                             |
-| You have only Claude Code            | Set `adapter: claude-code` for `writer` too, remove `min_enforcement: sandboxed`, and add `accept_detection_only: true` under `workspace`. The fixer is then held to its directory by its instructions only: Hail notices a change elsewhere, but does not stop it. |
-| Your project has no checks on GitHub | Replace the `required` list with `allow_no_checks: true`.                                                                                                                                                                                                           |
-| Your project needs no install step   | Remove `setup`.                                                                                                                                                                                                                                                     |
-| You want reviews only, and no fixes  | Add `fix: { enabled: false }` under `defaults`. This saves the most tokens.                                                                                                                                                                                         |
+| Case                                  | Change                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| You have only Codex                   | Set `adapter: codex` for `checker` too. Codex meets `min_enforcement: sandboxed`, so leave that line.                                                                                                                                                                                                                                                                            |
+| You have only Claude Code, with fixes | Set `adapter: claude-code` for `writer` too, remove `min_enforcement: sandboxed`, and add `accept_detection_only: true` under `workspace`. The fixer is then held to its directory by its instructions only: Hail notices a change elsewhere, but does not stop it.                                                                                                              |
+| You have only Grok                    | Not bundled. Copy [`examples/adapters/grok.yaml`](../examples/adapters/grok.yaml) to `~/hail-trial/grok.yaml` and set `adapter: grok.yaml`. The lines for a fixer, and for reviews only, are in [docs/runners.md](runners.md#an-example-for-a-cli-that-is-not-bundled-grok).                                                                                                     |
+| Your project has no checks on GitHub  | Replace the `required` list with `allow_no_checks: true`.                                                                                                                                                                                                                                                                                                                        |
+| Your project needs no install step    | Remove `setup`.                                                                                                                                                                                                                                                                                                                                                                  |
+| You want reviews only, and no fixes   | Add `fix: { enabled: false }` under `defaults`. `hail config check --here` still looks up a program for every agent named on `roles.fix`, and does not look at `fix.enabled`. Leave that role, with `min_enforcement: sandboxed` and an installed program on each agent it names, or remove the `roles.fix` entry and any agent only it used. An empty `agents` list is refused. |
 
 **Another bot already works on this repository?** Then Hail needs a label and command words of its own, and has to know the other bot. [Beside another bot](coexistence.md#beside-another-bot) has the lines to add.
 
@@ -219,6 +220,8 @@ First say where your agents keep their sign-in. Hail starts every agent with an 
 export CLAUDE_CONFIG_DIR=~/.claude
 export CODEX_HOME=~/.codex
 ```
+
+For the Grok example, also export `GROK_HOME` to the directory that `grok login` uses. Hail starts the agent with an empty home and passes that variable through only when it is set. `hail config check --here` only warns that it is unset. [docs/runners.md](runners.md#an-example-for-a-cli-that-is-not-bundled-grok) has the rest.
 
 Let Hail look at this machine, in the same terminal:
 
@@ -255,7 +258,7 @@ If it stops at once, its last lines say why:
 Hail touches nothing until you say so, for each pull request.
 
 1. Choose a small, open pull request that **you** wrote, from a branch in the same repository. Hail ignores forks, and authors who are not listed under `maintainers`.
-2. Add the label, **while Hail is running**. A label from before the first start is found only if the pull request changed within the last hour.
+2. Add the label while Hail is running. A label already there is picked up after start when the pull request changed within the last 24 hours (`reconcile.lookback`), and not during the first 2 minutes after that change (`reconcile.settle`). A label added or removed while Hail is running is seen on the next poll. Those two durations are the defaults.
 
 Within two minutes the log shows `agent.start`. A review and a fix take as long as your agents need, often several minutes each.
 
