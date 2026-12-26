@@ -252,8 +252,9 @@ describe("hail status against Postgres", () => {
   it("names the word that the configuration gives a command, and says when it has none", async () => {
     const key = await thread(12);
     await effect(key, EFFECTS.terminal, HEAD, { reason: "no-result" });
+    const commands = { retry: "/again", extend: "/more", unhold: "/go", clear_review: "/clear" };
     const files = new FakeConfigFiles({
-      "own.yaml": JSON.stringify(minimal({ repos: { [REPO]: { commands: { retry: "/again" } } } })),
+      "own.yaml": JSON.stringify(minimal({ repos: { [REPO]: { commands } } })),
       "other.yaml": JSON.stringify(minimal({ repos: { "octo-org/gears": {} } })),
     });
     const ask = async (...argv: string[]) => {
@@ -270,6 +271,24 @@ describe("hail status against Postgres", () => {
       [pull?.["command"], pull?.["commandNote"]],
       [...["comment on the pull request: /again", undefined]],
     );
+    for (const [reason, word] of [
+      ["size-limit", "/more"],
+      ["changes-requested", "/clear <review id>"],
+    ] as const) {
+      await sql("UPDATE effect SET detail = $1::jsonb", JSON.stringify({ reason }));
+      const { text } = await ask("--config", "own.yaml");
+      assert.ok(
+        text.includes(`comment on the pull request: ${word}`) && !text.includes("bot:"),
+        text,
+      );
+    }
+    await sql(
+      "INSERT INTO hold (thread_key, id, reason, placed_by_id) VALUES ($1, 'h', 'r', '1001')",
+      key,
+    );
+    assert.match((await ask("--config", "own.yaml")).text, /: \/go$/mu);
+    await sql("DELETE FROM hold");
+    await sql("UPDATE effect SET detail = $1::jsonb", JSON.stringify({ reason: "no-result" }));
     for (const [argv, said] of [
       [[], /^((?!could not be read).)*$/su],
       [["--config", "other.yaml"], /^((?!could not be read).)*$/su],

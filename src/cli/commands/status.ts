@@ -9,7 +9,6 @@ import { SHADOW_EFFECT_FLAG } from "../../forge/writeGuard.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../pipeline/handlers/common.js";
 import { FIX_PUSH_EFFECT } from "../../pipeline/handlers/fixPush.js";
 import { MERGE_EFFECT } from "../../pipeline/handlers/mergeIo.js";
-import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_OK, EXIT_USAGE } from "../commands.js";
 import { safeJson } from "../untrustedText.js";
@@ -158,7 +157,7 @@ export function threadKeyOf(pr: string | undefined, repo: unknown): string | nul
  * one here. An assistant often has none; then nobody can say (null).
  *
  * Invariant: these are the words Hail listens to, as `composeHandlerDeps`
- * hands them out. In this version only `retry` of them can be renamed.
+ * hands them out.
  */
 async function wordsFrom(
   { env, files, stderr }: CliContext,
@@ -166,10 +165,11 @@ async function wordsFrom(
 ): Promise<(repo: string) => CommandWords | null> {
   try {
     const { config } = await loadConfig({ env, files, ...(path === undefined ? {} : { path }) });
-    const { extend, unhold, clearReview } = DEFAULT_COMMAND_TAG_SET;
     return (repo) => {
       const own = configFor(config, repo)?.commands;
-      return own === undefined ? null : { retry: own.retry, extend, unhold, clearReview };
+      if (own === undefined) return null;
+      const { retry, extend, unhold, clear_review: clearReview } = own;
+      return { retry, extend, unhold, clearReview };
     };
   } catch {
     // Without a word when nobody named a configuration: there need not be one.
