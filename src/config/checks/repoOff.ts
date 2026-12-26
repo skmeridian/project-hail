@@ -11,8 +11,8 @@ export function repoOffNotes(config: HailConfig): ConfigIssue[] {
     .map((repo) => ({
       path: formatPath(["repos", repo.slug, "mode"]),
       message:
-        "is off. A worker that is running in loop mode takes its entries out of the merge queue first, " +
-        "so do not restart it for a few minutes. A worker that starts later cannot do that: with workers " +
-        "that run once, set mode: shadow first and let one run until the entries are gone, then set off",
+        "is off. A running worker, or the next one of the same instance that starts, takes Hail's entries " +
+        "out of the merge queue first. While no worker runs, nothing does, and the queue can merge them: with " +
+        "workers that run once, set mode: shadow first and let one run until the entries are gone, then set off",
     }));
 }

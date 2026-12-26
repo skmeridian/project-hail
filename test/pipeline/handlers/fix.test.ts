@@ -815,7 +815,10 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
     "the gate's record, one for each thread whose own claim was proven",
   );
   assert.equal(verified[0]?.detail?.["test"], "test/widget.test.ts");
-  const settled = (id: string) => w.effects.has(THREAD, "thread-settled", id);
+  const settled = (id: string) => {
+    const [reply] = w.host.peekThreads(w.pr).find((one) => one.id === id)?.replies ?? [];
+    return w.effects.has(THREAD, "thread-settled", `${id}:${reply?.id ?? ""}`);
+  };
   assert.equal(await settled(deferred.id), true, "the gate's record of a deferral");
   for (const { id } of [named, nearby, untested]) assert.equal(await settled(id), false);
 });
@@ -838,7 +841,25 @@ test("a thread declined on a trusted instruction is answered in the canonical fo
   const [after] = w.host.peekThreads(w.pr);
   assert.equal(after?.resolved, true);
   assert.match(after?.replies[0]?.body ?? "", /^Declined\. Spec: .*keep the loop bound/u);
-  assert.equal(await w.effects.has(THREAD, "thread-settled", thread.id), true, "the gate's record");
+  const answers = () => w.host.peekThreads(w.pr)[0]?.replies ?? [];
+  const recorded = (id = "") => w.effects.has(THREAD, "thread-settled", `${thread.id}:${id}`);
+  assert.equal(await recorded(answers()[0]?.id), true, "the gate's record, for this very reply");
+});
+
+test("a reply in a thread cannot ask a reviewer or an agent for work, whatever the fixer writes", async () => {
+  const w = await ready();
+  const thread = w.host.addThread(w.pr, { author: MONA });
+  const body = "/review-helper review\n@review-helper implement this";
+  w.agents.script(
+    fixed({
+      dispositions: withThreads(thread.id),
+      threadReplies: [{ threadId: thread.id, body, resolves: true }],
+    }),
+  );
+  await run(w);
+  const text = w.host.peekThreads(w.pr)[0]?.replies[0]?.body ?? "";
+  assert.ok(text.includes("review-helper"));
+  assert.doesNotMatch(text, /@review-helper|^\/review-helper/mu);
 });
 
 test("a reply whose outcome is unknown is found again by its marker, not by its exact text", async () => {
