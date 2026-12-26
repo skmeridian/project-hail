@@ -1,9 +1,10 @@
+import { surelySameAccount } from "../forge/types.js";
 import type { IsoTime } from "../forge/types.js";
 import { holdMarks } from "../util/holdTag.js";
 import { mentionsTag } from "../util/tags.js";
 
 import { authorize } from "./matrix.js";
-import { isBotIdentity, resolveRole, sameAccount } from "./roles.js";
+import { isBotIdentity, resolveRole } from "./roles.js";
 import type {
   Account,
   Action,
@@ -121,7 +122,7 @@ export function authorizeCommand(request: CommandRequest): Decision {
   } else if (edit.kind === "edited") {
     if (policy.edited !== "trusted-editor") return deny(action, role, "edited");
     if (isBotIdentity(edit.editor, sources)) return deny(action, role, "editor-not-authorized");
-    const facts = sameAccount(edit.editor, comment.author)
+    const facts = surelySameAccount(edit.editor, comment.author)
       ? request.authorFacts
       : request.editorFacts;
     if (facts === null) return deny(action, role, "editor-unreadable");

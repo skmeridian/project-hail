@@ -1,9 +1,13 @@
 {
   "item": "`hail status`",
-  "level": "not-built",
-  "wired": "no",
-  "date": "2026-12-24",
-  "evidence": ["src/cli/README.md"],
-  "limits": "Would print queue and worker state. The report text exists as a library.",
-  "covers": ["planned-command:status"]
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/cli/status.dbtest.ts",
+    "test/core/status.test.ts",
+    "test/core/statusReasons.test.ts"
+  ],
+  "limits": "Reads Postgres 17 in tests over invented rows, in one read-only transaction: who must act, why and since when, for shadow and live mode, as lines and as JSON. It cannot tell whether an idle worker is alive, nor when the code host was last asked about one pull request. The words of a command are the defaults. It uses the full database URL.",
+  "covers": ["command:status"]
 }

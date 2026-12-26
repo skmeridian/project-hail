@@ -94,6 +94,17 @@ test("a base that changed the same files: the question, with their text as data 
   );
 });
 
+test("a base with no commit in common is a doubt that the review says, never a base that did nothing", async () => {
+  const w = world();
+  w.checkouts.baseChanges = "unknown";
+  w.agents.script(review());
+  await run(w);
+  assert.doesNotMatch(promptOf(w), QUESTION, "there is nothing to show, so nothing is asked");
+  assert.match(w.posted()[0] ?? "", /could not tell whether the base branch changed files/u);
+  assert.ok(w.log.events.some(({ name }) => name === "review.base-unknown"));
+  assert.doesNotMatch(JSON.stringify(w.verdicts.rows[0]?.detail), /stillNeededGiven/u);
+});
+
 test("the same question is asked once, and again when the base goes on with these files", async () => {
   const w = moved();
   w.agents.script(review(BUG), review(BUG), review(BUG));
