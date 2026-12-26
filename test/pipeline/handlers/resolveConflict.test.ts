@@ -479,7 +479,10 @@ test("a merge whose checks give no pass is one notice, counted, and not pushed",
         // A person repairs another branch when the base fails by itself.
         const onBase = reason === "check-fails-on-base";
         assert.equal(/repair the base branch first/u.test(said), onBase);
-        assert.equal(/passes on the base branch/u.test(said), checks.kind === "failed");
+        // It may have failed before the merge, so the merge alone is never blamed.
+        const either =
+          /passes on the base branch\. The cause is the merge or this pull request's own/u;
+        assert.equal(either.test(said), checks.kind === "failed");
         assert.deepEqual(pushes(), []);
         assert.deepEqual(counted(), ["started"]);
         // A duplicate says the same and runs neither a model nor a check.

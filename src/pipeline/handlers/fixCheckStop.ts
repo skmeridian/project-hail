@@ -136,6 +136,8 @@ const onBaseToo = (failing: string): { readonly reason: string; readonly why: st
  * `checks` compared a failed command with the commit of the base branch that
  * was merged. A failure that is there too stops the push all the same, because
  * no test proves the agent's work, but a person repairs another branch then.
+ * The pull request before the merge is not looked at, so a command that passes
+ * on the base may have failed there already: nothing blames the merge alone.
  */
 export function mergeCheckFailure(
   checks: CheckRun,
@@ -154,7 +156,7 @@ export function mergeCheckFailure(
     case "failed":
       return {
         reason: "check-failed",
-        why: `The configured command "${checks.name}" fails on the merge the agent made and passes on the base branch. So the two sides do not work together as the agent joined them.`,
+        why: `The configured command "${checks.name}" fails with the merge the agent made and passes on the base branch. The cause is the merge or this pull request's own change.`,
       };
     case "undecided": {
       const { name, obstacle } = checks;
