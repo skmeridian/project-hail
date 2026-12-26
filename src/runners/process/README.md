@@ -21,6 +21,8 @@
 | `runLog.ts`          | Opens a run's transcript (path check, ledger row before the file) and writes its closing lines                                          |
 | `loopGuard.ts`       | Pure: stops an agent that is alive but looping (turn cap, repeated tool call, repeated output)                                          |
 | `runObserver.ts`     | Follows a run's events: transcript, activity, usage, final signal, loop guard                                                           |
+| `toolNames.ts`       | Pure: which tool names may leave the log; any other is `other`                                                                          |
+| `runProgress.ts`     | Writes a run's last sign of life and its open tool call to the row, at most every 15 seconds                                            |
 | `cliRun.ts`          | One CLI run: plan, scratch, environment, tracked spawn, result file, and the pure ending decision                                       |
 | `inProcessRun.ts`    | One in-process run under the same supervision                                                                                           |
 | `executor.ts`        | `createAgentExecutor`: the `AgentExecutor` every pipeline handler calls                                                                 |

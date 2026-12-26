@@ -79,6 +79,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `180_installation.sql`         | `installation`: the id of the installation this database belongs to; written once                                                                                | `src/core/installation.ts`                              |
 | `181_scheduled_task.sql`       | `scheduled_task`: when each kind of scheduled work was last begun, per instance                                                                                  | `src/core/tickSchedule.ts`                              |
 | `200_shadow_decision.sql`      | `shadow_decision`: what Hail would have done with a pull request in shadow mode, one row per pull request and head                                               | `src/core/shadowDecisions.ts`                           |
+| `220_agent_run_activity.sql`   | Adds `agent_run.tool`, `tool_since`, `idle_limit_ms` and `ended`: what an agent is doing now and why its run ended                                               | `src/core/agentRunsPg.ts`                               |
 
 ## Status
 
