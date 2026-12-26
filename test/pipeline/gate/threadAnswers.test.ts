@@ -3,7 +3,11 @@ import { describe, it } from "node:test";
 
 import type { Actor, ReviewThread, ThreadReply } from "../../../src/forge/types.js";
 import type { GateInputs } from "../../../src/pipeline/gate/index.js";
-import { commentAfterAnswer, standOf } from "../../../src/pipeline/gate/threadAnswers.js";
+import {
+  commentAfterAnswer,
+  replyName,
+  standOf,
+} from "../../../src/pipeline/gate/threadAnswers.js";
 import { openRemarksOf } from "../../../src/pipeline/handlers/threadRecord.js";
 import { readable, unreadable } from "../../../src/pipeline/types.js";
 import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
@@ -103,6 +107,13 @@ describe("a comment after Hail's answer by another person whose word counts", ()
   it("waits for a trusted person's word where the code host does not say who resolved it", () => {
     assert.equal(stand(thread(replies), counts), "objected");
     assert.equal(stand(thread([...replies, says("c2", MONA)]), counts), "answered");
+  });
+
+  it("holds the thread also when the code host gave the comment no id", () => {
+    const nameless = { author: EVE, body: "No, this is wrong.", published: true };
+    const of = thread([answer, nameless], HAIL);
+    assert.equal(stand(of, { objections: [replyName(of, nameless)] }), "objected");
+    assert.equal(stand(of, { objections: ["", "c1"] }), "answered");
   });
 
   it("answers no thread", () => {
