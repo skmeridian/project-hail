@@ -2,9 +2,12 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 
+import { fixedConfig } from "../../../src/cli/compose/configNow.js";
 import { composeHandlerDeps } from "../../../src/cli/compose/handlerDeps.js";
+import { JobModes } from "../../../src/cli/compose/jobModes.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { minimal } from "../../config/fixtures.js";
+import { MemoryLogger } from "../../fakes/logger.js";
 import { createHarness } from "../../pipeline/handlers/harness.js";
 
 it("listens for every configured command word", () => {
@@ -22,6 +25,7 @@ it("listens for every configured command word", () => {
   const { deps } = createHarness({ host: { forgeId: "main" } });
   const composed = composeHandlerDeps({
     config,
+    modes: new JobModes(config, fixedConfig(config), new MemoryLogger()),
     forges: deps.forges,
     stores: deps,
     ownership: { owner: () => Promise.resolve(null) },

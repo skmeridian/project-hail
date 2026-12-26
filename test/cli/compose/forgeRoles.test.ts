@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { optInByRole, toAuthzOptions } from "../../../src/cli/compose/access.js";
+import { fixedConfig } from "../../../src/cli/compose/configNow.js";
 import { composeHandlerDeps } from "../../../src/cli/compose/handlerDeps.js";
+import { JobModes } from "../../../src/cli/compose/jobModes.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { HandlerDeps } from "../../../src/pipeline/handlers/deps.js";
 import { minimal } from "../../config/fixtures.js";
+import { MemoryLogger } from "../../fakes/logger.js";
 import { setup } from "../../forge/github/hostSetup.js";
 import type { StubReply } from "../../forge/github/stubTransport.js";
 import { createHarness } from "../../pipeline/handlers/harness.js";
@@ -38,14 +41,16 @@ async function command(reply: StubReply, forgePermission: object, actor = CAROL)
   });
   const { deps } = harness;
   const base = minimal();
+  const config = parseConfig({
+    ...base,
+    defaults: {
+      ...(base["defaults"] as object),
+      authz: { forge_permission: forgePermission },
+    },
+  });
   composed.deps = composeHandlerDeps({
-    config: parseConfig({
-      ...base,
-      defaults: {
-        ...(base["defaults"] as object),
-        authz: { forge_permission: forgePermission },
-      },
-    }),
+    config,
+    modes: new JobModes(config, fixedConfig(config), new MemoryLogger()),
     forges: deps.forges,
     stores: deps,
     ownership: { owner: () => Promise.resolve(null) },
