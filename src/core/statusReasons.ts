@@ -152,12 +152,12 @@ const AUTHOR: Readonly<Record<string, string>> = {
   "changes-requested": "A person asked for changes in a review.",
   "checks-failed": "A required check failed.",
   "checks-other-workflow":
-    "The branch holds another version of a required check's workflow file than the default branch has now.",
+    "The branch holds another version of a required check's workflow file than the branch Hail compares it with.",
   "checks-red": "A required check failed.",
   "checks-workflow-differs":
-    "The branch holds another version of a required check's workflow file than the default branch has now.",
+    "The branch holds another version of a required check's workflow file than the branch Hail compares it with.",
   "checks-workflow-outdated":
-    "The default branch changed the workflow file of a required check. The branch needs an update.",
+    "The base branch changed the workflow file of a required check. The branch needs an update.",
   closed: "The pull request is closed.",
   "commits-not-signed": "The code host wants signed commits, and some are not signed.",
   conflict: "The branch conflicts with its base branch.",
