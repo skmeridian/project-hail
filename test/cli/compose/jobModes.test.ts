@@ -17,6 +17,7 @@ import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
+import { diffHash } from "../../../src/pipeline/handlers/reviewedBase.js";
 import { REVIEW_POST_EFFECT } from "../../../src/pipeline/handlers/reviewPost.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { minimal } from "../../config/fixtures.js";
@@ -90,7 +91,11 @@ function reviewing(first: Mode) {
   const run = (payload = {}) =>
     m.modes.pinned(createReviewHandler(deps))(w.context("run.internal-review", payload));
   const would = () => w.log.events.filter(({ name }) => name === "effect.would").length;
-  const posts = () => w.effects.get(THREAD, REVIEW_POST_EFFECT, w.head());
+  // One post for each commit and reviewed diff.
+  const posts = async () => {
+    const diff = diffHash(await w.host.prs.diff(w.pr)).slice(0, 16);
+    return w.effects.get(THREAD, REVIEW_POST_EFFECT, `${w.head()}:${diff}`);
+  };
   return { ...m, w, run, would, posts };
 }
 
