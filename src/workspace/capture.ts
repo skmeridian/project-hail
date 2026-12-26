@@ -5,6 +5,7 @@ import path from "node:path";
 import type { Clock } from "../core/types.js";
 import { assertSealed, readAgentHead } from "./agentRepo.js";
 import type { GitRunner } from "./git.js";
+import { matchesIndex, stageTree } from "./stage.js";
 import type {
   ApplyOutcome,
   ArtifactWriter,
@@ -50,15 +51,20 @@ export async function captureWork(
   const local = {
     cwd: workspace.hostDir,
     gitDir: workspace.gitDir,
-    workTree: workspace.path,
     env: { GIT_INDEX_FILE: index },
     ...(signal === undefined ? {} : { signal }),
   };
   try {
     // Starting from the real index means only changed files are hashed again.
-    await copyFile(path.join(workspace.gitDir, "index"), index).catch(() => undefined);
-    await git.run(["add", "--all"], local);
-    const tree = await git.text(["write-tree"], local);
+    const copied = await copyFile(path.join(workspace.gitDir, "index"), index).then(
+      () => true,
+      () => false,
+    );
+    if (!copied) await git.run(["read-tree", workspace.headSha], local);
+    const { after: tree } = await stageTree(git, {
+      ...local,
+      workTree: workspace.path,
+    });
     const patch = (
       await git.run(
         [
@@ -105,27 +111,29 @@ export async function applyPreservedWork(
   signal?: AbortSignal,
 ): Promise<ApplyOutcome> {
   await assertSealed(workspace.gitDir, workspace.gitDirSeal);
-  // The working tree is the current directory because `git apply` edits
-  // files relative to it; the repository is still named explicitly.
   const local = {
-    cwd: workspace.path,
+    cwd: workspace.hostDir,
     gitDir: workspace.gitDir,
-    workTree: workspace.path,
     ...(signal === undefined ? {} : { signal }),
   };
+  // The working tree is the current directory because `git apply` edits
+  // files relative to it; the repository is still named explicitly.
+  const inTree = { ...local, cwd: workspace.path, workTree: workspace.path };
   const head = await git.text(["rev-parse", "--verify", "HEAD^{commit}"], local);
   const agentHead = (await readAgentHead(workspace.path)).sha;
-  const dirty = (await git.run(["status", "--porcelain"], local)).stdout.length > 0;
-  if (head !== work.baseSha || agentHead !== work.baseSha || dirty)
-    return { kind: "base-mismatch" };
+  if (head !== work.baseSha || agentHead !== work.baseSha) return { kind: "base-mismatch" };
+  const clean =
+    (await git.test(["diff-index", "--cached", "--quiet", head, "--"], local)) &&
+    (await matchesIndex(git, inTree));
+  if (!clean) return { kind: "base-mismatch" };
   const apply = ["apply", "--whitespace=nowarn", "--binary"];
   // Any refusal, including a damaged patch, means "do not apply"; nothing was changed yet.
   const check = await git.run([...apply, "--check", "-"], {
-    ...local,
+    ...inTree,
     stdin: work.patch,
     okExitCodes: [0, 1, 128],
   });
   if (check.exitCode !== 0) return { kind: "does-not-apply" };
-  await git.run([...apply, "-"], { ...local, stdin: work.patch });
+  await git.run([...apply, "-"], { ...inTree, stdin: work.patch });
   return { kind: "applied" };
 }

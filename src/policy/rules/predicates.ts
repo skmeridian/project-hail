@@ -74,7 +74,12 @@ export function rulePredicateId(rule: RuleId): string {
   return `rule-${rule}`;
 }
 
-const SNAPSHOT_NEEDS = ["pr", "labels", "approval"] as const satisfies readonly SnapshotField[];
+const SNAPSHOT_NEEDS = [
+  "pr",
+  "labels",
+  "approval",
+  "approverRoles",
+] as const satisfies readonly SnapshotField[];
 
 type Judged =
   | { readonly kind: "met" }
@@ -125,6 +130,7 @@ function judge(
     pr,
     labels: snapshot.labels,
     approval: snapshot.approval,
+    approverRoles: snapshot.approverRoles,
     files: facts.files,
     commits: facts.commits,
   };

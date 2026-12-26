@@ -1,0 +1,9 @@
+{
+  "item": "`hail runs` and `hail log`",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/cli/runs.dbtest.ts", "test/runners/process/runProgress.test.ts"],
+  "limits": "Reads Postgres 17 and real files in tests, over invented runs. `hail log` shows only logs on the host where it is called. What an agent does is known by the tool's name, and only for agents that report their tool calls.",
+  "covers": ["command:runs", "command:log"]
+}

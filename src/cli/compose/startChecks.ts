@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import { uncheckedFixRepos } from "../../config/checks/fixChecks.js";
+import { weakestWriteEnforcement } from "../../config/checks/workerStart.js";
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
@@ -9,7 +10,7 @@ import type { SchemaStatus } from "../../core/migrate.js";
 import { JOB_NEEDS } from "../../core/types.js";
 import type { JobNeed } from "../../core/types.js";
 import { checkRootIsolation } from "../../workspace/preflight.js";
-import type { RootProbe, RunnerEnforcement } from "../../workspace/preflight.js";
+import type { RootProbe } from "../../workspace/preflight.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 
@@ -24,31 +25,6 @@ export interface IsolationOptions {
 /** The repositories this instance serves (listed, routed here, not off), by slug. */
 export function servedRepos(config: HailConfig): string[] {
   return Object.keys(config.repos).filter((slug) => routeRepo(config, slug) !== "drop");
-}
-
-const ENFORCEMENT_ORDER: readonly RunnerEnforcement[] = ["prompt-only", "tool-policy", "sandboxed"];
-
-/**
- * The weakest enforcement a role that writes a workspace (`fix`, `resolve`)
- * accepts in any served repository. A role that states none accepts anything,
- * which is the weakest answer. Null when no served repository has such a role.
- */
-export function weakestWriteEnforcement(config: HailConfig): RunnerEnforcement | null {
-  let weakest: RunnerEnforcement | null = null;
-  for (const slug of servedRepos(config)) {
-    const roles = config.repos[slug]?.roles;
-    for (const role of [roles?.fix, roles?.resolve]) {
-      if (role === undefined) continue;
-      const level = role.min_enforcement ?? "prompt-only";
-      if (
-        weakest === null ||
-        ENFORCEMENT_ORDER.indexOf(level) < ENFORCEMENT_ORDER.indexOf(weakest)
-      ) {
-        weakest = level;
-      }
-    }
-  }
-  return weakest;
 }
 
 /**
