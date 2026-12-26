@@ -122,6 +122,21 @@ describe("forgetting closed pull requests", () => {
     }
   });
 
+  it("keeps an act of unknown outcome, forgets a confirmed one, and does not come back for it", async () => {
+    const gone = await known(1, 400);
+    for (const state of ["attempted", "confirmed"]) {
+      await testDb.db.query(
+        `INSERT INTO effect (thread_key, kind, key, state, created_at)
+         VALUES ($1, 'merge', $2, $2, now() - interval '1 year')`,
+        [gone, state],
+      );
+    }
+    assert.equal(await forget(), 1);
+    const { rows } = await testDb.db.query("SELECT thread_key, state FROM effect");
+    assert.deepEqual(rows, [{ thread_key: gone, state: "attempted" }]);
+    assert.equal(await forget(), 0);
+  });
+
   it("empties one that was closed long ago, once, and touches nothing of others", async () => {
     const gone = await known(1, 181);
     const kept = [await known(2, 179), await known(3, null)];

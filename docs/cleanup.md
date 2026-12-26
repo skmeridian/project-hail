@@ -147,15 +147,18 @@ Two limits: a budget for everything under the managed directories together, and 
 | `usage_ledger`    | the budgets                                                                                                                      | age decides                              |
 | `processed_event` | webhook and polling ingest, so that a comment is taken in once                                                                   | age decides                              |
 
+**An act whose outcome Hail does not know is never deleted.** Such an `effect` row says `attempted`: the request may have reached the code host, and without the row Hail could do the same thing a second time. `hail gc` says how many of them are past the limit.
+
 ### Closed pull requests
 
 `retention.closed_pull_requests` (180 days) after Hail saw a pull request closed or merged, it forgets what it knows about it, all at once: the opt-in, the state of commands, holds that were lifted, pauses of this pull request, waits, verdicts, unused extensions, the kept commits, their patches and the decisions of shadow mode, and the records of what Hail already did, even when `retention.effects` is longer. Finished jobs, agent runs, usage, patches and audit rows go by their own settings.
 
 It is kept longer while a job for it waits, runs or ended within the last day, while an agent runs, or while a directory of it is still to be removed.
 
-Two things stay, because a pull request can be opened again after years:
+Three things stay, because a pull request can be opened again after years:
 
 - **A hold in force.** Its row keeps who placed it and why, until somebody lifts it. It is also found when the repository was renamed meanwhile.
+- **An act whose outcome Hail does not know** (`effect` in state `attempted`), so that Hail never does it a second time.
 - **What the limits count over the life of a pull request:** the rounds of each step and the commits they ran at, the working time as a sum, the number of conflict attempts, the time of the first opt-in, and the extensions that were used, without the name of who gave them. So a pull request that is opened again after years is still the same one to the limits: it goes on with the rounds and the working time it had, and the notice about a reached limit counts them as well.
 
 **A pull request that is opened again after that needs an opt-in like a new one.** Hail reads it from the code host:
