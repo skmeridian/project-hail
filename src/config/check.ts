@@ -1,6 +1,7 @@
 import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
 import { canMention } from "../util/mentions.js";
 import { looksLikeSecret } from "../util/redact.js";
+import { able, familyNotes } from "./checks/families.js";
 import { botsAsPeopleWarnings } from "./checks/botsAsPeople.js";
 import { ciRerunNotes } from "./checks/ciReruns.js";
 import { claimTestNotes } from "./checks/claimTests.js";
@@ -53,10 +54,23 @@ export interface ConfigCheck {
   readonly notes: readonly ConfigIssue[];
   /** Which stages run for each repository and who merges, in file order. Empty unless `ok`. */
   readonly stages: readonly StageSummary[];
+  /** Per repository, by slug: which agents take which role, one line per role. Empty unless `ok`. */
+  readonly agents: Readonly<Record<string, readonly string[]>>;
   /** The installation-wide settings with every default applied. Empty unless `ok`. */
   readonly installation: readonly EffectiveSetting[];
   /** Per repository, by slug: its settings with defaults and overrides applied. Empty unless `ok`. */
   readonly effective: Readonly<Record<string, readonly EffectiveSetting[]>>;
+}
+
+/**
+ * Who works on each repository. Built by the caller, because assignment is
+ * not this module's to know.
+ */
+export interface AgentStaffing {
+  /** Per repository, by slug: one line per role. */
+  readonly agents: Readonly<Record<string, readonly string[]>>;
+  readonly warnings: readonly ConfigIssue[];
+  readonly notes: readonly ConfigIssue[];
 }
 
 /** Printed in place of the value of a secret-like setting. */
@@ -222,15 +236,6 @@ function reviewStageFindings(config: HailConfig): {
   return { warnings, notes };
 }
 
-/** The agents that may end up in a seat: its own, or only the pinned one, and its failover. */
-function able(seat: {
-  readonly agents: readonly string[];
-  readonly failover: readonly string[];
-  readonly pinned?: string | undefined;
-}): string[] {
-  return [...(seat.pinned === undefined ? seat.agents : [seat.pinned]), ...seat.failover];
-}
-
 /**
  * One warning per repository and external reviewer that is an agent, when its
  * `require` rules can bar every agent it has. Hail then says the review is
@@ -280,36 +285,6 @@ function agentReviewerWarnings(config: HailConfig): ConfigIssue[] {
 }
 
 /**
- * One warning per repository whose review would stop after a fix because the
- * only agents that may review are also the ones that fix.
- *
- * `review.distinct_from_fixer: require` keeps an agent from reviewing its own change,
- * so for every agent that may fix there must be another that may review.
- */
-function selfReviewWarnings(config: HailConfig): ConfigIssue[] {
-  const warnings: ConfigIssue[] = [];
-  for (const repo of Object.values(config.repos)) {
-    const { review, fix } = repo.roles;
-    if (repo.mode === "off" || !repo.fix.enabled || repo.review.distinct_from_fixer !== "require") {
-      continue;
-    }
-    if (reviewStagesOf(repo).internal === "off" || review === undefined || fix === undefined) {
-      continue;
-    }
-    const stuck = [...new Set(able(fix))].filter((id) => able(review).every((one) => one === id));
-    if (stuck.length === 0) continue;
-    warnings.push({
-      path: formatPath(["repos", repo.slug, "review", "distinct_from_fixer"]),
-      message:
-        `is require, and ${stuck.join(", ")} is the only agent that may review what it fixed: ` +
-        "every review after such a fix stops with a notice. Add a second agent to roles.review " +
-        "(agents or failover), or set this to prefer to accept a review by the change's own author when there is no other",
-    });
-  }
-  return warnings;
-}
-
-/**
  * The logic of `hail config check`: validates a configuration exactly as the
  * loader does (unknown keys are refused) and, when it loads, reports the
  * effective value of every setting per repository. Pure: text or plain data
@@ -320,8 +295,13 @@ function selfReviewWarnings(config: HailConfig): ConfigIssue[] {
  * only as present.
  *
  * @param source the YAML text of the configuration, or the same document as plain data
+ * @param staffing reads who works on each repository from the loaded configuration; it must be pure.
+ *   Left out, the report says nothing about them.
  */
-export function checkConfig(source: unknown): ConfigCheck {
+export function checkConfig(
+  source: unknown,
+  staffing: (config: HailConfig) => AgentStaffing = () => ({ agents: {}, warnings: [], notes: [] }),
+): ConfigCheck {
   let config: HailConfig;
   try {
     config = parseConfig(typeof source === "string" ? readYaml(source) : source);
@@ -334,17 +314,19 @@ export function checkConfig(source: unknown): ConfigCheck {
       warnings: [],
       notes: [],
       stages: [],
+      agents: {},
       installation: [],
       effective: {},
     };
   }
   const { repos, ...installation } = config;
   const stageFindings = reviewStageFindings(config);
+  const staff = staffing(config);
   const checkFindings = noRequiredCheckFindings(config);
   const warnings = [
     ...secretWarnings(config),
     ...stageFindings.warnings,
-    ...selfReviewWarnings(config),
+    ...staff.warnings,
     ...agentReviewerWarnings(config),
     ...noPassWarnings(config),
     ...checkFindings.warnings,
@@ -384,8 +366,11 @@ export function checkConfig(source: unknown): ConfigCheck {
       ...sharedWordNotes(config),
       ...readTokenNotes(config),
       ...geminiSettingsNotes(config),
+      ...familyNotes(config),
+      ...staff.notes,
     ],
     stages: Object.values(repos).map(stagesOf),
+    agents: staff.agents,
     installation: flattenSettings(installation),
     effective: Object.fromEntries(
       Object.entries(repos).map(([slug, repo]) => [slug, flattenSettings(repo)]),
@@ -395,7 +380,7 @@ export function checkConfig(source: unknown): ConfigCheck {
 
 /**
  * The text `hail config check` prints: problems, warnings and notes, then
- * the stages of each repository, then one block of `path = value` lines for the installation and for each
+ * the stages, the agents of each repository, then one block of `path = value` lines for the installation and for each
  * repository. Lines end with `\n` only.
  */
 export function formatConfigCheck(check: ConfigCheck): string {
@@ -415,6 +400,9 @@ export function formatConfigCheck(check: ConfigCheck): string {
     for (const setting of settings) lines.push(`  ${setting.path} = ${setting.value}`);
   };
   if (check.ok) lines.push("", "stages:", ...formatStages(check.stages));
+  for (const [slug, roles] of Object.entries(check.agents)) {
+    if (roles.length > 0) lines.push("", `agents of ${slug}:`, ...roles.map((role) => `  ${role}`));
+  }
   if (check.ok) block("installation", check.installation);
   for (const [slug, settings] of Object.entries(check.effective)) block(`repo ${slug}`, settings);
   return `${lines.join("\n")}\n`;

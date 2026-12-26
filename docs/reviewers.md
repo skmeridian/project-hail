@@ -11,7 +11,7 @@ An external reviewer gives a second opinion on a pull request, from outside Hail
 | An agent that Hail runs itself as the external reviewer | Written and unit-tested; not connected. The settings load, and a worker refuses to start with them |
 | Taking turns between reviewers                          | Connected to the worker; shadow mode only                                                          |
 | Agents taking turns inside one reviewer                 | Written and unit-tested; not connected. The settings load                                          |
-| Requiring a different agent than the fixer's            | Settings load, for a reviewer that is an agent. By vendor: planned                                 |
+| Requiring a different agent than the fixer's            | Settings load, for a reviewer that is an agent. Vendors are only compared by `hail config check`   |
 
 ## Is it worth having?
 
@@ -220,6 +220,8 @@ In every mode, findings from one reviewer block the merge. Without rotation, eve
 - Only a verdict uses up a turn. When the reviewer does not answer, Hail stops with a notice and does not move on to the next one.
 - Do not combine turns with a service that reviews every push. It runs and costs every time, and its verdict counts only when it is its turn.
 
+**Different vendors.** A reviewer whose model is related to the fixer's tends to miss the same things. Hail cannot see which model a hosted service runs, and does not guess. Write it down with `family`, on agents and on reviewers, in any words you like (`family: acme`). `hail config check` then notes when a reviewer and the fixer share a family, or that it cannot tell because one is missing. It is information only and changes nobody's turn.
+
 ### 4. Choose `required` or `advisory`
 
 This is `review.external`.
@@ -280,7 +282,16 @@ reviewers:
 | `distinct_from_fixer`                                      | `require`      | An agent never reviews its own fix. If no other agent can run, there is no review, and that is never a pass. `prefer` allows it as a last resort, but only while the external review is `advisory`: a pass that counts for a merge never comes from the author. |
 | `distinct_from_reviewer`                                   | `prefer`       | Avoids the agent that did the internal review of the same commit, and logs when it cannot. Use `require` if the second opinion is only worth having from someone else.                                                                                          |
 
-**A commit whose author Hail does not know gets no review under `distinct_from_fixer: require`.** Hail records the agent behind each fix it pushes. For every other commit it needs evidence that a person pushed it, and nothing supplies that yet. So for now only commits by Hail's own fixer can pass such a review. In an `advisory` stage, `prefer` lets the others be reviewed too, and the log says that the author is not known.
+**How Hail knows who wrote a change.** Hail records the agent behind every push before it sends it. Before an agent reviews, Hail looks at every commit of the pull request, not only the last one:
+
+- Every agent with a recorded push in the pull request is an author and does not review it. That also holds after a rebase or a squash.
+- If no agent of Hail's wrote any of it, the review may run. This is the case for a pull request a person opened.
+- A branch update by Hail has no author of its own.
+- If it cannot be shown either way, there is no review under `distinct_from_fixer: require`, and the notice says so. In an `advisory` stage, `prefer` lets the review run, and the log says why the authors are not known. It happens when the commit list is incomplete (GitHub lists at most 250 commits), when nobody knows whether a push arrived, when a commit by Hail's own account has no record, or when the code host's adapter cannot list commits. Only the GitHub adapter can today.
+
+**What this cannot see.** Hail knows only its own agents. If somebody runs an agent by hand and pushes the result, Hail sees a commit that is not its own. The same agent may then review its own work. So "not by Hail" never means "by a person", and Hail does not say so anywhere.
+
+Give Hail an account of its own. If it shares a person's account, that person's commits look like Hail's without a record, and get no review.
 
 With both rules on `require` you need at least three agents in all: one that fixes, one that reviews and one for the second opinion. `hail config check` warns when the rules can leave a reviewer with nobody.
 
@@ -487,7 +498,7 @@ A named check at the head commit acting as a reviewer. `createStatusCheckReviewe
 
 The host runs a local agent read-only and records its validated result as an `AgentReviewRecord`, which reaches the reviewer through `PrActivity.agentReviews`. This module only judges the record: the newest one for this reviewer and head decides, and no record is no verdict. The run is the `run.external-agent` job (`src/pipeline/handlers/externalAgent.ts`); its result is stored once per reviewer, head and attempt. In the configuration file this reviewer is `type: agent`; `distinct_from_fixer: require` becomes `independence: different-runner`, and the other values become `allow`, because the choice of the agent then already honoured the preference. **No worker runs the job yet**, and `buildReviewer` refuses an `agent` reviewer unless the host supplies a launcher.
 
-**Independence.** `independence` is `different-runner` (the default) or `allow`. Under `different-runner` the review must be run by a runner other than the one that wrote the head commit; otherwise an agent could approve its own fix. Every record names the reviewing runner and states who wrote the head commit: a named runner (Hail pushed the head and that runner's fixer wrote it), `human` (the host has evidence that a person's account pushed the head), or `unknown`. The verdict carries the rule, the reviewing runner and that author. The verdict is `unavailable` (never a pass, not asked again, and in a chain that member is out of the running) when the same runner reviewed, when the record does not name its runner, when the author is `unknown` or missing, or when the host reports that it had no other runner. A head for which Hail has no record of a fixer is `unknown`, because a branch update or an unrecorded agent looks the same. Nothing is inferred from an absent value: only an explicit `human`, or a different named runner, is independence. `allow` lets the same runner review its own change and has to be written explicitly.
+**Independence.** `independence` is `different-runner` (the default) or `allow`. Under `different-runner` the review must be run by a runner other than those that wrote the change; otherwise an agent could approve its own fix. Every record names the reviewing runner and states who wrote the change: a named runner (that runner's fixer wrote some of it), `not-hail` (the host looked at every commit and none is by an agent of Hail's), or `unknown`. The verdict carries the rule, the reviewing runner and that author. The verdict is `unavailable` (never a pass, not asked again, and in a chain that member is out of the running) when the same runner reviewed, when the record does not name its runner, when the author is `unknown` or missing, or when the host reports that it had no other runner. Nothing is inferred from an absent value: only an explicit `not-hail`, or a different named runner, is independence. `allow` lets the same runner review its own change and has to be written explicitly.
 
 ### Writing a definition
 

@@ -146,6 +146,15 @@ export interface EffectLedger extends EffectStore {
   /** Reads one effect, or null when the key was never reserved. */
   get(threadKey: string, kind: string, key: string): Promise<EffectRecord | null>;
   /**
+   * The effects of one kind, in no particular order: all of one thread, or
+   * those with one of the given keys in any thread (a commit can be in more
+   * than one pull request).
+   */
+  list(
+    kind: string,
+    where: { readonly threadKey: string } | { readonly keys: readonly string[] },
+  ): Promise<EffectRecord[]>;
+  /**
    * Reserves the key. @returns `reserved: true` when this caller now holds it,
    * otherwise the existing record so the caller can probe instead of writing.
    */
