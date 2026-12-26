@@ -5,11 +5,13 @@ import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import { TransientError } from "../../../src/core/types.js";
 import {
   authorsOf,
+  FIX_AUTHOR_EFFECT,
   RESOLVE_PUSH_EFFECT,
   startOfOwnPush,
   UPDATE_PUSH_EFFECT,
 } from "../../../src/pipeline/handlers/fixAuthor.js";
 import type { FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
+import { headAuthors } from "../../../src/pipeline/handlers/headAuthors.js";
 import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import {
   createResolveConflictHandler,
@@ -416,6 +418,31 @@ test("a push of unknown outcome keeps the try open until the commit is seen", as
   assert.deepEqual(counted(), ["started", "settled"]);
   assert.deepEqual(await w.steps.byHead(THREAD, CLEAN_UPDATE_STEP), {});
   assert.equal(w.agents.calls.length, 1);
+});
+
+test("the resolver is an author beside the fixer, and unknown only while its push is", async (t) => {
+  const cases: readonly (readonly [string, FixPushOutcome | null, string, string[]])[] = [
+    ["arrived", null, "runners", ["beta", "alpha"]],
+    ["unknown", { kind: "unknown" }, "unknown", ["beta", "alpha"]],
+    ["refused", { kind: "head-moved", remoteHead: "d".repeat(40) }, "runners", ["beta"]],
+  ];
+  for (const [name, push, kind, runners] of cases) {
+    await t.test(name, async () => {
+      const { w, ports, run } = conflicting();
+      await w.harness.threads.ensure(THREAD, w.pr.repo.slug, w.pr.number);
+      const fixed = { runners: ["beta"], startHead: "c".repeat(40) };
+      await w.effects.confirm(THREAD, FIX_AUTHOR_EFFECT, w.head(), fixed);
+      w.agents.script(settled);
+      ports.pushOutcome = push;
+      await run().catch((error: unknown) => {
+        assert.ok(error instanceof TransientError);
+      });
+      const scope = { host: w.host, repo: w.pr.repo };
+      const wrote = await headAuthors(agentStepDeps(w.deps), scope, THREAD, w.pull());
+      assert.equal(wrote.kind, kind);
+      assert.deepEqual([...wrote.runners].sort(), [...runners].sort());
+    });
+  }
 });
 
 test("consent withdrawn while the agent ran stops the push", async () => {
