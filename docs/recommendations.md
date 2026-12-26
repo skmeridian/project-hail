@@ -116,7 +116,7 @@ Most conflicts come from a few shared files: lockfiles, shared configuration fil
 - **Split by module, not by step.** One pull request changes one part of the code.
 - **Put new work in new files.** Keep the edit to a shared file to one line.
 - **Stop sharing the file at all where you can.** One small changelog file per pull request replaces a changelog everyone edits. The optional `changelog-fragment-required` [rule](rules.md) can enforce it; set its `paths` to the fragment folder only, because by default an edit to the shared file counts too.
-- **Regenerate lockfiles; never merge them as text** (`sync.lockfiles`). A text merge can produce a lockfile that looks right and is not.
+- **Regenerate lockfiles; never merge them as text** (`sync.lockfiles`). A text merge can produce a lockfile that looks right and is not. The setting has no effect yet: do it yourself until Hail updates branches.
 - **Order the ones that must overlap.** Finish and merge the first, then opt in the second. The same goes for a pull request built on top of another: hold it until its parent has merged.
 - **Reserve numbers early,** for example for migrations.
 - **Bring in the base branch before a review, not after it.** Otherwise the review is spent on a commit that is about to change.
@@ -180,7 +180,7 @@ Complete files. For a first trial take `single-developer.yaml`: a worker starts 
 | ------------------------------------------------------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [single-developer.yaml](../examples/single-developer.yaml)   | One person, one machine          | Polls, so it needs no public address. Two agent jobs at most. Internal review only, because you read and merge everything yourself.                                     |
 | [small-team.yaml](../examples/small-team.yaml)               | A few people, a few repositories | Two agents that can stand in for each other. An external reviewer that only advises at first. Contributors may ask for a review or a fix; maintainers opt in and merge. |
-| [busy-repository.yaml](../examples/busy-repository.yaml)     | Many pull requests in one place  | Built against conflicts: a merge queue, regenerated lockfiles and changelog fragments. Both reviews are required, because Hail merges.                                  |
+| [busy-repository.yaml](../examples/busy-repository.yaml)     | Many pull requests in one place  | Built against conflicts: a merge queue and changelog fragments. Both reviews are required, because Hail merges.                                                         |
 | [many-repositories.yaml](../examples/many-repositories.yaml) | One installation, many projects  | Strict shared defaults with small overrides. A daily budget for each repository, so that one cannot use up the allowance. New repositories start in shadow.             |
 
 ## Mistakes to avoid
