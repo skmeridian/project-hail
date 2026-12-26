@@ -24,6 +24,7 @@ import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import { comparedBase, readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
+import { readMergeability } from "./baseDrift.js";
 import { seated } from "./externalSeat.js";
 import { afterMove, baseMove } from "./baseMoved.js";
 import { baseChange } from "./baseSeen.js";
@@ -142,6 +143,11 @@ export interface GateFactSources {
    * the commits. False saves reading them. Absent: true.
    */
   rulesRead?(repo: RepoRef, need: "files" | "commits"): boolean;
+  /**
+   * Whether a merge in the repository needs a branch that contains the latest
+   * commit of its base. False saves asking the code host. Absent: true.
+   */
+  needsUpToDate?(repo: RepoRef): boolean;
   /** The branches Hail merges into besides the default branch, by exact name. */
   baseBranches(repo: RepoRef): readonly string[];
   /** Stable account ids whose reply answers a review thread. */
@@ -381,7 +387,7 @@ export async function readGateFacts(
         const starting = await requestsThatStart(deps, scope, threadKey, pull);
         return { requests, startsFixer: starting.length > 0 };
       }),
-      attempt(() => host.prs.mergeability(ref)),
+      attempt(() => readMergeability(host, pull, facts.needsUpToDate?.(repo) ?? true)),
       attempt(async () => {
         const compared = comparedBase(pull.baseBranch, facts.baseBranches(repo));
         return currentChecks(await host.checks.atCommit(repo, head, compared), head);

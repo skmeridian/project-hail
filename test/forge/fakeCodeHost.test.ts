@@ -259,7 +259,6 @@ describe("FakeCodeHost forge behaviour", () => {
       draft: true,
       inMergeQueue: false,
       conflicts: "none",
-      behindBase: false,
       hostVerdict: "clean",
     });
     await host.need("mergeQueue").enqueue(pr.ref, pr.headSha);
