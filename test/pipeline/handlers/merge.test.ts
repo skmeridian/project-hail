@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Job } from "../../../src/core/types.js";
+import { TransientError } from "../../../src/core/types.js";
+import type { Job, Lease } from "../../../src/core/types.js";
 import { RateLimited } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
@@ -26,6 +27,8 @@ import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
 const MINUTE = 60_000;
+/** The claim of the next holder. */
+const B: Lease = { jobId: "1", workerId: "host-b:1:g1", attempt: 1, token: "t" };
 
 interface Scene {
   readonly h: StageHarness;
@@ -703,34 +706,135 @@ describe("run.merge handler: the merge executor", () => {
       const s = scene();
       const { store, effects } = s.h;
       const mark = effects.markAttempted.bind(effects);
+      const beat = store.heartbeat.bind(store);
       effects.markAttempted = async (...args) => {
         const marked = await mark(...args);
-        if (args[1] === MERGE_EFFECT) store.heartbeat = () => Promise.resolve(false);
+        if (args[1] === MERGE_EFFECT) {
+          store.heartbeat = () => Promise.resolve(false);
+          effects.leaseLost = true;
+        }
         return marked;
       };
       await s.merge();
       assert.equal(s.sent("prs.merge"), 0);
-      assert.equal((await s.row())?.state, "attempted", "the next holder settles it by reading");
+      assert.equal((await s.row())?.state, "attempted", "this worker may not write any more");
       assert.ok(s.h.events().includes("job.lease-lost"), s.h.events().join(" "));
       assert.ok(!s.h.events().some((name) => name.startsWith("merge.")), s.h.events().join(" "));
+
+      Object.assign(effects, { markAttempted: mark, leaseLost: false });
+      store.heartbeat = beat;
+      s.h.clock.advance(10 * MINUTE);
+      assert.equal((await store.reap(300)).requeued.length, 1);
+      assert.equal((await s.merge()).job.outcome?.reason, "merged", "the next holder sends it");
+      assert.equal(s.sent("prs.merge"), 1);
+      assert.ok(s.h.events().includes("merge.attempt-taken-back"));
     });
 
-    it("live: an unreadable lease at the merge sends nothing and settles nothing in this run", async () => {
+    for (const [ending, stop] of [
+      ["is stopped", (s: Scene) => void (s.h.world.killSwitch = true)],
+      ["cannot be read", (s: Scene) => s.h.host.fail("prs.get", "transient", { times: 1 })],
+      ["finds shadow mode", (s: Scene) => void (s.h.mode = "shadow")],
+    ] as const) {
+      it(`live: a job that lost its claim while its last look ${ending} leaves the next holder's request alone`, async () => {
+        const s = scene();
+        const { effects } = s.h;
+        const mark = effects.markAttempted.bind(effects);
+        const release = effects.release.bind(effects);
+        effects.markAttempted = async (...args) => {
+          const marked = await mark(...args);
+          if (args[1] === MERGE_EFFECT) stop(s);
+          return marked;
+        };
+        let taken = 0;
+        effects.release = async (...args) => {
+          if (args[1] === MERGE_EFFECT && taken === 0) {
+            taken += 1;
+            // Now the next holder has taken the row back, made its own attempt and sent it.
+            await effects.takeBackNeverLeft(s.key, MERGE_EFFECT, s.pr.headSha, B);
+            await effects.reserve(s.key, MERGE_EFFECT, s.pr.headSha, s.pr.headSha);
+            await mark(s.key, MERGE_EFFECT, s.pr.headSha, B, true);
+            await effects.markLeaving(s.key, MERGE_EFFECT, s.pr.headSha, B);
+            effects.leaseLost = true;
+          }
+          return release(...args);
+        };
+        await s.merge();
+        assert.equal(taken, 1, "it came to give its attempt back");
+        assert.deepEqual(
+          (await s.row())?.detail,
+          { left: true },
+          "the row of the next holder stays",
+        );
+
+        Object.assign(effects, { markAttempted: mark, release, leaseLost: false });
+        Object.assign(s.h, { mode: "live" });
+        s.h.world.killSwitch = false;
+        s.h.clock.advance(10 * MINUTE);
+        await s.h.store.reap(300);
+        for (let n = 0; n < 4; n += 1) await s.merge();
+        assert.equal(s.sent("prs.merge"), 0, "the one request is that of the next holder");
+      });
+    }
+
+    for (const [when, says] of [
+      ["the mark is written, before the request", true],
+      ["the attempt, by a version that writes no mark", false],
+    ] as const) {
+      it(`live: after a crash when ${when}, nothing is sent a second time`, async () => {
+        const s = scene();
+        const { effects } = s.h;
+        await effects.reserve(s.key, MERGE_EFFECT, s.pr.headSha, s.pr.headSha);
+        const lease = B;
+        await effects.markAttempted(s.key, MERGE_EFFECT, s.pr.headSha, lease, says);
+        if (says) await effects.markLeaving(s.key, MERGE_EFFECT, s.pr.headSha, lease);
+        for (let n = 0; n < 5; n += 1) await s.merge();
+        assert.equal(s.sent("prs.merge"), 0);
+        assert.equal((await s.row())?.state, "attempted", "settled by reading only");
+      });
+    }
+
+    it("live: sends nothing when it cannot be recorded that the request leaves", async () => {
       const s = scene();
-      const { store, effects } = s.h;
-      const mark = effects.markAttempted.bind(effects);
-      effects.markAttempted = async (...args) => {
-        const marked = await mark(...args);
-        if (args[1] === MERGE_EFFECT) {
-          store.heartbeat = () => Promise.reject(new Error("the database is away"));
-        }
-        return marked;
-      };
-      const { job } = await s.merge();
-      assert.equal(job.state, "queued");
-      assert.equal(s.sent("prs.merge"), 0);
-      assert.equal((await s.row())?.state, "attempted");
+      const { effects } = s.h;
+      const leaving = effects.markLeaving.bind(effects);
+      effects.markLeaving = () => Promise.reject(new TransientError("the database is away"));
+      assert.equal((await s.merge()).job.state, "queued");
+      assert.deepEqual([s.sent("prs.merge"), await s.row()], [0, null]);
+      effects.markLeaving = leaving;
+      assert.equal((await s.merge()).job.outcome?.reason, "merged");
+      assert.equal(s.sent("prs.merge"), 1);
     });
+
+    for (const [back, left] of [
+      ["is back at once", undefined],
+      ["stays away", "attempted"],
+    ] as const) {
+      it(`live: an unreadable lease at the merge sends nothing, and the database ${back}`, async () => {
+        const s = scene();
+        const { store, effects } = s.h;
+        const away = () => Promise.reject(new Error("the database is away"));
+        const mark = effects.markAttempted.bind(effects);
+        const release = effects.release.bind(effects);
+        const beat = store.heartbeat.bind(store);
+        effects.markAttempted = async (...args) => {
+          const marked = await mark(...args);
+          if (args[1] === MERGE_EFFECT) {
+            store.heartbeat = away;
+            if (left !== undefined) effects.release = away;
+          }
+          return marked;
+        };
+        const { job } = await s.merge();
+        assert.equal(job.state, "queued");
+        assert.equal(s.sent("prs.merge"), 0);
+        assert.equal((await s.row())?.state, left, "taken back only while the job is still ours");
+
+        Object.assign(effects, { markAttempted: mark, release });
+        store.heartbeat = beat;
+        assert.equal((await s.merge()).job.outcome?.reason, "merged");
+        assert.equal(s.sent("prs.merge"), 1);
+      });
+    }
 
     it("shadow: a lost lease sends nothing", async () => {
       const s = scene();

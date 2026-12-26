@@ -140,6 +140,8 @@ test("an update that meets a conflict hands it to the resolver step, which ends 
   const [handedOver, told] = outcomes;
   assert.ok(handedOver !== undefined && told !== undefined);
   assert.deepEqual(followUpKinds(handedOver), ["run.resolve-conflict"]);
+  const [job] = handedOver.followUps ?? [];
+  assert.deepEqual(job?.payload, { headSha: met.head(), conflictMet: true });
   assert.deepEqual(followUpKinds(told), ["run.notice"]);
   assert.equal(told.reason, "not-configured");
   assert.match(JSON.stringify(notices(told)[0]), /settle the conflict and push/u);

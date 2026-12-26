@@ -29,6 +29,7 @@ import { FakeClock } from "../../fakes/clock.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryEffectLedger } from "../../fakes/handlerStores.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { MemoryMergeLine } from "../../fakes/memoryMergeLine.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
 import { passingInputs } from "../../pipeline/gate/fixtures.js";
 import { snapshot } from "../../policy/fixtures.js";
@@ -65,6 +66,7 @@ function step(
   return composeGateStep({
     ...{ config, forges, db: {} as Db, clock: new FakeClock(), log: new MemoryLogger() },
     ...{ scans, runtimeConfig, registry, effects, reviewerTemplate: "PROMPT" },
+    mergeLine: new MemoryMergeLine(new FakeClock()),
   });
 }
 
@@ -133,6 +135,15 @@ describe("checksInputOf", () => {
   const verdict = (repo: Raw, runs: Parameters<typeof checksInputOf>[2]) =>
     checksInputOf(repoOf(configured(repo)), pull(), runs);
   const bound = { checks: { required: [{ name: "build", source: "15368" }] } };
+
+  it("says when a required check waits for a person, and nothing about one that is not required", () => {
+    const at = { headSha: HEAD, sourceId: "15368" };
+    const held = { ...at, name: "build", status: "queued", awaitsPerson: true } as const;
+    const answer = verdict(bound, { ok: true, value: [held] });
+    assert.deepEqual([answer.verdict, answer.awaitsPerson], ["pending", true]);
+    const other = verdict(bound, { ok: true, value: [run(), { ...held, name: "deploy" }] });
+    assert.deepEqual([other.verdict, other.awaitsPerson], ["green", undefined]);
+  });
 
   it("is green only for a passing result at this head from the bound producer", () => {
     assert.equal(verdict(bound, { ok: true, value: [run()] }).verdict, "green");
@@ -225,6 +236,33 @@ describe("composeGateStep", () => {
     const unlisted = { forgeId: "main", slug: "octo-org/other" };
     assert.throws(() => gateFor(unlisted, rules), GatePartUnavailableError);
     assert.throws(() => gateFor({ ...REPO, forgeId: "other" }, rules), GatePartUnavailableError);
+  });
+
+  it("lets those that share a file take turns, for an hour, unless the repository says otherwise", () => {
+    const orderOf = (queue?: Raw) => {
+      const { gateFor, mergeLine } = step(configured(queue === undefined ? {} : { queue }));
+      assert.ok(mergeLine !== undefined);
+      const order = gateFor(REPO, { head: "", files: null, commits: null } as never)?.order;
+      const ignored = ["CHANGELOG.md", "docs/CHANGELOG.md", "a.ts"].map((path) =>
+        order?.ignores(path),
+      );
+      return [order?.order, order?.maxWaitMs, ignored];
+    };
+    assert.deepEqual(orderOf(), ["overlap", 3_600_000, [false, false, false]]);
+    const own = { conflict_order: "serial", conflict_wait: "20m" };
+    assert.deepEqual(orderOf({ ...own, conflict_ignore: ["CHANGELOG.md"] }), [
+      ...["serial", 1_200_000],
+      [true, true, false],
+    ]);
+  });
+
+  it("takes no turn shorter than a minute, and says how to switch the order off", () => {
+    const waits = (conflict_wait: string) => () => configured({ queue: { conflict_wait } });
+    for (const short of ["1ms", "59s", "59999ms"]) {
+      assert.throws(waits(short), /conflict_wait.*at least 1m.*conflict_order: off/su, short);
+    }
+    assert.throws(waits("0s"), /conflict_wait/u);
+    for (const enough of ["60s", "1m"]) assert.doesNotThrow(waits(enough));
   });
 
   it("puts the optional rules and the required approvals in the gate, after what is always on", () => {

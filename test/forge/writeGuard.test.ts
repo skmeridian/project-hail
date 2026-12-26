@@ -11,6 +11,7 @@ import {
   isShadowed,
   leaveQueueAfterStop,
   onceWhenLive,
+  sendWhenLive,
   writeModeOf,
 } from "../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../src/forge/writeGuard.js";
@@ -282,6 +283,84 @@ describe("onceWhenLive", () => {
     const other = { ...effect, key: "stop:def" };
     assert.equal((await onceWhenLive(target, other, post, options)).ran, true);
     assert.equal((await effects.get(other.threadKey, other.kind, other.key))?.state, "confirmed");
+  });
+
+  it("takes back an attempt that a check stopped before anything left, while the job is ours", async () => {
+    const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
+    for (const [requests, held, state] of [
+      [0, true, undefined],
+      [0, false, "attempted"],
+      [1, true, "attempted"],
+    ] as const) {
+      const { host, world } = setup(() => "live");
+      const clock = { now: () => new Date("2026-03-01T00:00:00Z") };
+      let holds = true;
+      const effects = new MemoryEffectLedger(clock, () => holds);
+      let asked = 0;
+      const check = (leaving: boolean): Promise<void> => {
+        if (!leaving || (asked += 1) <= requests) return Promise.resolve();
+        holds = held;
+        return Promise.reject(new LeaseLostError());
+      };
+      const write = async (): Promise<void> => {
+        for (let n = 0; n < 2; n += 1) await host.comments.post({ kind: "pr", ...world.pr }, "x");
+      };
+      const target = { host, repo: world.repo, effects };
+      await assert.rejects(
+        withSendCheck(check, () => onceWhenLive(target, effect, write, { lease })),
+        LeaseLostError,
+      );
+      const row = await effects.get(effect.threadKey, effect.kind, effect.key);
+      assert.equal(row?.state, state);
+    }
+  });
+
+  it("takes back an attempt when any error came before its first request", async () => {
+    const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
+    const { fake, host, world } = setup(() => "live");
+    const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+    const target = { host, repo: world.repo, effects };
+    let broken = true;
+    const write = async (): Promise<unknown> => {
+      if (broken) throw new TransientError("the state could not be read");
+      return host.comments.post({ kind: "pr", ...world.pr }, "x");
+    };
+    await assert.rejects(onceWhenLive(target, effect, write, { lease }), TransientError);
+    assert.equal(await effects.get(effect.threadKey, effect.kind, effect.key), null);
+    broken = false;
+    assert.equal((await onceWhenLive(target, effect, write, { lease })).ran, true);
+    assert.equal(fake.writes().length, 1, "sent once, without a read to settle anything");
+  });
+
+  it("counts a push as sent, and asks for it at the last moment", async () => {
+    const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
+    // The check that fails: the one of the push itself, or that of the comment after it.
+    for (const [failing, pushes, state] of [
+      [1, 0, undefined],
+      [2, 1, "attempted"],
+    ] as const) {
+      const { fake, host, world } = setup(() => "live");
+      const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+      let asked = 0;
+      const check = (leaving: boolean): Promise<void> =>
+        leaving && (asked += 1) === failing
+          ? Promise.reject(new LeaseLostError())
+          : Promise.resolve();
+      let pushed = 0;
+      const push = { op: "git.push", target: "octo-org/widgets@feature/x", detail: {} };
+      const write = async (): Promise<void> => {
+        await sendWhenLive(host, world.repo, push, () => Promise.resolve((pushed += 1)));
+        await host.comments.post({ kind: "pr", ...world.pr }, "x");
+      };
+      const target = { host, repo: world.repo, effects };
+      await assert.rejects(
+        withSendCheck(check, () => onceWhenLive(target, effect, write, { lease })),
+        LeaseLostError,
+      );
+      assert.deepEqual([pushed, fake.writes().length], [pushes, 0]);
+      const row = await effects.get(effect.threadKey, effect.kind, effect.key);
+      assert.equal(row?.state, state, "taken back only when nothing left");
+    }
   });
 
   it("a live attempt of unknown outcome found in shadow is settled by a read, never made a shadow row", async () => {

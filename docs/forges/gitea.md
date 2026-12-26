@@ -167,7 +167,7 @@ Both references list a `head_commit_id` field on the merge body, but neither des
 
 1. The pull request is re-read immediately before the call; a head other than the expected commit is `head_moved` and nothing is sent. A pull request that is not open (closed, or already merged) is `not_mergeable` and nothing is sent.
 2. The merge is sent with `head_commit_id` set to the expected commit.
-3. The pull request is re-read after the call, whether it succeeded or failed. Merged at the expected commit is success; any other head is `head_moved`; a `405` or `409` with the head unchanged is `not_mergeable`. A successful call that leaves the pull request open is reported as a transient error, never as a merge.
+3. The pull request is re-read after the call, whether it succeeded or failed. Merged at the expected commit is success; any other head is `head_moved`; a `405` or `409` with the head unchanged is `not_mergeable`. A successful call that leaves the pull request open is reported as a transient error, never as a merge. An error of that read never counts as the answer to the merge: the outcome stays unknown, and the merge step reads the pull request again.
 
 A failed or cut-off merge call is settled by reading, never by sending the merge again. This is why the capability is declared `emulated`.
 

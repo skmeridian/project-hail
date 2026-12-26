@@ -46,6 +46,26 @@ export function checkReviewerChain(chain: ReviewerChain): string | null {
   return null;
 }
 
+/** How many approvals the rule of a valid chain asks for. */
+function neededOf(chain: ReviewerChain): number {
+  if (chain.mode === "quorum") return chain.quorum;
+  return chain.mode === "all" ? chain.reviewers.length : 1;
+}
+
+/**
+ * Whether the rule can no longer be met in the usual time: too few members
+ * have approved `head` or can still answer within their silence limit. One
+ * that is past it, or says that it cannot review now, may be asked again and
+ * answer later, so the chain still waits; it is only late. Pure.
+ */
+export function isLate(chain: ReviewerChain, members: readonly MemberState[], head: Sha): boolean {
+  const inTime = members.filter(({ verdict, silent }) => {
+    if (verdict.kind === "approved" && verdict.at === head) return true;
+    return !silent && verdict.kind !== "declined" && verdict.kind !== "unavailable";
+  });
+  return inTime.length < neededOf(chain);
+}
+
 /**
  * Combines the members' verdicts for `head` into one answer. Pure.
  *
@@ -67,9 +87,7 @@ export function evaluateChain(
   const invalid = checkReviewerChain(chain);
   if (invalid !== null) return { kind: "stalled", reason: invalid };
   const ids = chain.reviewers;
-  let needed = 1;
-  if (chain.mode === "all") needed = ids.length;
-  else if (chain.mode === "quorum") needed = chain.quorum;
+  const needed = neededOf(chain);
 
   const byId = new Map(members.map((m) => [m.id, m]));
   const approvedBy: string[] = [];

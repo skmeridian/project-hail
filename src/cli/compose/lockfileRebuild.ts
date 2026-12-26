@@ -1,13 +1,32 @@
 import path from "node:path";
 
+import type { HailConfig } from "../../config/types.js";
 import type { CleanTreeDeps } from "../../workspace/cleanTree.js";
 import { rebuildLockfile } from "../../workspace/rebuildLockfile.js";
 import type { LockfileRegeneration } from "../../workspace/types.js";
+import { findAuditProgram } from "./auditProgram.js";
+import type { ProgramFs, ProgramSearch } from "./auditProgram.js";
 import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { HostCommandDeps } from "./hostCommands.js";
 
 /** For a rule without a limit of its own; the default of `sync.lockfiles[].timeout`. */
 const DEFAULT_TIMEOUT_MS = 600_000;
+
+/**
+ * The program of every command in `sync.lockfiles`, with its full path, or null
+ * when it is not there. The start of a worker and `hail config check --here`
+ * both ask this, so they agree. Looked up once, and never in a checkout.
+ */
+export function lockfilePrograms(
+  { repos }: Pick<HailConfig, "repos">,
+  search: ProgramSearch,
+  fs?: ProgramFs,
+): ReadonlyMap<string, string | null> {
+  const names = Object.values(repos).flatMap(({ sync }) =>
+    sync.lockfiles.flatMap(({ regenerate }) => regenerate.slice(0, 1)),
+  );
+  return new Map(names.map((name) => [name, findAuditProgram(name, search, fs)]));
+}
 
 /** What {@link createLockfileRebuild} needs. */
 export interface LockfileRebuildDeps extends HostCommandDeps, CleanTreeDeps {

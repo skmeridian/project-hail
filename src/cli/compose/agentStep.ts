@@ -60,8 +60,8 @@ import { createOnExhaustion } from "./exhaustion.js";
 import type { OnExhaustionOptions } from "./exhaustion.js";
 import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
-import { findAuditProgram } from "./auditProgram.js";
 import { toLockfileRules, toLoopLimits } from "./limits.js";
+import { lockfilePrograms } from "./lockfileRebuild.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { readRepoInstructions } from "./repoInstructions.js";
 import { failingChecksAt } from "./requiredChecks.js";
@@ -296,9 +296,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     if (settings !== null) assertShadow(repo, "the fix role");
     return settings;
   };
-  /** A conflict is settled only where the branch may be updated at all. */
-  const resolverOf = (repo: RepoConfig) =>
-    repo.sync.policy === "merge-base" ? toResolverSettings(config, repo, resolver) : null;
+  const resolverOf = (repo: RepoConfig) => toResolverSettings(config, repo, resolver);
   // Settings that cannot be honoured stop the worker here, not the first fix job.
   const budgetedRoles = Object.entries(config.repos).flatMap(([slug, repo]): BudgetedRole[] => {
     const fix = fixSettingsOf(repo)?.fix ?? null;
@@ -379,10 +377,9 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   };
   // Found once, before any pull request is checked out, and never inside a checkout.
   const programs = new Map<string, string>();
-  const rebuilds = Object.values(config.repos).flatMap(({ sync }) => sync.lockfiles);
-  for (const name of new Set(rebuilds.flatMap(({ regenerate }) => regenerate.slice(0, 1)))) {
-    const untrusted = [input.workRoot, input.hostRoot];
-    const file = findAuditProgram(name, { env, platform: input.platform, untrusted });
+  const untrusted = [input.workRoot, input.hostRoot];
+  const search = { env, platform: input.platform, untrusted };
+  for (const [name, file] of lockfilePrograms(config, search)) {
     if (file === null) log.event("lockfile.program-missing", { program: name });
     else programs.set(name, file);
   }

@@ -83,7 +83,19 @@ export function stop(
     { reason, what: "The branch was not updated from its base.", why },
     actions,
   );
-  return stopWith(notice, "the branch was not updated");
+  return endingStep("run.update-branch", stopWith(notice, "the branch was not updated"));
+}
+
+/** Tells the merge line with the notice that this step will not get any further at this commit. */
+export function endingStep(
+  step: "run.update-branch" | "run.resolve-conflict",
+  stopped: OutcomeWithFollowUps,
+): OutcomeWithFollowUps {
+  const followUps = (stopped.followUps ?? []).map((job) => ({
+    ...job,
+    payload: { ...job.payload, endedStep: step },
+  }));
+  return { ...stopped, followUps };
 }
 
 /** Pull requests by number, at most five of them. */

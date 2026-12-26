@@ -1,4 +1,6 @@
 import { z } from "zod";
+
+import { tryParseDuration } from "../../util/duration.js";
 import {
   argv,
   count,
@@ -10,6 +12,9 @@ import {
   size,
   text,
 } from "./primitives.js";
+
+/** With less, everybody in front would lose the turn at once, with a comment each. */
+const SHORTEST_TURN_MS = 60_000;
 
 /** Check names Hail publishes on a pull request, so branch protection can require them. */
 const publish = z
@@ -230,7 +235,7 @@ export const sync = z
   })
   .prefault({});
 
-/** How much of one repository's queue may run at a time, over all workers. */
+/** How much of one repository's queue may run at a time, over all workers, and in which order pull requests merge. */
 export const queue = z
   .strictObject({
     /**
@@ -241,5 +246,19 @@ export const queue = z
     max_working: positiveInt.default(4),
     /** Background jobs (bringing branches up to date, reconciling) at the same time. */
     max_sync: positiveInt.default(1),
+    /**
+     * Pull requests for the same base branch take turns to merge and to be
+     * brought up to date, the one that was ready first goes first. `overlap`:
+     * those that change the same file. `serial`: all. `off`: none.
+     */
+    conflict_order: z.enum(["off", "overlap", "serial"]).default("overlap"),
+    /** Longest time one pull request holds others back, from when its turn came. */
+    conflict_wait: duration
+      .refine((value) => (tryParseDuration(value) ?? 0) >= SHORTEST_TURN_MS, {
+        message: "must be at least 1m; to switch the merge order off, set conflict_order: off",
+      })
+      .default("1h"),
+    /** Files that do not count as shared, for example a changelog everybody adds lines to. */
+    conflict_ignore: globs.default([]),
   })
   .prefault({});
