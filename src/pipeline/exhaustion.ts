@@ -100,6 +100,9 @@ export interface ExhaustionConfig {
   readonly webhook?: boolean;
 }
 
+/** The reason code on every breaker that one of Hail's own budgets opened. */
+export const BUDGET_PAUSE = "budget";
+
 const RESET: ExhaustionStep = { do: "pause", until: { kind: "reset" } };
 const MANUAL: ExhaustionStep = { do: "pause", until: { kind: "manual" } };
 
@@ -156,6 +159,12 @@ export interface ExhaustionState {
   readonly interrupted: boolean;
   /** The run produced a valid result block before it was interrupted. */
   readonly resultValid: boolean;
+  /**
+   * What the smallest run that counts against the refused budget adds to it,
+   * in the budget's unit. Null or absent when nobody knows: then the budget
+   * counts as used up for everybody.
+   */
+  readonly smallestRun?: number | null;
   /** Failed probes of the breaker already open for this scope, if any. */
   readonly probeAttempts: number;
 }
@@ -246,6 +255,16 @@ export function reasonCode(event: ExhaustionEvent): string {
 
 type Chosen = Pick<ExhaustionDecision, "action" | "breaker">;
 
+/**
+ * Whether a refused run is itself the reason, and others may still run: with
+ * nothing spent no pause makes it fit, and with something left that is enough
+ * for a smaller run a pause would stop those too.
+ */
+function onlyThisRun({ used, limit }: BudgetStatus, smallestRun: number | null): boolean {
+  if (used <= 0) return true;
+  return used < limit.limit && smallestRun !== null && used + smallestRun <= limit.limit;
+}
+
 function pause(
   until: PauseUntil,
   event: ExhaustionEvent,
@@ -255,6 +274,7 @@ function pause(
   const { scope, scopeId } = scopeOf(event);
   // A single run cannot be paused: its budget is spent.
   if (scope === "run") return null;
+  if (event.kind === "budget" && onlyThisRun(event.status, state.smallestRun ?? null)) return null;
   const now = state.now.getTime();
   let end: Date | null = null;
   let probeAt: Date | null = null;
@@ -277,7 +297,7 @@ function pause(
     breaker: {
       ...(scope === "repo" ? { scope, threadKey: state.threadKey } : { scope }),
       scopeId,
-      reason: event.kind === "budget" ? "budget" : event.reason,
+      reason: event.kind === "budget" ? BUDGET_PAUSE : event.reason,
       until: end,
       nextProbeAt: probeAt,
       detail: { code: reasonCode(event), probeAttempts: state.probeAttempts },
@@ -322,7 +342,7 @@ function exhaustedRunnerBreaker(
   return {
     scope: "runner",
     scopeId: runner,
-    reason: event.kind === "budget" ? "budget" : event.reason,
+    reason: event.kind === "budget" ? BUDGET_PAUSE : event.reason,
     until,
     nextProbeAt: until === null ? nextProbeAt(state.now, state.probeAttempts, probe) : null,
     detail,

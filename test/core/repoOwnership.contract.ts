@@ -8,6 +8,8 @@ import type { RepoOwnershipStore } from "../../src/core/types.js";
 /** A store under test and a way to let its leases age without waiting. */
 export interface OwnershipSubject {
   readonly store: RepoOwnershipStore;
+  /** The same table as another process sees it. */
+  readonly sibling: RepoOwnershipStore;
   /** Makes every stored lease `ms` older, as if that much time had passed. */
   readonly advance: (ms: number) => Promise<void>;
 }
@@ -20,9 +22,10 @@ const LONG = 60_000;
 export function repoOwnershipContract(name: string, make: () => Promise<OwnershipSubject>): void {
   describe(`repo ownership contract: ${name}`, () => {
     let store: RepoOwnershipStore;
+    let sibling: RepoOwnershipStore;
     let advance: (ms: number) => Promise<void>;
     beforeEach(async () => {
-      ({ store, advance } = await make());
+      ({ store, sibling, advance } = await make());
     });
 
     it("starts with no owner, and nothing to renew or release", async () => {
@@ -103,7 +106,10 @@ export function repoOwnershipContract(name: string, make: () => Promise<Ownershi
       const again = await store.claim(REPO, "hail-a", LONG);
       assert.ok(first.held && again.held);
       assert.equal(again.taken, true);
-      assert.ok(again.ownership.claimedAt.getTime() > first.ownership.claimedAt.getTime());
+      // The claim time is the new one: an old one, aged by `advance`, would leave twice as long.
+      // Comparing it with the first claim would fail when both fall in one millisecond.
+      const { claimedAt, expiresAt } = again.ownership;
+      assert.equal(expiresAt.getTime() - claimedAt.getTime(), LONG);
     });
 
     it("raises the epoch on every newly taken lease and on nothing else", async () => {
@@ -129,6 +135,50 @@ export function repoOwnershipContract(name: string, make: () => Promise<Ownershi
       await advance(LONG);
       const back = await store.claim(REPO, "hail-a", LONG);
       assert.ok(back.held && back.ownership.epoch === start + 3);
+    });
+
+    it("keeps the lease and its epoch while another process of the instance has a share", async () => {
+      const first = await store.claim(REPO, "hail-a", LONG);
+      const second = await sibling.claim(REPO, "hail-a", LONG);
+      assert.ok(first.held && second.held && !second.taken);
+      assert.notDeepEqual(first.ownership.share, second.ownership.share);
+      assert.equal(await sibling.release(REPO, "hail-a"), true);
+      assert.equal(await sibling.release(REPO, "hail-a"), false, "it has nothing left to give up");
+      const after = await store.owner(REPO);
+      assert.equal(after?.epoch, first.ownership.epoch);
+      assert.deepEqual(after.share, first.ownership.share);
+      assert.equal((await sibling.owner(REPO))?.share, null, "the one that left holds nothing");
+      assert.equal((await store.claim(REPO, "hail-b", LONG)).held, false);
+      assert.equal(await store.release(REPO, "hail-a"), true);
+      assert.equal(await store.owner(REPO), null, "the last one out ends the lease");
+    });
+
+    it("lets the share of a killed process run out, and no longer than that", async () => {
+      await sibling.claim(REPO, "hail-a", LONG);
+      await advance(LONG / 2);
+      await store.claim(REPO, "hail-a", LONG);
+      await store.release(REPO, "hail-a");
+      assert.equal((await store.claim(REPO, "hail-b", LONG)).held, false, "it may still be alive");
+      await advance(LONG / 2);
+      assert.ok((await store.claim(REPO, "hail-b", LONG)).held);
+    });
+
+    it("gives a process whose share ran out a new one, and leaves the others theirs", async () => {
+      const paused = await store.claim(REPO, "hail-a", LONG);
+      await advance(LONG / 2);
+      const working = await sibling.claim(REPO, "hail-a", LONG);
+      await advance(LONG / 2);
+      assert.equal((await store.owner(REPO))?.share, null);
+      assert.equal(await store.renew(REPO, "hail-a", LONG), false);
+      const again = await store.claim(REPO, "hail-a", LONG);
+      assert.ok(paused.held && working.held && again.held);
+      assert.equal(again.taken, false);
+      assert.equal(again.ownership.epoch, paused.ownership.epoch);
+      assert.notDeepEqual(again.ownership.share, paused.ownership.share);
+      assert.deepEqual((await sibling.owner(REPO))?.share, working.ownership.share);
+      const renewed = await store.claim(REPO, "hail-a", LONG);
+      assert.ok(renewed.held);
+      assert.deepEqual(renewed.ownership.share, again.ownership.share, "extending keeps it");
     });
 
     it("refuses a lease length that is not a positive whole number, and empty ids", async () => {

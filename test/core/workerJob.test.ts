@@ -3,7 +3,8 @@ import { describe, it } from "node:test";
 import { createHandlerRegistry } from "../../src/core/handlers.js";
 import { splitOutcome } from "../../src/core/followUps.js";
 import { replanJobWith, runJob } from "../../src/core/jobRunner.js";
-import type { JobRunnerDeps } from "../../src/core/jobRunner.js";
+import type { JobEnd, JobRunnerDeps } from "../../src/core/jobRunner.js";
+import { OwnershipLostError } from "../../src/core/ownershipFence.js";
 import {
   LeaseLostError,
   RateLimitedError,
@@ -12,9 +13,11 @@ import {
   TransientError,
 } from "../../src/core/types.js";
 import type { ClaimedJob, Handler, JobKind, JsonObject } from "../../src/core/types.js";
+import type { RequeueResult } from "../../src/core/types.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { MemoryJobStore } from "../fakes/memoryJobStore.js";
+import { assertMaySend } from "../../src/util/sendCheck.js";
 import { MemoryRetryBudget } from "../fakes/memoryRetryBudget.js";
 import { deferred, flush, newJob } from "./support.js";
 import { inventedValue } from "../fakes/secrets.js";
@@ -71,6 +74,14 @@ async function notices(r: Rig) {
   return r.store.list({ states: ["queued"], kinds: ["run.notice"] });
 }
 
+/** Claims a job of another thread, whatever still waits in the queue. */
+async function otherJob(r: Rig): Promise<ClaimedJob> {
+  const { jobId } = await r.store.enqueue(newJob("comment", 2));
+  const claimed = await r.store.claim({ workerId: WORKER });
+  assert.equal(claimed?.job.id, jobId);
+  return claimed;
+}
+
 async function row(r: Rig, id: string) {
   const job = await r.store.get(id);
   assert.ok(job !== null);
@@ -87,6 +98,30 @@ describe("runJob outcome mapping", () => {
     assert.deepEqual(job.outcome, { kind: "done", summary: "reviewed" });
     assert.deepEqual(r.log.names(), ["job.start", "job.done"]);
     assert.deepEqual(r.hookCalls, []);
+  });
+
+  it("tells the metrics hook about every run once, whatever came of it, and survives its throw", async () => {
+    let next: () => ReturnType<Handler> = () => Promise.resolve({ kind: "done", summary: "x" });
+    const r = rig(() => {
+      r.clock.advance(1500);
+      return next();
+    });
+    const ends: JobEnd[] = [];
+    const deps = r.deps({ onJobEnd: (end) => void ends.push(end) });
+    await runJob(deps, await r.claim());
+    next = () => Promise.reject(new TransientError("again"));
+    await runJob(deps, await r.claim());
+    assert.deepEqual(ends, [
+      { kind: "comment", result: "done", durationMs: 1500 },
+      { kind: "comment", result: "retry", durationMs: 1500 },
+    ]);
+
+    next = () => Promise.resolve({ kind: "done", summary: "x" });
+    const throws = () => {
+      throw new Error("invented");
+    };
+    assert.equal(await runJob(r.deps({ onJobEnd: throws }), await otherJob(r)), "done");
+    assert.ok(r.log.names().includes("job.end-hook.failed"));
   });
 
   it("records an ignored outcome without calling the failure hook", async () => {
@@ -462,6 +497,23 @@ describe("runJob leases and heartbeats", () => {
     assert.equal((await row(r, claimed.job.id)).outcome?.kind, "superseded");
   });
 
+  it("lets nothing be sent while the lease cannot be read, and runs the job again", async () => {
+    let sent = 0;
+    const r = rig(async () => {
+      await assertMaySend();
+      sent += 1;
+      return { kind: "done", summary: "sent" };
+    });
+    const heartbeat = r.store.heartbeat.bind(r.store);
+    r.store.heartbeat = () => Promise.reject(new Error("the database is away"));
+    assert.equal(await runJob(r.deps(), await r.claim()), "retry");
+    assert.equal(sent, 0);
+    r.store.heartbeat = heartbeat;
+    r.clock.advance(3_600_000);
+    assert.equal(await runJob(r.deps(), await r.claim()), "done");
+    assert.equal(sent, 1);
+  });
+
   it("does not call the failure hook when the failed write lost the lease", async () => {
     const r = rig(async (ctx) => {
       await r.store.supersede(ctx.job.id, "newer head");
@@ -618,6 +670,21 @@ describe("runJob retry budget per (thread, head, step)", () => {
     assert.equal(await runJob(r.deps(), again), "failed");
   });
 
+  it("does not count waiting for a budget to open again", async () => {
+    let untilReset = true;
+    const r = rig(() => {
+      const opens = new Date(r.clock.now().getTime() + 60_000);
+      return Promise.reject(new RunnersPausedError("used up", opens, { untilReset }));
+    });
+    const budget = new MemoryRetryBudget();
+    await spendOn(r, budget, "aaa111");
+    assert.equal(await budget.read(scope("aaa111"), "not-now"), 0);
+    await r.store.supersedeQueued("octo-org/widgets#1", "test");
+    untilReset = false;
+    await spendOn(r, budget, "bbb222");
+    assert.equal(await budget.read(scope("bbb222"), "not-now"), 1, "another pause is counted");
+  });
+
   it("bounds refunded re-queues by count", async () => {
     const r = rig(() => Promise.reject(new RunnersPausedError("paused")));
     const budget = new MemoryRetryBudget();
@@ -644,6 +711,39 @@ describe("runJob retry budget per (thread, head, step)", () => {
     }
     assert.deepEqual(results, ["requeued", "retry"]);
     assert.equal((await row(r, claimed.job.id)).attempts, 1);
+  });
+
+  /** A store that answers a deferral with `result`, and refuses a finish because the repository is lost. */
+  const deferring = (r: Rig, result: RequeueResult): MemoryJobStore =>
+    Object.assign(Object.create(r.store) as MemoryJobStore, {
+      finish: () => Promise.reject(new OwnershipLostError("r")),
+      requeueWithoutAttempt: () => Promise.resolve(result),
+    });
+
+  it("reports a deferral that stopped the job as failed, and one that met a twin as superseded", async () => {
+    const paused: Handler = () => Promise.reject(new RunnersPausedError("paused"));
+    const lost: Handler = () => Promise.resolve({ kind: "done", summary: "too late" });
+    for (const handler of [paused, lost]) {
+      const stopped = rig(handler);
+      const store = deferring(stopped, "exhausted");
+      assert.equal(await runJob(stopped.deps({ store }), await stopped.claim()), "failed");
+      assert.deepEqual(stopped.hookCalls, ["1:requeue-limit"]);
+      const failed = stopped.log.events.filter(({ name }) => name === "job.failed");
+      assert.deepEqual(
+        failed.map(({ fields }) => fields["reason"]),
+        ["requeue-limit"],
+      );
+
+      const twin = rig(handler);
+      const twinned = deferring(twin, "superseded");
+      assert.equal(await runJob(twin.deps({ store: twinned }), await twin.claim()), "superseded");
+      assert.deepEqual(twin.hookCalls, []);
+
+      for (const { log } of [stopped, twin]) {
+        assert.ok(!log.names().includes("job.requeued"));
+        assert.ok(!log.names().includes("job.handed-back"));
+      }
+    }
   });
 
   it("falls back to the lease's attempt count when the ledger is unreadable", async () => {

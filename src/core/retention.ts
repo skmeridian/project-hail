@@ -5,18 +5,44 @@
  *
  * Only rows that are final are ever eligible: a queued or claimed job, a
  * running agent run and a live resource row are never deleted, whatever
- * their age.
+ * their age. What a limit or a "did I do this already" check reads about a
+ * pull request outlives the pull request ({@link RetentionRule.pullRequest}).
  */
 import type { CleanupLog } from "./resourceTracking.js";
 import type { Queryable } from "./resourcesPg.js";
+import { SHADOW_COMMIT_NEEDED } from "./shadowCommits.js";
 
 /** How one table is pruned. Identifiers and `where` are code constants, never user input. */
 export interface RetentionRule {
   readonly table: string;
   /** The timestamp a row's age is measured from. */
   readonly timeColumn: string;
-  /** Extra SQL condition restricting deletion to final rows. */
+  /** Extra SQL condition restricting deletion to final rows. `$1` is the time before which a row is old. */
   readonly where?: string;
+  /**
+   * For a table with a `thread_key` whose rows are read while the pull
+   * request is open. A row then goes only when it is old AND the pull request
+   * has been closed for as long as `keepDays` (`thread.closed_at`). An open
+   * one keeps its rows whatever their age, and so does one that nobody has
+   * seen closed. The two values differ only for a key that no thread has:
+   * - `must-be-closed`: the row stays. For what bounds or records Hail's work.
+   * - `not-open`: age decides. For rows that also exist for pull requests Hail
+   *   never took up. A thread row is never deleted, so its absence proves
+   *   that. These rows keep the key a rename took away, so a thread's former
+   *   keys count as well.
+   */
+  readonly pullRequest?: "must-be-closed" | "not-open";
+  /**
+   * A setting that lifts the table's append-only trigger. The deleting
+   * statement sets it and takes it back itself, so nothing else can delete
+   * with it, not even what follows in a transaction of the caller.
+   */
+  readonly lift?: string;
+  /**
+   * SQL condition for rows that stay however old they are. Those past the
+   * limit are counted in {@link RetentionResult.kept}, so that they are seen.
+   */
+  readonly keep?: string;
   /** Rows older than this many days are deleted. `null` keeps everything. */
   readonly keepDays: number | null;
 }
@@ -33,6 +59,14 @@ export interface RetentionDays {
   readonly processedEvent: number | null;
   /** Remembered security scans (`scan_result`). A deleted one is only scanned again. */
   readonly scanResult: number | null;
+  /** Commits a fix made in shadow mode (`shadow_commit`): content of the repository. */
+  readonly shadowCommit: number | null;
+  /** What those commits change, for a person (`shadow_patch`), from the time the pull request closed. */
+  readonly shadowPatch: number | null;
+  /** Usage of finished agent runs (`usage_ledger`). Budgets with a longer window would count too little. */
+  readonly usage: number | null;
+  /** Patches of interrupted agent runs (`preserved_work`), taken over or not. */
+  readonly preservedWork: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -45,6 +79,10 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   resource: 30,
   processedEvent: 30,
   scanResult: 30,
+  shadowCommit: 7,
+  shadowPatch: 14,
+  usage: 400,
+  preservedWork: 30,
 };
 
 /**
@@ -53,14 +91,19 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
  *
  * Deleting old deliveries also forgets their ids, so a webhook redelivered
  * after the limit would be accepted again; keep `delivery` at least as long
- * as the code host may redeliver. The same holds for `processed_event`:
- * once a row is gone, the same comment version delivered again, by webhook
- * or by a poll that looks back that far, is taken in again.
+ * as the code host may redeliver. The comment or review in it is still known
+ * by `processed_event`, which an open pull request keeps: a poll that looks
+ * back further than the limit must not run an old command again.
  */
 export function retentionRules(days: RetentionDays): RetentionRule[] {
   return [
     { table: "delivery", timeColumn: "received_at", keepDays: days.delivery },
-    { table: "processed_event", timeColumn: "recorded_at", keepDays: days.processedEvent },
+    {
+      table: "processed_event",
+      timeColumn: "recorded_at",
+      pullRequest: "not-open",
+      keepDays: days.processedEvent,
+    },
     { table: "scan_result", timeColumn: "scanned_at", keepDays: days.scanResult },
     {
       table: "agent_run",
@@ -72,10 +115,87 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       table: "job",
       timeColumn: "finished_at",
       where: "state IN ('done', 'failed')",
+      pullRequest: "not-open",
       keepDays: days.job,
     },
-    { table: "effect", timeColumn: "created_at", keepDays: days.effect },
+    {
+      table: "effect",
+      timeColumn: "created_at",
+      // Nobody knows whether the act happened. Without the row Hail could do it a second time.
+      keep: "state = 'attempted'",
+      pullRequest: "must-be-closed",
+      keepDays: days.effect,
+    },
+    {
+      table: "work_log",
+      timeColumn: "ended_at",
+      pullRequest: "must-be-closed",
+      keepDays: days.effect,
+    },
+    // An equal decision does not move `decided_at`, so the newest one of a pull request stays until
+    // that has been closed that long ($1). One at an earlier head goes by its age.
+    {
+      table: "shadow_decision",
+      timeColumn: "decided_at",
+      where: `EXISTS (SELECT 1 FROM shadow_decision n
+                      WHERE n.thread_key = shadow_decision.thread_key
+                        AND n.decided_at > shadow_decision.decided_at)
+              OR EXISTS (SELECT 1 FROM thread t
+                         WHERE t.thread_key = shadow_decision.thread_key AND t.closed_at < $1)`,
+      keepDays: days.effect,
+    },
+    {
+      table: "shadow_commit",
+      timeColumn: "created_at",
+      where: `NOT ${SHADOW_COMMIT_NEEDED}`,
+      keepDays: days.shadowCommit,
+    },
+    // People compare after they have merged by hand, so it outlives the commit it belongs to.
+    {
+      table: "shadow_patch",
+      timeColumn: "created_at",
+      pullRequest: "must-be-closed",
+      keepDays: days.shadowPatch,
+    },
+    {
+      table: "conflict_try",
+      timeColumn: "started_at",
+      pullRequest: "must-be-closed",
+      keepDays: days.effect,
+    },
+    {
+      table: "usage_ledger",
+      timeColumn: "started_at",
+      // A reservation nobody settled holds no budget once it has expired.
+      where: "state <> 'reserved' OR expires_at < $1",
+      pullRequest: "not-open",
+      keepDays: days.usage,
+    },
+    { table: "preserved_work", timeColumn: "created_at", keepDays: days.preservedWork },
     { table: "runtime_config_audit", timeColumn: "at", keepDays: days.audit },
+    { table: "breaker_audit", timeColumn: "at", keepDays: days.audit },
+    { table: "audit", timeColumn: "at", lift: "hail.audit_prune", keepDays: days.audit },
+    // The limits on commands count the last hour, so they never lose what they count.
+    {
+      table: "authz_command_spend",
+      timeColumn: "at",
+      keepDays: days.audit === null ? null : Math.max(1, days.audit),
+    },
+    {
+      table: "worker_generation",
+      timeColumn: "finished_at",
+      where: "finished_at IS NOT NULL",
+      keepDays: days.job,
+    },
+    {
+      table: "worker_reload_request",
+      timeColumn: "completed_at",
+      where: "completed_at IS NOT NULL",
+      keepDays: days.job,
+    },
+    // One row for each kind of work; an old one belongs to an instance that is gone.
+    { table: "scheduled_task", timeColumn: "started_at", keepDays: days.resource },
+    { table: "forge_pause", timeColumn: "blocked_until", keepDays: days.resource },
     {
       table: "resource",
       timeColumn: "released_at",
@@ -112,11 +232,14 @@ export interface RetentionResult {
    *   not exist, so nothing would ever be deleted; see `error` and `code`.
    */
   readonly status: "done" | "more" | "off" | "skipped" | "failed";
+  /** Rows past the limit that stay because of {@link RetentionRule.keep}. Absent when there is none. */
+  readonly kept?: number;
   readonly error?: string;
   /** For `skipped` and `failed`: the SQLSTATE, or the error's class. Safe to log; `error` may not be. */
   readonly code?: string;
 }
 
+const SETTING = /^hail\.[a-z_]{1,50}$/u;
 const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
 const UNDEFINED_TABLE = "42P01";
 const DAY_MS = 24 * 60 * 60_000;
@@ -128,6 +251,23 @@ function sqlState(error: unknown): string | undefined {
   return undefined;
 }
 
+/** The condition of {@link RetentionRule.pullRequest}. `$1` is the time before which a row is old. */
+function pullRequestEnded(table: string, rule: NonNullable<RetentionRule["pullRequest"]>): string {
+  return rule === "must-be-closed"
+    ? `EXISTS (SELECT 1 FROM thread t
+               WHERE t.thread_key = ${table}.thread_key AND t.closed_at < $1)`
+    : `${table}.thread_key IS NOT NULL AND NOT EXISTS (SELECT 1 FROM thread t
+                   WHERE (t.thread_key = ${table}.thread_key
+                          OR t.former_keys @> ARRAY[${table}.thread_key])
+                     AND (t.closed_at IS NULL OR t.closed_at >= $1))`;
+}
+
+/** The `n` of the one row a counting statement returns. */
+function countIn(rows: readonly unknown[]): number {
+  const first = rows[0];
+  return typeof first === "object" && first !== null ? Number((first as { n?: unknown }).n) : 0;
+}
+
 async function prune(
   db: Queryable,
   rule: RetentionRule & { keepDays: number },
@@ -135,34 +275,44 @@ async function prune(
 ): Promise<RetentionResult> {
   const { table, timeColumn } = rule;
   const cutoff = new Date((options.now ?? (() => new Date()))().getTime() - rule.keepDays * DAY_MS);
-  const condition = `${timeColumn} < $1${rule.where === undefined ? "" : ` AND (${rule.where})`}`;
-  if (options.dryRun === true) {
-    const result = await db.query(`SELECT count(*) AS n FROM ${table} WHERE ${condition}`, [
-      cutoff,
-    ]);
-    const first = result.rows[0];
-    const n = typeof first === "object" && first !== null ? (first as { n?: unknown }).n : 0;
-    return { table, rows: Number(n), status: "done" };
-  }
+  const past = [
+    `${timeColumn} < $1`,
+    ...(rule.where === undefined ? [] : [`(${rule.where})`]),
+    ...(rule.pullRequest === undefined ? [] : [pullRequestEnded(table, rule.pullRequest)]),
+  ].join(" AND ");
+  const condition = rule.keep === undefined ? past : `${past} AND NOT (${rule.keep})`;
+  const count = async (which: string): Promise<number> =>
+    countIn((await db.query(`SELECT count(*) AS n FROM ${table} WHERE ${which}`, [cutoff])).rows);
+  const ended = async (rows: number, status: "done" | "more"): Promise<RetentionResult> => {
+    const kept = rule.keep === undefined ? 0 : await count(`${past} AND (${rule.keep})`);
+    return { table, rows, status, ...(kept === 0 ? {} : { kept }) };
+  };
+  if (options.dryRun === true) return ended(await count(condition), "done");
   const batchSize = options.batchSize ?? 1000;
+  const doomed = `doomed AS (
+         SELECT ctid FROM ${table} WHERE ${condition}
+         ORDER BY ${timeColumn} LIMIT $2 FOR UPDATE SKIP LOCKED
+       )`;
+  const statement =
+    rule.lift === undefined
+      ? `WITH ${doomed} DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM doomed)`
+      : // The count is only known when every row is deleted, so the setting is taken back after that.
+        `WITH ${doomed}, gone AS (
+           DELETE FROM ${table} USING (SELECT set_config('${rule.lift}', 'on', true) AS flag) AS lifted
+           WHERE lifted.flag = 'on' AND ctid IN (SELECT ctid FROM doomed) RETURNING 1
+         ), counted AS MATERIALIZED (SELECT count(*) AS n FROM gone)
+         SELECT n, set_config('${rule.lift}', 'off', true) FROM counted`;
   let rows = 0;
   for (let batch = 0; batch < (options.maxBatches ?? 20); batch += 1) {
     if (options.signal?.aborted === true) return { table, rows, status: "more" };
     // Oldest first, skipping rows another session holds, so two janitors
     // pruning at once split the work instead of waiting on each other.
-    const result = await db.query(
-      `WITH doomed AS (
-         SELECT ctid FROM ${table} WHERE ${condition}
-         ORDER BY ${timeColumn} LIMIT $2 FOR UPDATE SKIP LOCKED
-       )
-       DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM doomed)`,
-      [cutoff, batchSize],
-    );
-    const deleted = result.rowCount ?? 0;
+    const result = await db.query(statement, [cutoff, batchSize]);
+    const deleted = rule.lift === undefined ? (result.rowCount ?? 0) : countIn(result.rows);
     rows += deleted;
-    if (deleted < batchSize) return { table, rows, status: "done" };
+    if (deleted < batchSize) return ended(rows, "done");
   }
-  return { table, rows, status: "more" };
+  return ended(rows, "more");
 }
 
 /**
@@ -179,7 +329,11 @@ export async function runRetention(
   options: RetentionOptions = {},
 ): Promise<RetentionResult[]> {
   for (const rule of rules) {
-    if (!IDENTIFIER.test(rule.table) || !IDENTIFIER.test(rule.timeColumn)) {
+    if (
+      !IDENTIFIER.test(rule.table) ||
+      !IDENTIFIER.test(rule.timeColumn) ||
+      (rule.lift !== undefined && !SETTING.test(rule.lift))
+    ) {
       throw new TypeError(`retention rule for ${rule.table} has an invalid identifier`);
     }
     if (rule.keepDays !== null && !(Number.isFinite(rule.keepDays) && rule.keepDays > 0)) {
@@ -211,6 +365,7 @@ export async function runRetention(
       rows: result.rows,
       status: result.status,
       dryRun: options.dryRun === true,
+      ...(result.kept === undefined ? {} : { kept: result.kept }),
       ...(result.code === undefined ? {} : { code: result.code }),
     });
   }

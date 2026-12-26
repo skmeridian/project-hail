@@ -4,7 +4,7 @@ import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
 import type { HoldActor, HoldRecord, HoldStore } from "./types.js";
 
 const COLUMNS = `thread_key, id, reason, placed_by_id, placed_by_login, placed_at,
-  lifted_by_id, lifted_by_login, lifted_at`;
+  lifted_by_id, lifted_by_login, lifted_at, said_at`;
 
 interface HoldRow {
   readonly thread_key: string;
@@ -16,6 +16,7 @@ interface HoldRow {
   readonly lifted_by_id: string | null;
   readonly lifted_by_login: string | null;
   readonly lifted_at: Date | null;
+  readonly said_at: Date | null;
 }
 
 function toRecord(row: HoldRow): HoldRecord {
@@ -28,6 +29,7 @@ function toRecord(row: HoldRow): HoldRecord {
     liftedBy:
       row.lifted_by_id === null ? null : { id: row.lifted_by_id, login: row.lifted_by_login ?? "" },
     liftedAt: row.lifted_at,
+    saidAt: row.said_at,
   };
 }
 
@@ -52,7 +54,13 @@ export class PgHoldStore implements HoldStore {
   }
 
   /** A repeat returns the stored record unchanged; it never re-opens a lifted hold. */
-  async place(threadKey: string, id: string, reason: string, by: HoldActor): Promise<HoldRecord> {
+  async place(
+    threadKey: string,
+    id: string,
+    reason: string,
+    by: HoldActor,
+    saidAt: Date | null = null,
+  ): Promise<HoldRecord> {
     const bounded =
       reason.length <= MAX_HOLD_REASON_CHARS
         ? reason
@@ -60,8 +68,8 @@ export class PgHoldStore implements HoldStore {
     const row = await fencedWrite(this.db, this.fence, threadKey, "replay-safe", async (tx) => {
       const result = await tx.query<HoldRow>(
         `WITH placed AS (
-           INSERT INTO hold (thread_key, id, reason, placed_by_id, placed_by_login)
-           VALUES ($1, $2, $3, $4, $5)
+           INSERT INTO hold (thread_key, id, reason, placed_by_id, placed_by_login, said_at)
+           VALUES ($1, $2, $3, $4, $5, $6::timestamptz)
            ON CONFLICT (thread_key, id) DO NOTHING
            RETURNING ${COLUMNS}
          )
@@ -69,7 +77,7 @@ export class PgHoldStore implements HoldStore {
          UNION ALL
          SELECT ${COLUMNS} FROM hold WHERE thread_key = $1 AND id = $2
          LIMIT 1`,
-        [threadKey, id, bounded, by.id, by.login],
+        [threadKey, id, bounded, by.id, by.login, saidAt],
       );
       return result.rows[0] ?? (await read(tx, threadKey, id));
     });

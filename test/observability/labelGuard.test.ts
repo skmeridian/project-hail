@@ -93,7 +93,9 @@ describe("validateDefinitions", () => {
   });
 
   it("refuses labels that would carry an identifier", () => {
-    for (const label of ["pr", "sha", "head", "thread_key", "job_id", "user", "branch", "le"]) {
+    const untrusted = ["title", "login", "email", "repo", "path", "url", "message"];
+    const ids = ["pr", "sha", "head", "thread_key", "job_id", "user", "branch", "le"];
+    for (const label of [...ids, ...untrusted]) {
       assert.match(problemsOf({ labels: [label] }).join("\n"), /identifier or is reserved/u, label);
     }
   });

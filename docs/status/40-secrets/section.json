@@ -1,0 +1,4 @@
+{
+  "title": "Secrets providers",
+  "intro": "`hail worker` and `hail poll` resolve the credentials of their GitHub forge, and `hail serve` the webhook secrets, from `env`, `file` and `exec` sources; providers that need the network are not composed, and there is no `hail secrets` command. To raise a cloud or vault provider, read a real secret from the real service with the least-privilege identity described in `docs/secrets.md` and record the service, the date and the authentication method used."
+}

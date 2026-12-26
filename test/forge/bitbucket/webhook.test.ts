@@ -175,6 +175,19 @@ describe("bitbucket webhook normalisation", () => {
       ref: "feature/widget",
     });
   });
+  it("reads a commit id of 64 digits, and none of a length between", () => {
+    const update = (sha: string): unknown =>
+      parse("repo:commit_status_updated", {
+        actor: account(ALICE),
+        repository: repository(),
+        commit_status: {
+          ...{ key: "build", name: "Build #3", state: "SUCCESSFUL", refname: "feature/widget" },
+          links: { commit: { href: `https://api.bitbucket.org/2.0/x/y/z/commit/${sha}` } },
+        },
+      })?.payload["sha"];
+    assert.equal(update("ab".repeat(32)), "ab".repeat(32));
+    assert.throws(() => update("ab".repeat(25)));
+  });
 
   it("maps a push to the first surviving branch and ignores a pure deletion", () => {
     const change = { new: { type: "branch", name: "main", target: { hash: HEAD } }, old: null };

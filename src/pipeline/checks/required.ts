@@ -1,6 +1,6 @@
 import { isGlob, matchesAny, matchesGlob } from "./glob.js";
 import { byNameOrder, checkIdentity } from "./normalise.js";
-import type { ChecksConfig, Read, RequiredSpec } from "./types.js";
+import type { ChecksConfig, RawCheck, Read, RequiredSpec } from "./types.js";
 
 /**
  * The checks a merge needs for one head. An entry with no reported result
@@ -24,8 +24,22 @@ export interface RequiredInput {
    */
   readonly forgeRequired: Read<readonly RequiredSpec[]> | null;
   /** The checks that reported at the head; globs expand against these. */
-  readonly reported: readonly { readonly name: string; readonly sourceId?: string }[];
+  readonly reported: readonly Pick<RawCheck, "name" | "sourceId" | "otherWorkflow">[];
   readonly config: Pick<ChecksConfig, "required" | "ignore" | "scope">;
+}
+
+/** The key an entry is kept under: a rule of the host and a configured one never replace each other. */
+export function requirementKey(spec: RequiredSpec): string {
+  return `${spec.byHost === true ? "host" : "config"}:${checkIdentity(spec)}`;
+}
+
+/** Whether a result from this producer may satisfy the requirement; see {@link RequiredSpec}. Pure. */
+export function acceptsProducer(spec: RequiredSpec, sourceId: string | undefined): boolean {
+  // A result with no producer id matches no requirement.
+  if (sourceId === undefined) return false;
+  if (spec.byHost !== true) return spec.sourceId === sourceId;
+  if (spec.sourceId === undefined) return true;
+  return sourceId === spec.sourceId || sourceId.startsWith(`${spec.sourceId}:`);
 }
 
 function entry(name: string, sourceId: string | undefined): RequiredSpec {
@@ -53,35 +67,57 @@ export function resolveRequired(input: RequiredInput): Read<RequiredSet> {
 
   const entries = new Map<string, RequiredSpec>();
   const add = (spec: RequiredSpec): void => {
-    entries.set(checkIdentity(spec), spec);
+    entries.set(requirementKey(spec), spec);
   };
-  // The forge names exact checks: its entries are never read as patterns.
+  // The forge names exact checks: an entry is read as a pattern only when the forge says that it is one.
   const fromForge = new Set<string>();
+  const addForge = (spec: RequiredSpec): void => {
+    fromForge.add(requirementKey(spec));
+    add(spec);
+  };
   for (const spec of forgeRequired === null ? [] : forgeRequired.value) {
-    const required = entry(spec.name, spec.sourceId);
-    fromForge.add(checkIdentity(required));
-    add(required);
+    const { sourceId, byHost } = spec;
+    const named = (name: string): RequiredSpec => ({
+      ...entry(name, sourceId),
+      ...(byHost === true ? { byHost } : {}),
+    });
+    const matched =
+      byHost === true && spec.pattern === true
+        ? reported.filter(
+            (c) => matchesGlob(spec.name, c.name) && acceptsProducer(spec, c.sourceId),
+          )
+        : [];
+    // A pattern that nothing matches stays as written, so it is seen as missing.
+    if (matched.length === 0) addForge(named(spec.name));
+    for (const c of matched) addForge(named(c.name));
   }
   for (const spec of config.required) {
     if (!isGlob(spec.name)) {
       add(entry(spec.name, spec.sourceId));
       continue;
     }
-    const matched = reported.filter(
-      (c) =>
-        matchesGlob(spec.name, c.name) &&
-        (spec.sourceId === undefined || c.sourceId === spec.sourceId),
-    );
+    const matching = (sourceOf: (c: (typeof reported)[number]) => string | undefined) =>
+      reported.filter(
+        (c) =>
+          matchesGlob(spec.name, c.name) &&
+          (spec.sourceId === undefined || sourceOf(c) === spec.sourceId),
+      );
+    const counted = matching((c) => c.sourceId);
+    // Without a result that counts, the names of withheld ones say what is missing.
+    const matched =
+      counted.length > 0 ? counted : matching((c) => c.otherWorkflow?.withheldSourceId);
     if (matched.length === 0) add(entry(spec.name, spec.sourceId));
     for (const c of matched) add(entry(c.name, spec.sourceId));
   }
   // Each reported check is required from the producer that reported it.
-  if (config.scope === "all") for (const c of reported) add(entry(c.name, c.sourceId));
+  if (config.scope === "all") {
+    for (const c of reported) add(entry(c.name, c.sourceId ?? c.otherWorkflow?.withheldSourceId));
+  }
 
   const ignored = (spec: RequiredSpec): boolean =>
     config.ignore.includes(spec.name) || matchesAny(config.ignore, spec.name);
   const kept = [...entries.values()].filter(
-    (spec) => fromForge.has(checkIdentity(spec)) || !ignored(spec),
+    (spec) => fromForge.has(requirementKey(spec)) || !ignored(spec),
   );
   return { ok: true, value: { entries: kept.sort(byNameOrder) } };
 }

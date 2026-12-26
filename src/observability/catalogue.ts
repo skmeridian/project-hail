@@ -18,17 +18,24 @@ const ROUNDS = [1, 2, 3, 4, 5, 6, 8, 10, 15] as const;
  */
 export const METRIC_CATALOGUE = [
   {
+    name: "hail_repositories",
+    type: "gauge",
+    unit: "count",
+    help: "Repositories this process serves, by write mode (live or shadow). In shadow mode Hail writes nothing to the code host.",
+    labels: ["write_mode"],
+  },
+  {
     name: "hail_jobs_total",
     type: "counter",
     unit: "count",
-    help: "Jobs finished, by job kind and typed outcome.",
+    help: "Runs of jobs that ended, by job kind and outcome.",
     labels: ["kind", "outcome"],
   },
   {
     name: "hail_job_duration_seconds",
     type: "histogram",
     unit: "seconds",
-    help: "Time from claim to finish of a job.",
+    help: "Time one run of a job took, by job kind and outcome.",
     labels: ["kind", "outcome"],
     buckets: JOB_SECONDS,
   },
@@ -64,7 +71,7 @@ export const METRIC_CATALOGUE = [
     name: "hail_webhook_deliveries_total",
     type: "counter",
     unit: "count",
-    help: "Webhook deliveries handled by ingest, by forge and result.",
+    help: "Webhook deliveries to a configured forge, by forge and result.",
     labels: ["forge", "result"],
   },
   {
@@ -132,6 +139,13 @@ export const METRIC_CATALOGUE = [
     labels: ["scope", "reason"],
   },
   {
+    name: "hail_repositories_held",
+    type: "gauge",
+    unit: "count",
+    help: "Served names that now belong to another repository and wait for `hail repo confirm`.",
+    labels: [],
+  },
+  {
     name: "hail_gate_blocks_total",
     type: "counter",
     unit: "count",
@@ -144,6 +158,13 @@ export const METRIC_CATALOGUE = [
     unit: "count",
     help: "Merge attempts, by merge mode and result.",
     labels: ["mode", "result"],
+  },
+  {
+    name: "hail_merge_queue_not_left_total",
+    type: "counter",
+    unit: "count",
+    help: "Looks at which Hail's entry was still in the merge queue although it must leave, by reason. Growing means a pull request may merge after a stop or a hold.",
+    labels: ["reason"],
   },
   {
     name: "hail_time_to_merge_seconds",
@@ -180,7 +201,7 @@ export const METRIC_CATALOGUE = [
     name: "hail_security_findings_total",
     type: "counter",
     unit: "count",
-    help: "Security gate findings, by source (secret, vulnerability or risky-change), rule id and severity.",
+    help: "Security gate findings, by source (secret, vulnerability or risky-change), rule id and severity. A vulnerability has no rule id: its id comes from an outside report.",
     labels: ["source", "rule", "severity"],
   },
   {
@@ -238,6 +259,13 @@ export const METRIC_CATALOGUE = [
     unit: "count",
     help: "Notices posted to pull requests, by notice kind.",
     labels: ["kind"],
+  },
+  {
+    name: "hail_notices_failed_total",
+    type: "counter",
+    unit: "count",
+    help: "Notice jobs that failed, by reason. Not zero means a pull request stopped and nobody was told there.",
+    labels: ["reason"],
   },
   {
     name: "hail_metrics_rejected_total",

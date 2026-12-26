@@ -1,0 +1,3 @@
+Added: metrics leave the process. `observability.metrics.exporter` now has an effect in `hail worker`, `hail serve`, `hail tick` and `hail poll --once`: a Prometheus endpoint (`127.0.0.1:9464` unless configured otherwise, on a listener of its own), OTLP over HTTP, or StatsD. The default stays `none`. A run-once process sends once before it ends; Prometheus cannot scrape it. A receiver that is slow or down never delays or fails a job. `hail_repositories` says how many repositories run in shadow mode. See `docs/observability.md`.
+
+Added: `--metrics-port` for `hail worker` and `hail serve`, for two processes on one host.

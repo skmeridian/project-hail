@@ -1,12 +1,20 @@
 import { EffectNotSentError } from "../../src/core/types.js";
 import type { EffectLedger, EffectRecord, EffectState, JsonObject } from "../../src/core/types.js";
 import type { Lease, NewJob, OnceOptions, OnceResult } from "../../src/core/types.js";
-import type { PhaseGuard, Thread, ThreadPhase, ThreadStore } from "../../src/core/types.js";
+import type { PhaseGuard, Thread, ThreadFilter, ThreadPhase } from "../../src/core/types.js";
+import type { ThreadStore } from "../../src/core/types.js";
 import type { WaitOptions, WaitRecord, WaitStore, WaitTrigger } from "../../src/core/types.js";
 import { expiryNoticeJob, followUpJob, waitRefusal } from "../../src/core/waits.js";
-import type { LimitGrant, LimitGrantStore, OptInStore } from "../../src/pipeline/handlers/deps.js";
+import type {
+  LimitGrant,
+  LimitGrantStore,
+  OptInStore,
+  OptInTime,
+} from "../../src/pipeline/handlers/deps.js";
 
 type Now = () => Date;
+
+type StoredEffect = Omit<EffectRecord, "readAt">;
 
 /**
  * In-memory {@link EffectLedger}. Keeps the contract's promises: a key runs
@@ -17,7 +25,7 @@ type Now = () => Date;
  */
 export class MemoryEffectLedger implements EffectLedger {
   leaseLost = false;
-  private readonly rows = new Map<string, EffectRecord>();
+  private readonly rows = new Map<string, StoredEffect>();
 
   constructor(private readonly now: Now = () => new Date()) {}
 
@@ -25,9 +33,9 @@ export class MemoryEffectLedger implements EffectLedger {
     return JSON.stringify([threadKey, kind, key]);
   }
 
-  private put(threadKey: string, kind: string, key: string, patch: Partial<EffectRecord>): void {
+  private put(threadKey: string, kind: string, key: string, patch: Partial<StoredEffect>): void {
     const id = this.id(threadKey, kind, key);
-    const base: EffectRecord = this.rows.get(id) ?? {
+    const base: StoredEffect = this.rows.get(id) ?? {
       threadKey,
       kind,
       key,
@@ -41,7 +49,7 @@ export class MemoryEffectLedger implements EffectLedger {
 
   /** Every row, for assertions. */
   all(): EffectRecord[] {
-    return [...this.rows.values()];
+    return [...this.rows.values()].map((row) => ({ ...row, readAt: this.now() }));
   }
 
   /** Seeds a row in a given state, as an earlier job would have left it. */
@@ -50,7 +58,8 @@ export class MemoryEffectLedger implements EffectLedger {
   }
 
   get(threadKey: string, kind: string, key: string): Promise<EffectRecord | null> {
-    return Promise.resolve(this.rows.get(this.id(threadKey, kind, key)) ?? null);
+    const row = this.rows.get(this.id(threadKey, kind, key));
+    return Promise.resolve(row === undefined ? null : { ...row, readAt: this.now() });
   }
 
   async has(threadKey: string, kind: string, key: string): Promise<boolean> {
@@ -286,6 +295,15 @@ export class MemoryThreadStore implements ThreadStore {
     return Promise.resolve(matches);
   }
 
+  /** Threads recorded as closed. */
+  readonly closed = new Set<string>();
+
+  setClosed(threadKey: string, closed: boolean): Promise<void> {
+    if (closed && this.rows.has(threadKey)) this.closed.add(threadKey);
+    if (!closed) this.closed.delete(threadKey);
+    return Promise.resolve();
+  }
+
   setHead(threadKey: string, headSha: string, expectedPrevious: string | null): Promise<boolean> {
     const row = this.rows.get(threadKey);
     if (row === undefined || row.headSha !== expectedPrevious) return Promise.resolve(false);
@@ -293,26 +311,30 @@ export class MemoryThreadStore implements ThreadStore {
     return Promise.resolve(true);
   }
 
-  list(): Promise<Thread[]> {
-    return Promise.resolve([...this.rows.values()]);
+  list(filter: ThreadFilter = {}): Promise<Thread[]> {
+    const wanted = (row: Thread): boolean =>
+      (filter.repo === undefined || row.repo === filter.repo) &&
+      (filter.headSha === undefined || row.headSha === filter.headSha) &&
+      (filter.phases === undefined || filter.phases.includes(row.phase));
+    return Promise.resolve([...this.rows.values()].filter(wanted).slice(0, filter.limit));
   }
 }
 
 /** In-memory {@link OptInStore}. `failReads` makes `get` throw, to prove callers fail closed. */
 export class MemoryOptInStore implements OptInStore {
   failReads = false;
-  private readonly rows = new Map<string, { at: string }>();
+  private readonly rows = new Map<string, OptInTime>();
   /** Who opted each thread in, as first recorded; absent when no account was named. */
   readonly openedBy = new Map<string, string>();
 
-  get(threadKey: string): Promise<{ at: string } | null> {
+  get(threadKey: string): Promise<OptInTime | null> {
     if (this.failReads) return Promise.reject(new Error("opt-in store unavailable"));
     return Promise.resolve(this.rows.get(threadKey) ?? null);
   }
 
-  open(threadKey: string, at: string, byId?: string): Promise<{ at: string }> {
+  open(threadKey: string, at: string, byId?: string, stated = false): Promise<OptInTime> {
     if (!this.rows.has(threadKey) && byId !== undefined) this.openedBy.set(threadKey, byId);
-    const row = this.rows.get(threadKey) ?? { at };
+    const row = this.rows.get(threadKey) ?? { at, stated };
     this.rows.set(threadKey, row);
     return Promise.resolve(row);
   }

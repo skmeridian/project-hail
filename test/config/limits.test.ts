@@ -25,12 +25,17 @@ const PATHS: Readonly<Record<Exclude<LimitBoundKey, "max_elapsed" | "park_timeou
   "fix.max_changed_lines_per_round": ["fix", "max_changed_lines_per_round", "max"],
   "fix.max_growth.percent": ["fix", "max_growth", "percent"],
   "fix.max_growth.floor_lines": ["fix", "max_growth", "floor_lines"],
+  "fix.max_growth.max_lines": ["fix", "max_growth", "max_lines"],
   "fix.max_rounds_per_head": ["fix", "max_rounds_per_head", "max"],
   "fix.max_rounds_per_pr": ["fix", "max_rounds_per_pr", "max"],
   "review.max_rounds_per_head": ["review", "max_rounds_per_head", "max"],
   "review.max_rounds_per_pr": ["review", "max_rounds_per_pr", "max"],
   "external.max_rounds_per_head": ["external", "max_rounds_per_head", "max"],
   "external.max_rounds_per_pr": ["external", "max_rounds_per_pr", "max"],
+  "external.max_unanswered_per_head": ["external", "max_unanswered_per_head", "max"],
+  "external.max_unanswered_per_pr": ["external", "max_unanswered_per_pr", "max"],
+  "update.max_attempts_per_file": ["update", "max_attempts_per_file", "max"],
+  "update.max_rounds_per_pr": ["update", "max_rounds_per_pr", "max"],
   "no_progress.max_repeated_findings": ["no_progress", "max_repeated_findings"],
   "no_progress.stalled_rounds": ["no_progress", "stalled_rounds"],
   "no_progress.flip_flop_rounds": ["no_progress", "flip_flop_rounds"],
@@ -76,7 +81,7 @@ describe("limits configuration", () => {
       "defaults.limits.park_timeout",
       /./u,
     );
-    assert.equal(formatDuration(LIMIT_BOUNDS.max_elapsed.default), "2d");
+    assert.equal(formatDuration(LIMIT_BOUNDS.max_elapsed.default), "12h");
     assert.equal(formatDuration(LIMIT_BOUNDS.park_timeout.default), "7d");
   });
 
@@ -124,7 +129,9 @@ describe("limits configuration", () => {
     assert.deepEqual(mapped.size.excludedPaths, ["gen/**"]);
     assert.deepEqual(mapped.size.lockfiles, [{ lockfile: "deps.lock", manifests: ["deps.toml"] }]);
     assert.deepEqual(mapped.size.pr.maxChangedLines, { max: 800, action: "park" });
-    assert.deepEqual(mapped.size.fix.maxGrowth, { percent: 20, floorLines: 50, action: "stop" });
+    assert.deepEqual(mapped.size.fix.maxGrowth, {
+      ...{ percent: 20, floorLines: 50, maxLines: 500, action: "stop" },
+    });
     assert.deepEqual(mapped.rounds.fix.perHead, { max: 1, action: "stop" });
     assert.deepEqual(mapped.rounds.external.perPr, { max: 4, action: "park" });
     assert.deepEqual(mapped.maxElapsedMs, { max: 12 * 3_600_000, action: "stop" });
@@ -179,7 +186,7 @@ describe("limits configuration", () => {
     assert.deepEqual(fix.max_rounds_per_pr, { max: 8, action: "park" });
     assert.deepEqual(review.max_rounds_per_pr, { max: 10, action: "park" });
     assert.deepEqual(external.max_rounds_per_pr, { max: 8, action: "park" });
-    assert.deepEqual(pr.max_changed_lines, { max: 1000, action: "stop" });
+    assert.deepEqual(pr.max_changed_lines, { max: 600, action: "stop" });
     // The first review finds the problems, and each fix is reviewed once.
     assert.ok(review.max_rounds_per_pr.max >= fix.max_rounds_per_pr.max + 1);
   });

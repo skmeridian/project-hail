@@ -1,3 +1,5 @@
+import type { ShadowDecisionStore } from "../../core/shadowDecisions.js";
+import { COMMENT_HOLD_WORD } from "../../util/holdTag.js";
 import type { AuditStore } from "../../authz/audit.js";
 import type { CommandPolicy } from "../../authz/command.js";
 import type { DenialNoticeMode } from "../../authz/denialNotice.js";
@@ -7,9 +9,16 @@ import type { SelfIdentity } from "../../core/selfEvents.js";
 import type { Clock, EffectLedger, HoldActor, HoldStore, JobStore } from "../../core/types.js";
 import type { Logger, ThreadStore, WaitStore } from "../../core/types.js";
 import type { ConsentPolicy, ForgeRegistry, IsoTime, RepoRef } from "../../forge/types.js";
+import type { ChangeMeasure } from "../limits/sizeTypes.js";
 import type { MergeStepPorts } from "./gateFacts.js";
 import type { AgentStepPorts } from "./ports.js";
-import type { CommandConsentStore, ConsentContext, ConsentReader } from "../consent/index.js";
+import type {
+  CommandConsentStore,
+  ConsentContext,
+  ConsentReader,
+  OptInByRole,
+} from "../consent/index.js";
+import type { RequestsFrom } from "../gate/changeRequests.js";
 
 /**
  * Whether a review stage runs for a repository. `required`: it runs and its
@@ -25,7 +34,7 @@ export interface StagePolicy {
 }
 
 /** A step the loop governor bounds, under the governor's own names (`src/pipeline/limits`). */
-export type LoopStep = "review" | "fix" | "external";
+export type LoopStep = "review" | "fix" | "external" | "update";
 
 /**
  * What the loop governor is asked: may this thread start one more round of
@@ -42,6 +51,69 @@ export interface LoopQuestion {
   readonly headSha: string;
   /** The step about to be enqueued, under the governor's own name. */
   readonly step: LoopStep;
+  /**
+   * The commit the round is spent at when it is one of shadow mode that the
+   * code host does not have. The change is still measured at `headSha`.
+   */
+  readonly unpushedSha?: string;
+  /**
+   * The asker only plans the step, and the job that runs it asks again before
+   * a model is called. The router and the gate set it: they run on workers
+   * without git, so nothing is measured for them. A stored size is used, and
+   * without one the step is planned.
+   */
+  readonly planning?: true;
+  /**
+   * Nothing is started with the answer; it goes into a text. No extension is
+   * spent, so a `continue` that needs one is as good as any other.
+   */
+  readonly onlyAsking?: true;
+  /**
+   * For `update`: the tip of the base branch that would be merged in, as the
+   * router or the gate read it from the code host. The base branch can move
+   * while the job waits, so the handler that runs the update asks again with
+   * the tip it fetched.
+   */
+  readonly baseSha?: string;
+  /** For `update`: whether a model would resolve a conflict. Omitted counts as yes. */
+  readonly conflict?: boolean;
+  /**
+   * For a conflict: every file that conflicts now, without the lockfiles the
+   * host regenerates. Only a job with a checkout knows them, so a planning
+   * question leaves them out and is answered from the other limits. Every
+   * other question about a conflict must name at least one.
+   */
+  readonly conflictFiles?: readonly ConflictFile[];
+  /**
+   * For `fix`: the round has run, and the commit it made changes this many
+   * lines (added plus removed, without what the size limits leave out). With
+   * it, the whole pull request would measure `pull`. The question is then
+   * whether it may be pushed, not whether a round may start.
+   */
+  readonly push?: { readonly changedLines: number; readonly pull: ChangeMeasure };
+}
+
+/** One file that conflicts when the base branch is merged in. */
+export interface ConflictFile {
+  readonly path: string;
+  /** The name before, where git reports a rename. */
+  readonly renamedFrom?: string;
+  /** Number of the pull request that brought in the other side, where known. */
+  readonly otherPr?: number;
+}
+
+/** A file that conflicted before in this pull request. */
+export type RepeatedConflict = Pick<ConflictFile, "path" | "otherPr">;
+
+/**
+ * What the governor's `continue` for a conflict is good for: exactly one
+ * attempt. Hand it to `ConflictTries.started` as it is.
+ */
+export interface ConflictTry {
+  /** Which attempt of the pull request it is, counted from 1. */
+  readonly ordinal: number;
+  /** Comment id of the limit grant the attempt uses up, or null. */
+  readonly extension: string | null;
 }
 
 /**
@@ -50,12 +122,40 @@ export interface LoopQuestion {
  * command. `reason` is a stable lowercase code and `detail` is host-written.
  */
 export type LoopVerdict =
-  | { readonly action: "continue" }
-  | { readonly action: "stop"; readonly reason: string; readonly detail: string }
+  | {
+      readonly action: "continue";
+      /**
+       * Before a fix: how many lines it may change before a size limit would
+       * stop it. The fixer is told. Before the push the host asks again, with
+       * the lines the fix really changes.
+       */
+      readonly lineAllowance?: number;
+      /** A size limit set to `warn` was passed: host-written text for the one notice this commit gets. */
+      readonly warning?: string;
+      /** To a planning question only: no size is stored for this head and base tip yet. */
+      readonly unmeasured?: true;
+      /**
+       * Before a push, always: the size of the pull request before the first
+       * fix, to be stored with the round. Null: not known.
+       */
+      readonly sizeBefore?: number | null;
+      /** To a question that names conflicting files, always. */
+      readonly conflictTry?: ConflictTry;
+      /** Files that conflict again, for the pull request's normal status text. Absent when there are none. */
+      readonly repeated?: readonly RepeatedConflict[];
+    }
+  | {
+      readonly action: "stop";
+      readonly reason: string;
+      readonly detail: string;
+      /** Set when no `extend` lifts it. */
+      readonly atCeiling?: true;
+    }
   | {
       readonly action: "park";
       readonly reason: string;
       readonly detail: string;
+      readonly atCeiling?: true;
       readonly until: Date;
     };
 
@@ -64,9 +164,25 @@ export type LoopVerdict =
  * was read under: a write decided under one epoch must not be sent under
  * another, because another instance took the repository over in between. A
  * refusal has no epoch, so there is no absent value two answers could agree on.
+ *
+ * `notNow` says that this installation serves the repository but does not
+ * hold its lease at the moment, or could not read it. Work for it is then
+ * put back, never dropped: whoever holds the repository does it.
  */
 export type OwnershipGrant =
-  { readonly allowed: true; readonly epoch: number } | { readonly allowed: false };
+  | { readonly allowed: true; readonly epoch: number }
+  | { readonly allowed: false; readonly notNow?: boolean };
+
+/** When an opt-in began. */
+export interface OptInTime {
+  readonly at: IsoTime;
+  /**
+   * True when the code host stated the time. Otherwise it is Hail's own clock,
+   * read some time after the opt-in, and says nothing about the order of the
+   * opt-in and a comment.
+   */
+  readonly stated: boolean;
+}
 
 /**
  * Hail's own record of when a pull request's current opt-in began. A command
@@ -75,13 +191,14 @@ export type OwnershipGrant =
  */
 export interface OptInStore {
   /** The opt-in in force, or null when the pull request is not opted in. Throws when unreadable. */
-  get(threadKey: string): Promise<{ readonly at: IsoTime } | null>;
+  get(threadKey: string): Promise<OptInTime | null>;
   /**
    * Records an opt-in. Idempotent: an opt-in already in force keeps its time
    * and its actor. `byId` is the stable account id of who opted the pull
    * request in, for the record only; pass it whenever the forge named one.
+   * `stated`: see {@link OptInTime}; false unless it is given.
    */
-  open(threadKey: string, at: IsoTime, byId?: string): Promise<{ readonly at: IsoTime }>;
+  open(threadKey: string, at: IsoTime, byId?: string, stated?: boolean): Promise<OptInTime>;
   /** Ends the opt-in in force. A later `open` starts a new one. */
   close(threadKey: string): Promise<void>;
 }
@@ -113,6 +230,8 @@ export interface CommandTagSet {
   readonly extend: string;
   readonly hold: string;
   readonly unhold: string;
+  /** Clears one person's "Request changes" review: the tag, then the review id. */
+  readonly clearReview: string;
   readonly on: string;
   readonly off: string;
   readonly approve: string;
@@ -124,8 +243,9 @@ export const DEFAULT_COMMAND_TAG_SET: CommandTagSet = {
   fix: "bot:fix",
   retry: "bot:retry",
   extend: "bot:extend",
-  hold: "bot:hold",
+  hold: COMMENT_HOLD_WORD,
   unhold: "bot:unhold",
+  clearReview: "bot:clear-review",
   on: "bot:on",
   off: "bot:off",
   approve: "bot:approve",
@@ -140,6 +260,8 @@ export interface RepoSettings {
   readonly consent: ConsentPolicy;
   /** The identity questions consent asks; used when command consent is refreshed. */
   readonly consentContext: ConsentContext;
+  /** Who else may opt in, by the role the code host states now. Absent: only the listed people. */
+  readonly optInByRole?: OptInByRole;
   /** Role sources, the permission matrix and the edited-comment rule. */
   readonly authz: CommandPolicy;
   /**
@@ -151,6 +273,12 @@ export interface RepoSettings {
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;
+  /** The words that hold the merge, in the description and in comments: the configured one first. */
+  readonly holdMarkers: readonly string[];
+  /** False: nobody lifts a hold by editing the description (`trust.body_trust: none`). */
+  readonly holdEndsWithLine: boolean;
+  /** Whose request for changes blocks a merge (`approval.change_requests`). */
+  readonly requestsFrom: RequestsFrom;
   /** Hidden-marker namespace, or null where the forge strips or shows HTML comments. */
   readonly markerNamespace: string | null;
   /** Who is mentioned when a notice waits for a person, as the operator wrote the names. Empty lists: nobody. */
@@ -192,6 +320,8 @@ export interface HandlerDeps {
   readonly optIns: OptInStore;
   readonly limitGrants: LimitGrantStore;
   readonly audit: AuditStore;
+  /** What shadow mode would have decided, for the operator. No handler reads it. */
+  readonly shadowDecisions: ShadowDecisionStore;
   readonly commandSpend: CommandSpendStore;
   readonly commandConsent: CommandConsentStore;
   /** The live permission lookup of a forge, or undefined where the adapter has none (grants nothing). */

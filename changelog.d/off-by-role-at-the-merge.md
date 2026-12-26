@@ -1,0 +1,1 @@
+Fixed: with consent by command and `authz.forge_permission`, a `bot:off` by an account that may give commands only through its role on the code host now holds a merge that is already due, and a `bot:on` by such an account answers an earlier `bot:off`. A new command no longer inherits the waiting time of an older one.
