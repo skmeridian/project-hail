@@ -3,6 +3,7 @@ import path from "node:path";
 import { formatPath } from "../../config/errors.js";
 import type { ConfigIssue } from "../../config/errors.js";
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
+import { agentReviewersOf } from "../../config/reviewStages.js";
 import type { HailConfig } from "../../config/types.js";
 import { resolveCommand } from "../../runners/process/command.js";
 import type { CommandFs } from "../../runners/process/command.js";
@@ -61,11 +62,17 @@ function rootsOnPath(config: HailConfig, runtime: MachineRuntime): string[] {
   });
 }
 
-/** The agents that a role of a served repository names. */
+/** The agents that a role or an external reviewer of a served repository names. */
 function agentsInUse(config: HailConfig): Set<string> {
   const used = new Set<string>();
   for (const slug of servedRepos(config)) {
-    for (const role of Object.values(config.repos[slug]?.roles ?? {})) {
+    const repo = config.repos[slug];
+    if (repo === undefined) continue;
+    const reviewers = agentReviewersOf(config, repo).flatMap((id) => {
+      const reviewer = config.reviewers[id];
+      return reviewer?.type === "agent" ? [reviewer] : [];
+    });
+    for (const role of [...Object.values(repo.roles), ...reviewers]) {
       for (const id of [...(role?.agents ?? []), ...(role?.failover ?? [])]) used.add(id);
     }
   }

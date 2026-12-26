@@ -1,0 +1,1 @@
+Added: An external reviewer can be configured as an agent that Hail runs itself: `type: agent` under `reviewers`, with its own agents, rotation and failover, and with rules to differ from the fixer and from the internal reviewer. `hail config check` warns when those rules can leave it with no agent. The worker does not run the external review stage yet.

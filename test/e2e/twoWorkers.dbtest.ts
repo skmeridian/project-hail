@@ -93,4 +93,58 @@ describe("two workers of one installation", () => {
       assert.deepEqual(rows, [{ soon: true, its: true }]);
     });
   }
+
+  it("a repository switched off in the file of one goes on in the other, until its file says so too", async () => {
+    const { running, finish, busy } = await installation();
+    const { db } = running.db;
+    const [mine, theirs] = ["a", "b"].map((name) => path.join(running.root.dir, `${name}.yaml`));
+    assert.ok(mine !== undefined && theirs !== undefined);
+    const config = JSON.parse(await readFile(running.configFile, "utf8")) as {
+      readonly routing: object;
+      readonly forges: { readonly main: object };
+    };
+    // A worker reads its file at every renewal of its leases, here every 10 seconds.
+    const routing = { ...config.routing, lease_ttl: "30s" };
+    // Only the poll below finds the pull request, so none of its jobs runs before the file changes.
+    const ingest = {
+      ...{ webhook: { enabled: true, secret: "${secret:bot}" }, polling: { enabled: false } },
+    };
+    const forges = { main: { ...config.forges.main, ...ingest } };
+    const text = JSON.stringify({ ...config, routing, forges });
+    for (const file of [mine, theirs]) await writeFile(file, text);
+    const off = text.replaceAll('"mode":"shadow"', '"mode":"off"');
+    assert.notEqual(off, text);
+    const ending = async (): Promise<number> =>
+      Number(
+        (
+          await db.query(
+            `SELECT count(*)::int AS n FROM repo_ownership, jsonb_each(holders) AS live
+             WHERE live.value ? 'ending'`,
+          )
+        ).rows[0]?.["n"],
+      );
+    const first = running.start(...AGENT_WORKER, "loop", "--config", mine);
+    const second = running.start(...AGENT_WORKER, "loop", "--config", theirs);
+    await until("both have a share", async () => {
+      const { rows } = await db.query("SELECT 1 FROM repo_ownership, jsonb_each(holders)");
+      return rows.length === 2;
+    });
+    await writeFile(mine, off);
+    await until("the first one only ends its part", async () => (await ending()) === 1);
+    await finish();
+    await running.poll();
+    await until("the review is there", async () => (await running.agents()).length === 1);
+    await until("nothing is left to do", async () => (await busy()) === 0);
+    await writeFile(theirs, off);
+    await until("the second one gives it up as well", async () => (await ending()) === 2);
+    for (const { child } of [first, second]) child.kill("SIGTERM");
+    const [a, b] = [await first.ended, await second.ended];
+    assert.deepEqual([a.code, b.code], [0, 0], await running.trace(a.text + b.text));
+    const ran = (text: string): boolean =>
+      /"event":"job\.start".*"octo-org\/widgets#7"/u.test(text);
+    assert.deepEqual([ran(a.text), ran(b.text)], [false, true], "only the second one ran its jobs");
+    assert.match(b.text, /run\.internal-review/u);
+    assert.match(a.text, /repo\.still-served\.warn/u, "it says that the other one goes on");
+    assert.doesNotMatch(b.text, /repo\.still-served\.warn/u);
+  });
 });

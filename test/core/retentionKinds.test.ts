@@ -50,6 +50,7 @@ const GOES: readonly string[] = [
   "external-agent-review",
   "external-agent-review-post",
   "external-retry",
+  "external-seat",
   "external-summon",
   "external-summon-absent",
   "external-summon-comment",
@@ -59,11 +60,14 @@ const GOES: readonly string[] = [
   "fix-claims",
   "fix-dequeue",
   "fix-external-declined",
+  "fix-left-queue",
+  "fix-left-queue-told",
   "fix-no-work",
   "fix-post",
   "fix-push",
   "fix-shadowed",
   "fix-size",
+  "fix-turn",
   "fix-verified",
   "gate-advisory",
   "gate-wait",
@@ -105,6 +109,8 @@ const GOES: readonly string[] = [
   "thread-settled",
   "thread-stranger",
   "thread-would-resolve",
+  "update-push",
+  "update-shadowed",
 ];
 
 it("asks for a decision about every kind of effect: kept for good, or gone with the pull request", () => {

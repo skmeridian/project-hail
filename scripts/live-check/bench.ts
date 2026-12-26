@@ -1,0 +1,50 @@
+/** Prepares the test repository for the steps, with the few calls the adapter has no use for. */
+import { encodeRefPath, repoPath } from "../../src/forge/github/api.js";
+import type { GitHubApi } from "../../src/forge/github/api.js";
+import { reqString } from "../../src/forge/github/json.js";
+import type { WritePacer } from "../../src/forge/github/pacing.js";
+import type { RepoRef } from "../../src/forge/types.js";
+import type { Bench } from "./steps.js";
+
+const WHAT = "the test repository";
+
+/** The one file a branch of the tool gets. The inventory knows it by its name. */
+const fileOf = (branch: string): string => `${branch}.txt`;
+
+/** The set-up side on the real code host. Its writes keep the distance GitHub asks for. */
+export function createBench(
+  api: GitHubApi,
+  repo: RepoRef,
+  defaultBranch: string,
+  pacer: WritePacer,
+): Bench {
+  const base = repoPath(repo);
+  const write = (method: "POST" | "PUT", path: string, body: unknown): Promise<unknown> =>
+    pacer.run(undefined, () => api.json({ method, path: `${base}${path}`, repo, body }));
+  /** The file each commit added. */
+  const added = new Map<string, string>();
+  return {
+    makeBranch: async (name, from) => {
+      const path = `${base}/branches/${encodeRefPath(defaultBranch)}`;
+      const start =
+        from ?? reqString(await api.json({ method: "GET", path, repo }), "commit.sha", WHAT);
+      await write("POST", "/git/refs", { ref: `refs/heads/${name}`, sha: start });
+      const made = await write("PUT", `/contents/${encodeRefPath(fileOf(name))}`, {
+        message: "test: an invented change",
+        content: Buffer.from("An invented line.\n").toString("base64"),
+        branch: name,
+      });
+      const sha = reqString(made, "commit.sha", WHAT);
+      added.set(sha, fileOf(name));
+      return sha;
+    },
+    openThread: async (pr, head) => {
+      await write("POST", `/pulls/${String(pr.number)}/comments`, {
+        body: "An invented remark of the live check.",
+        commit_id: head,
+        path: added.get(head),
+        ...{ line: 1, side: "RIGHT" },
+      });
+    },
+  };
+}

@@ -4,6 +4,7 @@
  * that decide what may leave the host.
  */
 import type { PullRequest, ReviewThread } from "../../forge/types.js";
+import type { Independence } from "../../runners/types.js";
 import type { SecretLocator } from "../checks/failureText.js";
 import type { ChangeMeasure } from "../limits/sizeTypes.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
@@ -17,6 +18,7 @@ import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
  * - `would-push`: a dry run passed the diff policy; nothing left the host.
  * - `nothing-to-push`: the agent made no commit.
  * - `refused`: the host's diff policy found violations; nothing left the host.
+ * - `remote-refused`: the code host did not take the commit; `refusedPush` says how that goes on.
  * - `head-moved`: someone else pushed first; nothing left the host.
  * - `unknown`: the push was sent and the remote could not be read afterwards.
  * - `tampered`: the host's git directory changed during the run; it is not used.
@@ -39,6 +41,11 @@ export type FixPushOutcome =
           readonly importedBy?: string;
         };
       }[];
+    }
+  | {
+      readonly kind: "remote-refused";
+      readonly because:
+        "workflow-files" | "email-address" | "secret-found" | "merge-queue" | "branch-rules";
     }
   | { readonly kind: "head-moved"; readonly remoteHead: string | null }
   | { readonly kind: "unknown" }
@@ -273,6 +280,11 @@ export interface CheckLogSettings {
 /** The per-repository settings of the fix step. Read from configuration or the base branch only. */
 export interface FixSettings {
   readonly fix: RoleSettings;
+  /**
+   * `fix.distinct_from_reviewer`: an agent never answers findings it raised
+   * itself (`require`), or only when no other agent can run now (`prefer`).
+   */
+  readonly distinctFromReviewer: Independence;
   /**
    * The secret gate: scans the diff that is about to be pushed and decides.
    * Composition builds it from the security module (`scanDiff`, then

@@ -7,7 +7,8 @@ import { formatPath, issueLines } from "../../config/errors.js";
 import type { ConfigIssue } from "../../config/errors.js";
 import { configFor, routeRepo } from "../../config/resolve.js";
 import type { AGENT_ROLES } from "../../config/schema/agents.js";
-import type { HailConfig, RepoConfig } from "../../config/types.js";
+import { agentReviewersOf } from "../../config/reviewStages.js";
+import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
 import { isHostError } from "../../forge/types.js";
 import type { CodeHost, ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -30,11 +31,15 @@ export interface AgentSeat {
  * Every seat that runs an agent for this repository. The checks of agents go
  * over this list, so another source of agents is one more line here.
  */
-export function agentSeats({ roles }: Pick<RepoConfig, "roles">): readonly AgentSeat[] {
+export function agentSeats(
+  config: Pick<HailConfig, "reviewers">,
+  repo: RepoConfig,
+): readonly AgentSeat[] {
+  const { roles } = repo;
   const seat = (
     role: AgentSeat["role"],
     profile: CapabilityProfile,
-    from: RepoConfig["roles"]["review"],
+    from: Pick<RoleConfig, "agents" | "failover" | "pinned"> | undefined,
   ): AgentSeat[] => {
     if (from === undefined) return [];
     const pinned = from.pinned === undefined ? [] : [from.pinned];
@@ -46,6 +51,11 @@ export function agentSeats({ roles }: Pick<RepoConfig, "roles">): readonly Agent
     ...seat("fix", "workspace-write", roles.fix),
     // Without an assignment of its own, `resolve` uses the one of `fix`.
     ...seat("resolve", "workspace-write", roles.resolve ?? roles.fix),
+    // Every reviewer of the external review that is an agent.
+    ...agentReviewersOf(config, repo).flatMap((id) => {
+      const reviewer = config.reviewers[id];
+      return reviewer?.type === "agent" ? seat("external", "read-only", reviewer) : [];
+    }),
   ];
 }
 
@@ -111,7 +121,7 @@ async function readersOf(input: AgentReadingInput): Promise<Reader[]> {
   for (const slug of servedRepos(config)) {
     const settings = config.repos[slug];
     if (settings === undefined || routeRepo(config, slug) !== "live") continue;
-    for (const { role, profile, agents } of agentSeats(settings)) {
+    for (const { role, profile, agents } of agentSeats(config, settings)) {
       for (const agent of agents) {
         const { reads, untried } = await readsOutsideHere(
           registry.get(agent),

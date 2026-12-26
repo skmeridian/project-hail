@@ -11,6 +11,9 @@ export const APP_ID_VARIABLE = "HAIL_LIVE_CHECK_APP_ID";
 /** The variable that names the file with the private key of the App. */
 export const KEY_FILE_VARIABLE = "HAIL_LIVE_CHECK_APP_KEY_FILE";
 
+/** The variable that must say `yes` beside `--write` or `--clean`. */
+export const WRITE_VARIABLE = "HAIL_LIVE_CHECK_WRITE";
+
 /** How the name of every test repository ends. */
 export const NAME_ENDING = "-testbed";
 /** The file on the default branch that says the repository was made for this. */
@@ -25,6 +28,8 @@ export const RULES_BRANCH = "live-check-rules";
 /** What the command line and the environment say, once they agree. */
 export interface Request {
   readonly slug: string;
+  /** `read` changes nothing, `write` tries the writes and cleans up, `clean` only cleans up. */
+  readonly mode: "read" | "write" | "clean";
   readonly appId: number;
   readonly keyFile: string;
 }
@@ -34,15 +39,26 @@ export interface Request {
  *
  * Invariants: the repository is named twice, as the argument and in the
  * environment, and both are the same to the letter; its name ends in
- * `-testbed`. A refusal names the setting and never repeats its value.
+ * `-testbed`. Anything but reading needs its own argument and its own
+ * variable. A refusal names the setting and never repeats its value.
  */
 export function readRequest(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>,
 ): Request | { readonly refused: string } {
-  const [slug, ...rest] = argv;
-  if (slug === undefined || slug.startsWith("-") || rest.length > 0) {
-    return { refused: "give exactly one argument: the repository, as owner/name" };
+  const [slug, option, ...rest] = argv;
+  const mode =
+    option === undefined
+      ? "read"
+      : option === "--write"
+        ? "write"
+        : option === "--clean"
+          ? "clean"
+          : null;
+  if (slug === undefined || slug.startsWith("-") || mode === null || rest.length > 0) {
+    return {
+      refused: "give the repository, as owner/name, and at most one of --write and --clean",
+    };
   }
   if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u.test(slug)) {
     return { refused: "the repository is not written as owner/name" };
@@ -59,15 +75,20 @@ export function readRequest(
   }
   const keyFile = env[KEY_FILE_VARIABLE] ?? "";
   if (keyFile === "") return { refused: `${KEY_FILE_VARIABLE} is not set` };
-  return { slug, appId: Number(appId), keyFile };
+  if (mode !== "read" && env[WRITE_VARIABLE] !== "yes") {
+    return { refused: `${option ?? ""} also needs ${WRITE_VARIABLE} to say yes` };
+  }
+  return { slug, mode, appId: Number(appId), keyFile };
 }
 
 /** One issue or pull request, open or closed. */
 export interface FoundItem {
   readonly title: string;
   readonly isPullRequest: boolean;
-  /** The App that opened it, or null when no App did. */
+  /** The App that opened it, or null when the code host names none. */
   readonly appId: number | null;
+  /** The account that opened it, or null when the code host names none. */
+  readonly openerId: number | null;
 }
 
 /** Everything the repository holds, as far as the check looks. */
@@ -81,6 +102,8 @@ export interface Inventory {
   /** The text of the marker file on the default branch, or null. */
   readonly marker: string | null;
   readonly branches: readonly string[];
+  /** How many branches under {@link OWN_PREFIX} end in a commit that is not the App's. */
+  readonly foreignTips: number;
   /** Paths of all files on the default branch. */
   readonly files: readonly string[];
   /** Paths of all files on {@link RULES_BRANCH}; empty without that branch. */
@@ -88,6 +111,8 @@ export interface Inventory {
   readonly tags: number;
   readonly releases: number;
   readonly items: readonly FoundItem[];
+  /** The account the App writes as, as the code host itself answers; null when it does not say. */
+  readonly selfId: number | null;
 }
 
 /** The text a person puts into the marker file. It names the repository by id, so a copy or a renamed one does not pass. */
@@ -106,6 +131,24 @@ const lines = (text: string): string =>
     .map((line) => line.trim())
     .join("\n")
     .trim();
+
+/**
+ * Whether the tool's own App wrote something. Either proof is enough: the
+ * code host names the App, or the writer is the account the App writes as.
+ * Both are ids from the code host; no name counts. An App that is named and
+ * is another one settles it.
+ */
+export function isByApp(
+  { appId: named, openerId }: Pick<FoundItem, "appId" | "openerId">,
+  appId: number,
+  selfId: number | null,
+): boolean {
+  return named === null ? selfId !== null && openerId === selfId : named === appId;
+}
+
+/** Whether a pull request is the tool's own: its App opened it, under one of its titles. */
+export const isOwn = (item: FoundItem, appId: number, selfId: number | null): boolean =>
+  item.isPullRequest && item.title.startsWith(OWN_TITLE) && isByApp(item, appId, selfId);
 
 /**
  * Says why the repository may not be used; empty when it may.
@@ -139,6 +182,7 @@ export function refusals(found: Inventory, asked: Pick<Request, "slug" | "appId"
     ).length,
     "branch(es)",
   );
+  foreign(found.foreignTips, `last commit(s) of branches under ${OWN_PREFIX}`);
   foreign(
     found.files.filter((path) => path !== MARKER_PATH).length,
     "file(s) on its default branch",
@@ -147,10 +191,7 @@ export function refusals(found: Inventory, asked: Pick<Request, "slug" | "appId"
   foreign(found.tags, "tag(s)");
   foreign(found.releases, "release(s)");
   foreign(
-    found.items.filter(
-      ({ isPullRequest, appId, title }) =>
-        !isPullRequest || appId !== asked.appId || !title.startsWith(OWN_TITLE),
-    ).length,
+    found.items.filter((item) => !isOwn(item, asked.appId, found.selfId)).length,
     "issue(s) or pull request(s)",
   );
   return said;
