@@ -44,6 +44,7 @@ import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "./gate.js";
 import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "./scan.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
+import { COMMENT_WAIT_EFFECT } from "./newComments.js";
 import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { isLoopStep, optInFacts, planStep, standDown } from "./route.js";
@@ -130,6 +131,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);
+  await deps.effects.clearHead(threadKey, COMMENT_WAIT_EFFECT, head);
   await deps.effects.clearHead(threadKey, SCAN_WAIT_EFFECT, head);
   await deps.effects.clearHead(threadKey, SCAN_ENDED_EFFECT, head);
   await deps.effects.clearHead(threadKey, SCAN_TRY_EFFECT, head);
