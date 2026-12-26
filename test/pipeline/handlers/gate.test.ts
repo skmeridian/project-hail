@@ -674,6 +674,13 @@ describe("run.merge handler: the gate", () => {
     assert.equal(await reason(), "threads-unresolved");
     s.h.permissions.failWith = new HostError("forbidden", "no access", 403);
     assert.equal(await reason(), "threads-unresolved", "a failure that stays");
+    s.h.permissions.failWith = null;
+    const [said, comment] = thread.replies;
+    assert.ok(said !== undefined && comment !== undefined);
+    const nameless = { author: eve, body: comment.body, published: true };
+    const again = { resolved: true, resolvedBy: BOT, replies: [said, nameless] };
+    s.h.host.changeThread(s.pr.ref, thread.id, again);
+    assert.equal(await reason(), "threads-unresolved", "a comment without an id");
   });
 
   it("retry: a fix record that cannot be read now is read again, never taken for unverified", async () => {

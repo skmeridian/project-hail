@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { idListed, isBotIdentity } from "../../authz/roles.js";
 import type { Actor, ReviewThread, ThreadReply } from "../../forge/types.js";
 import { countsUnread, requestCounts } from "../gate/changeRequests.js";
+import { replyName } from "../gate/threadAnswers.js";
 import { accountRole } from "./accountRole.js";
 import type { KeptRoles } from "./accountRole.js";
 import { accountOf } from "./common.js";
@@ -62,7 +63,7 @@ async function weigh(
 }
 
 /**
- * The ids of the replies after Hail's first one in each thread by a person
+ * The names (`replyName`) of the replies after Hail's first one in each thread by a person
  * who is not in `trustedIds` and whose word counts all the same (`weigh`).
  * Such a comment objects like a trusted person's; it settles nothing.
  *
@@ -82,14 +83,16 @@ export async function readObjections(
   const { externalReviewerIds } = scope.settings;
   const objections: string[] = [];
   const failures: Error[] = [];
-  for (const { replies } of threads) {
+  for (const thread of threads) {
+    const { replies } = thread;
     const first = replies.findIndex(({ author }) => idListed(author?.id ?? "", selfIds));
-    for (const { id = "", author, body, published } of first < 0 ? [] : replies.slice(first + 1)) {
+    for (const reply of first < 0 ? [] : replies.slice(first + 1)) {
+      const { author, body, published } = reply;
       if (author === null || !published || body.trim() === "") continue;
       const by = author.id ?? "";
       if (idListed(by, [...selfIds, ...externalReviewerIds, ...trustedIds])) continue;
       const { counts, failure } = await weigh(deps, scope, author, kept);
-      if (counts) objections.push(id);
+      if (counts) objections.push(replyName(thread, reply));
       if (failure !== undefined) failures.push(failure);
     }
   }
