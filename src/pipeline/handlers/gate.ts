@@ -64,9 +64,9 @@ export const PARK_LOOK_MS = 60 * 60_000;
 const APPROVALS_MISSING = "approvals-missing";
 
 /** Whether a park is told when it begins, because only a person can end it and may not know that Hail waits. */
-function announced(reason: string, on: Pick<ActOn, "pushedBySelf">): boolean {
-  // After Hail's own push people may have approved an earlier commit.
-  return reason === BASE_STACKED || (reason === APPROVALS_MISSING && on.pushedBySelf);
+function announced(reason: string, on: Pick<ActOn, "tellMissing">): boolean {
+  // After Hail's own push, or a change of the base, people may have approved before that.
+  return reason === BASE_STACKED || (reason === APPROVALS_MISSING && on.tellMissing);
 }
 
 /** Whether the code host names Hail's own account as the last pusher of the head. */
@@ -295,7 +295,7 @@ async function evaluate(
     canMerge,
     scans: facts.scans,
     scanStopTold: scanTold.told,
-    pushedBySelf: pushedBySelf(facts),
+    tellMissing: pushedBySelf(facts) || facts.snapshot.voided?.noted === true,
     notice: (notice) => (said = setup.notice?.(notice) ?? notice),
     // A blocker, not a wait that ends by itself: only a person helps here, and is told now.
     atLimit: ({ reason, detail }) =>
@@ -388,8 +388,8 @@ interface ActOn {
   readonly canMerge: boolean;
   readonly retryTag: string;
   readonly scans: ScanFacts;
-  /** True when Hail itself pushed the head, so earlier approvals stopped counting because of it. */
-  readonly pushedBySelf: boolean;
+  /** True when earlier approvals stopped counting because Hail pushed the head, or because the base branch changed. */
+  readonly tellMissing: boolean;
   readonly stages: StagePolicy;
   /** Reads the tip of the base branch. Asked only before an update. */
   baseTip(): Promise<string>;
