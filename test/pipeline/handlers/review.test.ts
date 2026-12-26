@@ -171,6 +171,38 @@ test("consent revoked during the run: the verdict is kept, nothing is posted or 
   assert.equal(w.checkouts.released, 1);
 });
 
+test("a review records the base branch and its newest commit, as they were when it started", async () => {
+  const w = world();
+  const { repo } = w.pr;
+  const branch = w.pull().baseBranch;
+  const tip = await w.host.repo.branchHead(repo, branch);
+  assert.ok(tip !== null);
+  w.agents.script((runner, request) => {
+    w.host.setBranch(repo, branch, "b".repeat(40));
+    return review("pass")(runner, request);
+  });
+  await run(w);
+  assert.deepEqual(w.verdicts.rows[0]?.detail["base"], { branch, tip });
+});
+
+test("a base that cannot be read, or changed during the run, is left out and stops nothing", async () => {
+  const unread = world();
+  unread.host.fail("repo.branchHead", "transient");
+  unread.agents.script(review("pass"));
+  assert.equal((await run(unread)).reason, "review-pass");
+  assert.equal("base" in (unread.verdicts.rows[0]?.detail ?? { base: 0 }), false);
+  const told = unread.log.events.find((event) => event.name === "review.base-unknown");
+  assert.equal(told?.fields?.["head"], unread.head());
+
+  const moved = world();
+  moved.agents.script((runner, request) => {
+    moved.host.editPr(moved.pr, { baseBranch: "release" });
+    return review("pass")(runner, request);
+  });
+  assert.equal((await run(moved)).reason, "review-pass");
+  assert.equal("base" in (moved.verdicts.rows[0]?.detail ?? { base: 0 }), false);
+});
+
 test("a head that moved during the run discards the result and plans again", async () => {
   const w = world();
   const before = w.head();
