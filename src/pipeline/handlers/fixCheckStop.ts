@@ -119,6 +119,48 @@ export function isHostFault(checks: NoAnswer): boolean {
   ].includes(why);
 }
 
+/**
+ * Why a merge that an agent had a part in is not pushed after its checks, in
+ * the host's words and never with what a command printed. Null when it may be:
+ * the checks passed, or none is configured. Pure.
+ *
+ * Failures that are there without the merge too stop it as well: the agent
+ * proves no test, so nothing tells its own failure from an older one.
+ */
+export function mergeCheckFailure(
+  checks: CheckRun,
+): { readonly reason: string; readonly why: string } | null {
+  switch (checks.kind) {
+    case "none":
+    case "passed":
+      return null;
+    case "failed":
+      return {
+        reason: "check-failed",
+        why: `The configured command "${checks.name}" failed on the merge the agent made.`,
+      };
+    case "not-the-fix":
+      return {
+        reason: "check-failed",
+        why: `The configured command "${checks.name}" fails on the merge the agent made, and on this branch without the merge too.`,
+      };
+    case "held": {
+      const commands = checks.old.map(({ command }) => `"${command}"`).join(", ");
+      const why = `Tests of ${commands} fail on the merge the agent made, and on this branch without the merge too.`;
+      return { reason: "check-failed", why };
+    }
+    case "undecided": {
+      const { name, obstacle } = checks;
+      const why = `The configured command "${name}" failed on the merge the agent made, and whether it fails without the merge could not be found out: "${obstacle.name}" ${OBSTACLE[obstacle.why]}.`;
+      return { reason: "check-failed", why };
+    }
+    case "unknown": {
+      const why = `The configured command "${checks.name}" ${OBSTACLE[checks.why]}. This says nothing about the merge itself. ${actionFor(checks)}`;
+      return { reason: "checks-not-run", why };
+    }
+  }
+}
+
 /** The one stop for a fix the checks could not judge. The work is kept, and nothing blames the fixer. */
 export function noAnswerStop(checks: NoAnswer, at: NoticeContext): OutcomeWithFollowUps {
   switch (checks.kind) {

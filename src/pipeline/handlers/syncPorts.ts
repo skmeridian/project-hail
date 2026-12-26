@@ -5,7 +5,7 @@
 import type { RepoRef } from "../../forge/types.js";
 import type { ConflictTries } from "../limits/conflictTries.js";
 import type { SyncPolicy } from "../merge/types.js";
-import type { FixPushOutcome } from "./fixPorts.js";
+import type { CheckRun, FixPushOutcome } from "./fixPorts.js";
 import type { CheckoutRequest, RoleSettings } from "./ports.js";
 
 /** The sync settings of a repository (`sync` in the configuration). */
@@ -85,8 +85,10 @@ export interface ConflictCheckout extends SyncCheckout {
   readonly regenerates: boolean;
   /** Lays the conflict `mergeBase` met out in the files. */
   openConflict(): Promise<LaidOutConflict>;
-  /** Makes the merge commit from the files, which `push` then pushes. */
+  /** Makes the merge commit from the files. After it `push` pushes that commit and no other. */
   conclude(): Promise<ConcludedMerge>;
+  /** Runs the configured checks on a clean copy of the commit `conclude` made. `signal` ends them. */
+  runChecks(commit: string, signal: AbortSignal): Promise<CheckRun>;
   /** Idempotent; never throws. With `processLeft`, a process may still run in it. */
   release(options?: { readonly processLeft?: boolean }): Promise<void>;
 }

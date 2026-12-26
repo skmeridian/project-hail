@@ -9,7 +9,7 @@ import {
   startOfOwnPush,
   UPDATE_PUSH_EFFECT,
 } from "../../../src/pipeline/handlers/fixAuthor.js";
-import type { FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
+import type { CheckRun, FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
 import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import {
   createResolveConflictHandler,
@@ -47,6 +47,8 @@ class FakeResolve implements ResolvePorts {
   };
   concluded: ConcludedMerge = { kind: "merged", head: RESOLVED, untouched: [] };
   pushOutcome: FixPushOutcome | null = null;
+  /** What the checks answer. A function runs while they do. */
+  checks: CheckRun | (() => CheckRun) = { kind: "none" };
 
   constructor(private readonly w: World) {}
 
@@ -83,6 +85,10 @@ class FakeResolve implements ResolvePorts {
         sync.calls.push("conclude");
         if (this.concluded.kind === "merged") made = this.concluded.head;
         return Promise.resolve(this.concluded);
+      },
+      runChecks: (commit: string) => {
+        sync.calls.push(`runChecks:${commit}`);
+        return Promise.resolve(typeof this.checks === "function" ? this.checks() : this.checks);
       },
       push: (mode: "send" | "dry-run"): Promise<FixPushOutcome> => {
         if (made === null) return inner.push(mode);
@@ -142,7 +148,13 @@ test("an agent settles the conflict, the host commits and pushes, and the new he
   const outcome = await run();
   assert.equal(outcome.reason, "branch-updated");
   assert.equal(w.head(), RESOLVED);
-  assert.deepEqual(w.sync.calls, [`acquire:${from}`, "mergeBase", "conclude", "push:send"]);
+  assert.deepEqual(w.sync.calls, [
+    `acquire:${from}`,
+    "mergeBase",
+    "conclude",
+    `runChecks:${RESOLVED}`,
+    "push:send",
+  ]);
   assert.deepEqual(
     outcome.followUps?.map((job) => [job.kind, job.payload]),
     [["run.internal-review", { headSha: RESOLVED }]],
@@ -178,6 +190,7 @@ test("a merge that is clean after all is an ordinary update without a model", as
   const { w, run, counted } = conflicting();
   w.sync.merged = { kind: "merged", baseSha: BASE, head: CLEAN };
   assert.equal((await run()).reason, "branch-updated");
+  assert.deepEqual(w.sync.calls.slice(-2), ["mergeBase", "push:send"], "the host's own merge");
   assert.equal(w.head(), CLEAN);
   assert.equal(w.agents.calls.length, 0);
   assert.deepEqual(
@@ -439,4 +452,77 @@ test("shadow mode does all of it but the push, once", async () => {
   assert.deepEqual(counted(), ["started", "settled"]);
   assert.equal((await run()).reason, "update-already-shadowed");
   assert.equal(w.agents.calls.length, 1);
+});
+
+test("a merge whose checks give no pass is one notice, counted, and not pushed", async (t) => {
+  const old = [{ command: "unit-tests", names: ["adds"], count: 1 }];
+  const obstacle = { name: "install", why: "setup-failed" } as const;
+  const cases: readonly (readonly [string, CheckRun])[] = [
+    ["check-failed", { kind: "failed", name: "unit-tests", output: "PRINTED-TEXT" }],
+    ["check-failed", { kind: "not-the-fix", name: "unit-tests" }],
+    ["check-failed", { kind: "held", why: "unproven", old }],
+    ["check-failed", { kind: "undecided", name: "unit-tests", obstacle }],
+    ["checks-not-run", { kind: "unknown", name: "install", why: "not-started" }],
+  ];
+  for (const [reason, checks] of cases) {
+    for (const mode of ["live", "shadow"] as const) {
+      await t.test(`${checks.kind}, ${mode}`, async () => {
+        const { w, ports, run, reasons, pushes, counted } = conflicting();
+        w.harness.mode = mode;
+        ports.checks = checks;
+        w.agents.script(settled);
+        const outcome = await run();
+        const said = reasons(outcome).join();
+        assert.match(said, new RegExp(`"${reason}"`, "u"));
+        assert.doesNotMatch(said, /PRINTED-TEXT/u);
+        assert.deepEqual(pushes(), []);
+        assert.deepEqual(counted(), ["started"]);
+        // A duplicate says the same and runs neither a model nor a check.
+        const calls = w.sync.calls.filter((call) => call.startsWith("runChecks")).length;
+        assert.deepEqual(notices(await run()), notices(outcome));
+        assert.equal(w.agents.calls.length, 1);
+        assert.equal(calls, 1);
+        assert.equal(w.sync.calls.filter((call) => call.startsWith("runChecks")).length, 1);
+      });
+    }
+  }
+});
+
+test("consent, the head and holds are read before the checks and after them", async (t) => {
+  const changes: Readonly<Record<string, (w: World) => void>> = {
+    "consent withdrawn": (w) => {
+      w.revokeConsent();
+    },
+    "somebody pushed": (w) => {
+      w.host.pushHead(w.pr, "9".repeat(40));
+    },
+    "a hold in the description": (w) => {
+      w.host.editPr(w.pr, { body: '<!-- bot:hold-merge reason="later" -->' });
+    },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    await t.test(`${name} while they ran`, async () => {
+      const { w, ports, run } = conflicting();
+      w.agents.script(settled);
+      ports.checks = () => {
+        change(w);
+        return { kind: "passed" };
+      };
+      await run();
+      assert.equal(w.sync.calls.at(-1), `runChecks:${RESOLVED}`);
+    });
+    await t.test(`${name} before: they do not run`, async () => {
+      const { w, ports, run } = conflicting();
+      w.agents.script(settled);
+      const concluded = ports.concluded;
+      Object.defineProperty(ports, "concluded", {
+        get: () => {
+          change(w);
+          return concluded;
+        },
+      });
+      await run();
+      assert.equal(w.sync.calls.at(-1), "conclude");
+    });
+  }
 });

@@ -11,6 +11,7 @@ import type { ResolveResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput, TurnOutcome, TurnRun } from "./agentTurn.js";
 import type { ConflictTry, HandlerDeps } from "./deps.js";
+import { mergeCheckFailure } from "./fixCheckStop.js";
 import { markDone, standingRow } from "./effect.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
 import { waitNotices } from "./pausedNotice.js";
@@ -26,6 +27,7 @@ import type {
   ConflictCheckout,
   LaidOutConflict,
   ResolvePorts,
+  SyncSettings,
   UnresolvedReason,
 } from "./syncPorts.js";
 import {
@@ -33,6 +35,7 @@ import {
   barred,
   headChanged,
   idle,
+  noLongerWanted,
   pushMerge,
   UPDATE_SKIPPED_EVENT,
 } from "./syncPush.js";
@@ -95,6 +98,9 @@ function unsettled(
  *   marker is left and nothing but the conflicted files changed.
  * - A conflicted file that is still what git left counts as settled only when
  *   the agent's result names it with the choice to keep it.
+ * - A merge an agent had a part in is pushed only when the configured checks
+ *   passed on that very commit, or none is configured. Whether the update is
+ *   still wanted is asked before them and again after them.
  * - The governor's answer is the only limit. A try is counted before the model
  *   starts. Only a commit that arrived ends a try as settled, and only one
  *   whose model certainly never started is given back.
@@ -188,7 +194,9 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
         },
       });
       if ("outcome" in answer) return answer.outcome;
-      const done = answer.result === null ? NO_RESULT : await conclude(checkout, answer.result);
+      const left = answer.result === null ? NO_RESULT : await conclude(checkout, answer.result);
+      const done = "head" in left ? await check(update, settings, checkout, left.head) : left;
+      if ("outcome" in done) return done.outcome;
       if ("head" in done) {
         const made = { baseSha, head: done.head };
         return await pushMerge(update, settings, checkout, made, answer.started);
@@ -247,6 +255,32 @@ async function conclude(
     result.choices.filter(({ choice }) => choice === "keep").map(({ path }) => path),
   );
   return done.untouched.every((path) => kept.has(path)) ? { head: done.head } : UNDECIDED;
+}
+
+/**
+ * Runs the configured checks on the merge commit, as on a fix. The same head
+ * when it may be pushed; `outcome` when the update is not wanted any more.
+ */
+async function check(
+  update: Update,
+  settings: SyncSettings,
+  checkout: ConflictCheckout,
+  head: string,
+): Promise<{ readonly head: string } | Failure | { readonly outcome: OutcomeWithFollowUps }> {
+  const { kit, ctx, headSha } = update;
+  const outcome = await noLongerWanted(update, settings);
+  if (outcome !== null) return { outcome };
+  // The commands may take minutes, so a stop ends them.
+  const ran = await watchRuns(kit, ctx)((signal) => checkout.runChecks(head, signal));
+  if (ran.stopped !== null) throw ran.stopped;
+  const checks = ran.value;
+  if (checks.kind !== "none") {
+    ctx.log.event("resolve.checks", {
+      ...{ outcome: checks.kind, head: headSha },
+      ...("name" in checks ? { command: checks.name } : {}),
+    });
+  }
+  return mergeCheckFailure(checks) ?? { head };
 }
 
 /** What the resolver is run with. */

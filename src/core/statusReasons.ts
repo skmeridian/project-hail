@@ -225,7 +225,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
     "A command of the project failed on the fix, and Hail could not find out whether it fails without the fix too.",
   "checks-head-mismatch": "The checks and the wait are for different commits.",
   "checks-need-human": "A required check waits for a person.",
-  "checks-not-run": "The project's own checks could not run on the fix.",
+  "checks-not-run": "The project's own checks could not run on the change that an AI agent made.",
   "checks-rerun-exhausted": "A check failed again after every rerun.",
   "checks-rerun-unavailable": "A check failed, and Hail cannot start it again.",
   "checks-stuck": "A required check runs far too long and looks stuck.",

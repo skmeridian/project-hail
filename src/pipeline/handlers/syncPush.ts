@@ -231,12 +231,13 @@ async function stillOwned({ kit, target }: Update): Promise<void> {
 }
 
 /**
- * The last look before the push: everything that could speak against it is
- * read again. Null when the update may be pushed.
+ * The last look before the push, and before checks that run code of the pull
+ * request: everything that could speak against it is read again. Null when the
+ * update may be pushed.
  *
  * Invariant: whatever cannot be read throws, so an unknown answer pushes nothing.
  */
-async function noLongerWanted(
+export async function noLongerWanted(
   update: Update,
   settings: SyncSettings,
 ): Promise<OutcomeWithFollowUps | null> {
