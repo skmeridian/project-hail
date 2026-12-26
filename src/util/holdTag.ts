@@ -77,6 +77,15 @@ export function holdWords(configured: string, withDefault: boolean): string[] {
 }
 
 /**
+ * Whether a line that starts with `word` asks for a hold with `tag` as well,
+ * as `x:fix` does when `x` holds. Pure. Asks the reader itself, so the two
+ * cannot disagree about where a word ends.
+ */
+export function holdsToo(word: string, tag: string): boolean {
+  return holdMarks(word, tag).length > 0;
+}
+
+/**
  * Every place where `text` asks for a hold with `tag`. Pure. Two forms count:
  * a line that starts with the tag, whatever follows it, and a hidden marker
  * anywhere on a line (`<!-- tag reason="..." -->`). What follows the tag is the

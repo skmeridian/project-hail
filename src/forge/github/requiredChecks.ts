@@ -15,6 +15,7 @@ import {
   reqInt,
   reqString,
 } from "./json.js";
+import { seesMergeSettings } from "./readTokenReach.js";
 
 const WHAT = "GitHub response";
 
@@ -211,6 +212,13 @@ async function readOrNull<T>(read: () => Promise<T>): Promise<T | null> {
 }
 
 /**
+ * Whether the credential Hail merges with is shown to have the permission to
+ * write contents in `repo`. True only when GitHub shows it; false when it may
+ * only read and when nothing tells.
+ */
+export type MayWriteContents = (repo: RepoRef) => Promise<boolean>;
+
+/**
  * Builds the read of the checks GitHub requires for a base branch: classic
  * branch protection and rulesets, which GitHub enforces together.
  *
@@ -225,9 +233,16 @@ async function readOrNull<T>(read: () => Promise<T>): Promise<T | null> {
  * part that was refused, is missing or has a surprising shape is named in
  * `unread`, a rule Hail read and cannot evaluate in `unevaluated`, and one it
  * leaves to GitHub in `leftToHost`; a rate limit or a transient error is thrown.
+ *
+ * @param mayWriteContents How an App finds it out. Default: from whether the
+ *   writing credential is shown the merge settings, as fits a personal token.
  */
 export function createRequiredChecks(
   api: GitHubApi,
+  mayWriteContents: MayWriteContents = async (repo) =>
+    seesMergeSettings(
+      await api.json({ method: "GET", path: repoPath(repo), repo, asWriter: true }),
+    ),
 ): (repo: RepoRef, branch: string) => Promise<RequiredChecks> {
   async function fromRulesets(
     repo: RepoRef,
@@ -267,6 +282,30 @@ export function createRequiredChecks(
   }
 
   /**
+   * What a "no" of `viewerCanPush` to the reading credential means. GitHub
+   * says "Can the viewer push to the branch", and a credential that may only
+   * read cannot, whatever the rules are. So the "no" counts only from a
+   * credential that may write: the one that merges is asked for itself. It is
+   * a query, which changes nothing, and no such credential is asked for where
+   * GitHub does not show that it may write.
+   *
+   * Invariant: whatever stays open is `unknown`, never `open`.
+   */
+  async function pushRefused(
+    repo: RepoRef,
+    variables: Readonly<Record<string, unknown>>,
+  ): Promise<"restricted" | "open" | "unknown"> {
+    if ((await readOrNull(() => mayWriteContents(repo))) !== true) return "unknown";
+    if (!api.readsApart) return "restricted";
+    const mayPush = await readOrNull(async () => {
+      const data = await api.graphql(DETAILS_QUERY, variables, { repo, asWriter: true });
+      return reqBool(at(data, "repository.ref.refUpdateRule"), "viewerCanPush", WHAT);
+    });
+    if (mayPush === null) return "unknown";
+    return mayPush ? "open" : "restricted";
+  }
+
+  /**
    * The rules of classic protection beyond its checks. `refUpdateRule` is
    * documented as viewable by non-admins. It does not show required
    * deployments, a locked branch, or how approvals are counted, and nothing
@@ -276,13 +315,13 @@ export function createRequiredChecks(
   async function classicRules(
     repo: RepoRef,
     branch: string,
-  ): Promise<{ rules: string[]; terms?: MergeTerms }> {
+  ): Promise<{ rules: string[]; terms?: MergeTerms; pushUnknown?: true }> {
+    const variables = { ...ownerAndName(repo), ref: `refs/heads/${branch}` };
     const read = await readOrNull(async () => {
-      const variables = { ...ownerAndName(repo), ref: `refs/heads/${branch}` };
       const data = await api.graphql(DETAILS_QUERY, variables, { repo });
       const rule = at(data, "repository.ref.refUpdateRule");
       if (!isRecord(rule)) return null;
-      const rules = [...(reqBool(rule, "viewerCanPush", WHAT) ? [] : ["restricted pushes"])];
+      const mayPush = reqBool(rule, "viewerCanPush", WHAT);
       const terms: MergeTerms = {
         ...NO_TERMS,
         approvals: optInt(rule, "requiredApprovingReviewCount", WHAT) ?? 0,
@@ -290,9 +329,15 @@ export function createRequiredChecks(
         methods: reqBool(rule, "requiresLinearHistory", WHAT) ? LINEAR : null,
         signed: reqBool(rule, "requiresSignatures", WHAT),
       };
-      return { rules, terms };
+      return { mayPush, terms };
     });
-    return read ?? { rules: [CLASSIC_HIDDEN] };
+    if (read === null) return { rules: [CLASSIC_HIDDEN] };
+    const push = read.mayPush ? "open" : await pushRefused(repo, variables);
+    return {
+      rules: push === "restricted" ? ["restricted pushes"] : [],
+      terms: read.terms,
+      ...(push === "unknown" ? { pushUnknown: true } : {}),
+    };
   }
 
   /**
@@ -354,13 +399,15 @@ export function createRequiredChecks(
       ...(rulesets === null ? [RULESETS] : []),
     ];
     const leftToHost: RulesLeftToHost[] = [];
+    let pushUnknown = false;
     if (rulesets !== null && (rulesets.left.length > 0 || asks(rulesets.terms))) {
       const bypass = await mayBypassRulesets(repo, rulesets.rulesets);
       const { left: rules, terms } = rulesets;
       leftToHost.push({ rules, terms, mayBypass: bypass, confirmable: true });
     }
     if (classic?.enabled === true) {
-      const beyond = await classicRules(repo, branch);
+      const { pushUnknown: unknown, ...beyond } = await classicRules(repo, branch);
+      pushUnknown = unknown === true;
       if (beyond.rules.length > 0 || asks(beyond.terms)) {
         leftToHost.push({ ...beyond, mayBypass: await mayBypass(repo), confirmable: false });
       }
@@ -370,6 +417,7 @@ export function createRequiredChecks(
       unread: parts.length === 0 ? null : { parts, mayBypass: await mayBypass(repo) },
       unevaluated: rulesets?.unevaluated ?? [],
       leftToHost,
+      ...(pushUnknown ? { pushUnknown } : {}),
     };
   };
 }

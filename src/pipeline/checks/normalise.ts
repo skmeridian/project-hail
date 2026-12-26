@@ -36,6 +36,7 @@ export function normaliseCheck(raw: RawCheck, headSha: string): NormalisedCheck 
     name: raw.name,
     ...(raw.source === undefined ? {} : { source: raw.source }),
     ...(raw.sourceId === undefined ? {} : { sourceId: raw.sourceId }),
+    ...(raw.otherWorkflow === undefined ? {} : { otherWorkflow: raw.otherWorkflow }),
     ...(raw.pipelineId === undefined ? {} : { pipelineId: raw.pipelineId }),
     ...(raw.runAttempt === undefined ? {} : { runAttempt: raw.runAttempt }),
     ...(raw.url === undefined ? {} : { url: raw.url }),

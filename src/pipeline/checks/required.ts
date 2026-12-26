@@ -1,6 +1,6 @@
 import { isGlob, matchesAny, matchesGlob } from "./glob.js";
 import { byNameOrder, checkIdentity } from "./normalise.js";
-import type { ChecksConfig, Read, RequiredSpec } from "./types.js";
+import type { ChecksConfig, RawCheck, Read, RequiredSpec } from "./types.js";
 
 /**
  * The checks a merge needs for one head. An entry with no reported result
@@ -24,7 +24,7 @@ export interface RequiredInput {
    */
   readonly forgeRequired: Read<readonly RequiredSpec[]> | null;
   /** The checks that reported at the head; globs expand against these. */
-  readonly reported: readonly { readonly name: string; readonly sourceId?: string }[];
+  readonly reported: readonly Pick<RawCheck, "name" | "sourceId" | "otherWorkflow">[];
   readonly config: Pick<ChecksConfig, "required" | "ignore" | "scope">;
 }
 
@@ -82,16 +82,23 @@ export function resolveRequired(input: RequiredInput): Read<RequiredSet> {
       add(entry(spec.name, spec.sourceId));
       continue;
     }
-    const matched = reported.filter(
-      (c) =>
-        matchesGlob(spec.name, c.name) &&
-        (spec.sourceId === undefined || c.sourceId === spec.sourceId),
-    );
+    const matching = (sourceOf: (c: (typeof reported)[number]) => string | undefined) =>
+      reported.filter(
+        (c) =>
+          matchesGlob(spec.name, c.name) &&
+          (spec.sourceId === undefined || sourceOf(c) === spec.sourceId),
+      );
+    const counted = matching((c) => c.sourceId);
+    // Without a result that counts, the names of withheld ones say what is missing.
+    const matched =
+      counted.length > 0 ? counted : matching((c) => c.otherWorkflow?.withheldSourceId);
     if (matched.length === 0) add(entry(spec.name, spec.sourceId));
     for (const c of matched) add(entry(c.name, spec.sourceId));
   }
   // Each reported check is required from the producer that reported it.
-  if (config.scope === "all") for (const c of reported) add(entry(c.name, c.sourceId));
+  if (config.scope === "all") {
+    for (const c of reported) add(entry(c.name, c.sourceId ?? c.otherWorkflow?.withheldSourceId));
+  }
 
   const ignored = (spec: RequiredSpec): boolean =>
     config.ignore.includes(spec.name) || matchesAny(config.ignore, spec.name);

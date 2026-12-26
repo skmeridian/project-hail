@@ -7,6 +7,7 @@ import type { Db } from "../../../src/core/db.js";
 import { HostError, RateLimited } from "../../../src/forge/types.js";
 import type {
   CheckRun,
+  CodeHost,
   ForgeRegistry,
   RequiredCheck,
   PullRequest,
@@ -14,6 +15,8 @@ import type {
   RequiredChecks,
   UnevaluatedRule,
 } from "../../../src/forge/types.js";
+import { guardWrites } from "../../../src/forge/writeGuard.js";
+import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import { NO_HOST_RULES } from "../../../src/pipeline/gate/inputs.js";
 import type { ChecksInput } from "../../../src/pipeline/gate/inputs.js";
 import { hostRules } from "../../../src/pipeline/gate/hostRules.js";
@@ -23,6 +26,7 @@ import { readable } from "../../../src/pipeline/types.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
+import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
 import { context, passingSnapshot } from "../../pipeline/gate/fixtures.js";
@@ -43,6 +47,7 @@ function gate(
   answer: RequiredChecks | Error | null,
   checks: Raw = { allow_no_checks: true },
   prs: Partial<PullRequests> = {},
+  mode?: WriteMode,
 ) {
   const log = new MemoryLogger();
   const asked: string[] = [];
@@ -50,14 +55,18 @@ function gate(
     asked.push(branch);
     return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
   };
-  const forges = {
-    defaultForgeId: "main",
-    get: () => ({
-      capabilities: capabilities(),
-      checks: answer === null ? {} : { requiredFor },
-      prs,
-    }),
-  } as unknown as ForgeRegistry;
+  const plain = {
+    capabilities: capabilities(),
+    checks: answer === null ? {} : { requiredFor },
+    prs,
+  } as unknown as CodeHost;
+  // Only the mode is taken from the guard: the parts of this host are not whole enough to wrap.
+  const host =
+    mode === undefined
+      ? plain
+      : guardWrites(new FakeCodeHost({ forgeId: "main" }), () => mode, { log });
+  if (mode !== undefined) Object.assign(host, { checks: plain.checks });
+  const forges = { defaultForgeId: "main", get: () => host } as unknown as ForgeRegistry;
   const config = parseConfig(minimal({ repos: { "octo-org/widgets": { checks } } }));
   const unasked = () => Promise.reject(new Error("no test here asks for it"));
   const step = composeGateStep({
@@ -346,6 +355,22 @@ describe("the code host's rules about the merge itself", () => {
         assert.equal(input.verdict, "green", "the required check `build` does not count");
         assert.deepEqual(decideRules(input), expected);
       }
+    }
+  });
+
+  it("refuse a push nobody knows to be allowed, and leave it open in shadow mode alone", async () => {
+    const answer = { ...requires(), pushUnknown: true } as const;
+    const checks = { allow_no_checks: true };
+    for (const [mode, open, decided] of [
+      ["shadow", "leave-open", "pass"],
+      ["live", "refuse", ["push-permission-unknown", "refuse"]],
+      ["off", "refuse", ["push-permission-unknown", "refuse"]],
+      [undefined, "refuse", ["push-permission-unknown", "refuse"]],
+    ] as const) {
+      const input = await gate(answer, checks, {}, mode).read();
+      const { hostRules: rules } = input;
+      assert.equal(rules.state === "read" && rules.pushUnknown, open, mode);
+      assert.deepEqual(decideRules(input), decided, mode);
     }
   });
 
