@@ -13,7 +13,14 @@ import { composeSecrets } from "../../../src/cli/compose/secrets.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { splitOutcome } from "../../../src/core/followUps.js";
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
-import type { Handler, Job, JobKind, JsonObject, NewJob } from "../../../src/core/types.js";
+import type {
+  Handler,
+  Job,
+  JobKind,
+  JsonObject,
+  NewJob,
+  RepoOwnership,
+} from "../../../src/core/types.js";
 import type { HandlerDeps } from "../../../src/pipeline/handlers/deps.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
@@ -74,7 +81,7 @@ function modesFrom(first: Mode) {
     log,
   );
   const set = (mode: Mode): void => void (file.text = fileOf(mode));
-  const owner = {
+  const owner: RepoOwnership = {
     ...{ repoId: "repo:11", instanceId: "hail-a", epoch: 1 },
     share: { process: "process-1", since: "1" },
     ...{ claimedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) },
@@ -477,6 +484,7 @@ describe("Hail's own entry in the merge queue when the file stops the repository
     s.input.ownership.owner = () =>
       Promise.resolve({
         ...{ repoId: "repo:11", instanceId: "hail-b", epoch: 2 },
+        share: null,
         ...{ claimedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) },
       });
     assert.equal(await s.taken("run.merge"), false);
