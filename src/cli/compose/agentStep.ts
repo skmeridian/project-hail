@@ -8,7 +8,9 @@ import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifacts.js";
 import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
+import { fullerDisk } from "../../core/diskGate.js";
 import { countLeftCheckouts } from "../../core/leftCheckouts.js";
+import { systemMemoryProbe } from "../../core/memoryProbe.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
 import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
@@ -313,6 +315,10 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     transcriptRoot: layout.transcripts,
     scrub: (text) => input.registry.scrub(text),
     transcriptMaxBytes: bytes(config.cleanup.transcripts.max_file_size),
+    freeSpace: async () => ({
+      disk: (await fullerDisk([input.workRoot, input.hostRoot]))?.freeBytes ?? null,
+      memory: systemMemoryProbe().sample().availableBytes,
+    }),
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
   });
   /** How the operator's commands are run, for the checks and for claims. */
