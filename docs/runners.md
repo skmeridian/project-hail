@@ -148,7 +148,7 @@ Both of the first two are exercised by the real-git test as known gaps. They sha
 What else to know:
 
 - **It covers git started by the agent's process tree only.** Git that the host itself runs in a workspace is configured by the workspace code.
-- **Nothing in the tree passes these three values yet.** There is no worker composition that builds the executor, and the configuration file has no keys for them.
+- **`hail worker` passes these three values itself.** The configuration file has no keys for them.
 
 #### `agent_git_hooks`
 
