@@ -1,18 +1,21 @@
 /**
  * The host's record of its answers in review threads, and what is said after
- * them: which reply of Hail's declines or defers, and which remark of a
- * reviewer ends it.
+ * them: which reply of Hail's declines or defers, which remark of a reviewer
+ * ends it, and which thread Hail opens again.
  */
 import { z } from "zod";
 
 import type { HandlerContext } from "../../core/types.js";
+import { classifyError } from "../../core/types.js";
 import type { PullRequest, ReviewThread } from "../../forge/types.js";
 import type { PrActivity } from "../../reviewers/types.js";
 import type { GateInputs, SettledReplyInput } from "../gate/inputs.js";
+import { commentAfterAnswer, standOf } from "../gate/threadAnswers.js";
 import type { Readable } from "../types.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { markDone, standingRow } from "./effect.js";
+import { effect, isDone, markDone, standingRow } from "./effect.js";
+import { readConsentOrRetry } from "./post.js";
 import type { ExternalReviewSetup } from "./stageKit.js";
 import { headContains } from "./verifiedFix.js";
 
@@ -23,6 +26,8 @@ import { headContains } from "./verifiedFix.js";
  * the code host.
  */
 export const THREAD_SETTLED_EFFECT = "thread-settled";
+/** Hail opened a thread again: key = the thread and the trusted person's comment that it was for. */
+export const THREAD_REOPEN_EFFECT = "thread-reopen";
 
 const recorded = z.object({ head: z.string() });
 
@@ -120,4 +125,94 @@ export function openRemarksOf(
     if (!passed) open.push(id);
   }
   return open;
+}
+
+/** Whether Hail resolved a thread: the code host names it, or names nobody while Hail has it on record. */
+async function resolvedByHail(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+  thread: ReviewThread,
+): Promise<boolean> {
+  const by = thread.resolvedBy;
+  if (!thread.resolved || by === undefined) return false;
+  if (by !== null) return deps.self(scope.repo.forgeId).accountIds.includes(by.id ?? "");
+  return isDone(deps, scope, {
+    ...{ threadKey, kind: THREAD_RESOLVE_EFFECT },
+    key: roundKey(thread.id, await reopenedFor(deps, scope, threadKey, thread)),
+  });
+}
+
+/** The effect kind of a resolved thread: key = {@link roundKey}. */
+export const THREAD_RESOLVE_EFFECT = "thread-resolve";
+
+/** A key for one answer to a thread: `of`, and the comment the thread was opened again for, if any. */
+export function roundKey(of: string, reopened: string | null): string {
+  return reopened === null ? of : `${of}:${reopened}`;
+}
+
+/** The newest comment that Hail opened this thread again for, or null. */
+export async function reopenedFor(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+  thread: ReviewThread,
+): Promise<string | null> {
+  for (const { id } of thread.replies.toReversed()) {
+    if (id === undefined) continue;
+    const key = { threadKey, kind: THREAD_REOPEN_EFFECT, key: `${thread.id}:${id}` };
+    if (await isDone(deps, scope, key)) return id;
+  }
+  return null;
+}
+
+/**
+ * Opens each thread again that Hail resolved and a trusted person commented in
+ * afterwards. The comment may object, and Hail does not read whether it does.
+ * An open thread is visible, holds the merge, and goes to the next fix round.
+ *
+ * Invariants:
+ * - A thread that anybody else resolved is never opened, nor one on a code
+ *   host that does not say who resolved it.
+ * - Once per comment, through `effect()`. Consent and the thread are read
+ *   again right before.
+ * - Starts no fixer. A write the code host refuses changes nothing: the gate
+ *   holds the merge for such a thread, open or not.
+ */
+export async function reopenThreads(
+  deps: HandlerDeps,
+  ctx: Pick<HandlerContext, "job" | "lease" | "log">,
+  scope: Scope,
+  threads: readonly ReviewThread[],
+  by: GateInputs["replyAuthors"],
+  reviewed: boolean,
+): Promise<void> {
+  const { host, pr } = scope;
+  const { threadKey } = ctx.job;
+  if (host.threads.setResolved === undefined) return;
+  const objected = (thread: ReviewThread): string | null =>
+    thread.resolved && standOf(thread, by, reviewed) === "objected"
+      ? (commentAfterAnswer(thread, by, reviewed)?.id ?? null)
+      : null;
+  for (const { id } of threads.filter((thread) => objected(thread) !== null)) {
+    if (!(await readConsentOrRetry(deps, pr)).granted) return;
+    const find = async (): Promise<ReviewThread | undefined> =>
+      (await host.threads.list(pr)).find((thread) => thread.id === id);
+    const thread = await find();
+    const comment = thread === undefined ? null : objected(thread);
+    if (thread === undefined || comment === null) continue;
+    if (!(await resolvedByHail(deps, scope, threadKey, thread))) continue;
+    const key = { threadKey, kind: THREAD_REOPEN_EFFECT, key: `${id}:${comment}` };
+    try {
+      const done = await effect(
+        ...([deps, ctx, scope, key] as const),
+        () => host.threads.setResolved?.(pr, id, false) ?? Promise.resolve(),
+        async () => ({ happened: (await find())?.resolved === false }),
+      );
+      ctx.log.event("gate.thread.reopened", { status: done.status });
+    } catch (error) {
+      if (classifyError(error).retryClass !== "fatal") throw error;
+      ctx.log.event("gate.thread.not-reopened", { reason: "refused-by-host" });
+    }
+  }
 }

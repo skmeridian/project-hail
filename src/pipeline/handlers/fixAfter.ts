@@ -19,13 +19,17 @@ import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
 import { ownershipLost } from "./shared.js";
-import { recordSettledReply } from "./threadRecord.js";
+import {
+  THREAD_RESOLVE_EFFECT,
+  recordSettledReply,
+  reopenedFor,
+  roundKey,
+} from "./threadRecord.js";
 import { recordVerifiedFix } from "./verifiedFix.js";
 
 /** Effect kinds of the fix step's outward writes. */
 export const FIX_POST_EFFECT = "fix-post";
 export const THREAD_REPLY_EFFECT = "thread-reply";
-export const THREAD_RESOLVE_EFFECT = "thread-resolve";
 /** The record that shadow mode held a resolve back, keyed `<commit>:<thread>`: a live run would have resolved it. */
 export const WOULD_RESOLVE_EFFECT = "thread-would-resolve";
 /** The host's judgement of one disposition. */
@@ -224,13 +228,18 @@ function replyMarker(
  * and thread. The body is not compared: a forge may normalise text it
  * stores. Where the forge keeps no markers, the host-written line naming the
  * head stands in for one: it differs for every round of the same thread.
+ * Only replies after the comment `reopened` count, when Hail opened the
+ * thread again for one: an answer from before that is not this round's.
  */
 function published(
   thread: ReviewThread | undefined,
   selfIds: readonly string[],
   needle: string,
+  reopened: string | null,
 ): ThreadReply | null {
-  const mine = thread?.replies.find((reply) => {
+  const replies = thread?.replies ?? [];
+  const from = reopened === null ? 0 : replies.findIndex(({ id }) => id === reopened) + 1;
+  const mine = replies.slice(from).find((reply) => {
     const id = reply.author?.id;
     return (
       reply.published && id !== undefined && selfIds.includes(id) && reply.body.includes(needle)
@@ -257,7 +266,8 @@ function published(
  * - A verified claim is recorded for its thread (`recordVerifiedFix`) before
  *   the reply names it.
  * - A decline or a deferral is recorded for the very reply that was read back
- *   (`recordSettledReply`).
+ *   (`recordSettledReply`). A thread that Hail opened again gets a new answer,
+ *   also at the same head.
  * - In shadow mode nothing is sent: the reply and the resolve it would have
  *   earned are both logged as `effect.would`.
  *
@@ -299,6 +309,7 @@ export async function answerThreads(
     }
     const text = renderThreadReply(reply, claim, newHead, settings);
     const needle = replyMarker(thread.id, newHead, settings) ?? checkedAt(newHead);
+    const reopened = await reopenedFor(deps.kit, scope, threadKey, thread);
     /** The reply, null when it is not there, or `unread`. */
     const readBack = async (): Promise<ThreadReply | null | "unread"> => {
       try {
@@ -307,6 +318,7 @@ export async function answerThreads(
           threads.find((item) => item.id === thread.id),
           selfIds,
           needle,
+          reopened,
         );
       } catch {
         return "unread";
@@ -318,7 +330,7 @@ export async function answerThreads(
       scope,
       {
         ...{ threadKey, kind: THREAD_REPLY_EFFECT, head: newHead, text },
-        key: `${newHead}:${thread.id}`,
+        key: roundKey(`${newHead}:${thread.id}`, reopened),
       },
       () => host.threads.reply(pr, thread.id, text),
       async () => {
@@ -359,7 +371,7 @@ export async function answerThreads(
       deps.kit,
       ctx,
       scope,
-      { threadKey, kind: THREAD_RESOLVE_EFFECT, key: thread.id, head: newHead },
+      { threadKey, kind: THREAD_RESOLVE_EFFECT, key: roundKey(thread.id, reopened), head: newHead },
       async () => {
         await host.threads.setResolved?.(pr, thread.id, true);
       },

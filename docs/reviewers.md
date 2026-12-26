@@ -287,7 +287,7 @@ Hail does not read whether a comment agrees with it. Only who wrote it counts, b
 
 | Who comments after Hail's answer | What happens                                                                                                                                                                                                                                    |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A trusted person                 | The thread blocks the merge until a trusted person resolves it. One notice per head says what to do.                                                                                                                                            |
+| A trusted person                 | The thread blocks the merge until a trusted person resolves it. If Hail had resolved it, Hail opens it again, once per comment. One notice per head says what to do.                                                                            |
 | The external reviewer            | Hail's answer no longer stands, until the same reviewer passes this commit after its comment. That verdict counts in every form Hail accepts from the reviewer, also as a plain comment. If none comes, a trusted person replies in the thread. |
 | Anybody else                     | Nothing.                                                                                                                                                                                                                                        |
 
@@ -296,11 +296,11 @@ So after your own comment you have two ways:
 - **Resolve the thread** to accept Hail's answer.
 - **Leave it open.** The next fix round gets your comment as quoted text and answers it. The comment starts no round by itself; `bot:fix` does.
 
-When Hail or somebody who is not trusted had resolved the thread, such as the author of the pull request, it stays resolved and still blocks. A trusted person then opens it and resolves it again.
+Hail never opens a thread that a person resolved. When the code host names nobody as the one who resolved it, as GitHub may for an app, Hail opens it only if it has its own act on record. When somebody who is not trusted resolved it, such as the author of the pull request, it stays resolved and still blocks. A trusted person then opens it and resolves it again.
 
 **Object before you resolve, not after.** Hail does not know when a thread was resolved, because GitHub does not say it. When a trusted person resolves a thread and objects in it afterwards, Hail takes the thread as settled. To object then, open the thread again, or [hold the merge](configuration.md#commands).
 
-**Azure DevOps** does not say who resolved a thread. There the trusted person's comment itself is the decision: the thread counts as answered. To object, set the thread to active again.
+**Azure DevOps** does not say who resolved a thread. There the trusted person's comment itself is the decision: the thread counts as answered, and Hail does not open it again. To object, set the thread to active again.
 
 #### A reply that somebody changed
 
