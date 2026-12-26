@@ -7,6 +7,7 @@ import type { PullRequest } from "../../../src/forge/types.js";
 import { createConsentReader, refreshCommandConsent } from "../../../src/pipeline/consent/index.js";
 import { withConsent } from "../../../src/pipeline/consent/index.js";
 import { MemoryCommandConsentStore } from "../../fakes/commandConsentStore.js";
+import { MemoryLogger } from "../../fakes/logger.js";
 import { THREAD, actor, comment, ctx, grantBy, pull, ref } from "./support.js";
 
 const label: ConsentPolicy = { mode: "label", label: "bot" };
@@ -236,7 +237,9 @@ describe("refreshCommandConsent", () => {
     const record = await refreshCommandConsent(deps, ref);
     assert.equal(record?.commentId, on.id);
     assert.deepEqual(await store.get(THREAD), { record, stale: false });
-    assert.deepEqual(store.calls.slice(0, 2), [`markStale ${THREAD}`, `set ${THREAD}`]);
+    const writes = store.calls.filter((call) => !call.startsWith("get "));
+    assert.deepEqual(writes, [`markStale ${THREAD}`, `set ${THREAD}`]);
+    assert.equal(store.calls[0], `markStale ${THREAD}`, "closed before anything is read");
   });
 
   it("leaves consent closed when the comments cannot be read", async () => {
@@ -268,6 +271,41 @@ describe("refreshCommandConsent", () => {
     };
     await assert.rejects(refreshCommandConsent(deps, ref), { retryClass: "transient" });
     assert.deepEqual(await store.get(THREAD), { record: null, stale: false });
+  });
+
+  it("an off on record outlives its comment, unless a trusted account changed the comment", async () => {
+    const on = comment("alice", "bot:on");
+    const off = comment("bob", "bot:off");
+    const gone = { ...off, body: "never mind", edited: true };
+    const mallory = comment("mallory", "x").author;
+    const table: [string, Comment[], "on" | "off"][] = [
+      ["deleted", [on], "off"],
+      ["changed by a stranger", [on, { ...gone, lastEditor: mallory }], "off"],
+      ["changed, and no editor is named", [on, { ...gone, lastEditor: null }], "off"],
+      ["changed by its author", [on, { ...gone, lastEditor: off.author }], "on"],
+      ["deleted, and a newer on", [on, comment("alice", "bot:on")], "on"],
+    ];
+    for (const [name, after, state] of table) {
+      let comments = [on, off];
+      const { deps } = setup(() => Promise.resolve(comments));
+      const log = new MemoryLogger();
+      assert.equal((await refreshCommandConsent({ ...deps, log }, ref))?.state, "off");
+      comments = after;
+      // Twice: what was kept once is kept again.
+      await refreshCommandConsent({ ...deps, log }, ref);
+      assert.equal((await refreshCommandConsent({ ...deps, log }, ref))?.state, state, name);
+      assert.equal(log.names().includes("consent.off-kept"), state === "off", name);
+    }
+  });
+
+  it("logs why an on did not count, without its text", async () => {
+    const on = { ...comment("alice", "bot:on"), minimized: true };
+    const { deps } = setup(() => Promise.resolve([on]));
+    const log = new MemoryLogger();
+    assert.equal(await refreshCommandConsent({ ...deps, log }, ref), null);
+    assert.deepEqual(log.events, [
+      { name: "consent.on-refused", fields: { comment: on.id, reason: "hidden" } },
+    ]);
   });
 
   it("does nothing under another policy", async () => {

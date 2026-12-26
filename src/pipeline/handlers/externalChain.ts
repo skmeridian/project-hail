@@ -1,6 +1,6 @@
 import type { EffectLedger, EffectProbe, HandlerContext } from "../../core/types.js";
 import { currentChecks } from "../../forge/types.js";
-import type { CodeHost, Comment, PullRequest, Target } from "../../forge/types.js";
+import type { CodeHost, Comment, PrRef, PullRequest, Target } from "../../forge/types.js";
 import { isShadowId, writeModeOf } from "../../forge/writeGuard.js";
 import { evaluateChain, noVerdictReason } from "../../reviewers/chain.js";
 import type { MemberState } from "../../reviewers/chain.js";
@@ -12,7 +12,15 @@ import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
 import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
-import { describeEffect, effect, isDone, isShadowRow, markDone, standingRow } from "./effect.js";
+import {
+  describeEffect,
+  effect,
+  isDone,
+  isShadowRow,
+  markDone,
+  shadowText,
+  standingRow,
+} from "./effect.js";
 import { HEAD_SEEN_EFFECT } from "./stageKit.js";
 import type { ExternalReviewSetup, StageDeps } from "./stageKit.js";
 
@@ -66,21 +74,48 @@ const summonKey = (reviewerId: string, head: string, attempt: number): string =>
   `${reviewerId}:${head}:${String(attempt)}`;
 
 /**
+ * Reviews with the text and its edit state as the code host has them now.
+ * Both come from one read, so the state is about exactly the text beside it.
+ * Where the code host cannot say, the state is left out and the text approves nothing.
+ */
+async function reviewsWithTexts(host: CodeHost, pr: PrRef): Promise<PrActivity["reviews"]> {
+  const reviews = await host.reviews.list(pr);
+  if (host.reviews.texts === undefined || reviews.every(({ body }) => body.trim() === "")) {
+    return reviews;
+  }
+  const texts = new Map((await host.reviews.texts(pr)).map((text) => [text.reviewId, text]));
+  return reviews.map((review) => {
+    const text = texts.get(review.id);
+    if (text === undefined) return review;
+    const { edited, lastEditor, minimized, body } = text;
+    return {
+      ...review,
+      body,
+      ...(edited === undefined ? {} : { edited }),
+      ...(lastEditor === undefined ? {} : { lastEditor }),
+      ...(minimized === undefined ? {} : { minimized }),
+    };
+  });
+}
+
+/**
  * Everything the reviewers judge, read from the code host now.
  *
  * Invariant: the activity names the head it was read for, and only checks
  * reported for that head are in it, so no reviewer can judge another commit.
+ * `listed` is the read of its comments when the caller has just made it.
  */
 export async function readActivity(
   deps: Pick<StageDeps, "agentReviews">,
   host: CodeHost,
   pr: PullRequest,
   threadKey: string,
+  listed?: Promise<Comment[]>,
 ): Promise<PrActivity> {
   const head = pr.headSha;
   const [comments, reviews, threads, checks, agentReviews] = await Promise.all([
-    host.comments.list({ kind: "pr", ...pr.ref }),
-    host.reviews.list(pr.ref),
+    listed ?? host.comments.list({ kind: "pr", ...pr.ref }),
+    reviewsWithTexts(host, pr.ref),
     host.threads.list(pr.ref),
     host.checks.atCommit(pr.ref.repo, head),
     deps.agentReviews?.(threadKey, head),
@@ -313,7 +348,10 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
       const receipt = await summon(run, reviewer, next.attempt, summons.unsettled, ctx);
       summoned.push(id);
       receipts = [...receipts, receipt];
+      // Why the answer before this request did not count is still worth saying.
+      const { reason: before } = state;
       state = judge();
+      state = { ...state, reason: state.reason ?? before };
     }
     const { verdict: said, silent, reason } = state;
     const again = canSummonAgain(policy, receipts, head);
@@ -404,6 +442,7 @@ async function summon(
     return ids;
   };
   const record = summonRecord(deps.effects, threadKey, { key, head }, taken, live);
+  const asked: { text?: string } = {};
   // Built only by the reviewers' own helper, from the guarded host: a summon obeys the write mode.
   const context = createSummonContext(host, {
     pr: ref,
@@ -413,12 +452,15 @@ async function summon(
     markerNamespace: settings.markerNamespace ?? "hail",
     summonRecord: record,
     listOwnComments: async () => (await host.comments.list(prTarget)).filter(isOwn),
-    outbound: (body) =>
-      guardOutbound(body, {
+    outbound: (body) => {
+      const { text } = guardOutbound(body, {
         origin: "host",
         maxChars: DEFAULT_MAX_COMMENT_CHARS,
         commandTags: Object.values(settings.tags),
-      }).text,
+      });
+      asked.text = text;
+      return text;
+    },
   });
 
   /**
@@ -456,6 +498,8 @@ async function summon(
     prior?.sent === true || result.status === "already"
       ? (prior?.since ?? context.now)
       : context.now;
-  await describeEffect(deps, target, named, { at: at.toISOString() });
+  const heldBack =
+    result.status === "shadowed" && asked.text !== undefined ? shadowText(asked.text) : {};
+  await describeEffect(deps, target, named, { at: at.toISOString(), ...heldBack });
   return { head, attempt, at: at.toISOString() };
 }
