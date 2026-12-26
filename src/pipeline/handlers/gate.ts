@@ -19,6 +19,7 @@ import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
+import { COMMENT_LOOK_MS, NEW_COMMENTS, commentWaitKey } from "./newComments.js";
 import { recordFailedScan } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
@@ -34,6 +35,7 @@ import { decideUnpushed } from "./shadowGate.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK } from "./stages.js";
 import { gateMissing, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
+import { tellUncounted } from "./uncounted.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
 export const GATE_WAIT_EFFECT = "gate-wait";
@@ -123,7 +125,9 @@ async function waitSince(
 ): Promise<Date> {
   const key = lacksScan(blocker)
     ? scanWaitKey(threadKey, head)
-    : { threadKey, kind: GATE_WAIT_EFFECT, key: `${head}:${blocker.reason}`, head };
+    : blocker.reason === NEW_COMMENTS
+      ? commentWaitKey(threadKey, head)
+      : { threadKey, kind: GATE_WAIT_EFFECT, key: `${head}:${blocker.reason}`, head };
   const stored = async (): Promise<Date | null> => {
     const since = (await standingRow(deps, target, key))?.detail?.["since"];
     const ms = typeof since === "string" ? Date.parse(since) : Number.NaN;
@@ -182,8 +186,9 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * - A quiet stop's expiry is measured from the first time it was seen at
  *   this head and is never extended; evaluated past it, the stop comes back
  *   as a refusal and posts one notice.
- * - The gate's only write to the code host is an advisory rule's comment,
- *   once per (reason, head). Follow-ups are stored with the job's ending in
+ * - The gate writes two things to the code host: an advisory rule's comment,
+ *   once per (reason, head), and the comment about a request for changes that
+ *   does not block, once per account (`tellUncounted`). Follow-ups are stored with the job's ending in
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
@@ -248,6 +253,11 @@ async function evaluate(
   for (const scan of ["secrets", "vulnerabilities"] as const) {
     ctx.log.event("gate.scan", { head, scan, outcome: facts.inputs[scan].outcome });
   }
+  if (decision.kind !== "skip" && facts.snapshot.changeRequests.ok) {
+    // Before the merge is queued: a comment that cannot be posted fails the job, and nothing is merged.
+    const { uncounted } = facts.snapshot.changeRequests.value;
+    await tellUncounted(deps, ctx, target, threadKey, uncounted);
+  }
   if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
   let said: Notice | null = null;
   const limits: Blocker[] = [];
@@ -271,6 +281,7 @@ async function evaluate(
   });
   // A pass that goes on is recorded by the merge, which decides the rest.
   const goesOn = (outcome.followUps ?? []).length > 0 && said === null;
+  const lost = decision.kind === "skip" ? [] : (facts.newComments?.jobs ?? []);
   if (decision.kind === "merge" && goesOn) return outcome;
   if (decision.kind === "refuse") {
     // Told or told already: the row names the notice a live run stands on.
@@ -290,7 +301,10 @@ async function evaluate(
   } else {
     await recordDecision({ ...at, head }, judged);
   }
-  return outcome;
+  if (lost.length === 0) return outcome;
+  // Their events are late or lost, so nobody else would handle these comments.
+  ctx.log.event("gate.comments-found", { head, comments: lost.length });
+  return { ...outcome, followUps: [...(outcome.followUps ?? []), ...lost] };
 }
 
 /**
@@ -455,7 +469,8 @@ async function act(
         return done(`waiting: ${blocker.reason}`, [...scan, overdue]);
       }
       const now = deps.clock.now().getTime();
-      const again = new Date(Math.min(now + WAIT_RETRY_MS, blocker.expiresAt.getTime()));
+      const soon = blocker.reason === NEW_COMMENTS ? COMMENT_LOOK_MS : WAIT_RETRY_MS;
+      const again = new Date(Math.min(now + soon, blocker.expiresAt.getTime()));
       return done(`waiting: ${blocker.reason}`, [...scan, { ...gateJob, availableAt: again }]);
     }
     case "route": {

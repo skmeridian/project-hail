@@ -1,0 +1,1 @@
+Changed: `hail serve` takes in events of a repository that was added to the configuration file while it runs, without a restart. While the file cannot be read or is not valid, deliveries for a repository it does not know are answered with 503 instead of 200.

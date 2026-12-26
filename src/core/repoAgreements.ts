@@ -11,12 +11,12 @@
  * - Every change has an audit row; reading the same id again writes nothing.
  */
 import type { Db } from "./db.js";
-import { lockRuntimeKey, writeRuntimeKey } from "./runtimeConfig.js";
+import { lockRuntimeKey, REPO_AGREEMENT_PREFIX, writeRuntimeKey } from "./runtimeConfig.js";
 import { repoIdOfLease } from "./ownership.js";
 import type { JsonValue } from "./types.js";
 
 /** Runtime-configuration keys: this, then `<forge>:<name in lower case>`. */
-const PREFIX = "repository.id:";
+const PREFIX = REPO_AGREEMENT_PREFIX;
 
 /** What is stored for one configured name. Both ids are lease keys: the code host's address and the id. */
 export interface RepoAgreement {
@@ -80,6 +80,16 @@ export async function listRepoAgreements(db: Db): Promise<RepoAgreement[]> {
     [PREFIX],
   );
   return rows.map(({ key, value }) => parse(key.slice(PREFIX.length), value));
+}
+
+/** The code host's id of the repository a name is held for; null when nothing is held at the name. */
+export async function heldRepoId(db: Db, name: string): Promise<string | null> {
+  const { rows } = await db.query<{ value: JsonValue }>(
+    `SELECT value FROM runtime_config WHERE key = $1`,
+    [PREFIX + name],
+  );
+  const seen = rows[0] === undefined ? null : parse(name, rows[0].value).seen;
+  return seen === null ? null : repoIdOfLease(seen);
 }
 
 /**

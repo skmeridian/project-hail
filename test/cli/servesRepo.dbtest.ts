@@ -23,7 +23,8 @@ it("takes events of a configured repository, and of a renamed one whose id is kn
   const slug = Object.keys(config.repos)[0] ?? "";
   const threads = new PgThreadStore(testDb.db, { fence: unfenced("a test without an owner") });
   await threads.ensure(`${slug}#7`, slug, 7, "11");
-  const serves = servesRepo(config, testDb.db);
+  const current = { known: () => config, reread: () => Promise.resolve(config) };
+  const serves = servesRepo(current, testDb.db);
   const asked = (repo: string, id?: string, forgeId = config.default_forge) =>
     serves({ forgeId, slug: repo, ...(id === undefined ? {} : { id }) });
 

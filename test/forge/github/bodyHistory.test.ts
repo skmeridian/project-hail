@@ -129,10 +129,10 @@ describe("GitHub pull requests: who last edited the body", () => {
     );
     const edited = await read(node(editedBy(bob)));
     assert.deepEqual(
-      edited.revisions?.map(({ body, editor }) => [body, editor?.id]),
+      edited.revisions?.map(({ body, editor, editedAt }) => [body, editor?.id, editedAt]),
       [
-        [BODY, "102"],
-        ["Adds a widget.", "101"],
+        [BODY, "102", EDITED],
+        ["Adds a widget.", "101", OPENED],
       ],
     );
     const gone = edits([

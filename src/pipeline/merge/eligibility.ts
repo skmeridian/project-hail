@@ -151,7 +151,7 @@ const UNREAD_ACTIONS: readonly string[] = [
 const ACTIONS: Readonly<Record<string, readonly string[]>> = {
   hold: ["Remove the hold from the description when the pull request may merge."],
   "changes-requested": [
-    "Address the reviewer's request and push, or ask the reviewer to withdraw it.",
+    "Address the request and ask the same reviewer to approve, or clear the review with the command shown above.",
   ],
   "budget-exhausted": ["Raise the budget or resume the pull request, then ask for a retry."],
   "external-stalled": ["Ask the external reviewer again, or change the reviewer configuration."],
@@ -185,6 +185,10 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
   "external-pending": [
     "Ask the external reviewer again, or check that it is installed and running.",
     "Ask for a retry once it has answered.",
+  ],
+  "new-comments": [
+    "Check that a worker is running: a command in a comment was not handled.",
+    "Ask for a retry; Hail reads the comments again.",
   ],
   "mergeability-unknown": [
     "Open the pull request on the code host; viewing it or pushing an empty commit usually makes the host recompute.",
