@@ -68,6 +68,8 @@ export interface RestCall {
 export interface CallContext {
   readonly repo?: RepoRef;
   readonly identity?: ForgeIdentity;
+  /** See `HttpRequest.pastWritePause`. */
+  readonly pastWritePause?: true;
 }
 
 /** A GraphQL connection page as the adapter always requests it. */
@@ -232,6 +234,7 @@ export class GitHubApi {
       body: { query, variables },
       ...(context.repo === undefined ? {} : { repo: context.repo }),
       ...(context.identity === undefined ? {} : { identity: context.identity }),
+      ...(context.pastWritePause === undefined ? {} : { pastWritePause: true }),
     });
     const body = response.json;
     if (!isRecord(body)) throw new HostError("transient", "GitHub answered GraphQL without JSON");
