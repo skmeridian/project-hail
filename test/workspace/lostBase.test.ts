@@ -102,6 +102,14 @@ describe("readMergedBase", () => {
       [],
     ],
     [
+      "the branch moved a file and rewrote it, and the base changed it",
+      { a: plain, d: plain },
+      { a: ours, e: "nothing of the old text\n" },
+      { a: plain, d: theirs },
+      { a: ours, e: "nothing of the old text\n" },
+      [],
+    ],
+    [
       "the run deleted a file the base changed",
       { a: plain, d: plain },
       { a: ours, d: plain },
@@ -257,14 +265,20 @@ describe("readMergedBase", () => {
   /** Both sides collide in these, and the result is neither of the two. */
   const byHand = [
     "the branch deleted a file the base changed, and it stays deleted",
+    "the branch moved a file and rewrote it, and the base changed it",
     "a conflict is settled with something of both",
     "the branch went to CRLF and has the change",
   ];
   for (const [name, point, branch, base, result, expected] of cases) {
     it(name, async () => {
-      const { lost, settledByHand } = await lostIn(point, branch, base, result);
+      const { lost, settledByHand, goneFromBranch } = await lostIn(point, branch, base, result);
       assert.deepEqual(lost, expected);
       assert.equal(settledByHand, byHand.includes(name) ? 1 : 0);
+      // Named, because git cannot tell a file that was moved and rewritten from a deleted one.
+      assert.deepEqual(
+        goneFromBranch,
+        name.startsWith("the branch ") && !("d" in result) && "d" in point ? ["d"] : [],
+      );
     });
   }
 
