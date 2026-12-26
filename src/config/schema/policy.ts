@@ -296,6 +296,8 @@ const requests = {
 };
 
 const reviewerPolicy = {
+  /** The vendor or model family behind the reviewer, in the operator's own words. Only compared, by `hail config check`. */
+  family: text.optional(),
   ...requests,
   summon_identity: z.enum(["bot", "operator"]).default("bot"),
   /** The reviewer reviews every push by itself, so no summon is posted. */
