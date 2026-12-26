@@ -98,7 +98,7 @@ test("the records are read from the store, for a commit in any pull request", as
     const ask = () =>
       headAuthors(
         agentStepDeps(w.deps),
-        { host: w.host, pr: w.pr, repo: w.pr.repo },
+        { host: w.host, repo: w.pr.repo },
         THREAD,
         w.host.peekPr(w.pr),
       );
@@ -107,7 +107,7 @@ test("the records are read from the store, for a commit in any pull request", as
   const agent = { runners: ["alpha"] };
   await t.test("a pull request Hail has not on record", async () => {
     const w = world();
-    const scope = { host: w.host, pr: w.pr, repo: w.pr.repo };
+    const scope = { host: w.host, repo: w.pr.repo };
     const answer = await headAuthors(agentStepDeps(w.deps), scope, THREAD, w.host.peekPr(w.pr));
     assert.equal(answer.kind, "unknown");
   });

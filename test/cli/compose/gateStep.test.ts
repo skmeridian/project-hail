@@ -240,8 +240,8 @@ describe("composeGateStep", () => {
     const pull = new FakeCodeHost({ forgeId: "main" }).addPr({ slug: SLUG });
     const [first, second] = ["1".repeat(40), "2".repeat(40)];
     const commits = [
-      { sha: first, message: "Add a widget", parents: ["0".repeat(40)] },
-      { sha: second, message: "Fix the widget", parents: [first] },
+      { sha: first, message: "Add a widget", parents: ["0".repeat(40)], accountIds: [] },
+      { sha: second, message: "Fix the widget", parents: [first], accountIds: [] },
     ];
     const effects = new MemoryEffectLedger();
     const { facts } = step(configured(), { commits: () => Promise.resolve(commits) }, effects);
