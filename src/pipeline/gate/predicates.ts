@@ -687,6 +687,7 @@ export const mergeable: Predicate = {
     // The strategy's own need for an up-to-date branch is already folded into `requireUpToDate`.
     const drift = decideBaseDrift({
       behindBase: state.behindBase,
+      ...(state.baseHasQueue === undefined ? {} : { baseHasQueue: state.baseHasQueue }),
       policy: context.config.sync,
       requireUpToDate: context.config.requireUpToDate,
       strategy: "merge",
