@@ -14,9 +14,8 @@ const STATUS: Readonly<Record<string, PushedFile["status"]>> = {
 
 /** What `readPushFacts` is told about the run. */
 export interface PushFactsInput {
-  /** The host's git directory and the working tree. */
+  /** The host's git directory. The working tree is not read. */
   readonly gitDir: string;
-  readonly workTree: string;
   readonly cwd: string;
   readonly expectedBranch: string;
   /** The branch the agent's repository is on, or null. */
@@ -46,7 +45,6 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
   const local = {
     cwd: input.cwd,
     gitDir: input.gitDir,
-    workTree: input.workTree,
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   };
   const newHead = input.newHead;

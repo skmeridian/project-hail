@@ -27,8 +27,8 @@ describe("examples/adapters", () => {
   for (const file of files) {
     it(`${file} loads and says how far it was checked`, () => {
       assert.match(read(file), /ILLUSTRATION ONLY/u);
-      assert.match(read(file), /WRITTEN FROM DOCUMENTATION/u);
-      // Nobody has run it, so it claims no more than that the agent is told.
+      assert.match(read(file), /WRITTEN FROM DOCUMENTATION|TRIED ON \d{4}-\d{2}-\d{2}/u);
+      // An example claims no more than that the agent is told.
       assert.deepEqual(load(file).profiles, {
         "read-only": "prompt-only",
         "workspace-write": "prompt-only",
@@ -67,6 +67,50 @@ describe("examples/adapters/grok.yaml", () => {
       { ...result, subtype: "error_during_execution", is_error: true, errors: ["cancelled"] },
     ]);
     assert.equal(bad.finalMessage, "");
+  });
+
+  it("counts cached input, which the command line reports on its own", () => {
+    const usage = {
+      input_tokens: 40,
+      output_tokens: 7,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 60,
+    };
+    const run = replay(runner, [{ type: "result", num_turns: 2, result: "Done.", usage }]);
+    assert.deepEqual(
+      run.events.find((event) => event.kind === "usage"),
+      { kind: "usage", inputTokens: 100, outputTokens: 7, cachedInputTokens: 60, turns: 2 },
+    );
+  });
+
+  it("lets a write run edit only the checkout, outside git's directory, and commit", () => {
+    const { args } = runner.plan(request({ profile: "workspace-write" }));
+    const valuesOf = (flag: string) => args.filter((_, index) => args[index - 1] === flag);
+    assert.deepEqual(valuesOf("--allow"), [
+      "Edit(workspace/**)",
+      "Write(workspace/**)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git rev-parse *)",
+    ]);
+    assert.deepEqual(valuesOf("--deny"), ["MCPTool", "Edit(**/.git/**)", "Write(**/.git/**)"]);
+    assert.ok(!args.includes("--always-approve"));
+  });
+
+  it("says why a run failed, without repeating the command the agent tried", () => {
+    const failed = (error: string) =>
+      runner.classify(
+        exit({ stdout: JSON.stringify({ type: "result", is_error: true, errors: [error] }) }),
+      );
+    assert.deepEqual(failed("Couldn't set model 'example-model': unknown model id"), {
+      class: "failed",
+      detail: "Couldn't set model",
+    });
+    const stderr = "permission required: Execute `npm test` was not run";
+    assert.deepEqual(runner.classify(exit({ exitCode: 0, stderr })), {
+      class: "failed",
+      detail: "permission required:",
+    });
   });
 
   it("classifies a missing sign-in, and an unknown failure as plain `failed`", () => {

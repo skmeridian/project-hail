@@ -14,7 +14,7 @@ import {
   readInstructions,
 } from "../../../src/cli/compose/agentStep.js";
 import { breakerToOpen, failedReturns } from "../../../src/cli/compose/exhaustion.js";
-import { composeRunners } from "../../../src/cli/compose/runners.js";
+import { agentKeyValues, composeRunners } from "../../../src/cli/compose/runners.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import type { BreakerRecord, VerdictRecord } from "../../../src/core/types.js";
@@ -58,6 +58,7 @@ const withAgent = (agent: Raw = {}, rest: Raw = {}): HailConfig =>
 const compose = (config: HailConfig, text = JSON.stringify(SPEC)) =>
   composeRunners(config, {
     configDir: "config",
+    platform: process.platform,
     files: { readText: () => Promise.resolve(text) },
     processHost,
   });
@@ -77,6 +78,7 @@ describe("composeRunners", () => {
     for (const adapter of names) {
       const runners = await composeRunners(withAgent({ adapter, auth: { mode: "api-key" } }), {
         configDir: "config",
+        platform: process.platform,
         files: { readText: () => Promise.reject(new Error("no file is read")) },
         processHost,
       });
@@ -113,6 +115,13 @@ describe("composeRunners", () => {
     });
   }
 
+  it("refuses an adapter file whose program is a relative path", async () => {
+    for (const command of ["./agent", "tools/agent", "tools\\agent", "\\agent", "C:agent"]) {
+      const text = JSON.stringify({ ...SPEC, command });
+      await assert.rejects(compose(withAgent(), text), /name on PATH or a full path/u, command);
+    }
+  });
+
   for (const [how, reference, secrets] of [
     ["directly", "${env:WIDGET_FORGE_SECRET}", {}],
     ["through a declared secret", "${secret:forge}", { forge: "env:WIDGET_FORGE_SECRET" }],
@@ -128,6 +137,22 @@ describe("composeRunners", () => {
       await compose(withAgent({}, rest));
     });
   }
+
+  it("puts the sign-in token an adapter declares into redaction, and refuses a forge's as one", async () => {
+    const auth = { mode: "subscription" };
+    const claude = withAgent({ adapter: "claude-code", auth });
+    const { tokenEnv } = await compose(claude);
+    const env = { CLAUDE_CODE_OAUTH_TOKEN: "invented-sign-in", OTHER_TOKEN: "invented-other" };
+    assert.deepEqual(agentKeyValues(claude, env, tokenEnv), ["invented-sign-in"]);
+    assert.deepEqual((await compose(withAgent({ adapter: "codex", auth }))).tokenEnv, []);
+
+    const token = "${env:WIDGET_FORGE_SECRET}";
+    const main = { kind: "github", bot_id: "4000", auth: { type: "token", token } };
+    const forges = { main: { ...main, webhook: { secret: "${env:WIDGET_HOOK_SECRET}" } } };
+    const greedy = { ...SPEC.auth, subscription: { token_env: "WIDGET_FORGE_SECRET" } };
+    const spec = JSON.stringify({ ...SPEC, auth: greedy });
+    await assert.rejects(compose(withAgent({ auth }, { forges }), spec), /WIDGET_FORGE_SECRET/u);
+  });
 
   it("refuses an adapter file that is not a specification", async () => {
     await assert.rejects(compose(withAgent(), "[]"), /adapter specification/u);
@@ -226,7 +251,8 @@ describe("settings and instructions", () => {
       const read: PullRequest = { ...pull };
       if (editor === undefined) delete (read as { bodyLastEditor?: unknown }).bodyLastEditor;
       else Object.assign(read, { bodyLastEditor: editor });
-      const { specLines, ignoredSpecLines } = instructionsOf(config, repo, read);
+      const revisions = [{ body: pull.body, editor: editor ?? trusted }];
+      const { specLines, ignoredSpecLines } = instructionsOf(config, repo, read, null, revisions);
       return [specLines.length, ignoredSpecLines?.reason];
     };
     assert.deepEqual(lines(trusted), [1, undefined]);
@@ -244,27 +270,38 @@ describe("settings and instructions", () => {
     const read = async (
       editor: Actor | null | undefined,
       recorded: readonly (readonly string[] | undefined)[] = [],
+      before = "Adds a widget.",
     ) => {
-      const pull: PullRequest = {
-        ...new FakeCodeHost().addPr({ author, body: "Spec: Written by the last editor" }),
-      };
+      const body = "Spec: Written by the last editor";
+      const pull: PullRequest = { ...new FakeCodeHost().addPr({ author, body }) };
       delete (pull as { bodyLastEditor?: unknown }).bodyLastEditor;
       let asked = 0;
-      const bodyEditor = () => ((asked += 1), Promise.resolve(editor));
+      const revisions = [
+        { body, editor: editor ?? author },
+        { body: before, editor: STRANGER },
+      ];
+      const bodyHistory = () => ((asked += 1), Promise.resolve({ editor, revisions }));
       const history = recorded.map((specLines) => ({ specLines })) as VerdictRecord[];
       const instructions = await readInstructions(config, repo, pull, {
-        host: { editHistory: { bodyEditor } as unknown as NonNullable<CodeHost["editHistory"]> },
+        host: { editHistory: { bodyHistory } as unknown as NonNullable<CodeHost["editHistory"]> },
         history: () => Promise.resolve(history),
         defaultForgeId: "github",
       });
       assert.equal(asked, 1);
       return instructions;
     };
+    const STRANGER: Actor = { id: "9999", login: "mallory", isBot: false };
     const hail: Actor = { id: self?.id ?? "", login: self?.login ?? "", isBot: true };
 
     it("uses the text when its last editor is trusted", async () => {
       assert.deepEqual(await read(null), { specLines: ["Written by the last editor"] });
       assert.deepEqual(await read(author), { specLines: ["Written by the last editor"] });
+    });
+
+    it("uses no line that somebody else had brought in", async () => {
+      const ignoredSpecLines = { count: 1, reason: "line-not-trusted" };
+      const text = "Spec: Written by the last editor\nTypo.";
+      assert.deepEqual(await read(author, [], text), { specLines: [], ignoredSpecLines });
     });
 
     it("keeps the recorded lines, and adds none, when Hail edited the body", async () => {

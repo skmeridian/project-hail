@@ -226,6 +226,8 @@ export interface MergePlan {
   /** null in `manual` mode: the person who merges chooses. */
   readonly strategy: MergeStrategy | null;
   readonly expectedHead: string;
+  /** The branch the gate judged this merge into. */
+  readonly baseBranch: string;
   /** Idempotency key for the effect store: one merge per thread and head. */
   readonly effectKey: string;
   /** null when the strategy writes no new commit message (`rebase`, `fast-forward`) or the mode is `manual`. */

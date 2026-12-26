@@ -7,6 +7,7 @@ import { buildNotice } from "../notices.js";
 import { readable, unreadable } from "../types.js";
 import type { Readable } from "../types.js";
 
+import { stopJob } from "./common.js";
 import { effect, recordShadow } from "./effect.js";
 import type { EffectKey } from "./effect.js";
 import { attempt } from "./gateFacts.js";
@@ -16,7 +17,6 @@ import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { readConsentOrRetry } from "./post.js";
 import { UNREADABLE_CLOCK, clockOf, isGone, readOwner, stopClock } from "./queueEntry.js";
 import { evictionText, readEviction } from "./queueEviction.js";
-import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Effect kind of the head branch's deletion after a merge: key = the merged head. */

@@ -45,6 +45,15 @@ function defangMentions(text: string): string {
     .replace(/data-(?=vss-mention)/giu, `$&${ZERO_WIDTH_SPACE}`);
 }
 
+/**
+ * Breaks a line that opens with a slash command (`/helper review`), which
+ * other programs on the code host obey, such as an external reviewer. A path
+ * (`/usr/bin/x`) is left alone.
+ */
+function defangSlashCommands(text: string): string {
+  return text.replace(/^([ \t>]*\/)(?=[A-Za-z][\w-]*(?:[ \t:]|$))/gmu, `$1${ZERO_WIDTH_SPACE}`);
+}
+
 /** The fence left open at the end of `text`, or null. */
 function openFence(text: string): string | null {
   let fence: string | null = null;
@@ -100,7 +109,7 @@ function truncate(text: string, maxChars: number): string {
  *   truncation note; a cut is stated in the text and never leaves a code
  *   fence open, so text the host appends afterwards stays outside it.
  * - Untrusted text cannot act: it cannot form a hidden marker, mention an
- *   account, or open a line with a command tag.
+ *   account, or open a line with a command tag or a slash command.
  *
  * @throws {RangeError} if `maxChars` is not a positive integer.
  */
@@ -112,7 +121,7 @@ export function guardOutbound(text: string, options: OutboundOptions): GuardedTe
   const redacted = [...new Set(findSecrets(clean).map((span) => span.kind))];
   let out = redact(clean);
   if (options.origin === "untrusted") {
-    out = defangTags(defangMentions(defangMarkers(out)), options.commandTags);
+    out = defangTags(defangSlashCommands(defangMentions(defangMarkers(out))), options.commandTags);
   }
   const truncated = out.length > options.maxChars;
   if (truncated) out = truncate(out, options.maxChars);

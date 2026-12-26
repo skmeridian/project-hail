@@ -127,6 +127,7 @@ export function planMerge(
     mode: config.mode,
     strategy: config.mode === "manual" ? null : config.strategy,
     expectedHead: facts.expectedHead,
+    baseBranch: pr.baseBranch,
     effectKey: mergeEffectKey(facts.threadKey, facts.expectedHead),
     commitTitle,
     commitBody,

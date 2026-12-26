@@ -5,7 +5,7 @@ import type { RunRequest, RunResult } from "./run.js";
 export interface ProcessLimits {
   /** Kill the tree after this long. */
   readonly wallClockMs?: number;
-  /** Kill the tree after this long without any output. */
+  /** Kill the tree after this long without output and without a child of the process working. */
   readonly idleMs?: number;
   /** After `markFinal`, kill the tree once silent for this long; the run still completes. */
   readonly postFinalMs?: number;
@@ -36,6 +36,22 @@ export interface SpawnSpec {
   readonly limits?: ProcessLimits;
   /** Aborting kills the whole tree. */
   readonly signal?: AbortSignal;
+  /** Called when children of the process were seen working: a sign of life without output. */
+  readonly onWork?: () => void;
+  /**
+   * When the tool call that is open longest began (epoch milliseconds), or null.
+   * Asked only where the system does not say whether the children work.
+   */
+  readonly openCallSince?: () => number | null;
+}
+
+/** One process of a tree, for a person to read. Never its command line, which can hold anything. */
+export interface ProcessNote {
+  readonly name: string;
+  /** The processor time it had used, or null when the system would not say. */
+  readonly cpuMs: number | null;
+  /** Zero for the started process, one for its children, and so on. */
+  readonly depth: number;
 }
 
 /**
@@ -54,6 +70,8 @@ export interface ProcessExit {
   readonly stderrTruncated?: boolean;
   /** Why the tree was killed. Optional only for contract v1 hosts; see {@link killReasonOf}. */
   readonly killReason?: KillReason;
+  /** For a tree that was killed for its silence: what ran in it at the last look before that. */
+  readonly processes?: readonly ProcessNote[];
   /** Set when the process could not be started at all. */
   readonly launchError?: string;
   /**

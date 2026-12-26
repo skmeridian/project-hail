@@ -27,6 +27,17 @@ describe("agents", () => {
     assert.equal(agent.repair_turns, 1);
   });
 
+  it("takes a program by name or full path, and refuses a relative one", () => {
+    const withCommand = (command: string): Raw =>
+      minimal({ agents: { helper: { ...helper, command } } });
+    for (const command of ["agent", "/opt/agent", "C:\\tools\\agent.exe"]) {
+      assert.ok(parseConfig(withCommand(command)));
+    }
+    for (const command of ["./agent", "tools/agent", "tools\\agent", "\\agent", "C:agent"]) {
+      assertIssue(withCommand(command), "agents.helper.command", /not a relative one/u);
+    }
+  });
+
   it("accepts api-key mode by variable name for either family", () => {
     const keyed = {
       type: "direct",
@@ -298,6 +309,7 @@ describe("settings that bound loops", () => {
     assert.equal(repo?.roles.review?.allow_downgrade, undefined);
     assert.equal(config.jobs.max_deferrals, 200);
     assert.equal(config.cleanup.transcripts.max_file_size, "20MB");
+    assert.equal(config.cleanup.transcripts.max_age, "3d");
     assert.deepEqual(config.forges["main"]?.foreign_bots, []);
     assertIssue(minimal({ jobs: { max_deferrals: 0 } }), "jobs.max_deferrals", /./u);
   });

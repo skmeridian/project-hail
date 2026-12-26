@@ -122,8 +122,13 @@ exhaustion:
     - pause: { until: manual }
 
 workspace:
+  root: /var/lib/hail/work
   # Kept apart from the work root; agents never get a directory under it.
   host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
   mode: ephemeral
 
 jobs:
@@ -167,8 +172,20 @@ defaults:
       per_actor: { max: 6, window: 1h }
     denial_notice: once
 
+  # Words of Hail's own, because another bot works here too (foreign_bots). It must not know them.
   commands:
-    retry: bot:retry
+    fix: hail:fix
+    review: hail:review
+    retry: hail:retry
+    extend: hail:extend
+    hold: hail:hold-merge
+    # false: `bot:hold` and `bot:hold-merge` hold Hail no more. See docs/coexistence.md.
+    default_hold_words: true
+    unhold: hail:unhold
+    clear_review: hail:clear-review
+    approve: hail:approve
+    waive: hail:waive
+    require_evidence: hail:require-evidence
 
   # Optional rules: host-computed, no model call, each off unless named. See docs/rules.md.
   rules:
@@ -195,7 +212,7 @@ defaults:
 
   consent:
     mode: label
-    label: bot
+    label: hail
 
   roles:
     # Reviewers rotate every round; the reviewer is never the agent that wrote the fix.
@@ -218,7 +235,7 @@ defaults:
   # see docs/limits.md. These tighten two of the defaults.
   limits:
     pr:
-      max_changed_lines: { max: 800, action: stop }
+      max_changed_lines: { max: 500, action: stop }
     fix:
       max_rounds_per_pr: { max: 4 }
 
@@ -277,6 +294,8 @@ defaults:
     # Needed only to merge while no review stage is required.
     allow_unreviewed: false
     title_template: "{title} (#{number})"
+    # Merged into besides the default branch. A pull request on any other branch is only reviewed.
+    base_branches: [release/1.x]
     delete_branch: true
     # Kept although they were merged. The default branch is always kept.
     protected_branches: [develop, "release/*"]
@@ -297,10 +316,11 @@ defaults:
       - { path: pnpm-lock.yaml, regenerate: [pnpm, install, --lockfile-only] }
 
 repos:
-  octo-org/widgets: {}
+  octo-org/widgets: { mode: shadow }
 
   # Overrides are layered over `defaults`: mappings merge, lists and scalars replace.
   octo-org/gadgets:
+    mode: shadow
     merge:
       mode: manual
       delete_branch: false

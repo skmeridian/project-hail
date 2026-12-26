@@ -265,6 +265,33 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal(red.sent("prs.merge"), 0);
   });
 
+  it("a kill switch that stays unreadable ends in one notice that names it, and nothing is merged", async () => {
+    const s = scene();
+    Object.defineProperty(s.h.world, "killSwitch", { get: () => assert.fail("no database") });
+    const job = s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha, execute: true }, "x");
+    let ran = await s.h.run(job);
+    for (let tries = 1; tries < 6; tries += 1) {
+      assert.deepEqual(notices(ran.queued), [], `try ${String(tries)} says nothing`);
+      s.h.clock.advance(6 * MINUTE);
+      ran = await s.h.run(job);
+    }
+    assert.deepEqual(
+      [ran.job.outcome?.kind, ran.job.outcome?.reason],
+      [...["failed", "kill-switch-unreadable"]],
+    );
+    assert.deepEqual(notices(ran.queued), ["kill-switch-unreadable"]);
+    const [notice] = ran.queued.filter(({ kind }) => kind === "run.notice");
+    assert.ok(notice);
+    const { kind, threadKey, dedupeKey, payload } = notice;
+    await s.h.run({ kind, threadKey, dedupeKey, payload });
+    await s.h.run({ kind, threadKey, dedupeKey: `${dedupeKey}:again`, payload });
+    const posted = s.h.host.peekComments({ kind: "pr", ...s.pr.ref }).map(({ body }) => body);
+    assert.equal(posted.length, 1);
+    assert.match(posted[0] ?? "", /could not read whether an operator stopped all merging/u);
+    assert.doesNotMatch(posted[0] ?? "", /no database|TransientError/u);
+    assert.equal(s.sent("prs.merge"), 0);
+  });
+
   it("writes switched off before the job ran, or under the plan, send nothing", async () => {
     const off = scene();
     off.h.mode = "off";
@@ -329,6 +356,18 @@ describe("run.merge handler: the merge executor", () => {
     s.h.host.addPr({ headBranch: s.pr.headBranch, headIsFork: true });
     assert.equal((await s.merge()).job.outcome?.reason, "merged");
     assert.equal(s.sent("repo.deleteBranch"), 1);
+  });
+
+  it("shadow: forecasts no deletion of a branch another open pull request targets or that it cannot check", async () => {
+    const targeted = scene();
+    targeted.h.host.addPr({ baseBranch: targeted.pr.headBranch });
+    const unread = scene();
+    unread.h.host.fail("prs.list", "forbidden");
+    for (const s of [targeted, unread]) {
+      s.h.mode = "shadow";
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-shadowed");
+      assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
+    }
   });
 
   it("dry run: plans, logs, and records and sends nothing", async () => {
