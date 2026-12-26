@@ -8,10 +8,12 @@ import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifacts.js";
 import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
+import { countLeftCheckouts } from "../../core/leftCheckouts.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
 import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
-import type { CodeHost, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
+import type { BodyHistory, BodyRevision, CodeHost } from "../../forge/types.js";
+import type { ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
 import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
@@ -46,6 +48,7 @@ import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
+import { toLoopLimits } from "./limits.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { failingChecksAt } from "./requiredChecks.js";
 import { runLogPath } from "./runLogs.js";
@@ -134,33 +137,33 @@ export async function readInstructions(
     readonly defaultForgeId: string;
   },
 ): Promise<TrustedInstructions> {
-  const editor =
-    pull.bodyLastEditor === undefined
-      ? await from.host.editHistory?.bodyEditor?.(pull)
-      : pull.bodyLastEditor;
+  const { editor, revisions }: BodyHistory = (await from.host.editHistory?.bodyHistory?.(pull)) ?? {
+    editor: pull.bodyLastEditor,
+  };
   if (editor === undefined) return instructionsOf(config, repo, pull);
   const byHail = isSelf(editor ?? pull.author, toTrustPolicy(config, repo));
   const stored = byHail
     ? storedBodyOf(await from.history(threadKeyFor(pull.ref, from.defaultForgeId)))
     : null;
-  return instructionsOf(config, repo, { ...pull, bodyLastEditor: editor }, stored);
+  return instructionsOf(config, repo, { ...pull, bodyLastEditor: editor }, stored, revisions);
 }
 
 /**
  * What may instruct the agent for a pull request. Pure.
  *
  * Invariant: `Spec:` lines come only from a body whose last editor may
- * instruct. The forge reports the editor in the same read as the body, so
- * nobody's trust is lent to text someone else wrote in between. A forge that
- * does not say who edited the body last gives no lines.
+ * instruct, and only those that such an account brought in. The forge reports
+ * both in the same read as the body, so nobody's trust is lent to text
+ * someone else wrote. A forge that does not say gives no lines.
  */
 export function instructionsOf(
   config: HailConfig,
   repo: RepoConfig,
   pull: PullRequest,
   stored: StoredBodyState | null = null,
+  revisions?: readonly BodyRevision[],
 ): TrustedInstructions {
-  const { specLines, ignoredSpecLines } = trustOfBody(config, repo, pull, stored);
+  const { specLines, ignoredSpecLines } = trustOfBody(config, repo, pull, stored, revisions);
   return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
 }
 
@@ -242,6 +245,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     const found = repoOf(repo);
     return found === null ? null : toAgentRepoSettings(config, found, reviewer);
   };
+  // The second line of defence behind `fixUnsupported` below, which ends the step with a notice.
+  // Whoever lets the fixer run in live mode changes both in the same pull request.
   const assertShadow = (repo: RepoRef): void => {
     if (routeRepo(config, repo.slug) !== "shadow") {
       throw new AgentPortUnavailableError(
@@ -305,7 +310,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     hostScratchRoot: layout.hostRuns,
     transcriptRoot: layout.transcripts,
     scrub: (text) => input.registry.scrub(text),
-    limits: { transcriptMaxBytes: bytes(config.cleanup.transcripts.max_file_size) },
+    transcriptMaxBytes: bytes(config.cleanup.transcripts.max_file_size),
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
   });
   /** How the operator's commands are run, for the checks and for claims. */
@@ -327,6 +332,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");
       return toPushPolicy(found);
     },
+    sizeExclusionsFor: (repo) => {
+      const found = repoOf(repo);
+      if (found === null) throw new AgentPortUnavailableError("size limits for this repository");
+      return toLoopLimits(found).size;
+    },
     claimTests: { ...commands, settingsFor: (repo) => claimSettingsFor(config, repo) },
     fixChecks: { ...commands, settingsFor: (repo) => fixChecksFor(config, repo) },
   });
@@ -340,6 +350,12 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   return {
     settingsFor,
     fixSettingsFor,
+    // Goes in the same pull request as `assertShadow` above, once the fixer may run in live mode.
+    fixUnsupported: (repo) => {
+      const found = repoOf(repo);
+      const wanted = found !== null && fixSettingsOf(found) !== null;
+      return wanted && routeRepo(config, repo.slug) !== "shadow";
+    },
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
       if (repo === null) return { specLines: [] };
@@ -357,6 +373,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     runners: runners.registry,
     runnerAuth: (id) => runners.authOf(id),
     accountOf: (id) => runners.accountOf(id),
+    leftCheckouts: (threadKey) =>
+      countLeftCheckouts(db, { host: hostname, threadKey, now: clock.now() }),
     onExhaustion: createOnExhaustion({
       ...{ breakers, clock, log, candidates },
       policy: toExhaustionConfig(config),

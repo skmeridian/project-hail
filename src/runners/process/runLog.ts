@@ -115,13 +115,12 @@ export async function openRunLog(
       throw error;
     }
   };
-  const maxBytes = deps.limits?.transcriptMaxBytes;
   return new Transcript({
     sink: { append },
     now: () => deps.clock.now(),
     header: headerOf(runner, request),
-    ...(maxBytes === undefined ? {} : { maxBytes }),
-    ...(deps.scrub === undefined ? {} : { scrub: deps.scrub }),
+    maxBytes: deps.transcriptMaxBytes,
+    scrub: deps.scrub,
   });
 }
 

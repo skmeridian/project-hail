@@ -21,6 +21,8 @@ export interface Halt {
   readonly files?: readonly ConflictFile[];
   /** The limit is not passed, but nothing is left under it for a fix. */
   readonly noRoom?: true;
+  /** The fix was made and is over the limit, so it was not pushed. */
+  readonly refusedPush?: true;
   /**
    * Set when the change could not be measured file by file. `total`: the
    * figure is the code host's own total. Otherwise there is no figure, for
@@ -52,6 +54,20 @@ const NOT_CONVERGING: Readonly<Record<string, string>> = {
     "the reviewer keeps asking for changes without a finding severe enough to block",
   "findings-not-decreasing": "the number of findings has stopped going down",
 };
+
+/** What the figure of a refused push counts. */
+function refusedFigure(limit: LimitId): string {
+  if (limit === "fix.max_growth") {
+    return "The lines of all fixes on this pull request together, this one included";
+  }
+  if (limit === "pr.max_changed_lines") return "The lines of the whole pull request with this fix";
+  if (limit === "pr.max_files") return "The files of the whole pull request with this fix";
+  if (limit === "file.max_lines") return "The length of a file with this fix";
+  return "The lines this fix changes";
+}
+
+const inFile = ({ finding }: Halt): string =>
+  finding?.path === undefined ? "" : ` in ${quotedPath(finding.path)}`;
 
 function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly first: string[] } {
   const figures = `${halt.actual} against a limit of ${halt.max} (limits.${halt.limit})`;
@@ -91,18 +107,28 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
       first: ["Split the change into smaller pull requests."],
     };
   }
+  const floorOnly =
+    halt.finding?.beforeUnknown === true
+      ? " The size of the pull request before the first fix is not known, so only the floor of this limit is allowed."
+      : "";
+  if (halt.refusedPush === true) {
+    return {
+      what: "The fix is over a size limit, so it was not pushed.",
+      why: `${refusedFigure(halt.limit)}: ${figures}${inFile(halt)}.${floorOnly}`,
+      first: ["Fix the open findings by hand, or split the change into smaller pull requests."],
+    };
+  }
   if (halt.noRoom === true) {
     return {
       what: "A fix would take the change over a size limit, so none was started.",
-      why: `${figures}, which leaves no room for another line.`,
+      why: `${figures}, which leaves no room for another line.${floorOnly}`,
       first: ["Fix the open findings by hand, or split the change into smaller pull requests."],
     };
   }
   if (halt.finding !== undefined) {
-    const where = halt.finding.path === undefined ? "" : ` in ${quotedPath(halt.finding.path)}`;
     return {
       what: "The change is over a size limit. A fixer cannot make a change smaller, so none was started.",
-      why: `${figures}${where}.`,
+      why: `${figures}${inFile(halt)}.`,
       first: [
         "Split the change into smaller pull requests.",
         "If the lines are generated, add their path to limits.excluded_paths.",

@@ -45,6 +45,8 @@ const RUN = {
   headSha: "a".repeat(40),
   signal: new AbortController().signal,
   onActivity: () => undefined,
+  workspaceId: "res-1",
+  onProcessLeft: () => undefined,
 };
 
 test("a ticket records the run before it reserves, and reserves before anything runs", async () => {
@@ -113,6 +115,21 @@ test("a run that throws releases its reservation", async () => {
   assert.equal(w.budget.settled.length, 0);
 });
 
+test("a process that stayed is reported even when the turn then fails", async () => {
+  const w = world();
+  w.agents.script(() => ({ ok: false, failure: { class: "failed" }, processLeft: true }));
+  w.budget.settleReturns = false;
+  let left = 0;
+  const run = {
+    ...RUN,
+    onProcessLeft: () => {
+      left += 1;
+    },
+  };
+  await assert.rejects(runTurn(agentStepDeps(w.deps), turn(w), run), /could not be recorded/u);
+  assert.equal(left, 1);
+});
+
 test("failover is bounded: when every runner is exhausted the role pauses", async () => {
   const w = world({
     runners: [fakeRunner("alpha"), fakeRunner("beta")],
@@ -175,7 +192,7 @@ test("the next stage is the first enabled one, in the fixed order", () => {
 });
 
 test("a stop is one notice job, built by the kit, carrying codes and the host's sentence", () => {
-  const at = { threadKey: THREAD, head: "a".repeat(40) };
+  const at = { threadKey: THREAD, head: "a".repeat(40), retryTag: "bot:retry" };
   const notice = stopNotice("fix-failed", at, {
     reason: "max-rounds",
     what: "Stopped.",
@@ -193,6 +210,8 @@ test("a stop is one notice job, built by the kit, carrying codes and the host's 
         reason: "max-rounds",
         headSha: "a".repeat(40),
         detail: "Too many rounds.",
+        what: "Stopped.",
+        actions: ["Comment `bot:retry` to try again at this commit, or push a new commit."],
       },
     },
   ]);

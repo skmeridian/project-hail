@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { CHECKOUT_OF } from "../../src/core/types.js";
 import { MirrorCache } from "../../src/workspace/cache.js";
 import { KeyedLock } from "../../src/workspace/lock.js";
 import { GitWorkspaceManager } from "../../src/workspace/manager.js";
@@ -318,6 +319,104 @@ describe("GitWorkspaceManager", () => {
     // One row for the agent's directory and one for the host's.
     assert.equal(rig.tracker.active().length, 2);
     assert.deepEqual(await listing(rig.workRoot, "jobs"), []);
+  });
+
+  it("leaves a checkout with a process in it to the janitor", async () => {
+    const rig = await makeRig(root, "eph-left", { mode: "ephemeral" }, false);
+    const lease = await rig.manager.acquire(request());
+    await lease.release({ processLeft: true });
+    await lease.release(); // the first call counts
+    assert.equal(await pathExists(lease.workspace.path), true);
+    const rows = rig.tracker.active();
+    // The janitor removes the host's half after the agent's, and that one after its processes.
+    const [host, agent, ...others] = rows;
+    assert.equal(agent?.id, lease.workspace.resourceId);
+    assert.deepEqual([host?.dependsOn, agent.dependsOn, others], [undefined, host?.id, []]);
+    // What the limit per pull request counts: one row, its time up, under the pull request's key.
+    assert.deepEqual(
+      rows.map(({ meta }) => meta?.[CHECKOUT_OF]),
+      [undefined, "octo-org/widgets#7"],
+    );
+    assert.ok(rows.every(({ expiresAt }) => (expiresAt?.getTime() ?? Infinity) <= Date.now()));
+  });
+
+  it("leaves the checkout of one job to the janitor when that job says so", async () => {
+    const rig = await makeRig(root, "eph-with-left", { mode: "ephemeral" }, false);
+    const tree = await rig.manager.withWorkspace(request(), (workspace, leave) => {
+      leave();
+      return Promise.resolve(workspace.path);
+    });
+    assert.equal(await pathExists(tree), true);
+    const rows = rig.tracker.active();
+    assert.equal(rows.length, 2);
+  });
+
+  it("gives no later job a kept checkout that a process was left in", async () => {
+    const rig = await makeRig(root, "kept-left", { mode: "per-thread", ttlMs: 60_000 }, false);
+    const first = await rig.manager.acquire(request());
+    const { agentDir, hostDir, path: tree } = first.workspace;
+    await first.release({ processLeft: true });
+    const rows = rig.tracker.active();
+    assert.equal(rows.length, 2);
+    assert.equal(rows[1]?.dependsOn, rows[0]?.id);
+    for (const { expiresAt } of rows) {
+      assert.ok((expiresAt?.getTime() ?? Infinity) <= Date.now(), "the janitor need not wait");
+    }
+
+    const next = async (): Promise<string> => {
+      const lease = await rig.manager.acquire(request({ owner: { kind: "job", id: "job-2" } }));
+      await lease.release();
+      return lease.workspace.path;
+    };
+    await writeFile(path.join(tree, "late.txt"), "written by the process\n", "utf8");
+    assert.notEqual(await next(), tree);
+    assert.equal(await pathExists(path.join(tree, "late.txt")), true, "nothing was cleaned");
+    // The janitor removes one half after the other.
+    await rm(hostDir, { recursive: true });
+    assert.notEqual(await next(), tree);
+    assert.equal(await pathExists(path.join(tree, "late.txt")), true);
+    await rm(agentDir, { recursive: true });
+    for (const { id } of rows) await rig.tracker.release(id);
+    assert.equal(await next(), tree);
+  });
+
+  it("sees a process in a kept checkout from the ledger alone, and lets the next job go on", async () => {
+    const rig = await makeRig(root, "kept-unmarked", { mode: "per-thread", ttlMs: 60_000 }, false);
+    const first = await rig.manager.acquire(request());
+    const { path: tree, hostDir, resourceId } = first.workspace;
+    const owner = { kind: "run" as const, id: "run-1" };
+    const row = { kind: "process" as const, locator: "4242", host: "worker-a", owner };
+    const process = await rig.tracker.register({ ...row, dependsOn: resourceId });
+    // Nothing can be written: a directory is where the stamp goes, and the ledger takes no change.
+    await mkdir(path.join(hostDir, "process-left.json"));
+    const extend = rig.tracker.extend.bind(rig.tracker);
+    rig.tracker.extend = () => Promise.reject(new Error("the database is away"));
+    await first.release({ processLeft: true });
+    rig.tracker.extend = extend;
+    await rm(path.join(hostDir, "process-left.json"), { recursive: true });
+
+    const next = async (): Promise<string> => {
+      const signal = AbortSignal.timeout(20_000);
+      const lease = await rig.manager.acquire(request({ signal }));
+      await lease.release();
+      return lease.workspace.path;
+    };
+    assert.notEqual(await next(), tree);
+    await rig.tracker.release(process.id);
+    assert.equal(await next(), tree, "the process is gone, and nobody gave the checkout up");
+  });
+
+  it("makes a new checkout when the janitor has begun to remove the kept one", async () => {
+    const rig = await makeRig(root, "kept-going", { mode: "per-thread", ttlMs: 60_000 }, false);
+    const first = await rig.manager.acquire(request());
+    await first.release();
+    const row = rig.tracker.records.get(first.workspace.resourceId);
+    assert.ok(row !== undefined);
+    rig.tracker.records.set(row.id, { ...row, state: "releasing" });
+    const second = await rig.manager.acquire(request());
+    assert.notEqual(second.workspace.resourceId, row.id);
+    assert.equal(second.workspace.reused, false);
+    await second.release();
   });
 
   it("trusts nothing left in a kept checkout's git directory between jobs", async () => {
