@@ -80,7 +80,9 @@ export async function enter(
  * - The governor is asked with the tip that was merged, before the push.
  * - Holds and an `off` nobody handled yet are looked for before any work.
  *   Right before the push they are read again, and with them consent,
- *   ownership, the head and the base branch.
+ *   ownership, the head and the base branch. After the push has inspected
+ *   the commits, consent, an unhandled `off` and holds are read once more,
+ *   and a no or a failed read sends nothing.
  * - A verdict is bound to its commit, so the new head goes to the first
  *   enabled stage. The update is spent as clean: it costs a round only when
  *   that head is then reviewed, which the governor finds out by itself.
