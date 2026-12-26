@@ -424,8 +424,10 @@ describe("a hold on a pull request in the merge queue", () => {
         if (kind !== MERGE_EFFECT) return marked;
         // The request arrives, its answer gets lost, and so does the read after it.
         await s.h.host.need("mergeQueue").enqueue(s.pr.ref, s.pr.headSha);
-        s.h.host.fail("mergeQueue.enqueue", "transient", { times: 1 });
-        s.h.host.fail("prs.get", "transient", { times: 1 });
+        s.h.host.whenSent("mergeQueue.enqueue", () => {
+          s.h.host.fail("mergeQueue.enqueue", "transient", { times: 1 });
+          s.h.host.fail("prs.get", "transient", { times: 1 });
+        });
         return marked;
       };
       await s.merge();

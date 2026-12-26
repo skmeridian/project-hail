@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { ProtectedBranchRefused } from "../../../src/forge/github/types.js";
-import { HostError, isHostError } from "../../../src/forge/types.js";
+import { HostError, RateLimited, isHostError } from "../../../src/forge/types.js";
 import { BASE, HEAD, MERGE, R, pr, pullJson, repo } from "./restFixtures.js";
 import { setup } from "./hostSetup.js";
 import { data } from "./stubTransport.js";
@@ -35,7 +35,7 @@ describe("GitHub merge", () => {
       json: { merged: true, sha: MERGE, message: "ok" },
     });
     const result = await host.prs.merge(pr, { method: "squash", expectedHead: HEAD.toUpperCase() });
-    assert.deepEqual(result, { mergeCommit: MERGE, branchDeleted: false });
+    assert.deepEqual(result, { mergeCommit: MERGE });
     assert.deepEqual(transport.requests[0]?.body, { sha: HEAD, merge_method: "squash" });
     assert.equal(transport.requests.length, 1);
   });
@@ -101,7 +101,6 @@ describe("GitHub merge", () => {
       });
     assert.deepEqual(await applied.host.prs.merge(pr, { method: "squash", expectedHead: HEAD }), {
       mergeCommit: MERGE,
-      branchDeleted: false,
     });
     assert.deepEqual(methods(applied.transport), ["PUT"]);
 
@@ -116,43 +115,37 @@ describe("GitHub merge", () => {
     assert.deepEqual(methods(notApplied.transport), ["PUT"]);
   });
 
-  it("deletes the head branch only when no open pull request targets it", async () => {
-    const merged = { json: { merged: true, sha: MERGE } };
-    const free = setup();
-    free.transport
-      .on("PUT", `${R}/pulls/7/merge`, merged)
-      .on("GET", `${R}/pulls/7`, { json: pullJson() })
-      .on("GET", /\/pulls\?.*base=feature%2Fwidget/u, { json: [] })
-      .onGraphql("repository(owner", () => ({ json: { data: { repository: { id: "R_1" } } } }))
-      .onGraphql("updateRefs", () => ({
-        json: { data: { updateRefs: { clientMutationId: null } } },
-      }));
+  it("keeps an unknown outcome unknown when the read after it fails", async () => {
+    const reset = new Date("2026-01-03T00:00:00Z");
+    for (const failed of [
+      new RateLimited("slow down", "secondary", reset),
+      new HostError("rate_limited", "slow down", 429),
+      new HostError("forbidden", "forbidden", 403),
+      new HostError("not_found", "not found", 404),
+      new HostError("validation", "not understood", 422),
+      new HostError("transient", "bad gateway", 502),
+      new TypeError("unreadable"),
+    ]) {
+      const { transport, host } = setup();
+      const lost = new HostError("transient", "no answer in time");
+      transport.on("PUT", `${R}/pulls/7/merge`, lost).on("GET", `${R}/pulls/7`, () => {
+        throw failed;
+      });
+      await assert.rejects(
+        host.prs.merge(pr, { method: "squash", expectedHead: HEAD }),
+        (err) => err === lost,
+        String(failed),
+      );
+      assert.deepEqual(methods(transport), ["PUT"]);
+    }
+  });
+
+  it("reads nothing after a merge that GitHub confirmed", async () => {
+    const { transport, host } = setup();
+    transport.on("PUT", `${R}/pulls/7/merge`, { json: { merged: true, sha: MERGE } });
     const options = { method: "squash", expectedHead: HEAD, deleteBranch: true } as const;
-    assert.equal((await free.host.prs.merge(pr, options)).branchDeleted, true);
-
-    const targeted = setup();
-    targeted.transport
-      .on("PUT", `${R}/pulls/7/merge`, merged)
-      .on("GET", `${R}/pulls/7`, { json: pullJson() })
-      .on("GET", /\/pulls\?/u, { json: [pullJson({ number: 9 })] });
-    assert.equal((await targeted.host.prs.merge(pr, options)).branchDeleted, false);
-    assert.deepEqual(methods(targeted.transport), ["PUT"]);
-
-    const unreadable = setup();
-    unreadable.transport
-      .on("PUT", `${R}/pulls/7/merge`, merged)
-      .on("GET", `${R}/pulls/7`, { json: pullJson() })
-      .on("GET", /\/pulls\?/u, new HostError("transient", "bad gateway", 502));
-    assert.equal((await unreadable.host.prs.merge(pr, options)).branchDeleted, false);
-    assert.deepEqual(methods(unreadable.transport), ["PUT"]);
-
-    const fork = setup();
-    fork.transport.on("PUT", `${R}/pulls/7/merge`, merged).on("GET", `${R}/pulls/7`, {
-      json: pullJson({
-        head: { ref: "patch-1", sha: HEAD, repo: { full_name: "mallory/widgets" } },
-      }),
-    });
-    assert.equal((await fork.host.prs.merge(pr, options)).branchDeleted, false);
+    assert.deepEqual(await host.prs.merge(pr, options), { mergeCommit: MERGE });
+    assert.equal(transport.requests.length, 1);
   });
 });
 
