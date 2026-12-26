@@ -1,5 +1,6 @@
 import type { SecretKind } from "../util/redact.js";
 import { pathMatcher } from "./glob.js";
+import type { MergedBase } from "./lostBase.js";
 import type { HelperBasis, TestHelper } from "./testHelpers.js";
 
 /** How a file differs from the remote head because of the run, in the commit about to be pushed. */
@@ -64,6 +65,8 @@ export interface PushFacts {
   readonly testScripts: readonly string[];
   /** Changed files that are, or may be, helpers of the tests. */
   readonly testHelpers: readonly TestHelper[];
+  /** What became of the base branch's changes, when the run merged it. */
+  readonly mergedBase: MergedBase;
 }
 
 /** A lockfile and the manifests that justify changing it. Names are file names, matched in any directory. */
@@ -98,6 +101,7 @@ export type PushRule =
   | "git-dir-changed"
   | "unreadable-head"
   | "commit-changed"
+  | "base-change-lost"
   | "test-disabled"
   | "mode-changed"
   | "git-internal-path"
@@ -149,6 +153,7 @@ const nameOf = (file: string): string => file.slice(file.lastIndexOf("/") + 1);
  *
  * - history must only grow: the new head descends from the head the run
  *   started on and from the remote head, on the expected branch;
+ * - a merge of the base branch keeps what the base changed;
  * - nothing an agent could use to run code on the host or weaken a gate:
  *   git directory changes, protected paths;
  * - nothing that hides a failing test: deleted tests, a change to an
@@ -170,6 +175,18 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
       rule: "wrong-branch",
       action: "refuse",
       detail: "the workspace is not on the pull request branch",
+    });
+  }
+  const { lost } = facts.mergedBase;
+  for (const path of lost === "unknown" ? [undefined] : lost) {
+    found.push({
+      rule: "base-change-lost",
+      action: "needs-human",
+      ...(path === undefined ? {} : { path }),
+      detail:
+        path === undefined
+          ? "whether the changes of the merged base branch are there could not be checked"
+          : "a change of the merged base branch was not found in the new commit",
     });
   }
   for (const hit of facts.secrets) {

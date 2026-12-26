@@ -69,7 +69,9 @@ describe("core contracts", () => {
     const agent = new Set<JobNeed>(["workspace", "agent"]);
     assert.ok(canRun("run.merge", short));
     assert.ok(!canRun("run.fixer", short));
-    assert.ok(!canRun("run.update-branch", short));
+    // Its checkout comes with the agent step, though it starts no agent.
+    assert.ok(!canRun("run.update-branch", new Set<JobNeed>(["workspace"])));
+    assert.equal(claimLane("run.update-branch"), "sync");
     assert.ok(canRun("run.fixer", agent));
     assert.ok(!kindsRunnableWith(short).some((kind) => LONG_KINDS.has(kind)));
     assert.deepEqual(kindsRunnableWith(agent), [...JOB_KINDS]);

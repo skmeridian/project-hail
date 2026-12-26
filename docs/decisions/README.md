@@ -33,6 +33,7 @@ Write an ADR when a choice is expensive to reverse, constrains many later choice
 | [0012](0012-ending-what-hail-started-before-a-repository-is-dropped.md) | Ending what Hail started before a repository is dropped | Accepted |
 | [0013](0013-off-by-comment-is-a-full-stop.md) | An `off` by comment stops a pull request in every kind of consent | Accepted |
 | [0014](0014-a-review-binds-to-its-base-branch.md) | A review binds to its base branch as well | Accepted |
+| [0015](0015-a-repository-another-worker-still-serves.md) | A repository that another worker still serves | Accepted |
 
 ## Template
 

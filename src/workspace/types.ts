@@ -20,6 +20,7 @@ import type { CodeHost, GitCredentials, PushCredentials, RepoRef, Sha } from "..
 
 import type { GitAuth } from "./git.js";
 import type { PushViolation } from "./policy.js";
+import type { RemoteRefusal } from "./remoteRefusal.js";
 
 export type { CommitIdentity, GitAuth } from "./git.js";
 export type {
@@ -374,12 +375,15 @@ export interface PushRequest {
  * re-checks, or discards the run. `shadowed` means the repository is in
  * shadow mode: every check passed, `head` would have been pushed, nothing
  * was sent and the remote was not contacted. Never record it as a push.
+ * `remote-refused` means the remote was asked and did not take the commit,
+ * for a reason on a closed list; it was read back at the old head.
  */
 export type PushOutcome =
   | { readonly kind: "pushed"; readonly head: Sha; readonly files: number }
   | { readonly kind: "shadowed"; readonly head: Sha; readonly files: number }
   | { readonly kind: "nothing-to-push"; readonly head: Sha }
   | { readonly kind: "refused"; readonly violations: readonly PushViolation[] }
+  | { readonly kind: "remote-refused"; readonly because: RemoteRefusal }
   | { readonly kind: "head-moved"; readonly remoteHead: Sha | null };
 
 /**

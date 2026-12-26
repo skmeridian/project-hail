@@ -53,11 +53,13 @@
 | `restoreTree.ts`      | `restoreTree`: puts a working tree back to its index, never through a link; ignored files stay                                       |
 | `submodules.ts`       | `countMovedSubmodules`: which submodules are at another commit, read as data                                                         |
 | `policy.ts`           | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                 |
+| `remoteRefusal.ts`    | Why the remote refused a push, read from what git printed; a closed list, everything else is tried again                             |
 | `history.ts`          | `readHistory`: each commit object of a range (message, names, headers) and what each commit adds, as text                            |
 | `scanTrees.ts`        | `writeScanTree`: the files of a commit for a scanner, without links, with scanner settings from the base branch only                 |
 | `ciFiles.ts`          | `readCiFiles`: the files a pull request changes and the CI definitions of the base branch, for the scan of the scripts that CI calls |
 | `scanBase.ts`         | `sameScanInput`: whether a scan against a moved base would be given nothing new, so that a clean result can be kept                  |
 | `inspect.ts`          | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                  |
+| `lostBase.ts`         | Files in which a change of the base branch is missing after the run merged it                                                        |
 | `ownChange.ts`        | What a push is compared with (less what a merge of the base brought in), and what it does to the tests                               |
 | `testChanges.ts`      | Pure: tells new tests from changes to existing ones, and finds the files test scripts name                                           |
 | `imports.ts`          | Pure: reads what a JavaScript or TypeScript file imports                                                                             |

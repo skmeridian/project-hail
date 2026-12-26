@@ -41,6 +41,7 @@ const facts = (overrides: Partial<PushFacts> = {}): PushFacts => ({
   disableMarkers: [],
   testScripts: [],
   testHelpers: [],
+  mergedBase: { lost: [], settledByHand: 0 },
   ...overrides,
 });
 
@@ -56,6 +57,18 @@ describe("evaluatePushPolicy", () => {
       ),
       [["lockfile-without-manifest", "b/pnpm-lock.yaml"]],
     );
+  });
+
+  it("hands a base change that was not found to a person, also when nothing could be compared", () => {
+    const lost = (found: PushFacts["mergedBase"]["lost"]) =>
+      evaluatePushPolicy(facts({ mergedBase: { lost: found, settledByHand: 0 } }), POLICY).map(
+        ({ rule, action, path }) => [...[rule, action, path]],
+      );
+    assert.deepEqual(lost(["a.ts", "b.ts"]), [
+      ["base-change-lost", "needs-human", "a.ts"],
+      ["base-change-lost", "needs-human", "b.ts"],
+    ]);
+    assert.deepEqual(lost("unknown"), [["base-change-lost", "needs-human", undefined]]);
   });
 
   it("allows an ordinary change", () => {
