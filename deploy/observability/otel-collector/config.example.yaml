@@ -1,6 +1,6 @@
 # Example OpenTelemetry Collector configuration for Project Hail's push
-# exporters (OTLP over HTTP, JSON). Untested sketch: it shows the shape, and
-# has not been run against a collector.
+# exporters (OTLP over HTTP, JSON). The metrics part has received from Hail with
+# collector 0.167.0; logs and traces are not sent yet.
 #
 # Hail posts to <base>/v1/metrics, /v1/logs and /v1/traces. Point its OTLP
 # base URL at this receiver, then replace the debug exporter with the
@@ -12,9 +12,6 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   debug:
     verbosity: basic
@@ -23,13 +20,10 @@ service:
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [debug]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [debug]
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [debug]
