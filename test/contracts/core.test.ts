@@ -49,9 +49,10 @@ const never = (): never => {
 
 describe("core contracts", () => {
   it("lists the stable job kinds and derives the long lane from needs", () => {
-    assert.equal(JOB_KINDS.length, 22);
+    assert.equal(JOB_KINDS.length, 23);
     assert.equal(new Set(JOB_KINDS).size, JOB_KINDS.length);
     assert.deepEqual([...LONG_KINDS].sort(), [
+      "run.external-agent",
       "run.fixer",
       "run.internal-review",
       "run.resolve-conflict",
@@ -68,7 +69,9 @@ describe("core contracts", () => {
     const agent = new Set<JobNeed>(["workspace", "agent"]);
     assert.ok(canRun("run.merge", short));
     assert.ok(!canRun("run.fixer", short));
-    assert.ok(!canRun("run.update-branch", short));
+    // Its checkout comes with the agent step, though it starts no agent.
+    assert.ok(!canRun("run.update-branch", new Set<JobNeed>(["workspace"])));
+    assert.equal(claimLane("run.update-branch"), "sync");
     assert.ok(canRun("run.fixer", agent));
     assert.ok(!kindsRunnableWith(short).some((kind) => LONG_KINDS.has(kind)));
     assert.deepEqual(kindsRunnableWith(agent), [...JOB_KINDS]);

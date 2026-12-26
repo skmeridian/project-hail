@@ -17,6 +17,7 @@ import type {
 } from "../../../src/forge/types.js";
 import type {
   HostErrorKind,
+  BrokenOffJob,
   PipelineRun,
   PrRef,
   PrSize,
@@ -44,12 +45,12 @@ export type FakeOp =
   | "checks.atCommit"
   | "checks.annotations"
   | "checks.requiredFor"
-  | `repo.${"stableId" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
+  | `repo.${"stableId" | "isPublic" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
   | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
-  | `ci.${"list" | "failedLog"}`
+  | `ci.${"list" | "failedLog" | "brokenOff"}`
   | "ciReruns.rerun"
   | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval"}`
   | `editHistory.${"lastEditors" | "bodyHistory" | "labelAddedAt" | "labelAppliedBy"}`;
@@ -133,6 +134,8 @@ export interface RepoRecord {
   /** The immutable id, invented when the repository is added. */
   readonly id: string;
   readonly slug: string;
+  /** True until a test makes the repository private. */
+  isPublic: boolean;
   defaultBranch: string;
   readonly branches: Map<string, Sha>;
   /** Texts by `<commit>:<path>`. */
@@ -151,6 +154,7 @@ export interface RepoRecord {
   readonly compare: Map<string, ChangedFile[]>;
   readonly pipelines: PipelineRun[];
   readonly pipelineLogs: Map<string, string>;
+  readonly brokenOffJobs: Map<string, readonly BrokenOffJob[]>;
   readonly queueBranches: Set<string>;
   nextNumber: number;
 }
@@ -402,6 +406,7 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
   return {
     id: `id-of-${slug.toLowerCase()}`,
     slug,
+    isPublic: true,
     defaultBranch,
     branches: new Map([[defaultBranch, head]]),
     files: new Map(),
@@ -417,6 +422,7 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
     compare: new Map(),
     pipelines: [],
     pipelineLogs: new Map(),
+    brokenOffJobs: new Map(),
     queueBranches: new Set(),
     nextNumber: 1,
   };

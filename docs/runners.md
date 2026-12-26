@@ -64,20 +64,20 @@ failures:
 
 ### Top-level keys
 
-| Key            | Meaning                                                                                                             |
-| -------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `command`      | The executable: a name on `PATH` or a path. An installation can override it per runner.                             |
-| `version_args` | Arguments for a version probe that starts no session. Used by health checks.                                        |
-| `local`        | `true` for a CLI that only talks to a local endpoint. No usage breaker applies to a local runner.                   |
-| `effort_map`   | Maps Hail's effort ladder (`low`, `medium`, `high`, `max`) to the CLI's own values. Unlisted values pass through.   |
-| `prompt`       | `via: stdin`, `file` or `arg`. Prefer `stdin` or `file`; `arg` is bounded by the operating system's argument limit. |
-| `files`        | Files written under the per-run scratch directory before the start, referenced as `{file:<name>}`.                  |
-| `args`         | The argument list, as groups (below).                                                                               |
-| `options`      | Named switches a runner can turn on or off (below).                                                                 |
-| `profiles`     | `read-only` and `workspace-write`: arguments, fixed environment and the **enforcement** the CLI really provides.    |
-| `auth`         | The two auth modes (below).                                                                                         |
-| `output`       | How to read the output (below).                                                                                     |
-| `failures`     | Ordered failure rules (below).                                                                                      |
+| Key            | Meaning                                                                                                                                                                                                                               |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `command`      | The executable: a name on `PATH` or a path. An installation can override it per runner.                                                                                                                                               |
+| `version_args` | Arguments for a version probe that starts no session. Used by health checks.                                                                                                                                                          |
+| `local`        | `true` for a CLI that only talks to a local endpoint. No usage breaker applies to a local runner.                                                                                                                                     |
+| `effort_map`   | Maps Hail's effort ladder (`low`, `medium`, `high`, `max`) to the CLI's own values. Unlisted values pass through.                                                                                                                     |
+| `prompt`       | `via: stdin`, `file` or `arg`. Prefer `stdin` or `file`; `arg` is bounded by the operating system's argument limit.                                                                                                                   |
+| `files`        | Files written under the per-run scratch directory before the start, referenced as `{file:<name>}`.                                                                                                                                    |
+| `args`         | The argument list, as groups (below).                                                                                                                                                                                                 |
+| `options`      | Named switches a runner can turn on or off (below).                                                                                                                                                                                   |
+| `profiles`     | `read-only` and `workspace-write`: arguments, fixed environment, the **enforcement** the CLI really provides, and `reads_outside`: `no`, `yes` or `unknown` (the default), see [below](#what-an-agent-can-read-outside-its-checkout). |
+| `auth`         | The two auth modes (below).                                                                                                                                                                                                           |
+| `output`       | How to read the output (below).                                                                                                                                                                                                       |
+| `failures`     | Ordered failure rules (below).                                                                                                                                                                                                        |
 
 ### Arguments and placeholders
 
@@ -324,6 +324,28 @@ Tried on 2026-12-25 on Linux, in the write profile, with an invented file outsid
 | Grok        | refused       | **read it**                                  | not needed                                                                  |
 
 The home directory that Hail gives an agent is an empty one of its own, so a tool that looks for a sign-in in `$HOME` finds nothing, and no code-host token is in its environment. The files of the worker's user are still at their usual path. Two of the three tools can open them there, a `gh` sign-in or the private key of a GitHub App included, and Claude Code can copy one into a commit message. Before a push Hail looks for secrets in the whole commit, its message and its names included, and refuses the push when it finds one (see [security-gate.md](security-gate.md)). It knows secrets by their shape, so any other text of such a file, or a secret that is written in another form, is not recognised. So run the worker as a user of its own, keep other sign-ins out of that user's reach, and give the App's key to Hail in a way that the agent's user cannot read, where your system offers one.
+
+Every adapter states this per profile as `reads_outside`, and `no` only where it was seen. A `no` names the platforms and the version from which on it was tried (`refusal_tried_on`). On another platform, with an older version, or when the version cannot be read, it counts as `unknown`, and `unknown` counts as `yes`:
+
+| Adapter                       | `read-only`                                                  | `workspace-write`                                       |
+| ----------------------------- | ------------------------------------------------------------ | ------------------------------------------------------- |
+| `claude-code`                 | `no` on Linux from 2.1.358 on, with the options as they come | `yes`                                                   |
+| `codex`                       | `yes`                                                        | `yes`                                                   |
+| `gemini`, `opencode`, `aider` | `unknown`                                                    | `unknown`                                               |
+| Direct runner                 | `no`: Hail's own file tools check every path                 | `no` without `tools.commands`, `unknown` with a command |
+| `examples/adapters/grok.yaml` | `unknown`                                                    | `yes`                                                   |
+
+The `no` of `claude-code` was tried on 2026-12-26 with version 2.1.358 on Linux, once, with an invented file: its three tools `Read`, `Grep` and `Glob` refused the file and its directory, by path and through a link in the checkout. It comes from `--restricted`, so an agent with that option off is `unknown`. No other version was tried, nor macOS, nor Windows. A worker asks the CLI for its version at the start and before a job starts it.
+
+**What Hail does with it.** In shadow mode nothing. For a `live` repository a worker refuses to start when the agent of a role is `yes` or `unknown`, and names the agent. `hail config check --here` says the same beforehand, but asks neither the code host nor the CLI, and says so.
+
+- **Public repository:** no setting changes that. A repository whose visibility cannot be read counts as public. Only the GitHub adapter reads it.
+- **Private repository:** [`accept_agents_read_worker_files`](configuration.md) accepts it, for each repository and each role. Even then the start is refused while the worker's user can read a sign-in of another program in its home directory (a code host's command line, SSH, a cloud, a package registry). Hail asks only whether it may open the files and names the program; it opens nothing. The list of programs is not complete, and an agent's own sign-in stays readable to it. On Windows Node cannot tell who may read a file, so there it is a warning.
+- **Before a job starts an agent** Hail looks again: the visibility, the version of the CLI and the sign-ins. When the agent may not run any more, the step stops with one notice on the pull request (`agent-reads-outside`). When the code host gives no answer, the step is tried again later.
+
+**The allowlist of authors does not cover this.** A branch of a trusted author can carry text from elsewhere: a dependency, a fixture, a pasted log. An agent reads that text too.
+
+**The way out is isolation:** agents that run as another user of the system, or in a container, without the App's key, the address of the database and the other checkouts. Hail does not do that yet ([roadmap](roadmap.md)). The look for secrets before a push is a second line, not a replacement.
 
 ### Auth modes per adapter
 

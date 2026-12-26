@@ -1,6 +1,22 @@
-/** What bringing a branch up to date with its base needs from outside: a checkout only the host works in. */
+/**
+ * What bringing a branch up to date with its base needs from outside: the
+ * sync settings of a repository, and a checkout only the host works in.
+ */
+import type { RepoRef } from "../../forge/types.js";
+import type { SyncPolicy } from "../merge/types.js";
 import type { FixPushOutcome } from "./fixPorts.js";
 import type { CheckoutRequest } from "./ports.js";
+
+/** The sync settings of a repository (`sync` in the configuration). */
+export interface SyncSettings {
+  readonly policy: SyncPolicy;
+  /** The branch must contain the tip of its base before a merge. */
+  readonly requireUpToDate: boolean;
+  /** How often one head is looked at without an update before a person is told. */
+  readonly maxAttempts: number;
+  /** The delay between those looks. */
+  readonly backoffMs: number;
+}
 
 /**
  * What merging the base did. `baseSha` is the tip of the base branch that was
@@ -35,5 +51,7 @@ export interface HeadElsewhere {
 
 /** The members of the agent-step ports that a branch update uses. */
 export interface SyncStepPorts {
+  /** Null when the repository is not configured (nothing is done). */
+  settingsFor(repo: RepoRef): SyncSettings | null;
   acquire(request: Omit<CheckoutRequest, "profile">): Promise<SyncCheckout | HeadElsewhere>;
 }

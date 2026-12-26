@@ -75,6 +75,70 @@ describe("GitHub Actions reads", () => {
     assert.equal(transport.calls.filter((call) => call.endsWith("/logs")).length, 5);
   });
 
+  it("says which attempt a run is", async () => {
+    const { transport, host } = setup();
+    transport.on("GET", `${R}/actions/runs?head_sha=${HEAD}&per_page=100`, {
+      json: { total_count: 2, workflow_runs: [run(900, { run_attempt: 2 }), run(901)] },
+    });
+    const found = await host.ci.list(repo, { headSha: HEAD });
+    assert.deepEqual(
+      found.map(({ attempt }) => attempt),
+      [2, undefined],
+    );
+  });
+
+  it("names the jobs that were broken off, from the steps and not from a log", async () => {
+    const { transport, host } = setup();
+    const withSteps = (
+      id: number,
+      name: string,
+      conclusion: string,
+      ...steps: string[]
+    ): object => ({
+      ...job(id, name, conclusion),
+      steps: steps.map((step, i) => {
+        const [status, ended] = step.split("/");
+        return { name: `step ${String(i)}`, number: i + 1, status, conclusion: ended ?? null };
+      }),
+    });
+    const ok = "completed/success";
+    transport
+      .on("GET", RUNS, { json: { total_count: 1, workflow_runs: [run(900)] } })
+      .on("GET", jobs(900), {
+        json: {
+          total_count: 9,
+          jobs: [
+            withSteps(1, "lost", "failure", ok, "in_progress", "pending"),
+            withSteps(2, "stopped", "failure", ok, "completed/cancelled", "completed/skipped"),
+            withSteps(3, "red", "failure", ok, "completed/failure", "completed/skipped"),
+            withSteps(4, "red and lost", "failure", "completed/failure", "in_progress"),
+            withSteps(5, "cancelled", "cancelled", ok, "completed/cancelled"),
+            withSteps(6, "late", "timed_out", ok, "completed/cancelled"),
+            withSteps(7, "no steps", "failure"),
+            withSteps(8, "twice", "failure", ok, "in_progress"),
+            withSteps(9, "twice", "failure", ok, "completed/failure"),
+          ],
+        },
+      });
+    assert.deepEqual(await host.ci.brokenOff?.(repo, "500"), [
+      { name: "lost", step: "unfinished" },
+      { name: "stopped", step: "cancelled" },
+    ]);
+    assert.deepEqual(transport.writes, []);
+    assert.ok(!transport.calls.some((call) => call.endsWith("/logs")));
+  });
+
+  it("does not guess about a job whose steps cannot be read", async () => {
+    for (const steps of [undefined, null, "none", [{ name: "x", number: 1 }]]) {
+      const { transport, host } = setup();
+      const broken = { ...job(1, "unit", "failure"), ...(steps === undefined ? {} : { steps }) };
+      transport
+        .on("GET", RUNS, { json: { total_count: 1, workflow_runs: [run(900)] } })
+        .on("GET", jobs(900), { json: { total_count: 1, jobs: [broken] } });
+      await assert.rejects(async () => host.ci.brokenOff?.(repo, "500"));
+    }
+  });
+
   it("has no text for a suite without a workflow run, and refuses an id that is not one", async () => {
     const { transport, host } = setup();
     transport.on("GET", RUNS, { json: { total_count: 0, workflow_runs: [] } });

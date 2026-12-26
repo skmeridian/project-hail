@@ -140,6 +140,9 @@ const role = z.strictObject({
   allow_downgrade: z.boolean().optional(),
 });
 
+/** The roles an agent runs under. `external`: every agent reviewer of the repository. */
+export const AGENT_ROLES = ["review", "fix", "resolve", "external"] as const;
+
 /**
  * Who does what. The capability profile of each role is fixed, not
  * configurable: `review` is always read-only, `fix` and `resolve` always

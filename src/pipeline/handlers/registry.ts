@@ -3,6 +3,7 @@ import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/type
 
 import { commandHandler } from "./command.js";
 import type { HandlerDeps } from "./deps.js";
+import { externalAgentHandler } from "./externalAgent.js";
 import { measureHandler } from "./externalLimit.js";
 import { externalReviewHandler } from "./externalReview.js";
 import { createFixHandler } from "./fix.js";
@@ -16,6 +17,7 @@ import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
 import { stoppableStep } from "./runWatch.js";
 import { scanHandler } from "./scanStep.js";
+import { createConflictHandler, createUpdateBranchHandler } from "./updateBranch.js";
 import { checksHandler } from "./wake.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
@@ -71,14 +73,15 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
 
   "run.measure": measureHandler,
   "run.external-review": (deps) => externalReviewHandler(gateDepsOf(deps)),
+  "run.external-agent": stoppableStep((deps) => externalAgentHandler(gateDepsOf(deps))),
   "run.scan": (deps) => scanHandler(gateDepsOf(deps)),
   // The gate decides; its pass is carried out by the merge executor under the same kind.
   "run.merge": (deps) => {
     const stage = gateDepsOf(deps);
     return gateHandler(stage, mergeHandler(stage));
   },
-  "run.resolve-conflict": notImplemented("run.resolve-conflict"),
-  "run.update-branch": notImplemented("run.update-branch"),
+  "run.resolve-conflict": stoppableStep(createConflictHandler),
+  "run.update-branch": stoppableStep(createUpdateBranchHandler),
   "reconcile.repo": reconcileHandler,
 
   "run.notice": noticeHandler,
