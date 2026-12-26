@@ -15,6 +15,7 @@ import type { Gate } from "../gate/evaluate.js";
 import { namedFix } from "../gate/threadAnswers.js";
 import type { ChecksInput, GateInputs, ScanInput, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
+import type { RerunSettings } from "../merge/rerun.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
@@ -24,6 +25,7 @@ import { readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { seated } from "./externalSeat.js";
+import { afterMove, baseMove } from "./baseMoved.js";
 import { baseChange } from "./baseSeen.js";
 import { requestsThatStart } from "./requestStart.js";
 import { reviewAtHead } from "./reviewAtHead.js";
@@ -92,6 +94,14 @@ export interface GateRuleFacts {
   readonly scripts?: ScanInput;
 }
 
+/** The checks at a commit a merge queue built. */
+export interface QueueChecks {
+  /** Those that failed or ran out of time. A cancelled one has not failed. */
+  readonly failed: readonly FailingCheck[];
+  /** Whether any check there has not finished. */
+  readonly running: boolean;
+}
+
 /**
  * Results other modules compute, read through composition. Each call reads
  * now; none may answer from a cache kept across jobs. A source reports a
@@ -149,7 +159,9 @@ export interface GateFactSources {
    * head of a pull request. Throws when they cannot be read, or none reported
    * there. Absent: nobody can say, and the notice of an eviction says so.
    */
-  queueChecks?(repo: RepoRef, commit: string, baseBranch: string): Promise<readonly FailingCheck[]>;
+  queueChecks?(repo: RepoRef, commit: string, baseBranch: string): Promise<QueueChecks>;
+  /** The bounds for running such checks again. Absent: they are never run again. */
+  queueRerun?(repo: RepoRef): Pick<RerunSettings, "maxRounds" | "waitMs">;
   /** How the output of such a check is read. Absent: only the names are known. */
   checkLog?(repo: RepoRef): CheckLogSettings;
   /** The operator's global stop for merges. */
@@ -423,6 +435,7 @@ export async function readGateFacts(
 
   const asked = deps.facts.asksForApproval?.(repo) ?? true;
   const roles = asked ? await approverRoles(deps, scope, pull, approval) : ROLES_NOT_ASKED;
+  const approvals = afterMove(approval, await baseMove(deps, threadKey, pull));
 
   const wired = async <T>(read: (() => Promise<T>) | undefined): Promise<Readable<T>> =>
     read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
@@ -493,7 +506,7 @@ export async function readGateFacts(
       labels: readable(pull.labels),
       consent,
       bodyTrust,
-      approval,
+      ...approvals,
       changeRequests,
       approverRoles: roles,
       mergeability,

@@ -12,4 +12,5 @@ export * from "./preconditions.js";
 export * from "./plan.js";
 export * from "./result.js";
 export * from "./queue.js";
+export * from "./rerun.js";
 export * from "./executor.js";

@@ -1,0 +1,1 @@
+Fixed: When a pull request is pointed at another base branch while its merge is being prepared, the merge goes back to the gate, which reads the changed files and the security scans again. Before, the new base could be judged by those of the old one.

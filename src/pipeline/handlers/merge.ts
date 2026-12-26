@@ -27,6 +27,7 @@ import { postOnce } from "./post.js";
 import { claimUnanswered, entryIdentity, isFollowed } from "./queueEntry.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
+import { resumeEviction } from "./queueRerun.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shadowDecision.js";
 import { stepJob } from "./stages.js";
@@ -148,6 +149,10 @@ async function mergeHead(
       if (state === "merged") return finishMerged(run, "merge-already-done");
       if (state === "requested" && row?.detail?.["mode"] === "queue") {
         return trackQueue(run, () => settle(run, "queue", { kind: "unknown" }));
+      }
+      const evicted = state === "evicted" ? row?.detail : undefined;
+      if (evicted?.["waitingSince"] !== undefined || evicted?.["why"] !== undefined) {
+        return resumeEviction(run, evicted, () => settle(run, "queue", { kind: "unknown" }));
       }
       return ended("merge-already-done", "this head was already handled");
     }
@@ -282,10 +287,14 @@ async function leftOpen(
 async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | StageOutcome> {
   const { deps, ctx, scope, threadKey, head } = run;
   const facts = await readGateFacts(deps, ctx, scope, earlier);
+  const baseOf = ({ snapshot: { pr } }: GateFacts) => (pr.ok ? pr.value.baseBranch : null);
+  const now = baseOf(facts);
+  // Pointed at another branch since the plan. The rules were composed for the files and scans of
+  // the change into the earlier one, so the gate has to judge this one from the start.
+  if (now !== null && now !== baseOf(earlier)) return replan(run, head, "base-changed");
   const plan = await decide(run, facts);
   if (plan.kind !== "plan") return plan;
   await tellPassedOver(run, facts);
-  const plannedBase = facts.snapshot.pr.ok ? facts.snapshot.pr.value.baseBranch : null;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
     // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
@@ -297,7 +306,7 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   // The comments too, once for both: a command that nobody handled yet must not be overtaken.
   const pull = await scope.host.prs.get(scope.pr);
   // Pointed at another branch since the gate looked: no merge into a branch nobody judged.
-  if (pull.baseBranch !== plannedBase) return replan(run, head, "base-changed");
+  if (pull.baseBranch !== now) return replan(run, head, "base-changed");
   const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
   const holds = await holdsInForce(deps, scope, threadKey, pull, Promise.resolve(comments));
   // The gate owns the notice of a hold, so the head goes back to it.
