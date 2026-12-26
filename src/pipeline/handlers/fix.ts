@@ -19,7 +19,7 @@ import { answerFixCommand } from "./fixAnswer.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
 import { checkOutputRoom } from "./fixPrompt.js";
 import type { FixPromptInput } from "./fixPrompt.js";
-import { FIX_STEP } from "./fixPush.js";
+import { FIX_STEP, leaveMergeQueue } from "./fixPush.js";
 import type { FixScene } from "./fixPush.js";
 import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
@@ -422,6 +422,10 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       lineAllowance: governed.lineAllowance,
       stopBeforePush: async () => (startedBy.length === 0 || (await wanted()) ? null : requestGone),
     };
+    // A queued pull request could merge with the findings still open, and its branch takes no push.
+    if (headSha === pull.headSha && writeModeOf(host, pr.repo) === "live") {
+      await leaveMergeQueue(deps, scene);
+    }
     await recordHandedOn(
       kit,
       scope,

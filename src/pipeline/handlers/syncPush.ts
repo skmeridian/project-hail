@@ -16,7 +16,7 @@ import { isDone, markDone, standingRow } from "./effect.js";
 import { authorsOf, recordAuthors, UPDATE_PUSH_EFFECT } from "./fixAuthor.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import { agentStepDeps } from "./ports.js";
-import { remoteRefusedText } from "./remoteRefused.js";
+import { refusedPush } from "./remoteRefused.js";
 import { endOnOff } from "./runWatch.js";
 import { stopNotice, stopWith } from "./shared.js";
 import { SHARED_BRANCH, sharedHead } from "./sharedHead.js";
@@ -307,8 +307,10 @@ export async function pushMerge(
         summary: "shadow mode: the update passed every check and nothing was pushed",
       };
     case "remote-refused": {
-      const { reason, why } = remoteRefusedText(push);
-      return stop(update, reason, why);
+      const refused = await refusedPush(host, pr, push);
+      return refused.kind === "wait"
+        ? idle(update, settings, refused.reason)
+        : stop(update, refused.reason, refused.why);
     }
     case "head-moved":
       return headChanged(update, headSha, push.remoteHead);

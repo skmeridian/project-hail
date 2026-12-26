@@ -165,6 +165,10 @@ const AUTHOR: Readonly<Record<string, string>> = {
   draft: "The pull request is still a draft.",
   "fork-head": "The branch is in a fork, and Hail never pushes to a fork.",
   "branch-rule-refused": "The code host refused the push: a rule for the branch does not allow it.",
+  "email-push-refused":
+    "The code host refuses the e-mail address the commits are made with. The bot needs one it accepts.",
+  "secret-push-refused":
+    "The code host found something that looks like a secret in the new commit. A person must look at it.",
   "workflow-push-refused":
     "The new commit changes a workflow file, and Hail has no permission to push one.",
   "shared-branch":

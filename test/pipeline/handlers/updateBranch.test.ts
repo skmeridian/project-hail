@@ -398,6 +398,8 @@ test("a push the code host refuses for good is one notice that says why, and is 
   for (const [because, reason] of [
     ["workflow-files", "workflow-push-refused"],
     ["branch-rules", "branch-rule-refused"],
+    ["email-address", "email-push-refused"],
+    ["secret-found", "secret-push-refused"],
   ] as const) {
     const w = behind();
     w.sync.pushOutcome = { kind: "remote-refused", because };
@@ -406,6 +408,39 @@ test("a push the code host refuses for good is one notice that says why, and is 
     assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
     assert.deepEqual(await cleanUpdates(w), {});
   }
+});
+
+test("a push refused while the pull request is or may be queued waits and tells nobody yet", async () => {
+  const refusedWhen = (
+    then: (w: World) => void,
+    because: "branch-rules" | "merge-queue",
+  ): World => {
+    const w = behind();
+    w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
+    w.sync.pushOutcome = () => {
+      then(w);
+      return { kind: "remote-refused", because };
+    };
+    return w;
+  };
+  const cases = [
+    [refusedWhen((w) => w.host.setQueueState(w.pr, "queued"), "branch-rules"), "in-merge-queue"],
+    [
+      refusedWhen((w) => w.host.fail("mergeQueue.entry", "transient"), "branch-rules"),
+      "merge-queue-unknown",
+    ],
+    [refusedWhen(() => undefined, "merge-queue"), "in-merge-queue"],
+  ] as const;
+  for (const [w, reason] of cases) {
+    const outcome = await run(w);
+    assert.equal(outcome.reason, reason);
+    assert.deepEqual(followUpKinds(outcome), ["run.merge"]);
+    assert.ok(outcome.followUps?.[0]?.availableAt);
+  }
+  assert.equal(
+    (await run(refusedWhen(() => undefined, "branch-rules"))).reason,
+    "branch-rule-refused",
+  );
 });
 
 test("every refused push is one notice, and a moved head is none", async (t) => {

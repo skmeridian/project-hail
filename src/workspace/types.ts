@@ -327,8 +327,8 @@ export interface PushRequest {
  * re-checks, or discards the run. `shadowed` means the repository is in
  * shadow mode: every check passed, `head` would have been pushed, nothing
  * was sent and the remote was not contacted. Never record it as a push.
- * `remote-refused` means the remote was asked, did not take the commit and
- * would not take it later either; it was read back at the old head.
+ * `remote-refused` means the remote was asked and did not take the commit,
+ * for a reason on a closed list; it was read back at the old head.
  */
 export type PushOutcome =
   | { readonly kind: "pushed"; readonly head: Sha; readonly files: number }

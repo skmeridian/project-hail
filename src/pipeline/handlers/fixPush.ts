@@ -43,7 +43,7 @@ import { leftBehind, stillUnpushed } from "./reviewSubject.js";
 import { watchRuns } from "./runWatch.js";
 import { unpushedFixJob } from "./shadowLoop.js";
 import { stepJob } from "./stages.js";
-import { remoteRefusedText } from "./remoteRefused.js";
+import { refusedPush } from "./remoteRefused.js";
 
 /** The step name under which unusable fix results are counted per head. */
 export const FIX_STEP = "fix";
@@ -147,14 +147,18 @@ export interface AnsweredRound extends FixScene {
 }
 
 /**
- * Takes the pull request out of the forge's merge queue before a push.
+ * Takes the pull request out of the forge's merge queue, before a fixer
+ * starts and again before a push.
  *
  * Invariant: returns only when the queue was read and does not hold the pull
  * request, or the forge has no queue. A failed read, a failed dequeue and an
  * entry that is still there afterwards all throw, so the push does not happen
  * and the job is retried from a fresh read.
  */
-async function leaveMergeQueue(deps: AgentStepDeps, scene: FixScene): Promise<void> {
+export async function leaveMergeQueue(
+  deps: AgentStepDeps,
+  scene: Pick<FixScene, "ctx" | "scope" | "threadKey" | "pull">,
+): Promise<void> {
   const { ctx, scope, threadKey, pull } = scene;
   const { mergeQueue } = scope.host;
   if (mergeQueue === undefined) return;
@@ -460,8 +464,14 @@ export async function finishInCheckout(
       return stopWith(notice, "the push policy refused the change");
     }
     case "remote-refused": {
-      const { reason, why } = remoteRefusedText(push);
-      const notice = fixRejectedNotice(at, reason, why);
+      const refused = await refusedPush(host, pr, push);
+      if (refused.kind === "wait") {
+        // Somebody queued it again since. The retry takes it out before anything is run.
+        throw new TransientError("the pull request may be in the merge queue; nothing was pushed");
+      }
+      // The commits may hold a secret: they are discarded, not stored.
+      if (push.because === "secret-found") keep.work = false;
+      const notice = fixRejectedNotice(at, refused.reason, refused.why);
       return stopWith(notice, "the code host refused the push");
     }
     case "head-moved":

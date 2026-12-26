@@ -101,6 +101,8 @@ const GOES: readonly string[] = [
   "thread-settled",
   "thread-stranger",
   "thread-would-resolve",
+  "update-push",
+  "update-shadowed",
 ];
 
 it("asks for a decision about every kind of effect: kept for good, or gone with the pull request", () => {
