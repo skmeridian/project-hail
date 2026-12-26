@@ -293,21 +293,31 @@ describe("Hail's own check on the commit of a merge queue", () => {
     const nine = h.addOptedInPr({ number: 9 });
     h.host.setQueueState(nine.ref, "awaiting_checks");
     h.host.setQueueCommit(nine.ref, REBUILT);
+    await s.own(nine, "success", REBUILT);
     const key = h.threadKey(nine.ref);
     await h.store.enqueue(followQueue(h.stage, key, nine.headSha, QUEUE_POLL_MS));
     const looks = async () =>
-      (await h.store.list({ threadKey: key, states: ["queued"], kinds: ["run.merge"] })).map(
-        ({ availableAt }) => Math.max(0, availableAt.getTime() - h.clock.now().getTime()),
-      );
+      (await h.store.list({ threadKey: key, states: ["queued"], kinds: ["run.merge"] }))
+        .map(({ availableAt }) => Math.max(0, availableAt.getTime() - h.clock.now().getTime()))
+        .sort((a, b) => a - b);
     await s.look();
     assert.deepEqual(await looks(), [QUEUE_POLL_MS], "nothing was taken back");
     await BLOCKS["hold"]?.stop(s);
     await s.look();
-    assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
-    assert.deepEqual(
-      (await looks()).sort((a, b) => a - b),
-      [0, QUEUE_POLL_MS],
-    );
+    assert.equal(s.atQueue().at(-1), "pending@built");
+    const woken = [0, QUEUE_POLL_MS];
+    assert.deepEqual(await looks(), woken);
+    const again = async (): Promise<number[]> => {
+      await h.store.supersedeQueued(key, "test");
+      await h.store.enqueue(followQueue(h.stage, key, nine.headSha, QUEUE_POLL_MS));
+      await s.look();
+      return looks();
+    };
+    // The worker died before it stored that job, or the look behind was running: the next look here asks again.
+    assert.deepEqual(await again(), woken);
+    // Once the success behind is gone, nobody is woken for it.
+    await s.own(nine, "pending", REBUILT);
+    assert.deepEqual(await again(), [QUEUE_POLL_MS]);
   });
 
   it("goes back without the opt-in too when one ahead lost its success, and only then", async () => {

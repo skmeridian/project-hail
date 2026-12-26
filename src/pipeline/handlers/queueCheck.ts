@@ -66,7 +66,7 @@ export interface AtQueue {
   readonly explained: boolean;
   /** That notice, or the one that the code host refuses Hail's check, until it was posted. */
   readonly told: readonly NewJob[];
-  /** After a success was taken back: the looks at the entries behind, whose commits hold this pull request too. */
+  /** While something is in the way: the looks at the entries behind with a success, whose commits hold this pull request too. */
   readonly behind: readonly NewJob[];
 }
 
@@ -107,7 +107,8 @@ const RESTS_ON = {
  *   A withdrawn opt-in alone takes nothing back and publishes nothing new.
  * - When Hail's check is no success any more at this head, or for one ahead, the success goes back
  *   also without consent: the commit holds all of them.
- * - Whenever a success is taken back, the entries behind that Hail follows are looked at now.
+ * - While something stops this entry, the entries behind that Hail follows and that still show a
+ *   success are looked at now.
  * - A hold and an `off` count although no job handled their comment yet. Any other comment or event
  *   that waits for its job only delays a new success, because it may be a command.
  * - A list of entries that came back cut off never leads to a success.
@@ -203,10 +204,17 @@ async function tellRefused(
   return tellOnce(look, gateBlockedNotice(context, [unpublishedBlocker(reviewCheck)]));
 }
 
-/** The looks at the entries behind that Hail follows, now. */
-async function wakeBehind({ deps }: QueueLook, { behind }: QueueLine): Promise<NewJob[]> {
+/**
+ * The looks, now, at the entries behind that Hail follows and that still show a success.
+ *
+ * Asked for at every look of an entry that something stops, and not only when its own success
+ * goes back: the job may have died in between, and an entry whose look was running then has no
+ * planned look to wake and may have read the earlier success. The next look here finds it.
+ */
+async function wakeBehind({ deps, scope }: QueueLook, { behind }: QueueLine): Promise<NewJob[]> {
   const jobs: NewJob[] = [];
-  for (const pr of behind) {
+  for (const { pr, commit } of behind) {
+    if (commit === null || (await standingAt(scope, commit)) !== "success") continue;
     jobs.push(...(await wakeLook(deps, threadKeyFor(pr, deps.forges.defaultForgeId))));
   }
   return jobs;
@@ -254,10 +262,10 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
   };
 
   let known = facts;
-  let behind: readonly NewJob[] = [];
   let blocks = await blocksOf(deps, known);
   if (blocks.length > 0) {
     if (stands !== "success" && stands !== "pending") return NOTHING;
+    let behind: readonly NewJob[];
     if (stands === "success") {
       // Once more, right before the write: a person may just have lifted it.
       known = await readAgain(look);
@@ -277,6 +285,8 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
         deps.metrics.inc("hail_queue_checks_taken_back_total", { reason: what });
       }
       behind = await takenBack(reason);
+    } else {
+      behind = await wakeBehind(look, line);
     }
     const blocked = blocks.some(({ detail }) => detail !== null);
     const off = isSwitchedOff(blocks);
@@ -300,7 +310,11 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
   // Without a success of everything in the commit, there is none for the commit.
   const due = state === "success" && !(await allPassed()) ? "pending" : state;
   const answer = { ...NOTHING, answered: due !== "pending", success: due === "success" };
-  if (stands === due) return answer;
+  if (stands === due) {
+    // Its own reviews are the reason, and not an entry ahead, which wakes them itself.
+    const stops = due !== "success" && state !== "success";
+    return stops ? { ...answer, behind: await wakeBehind(look, line) } : answer;
+  }
   if (due === "pending" && stands === null) return NOTHING;
   if (due === "success") {
     if (hasUnheard(facts)) return { ...NOTHING, unheard: true };

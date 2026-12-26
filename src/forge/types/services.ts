@@ -213,6 +213,8 @@ export interface MergeTerms {
   readonly methods: readonly MergeMethod[] | null;
   /** The merge must go through the merge queue. */
   readonly queue: boolean;
+  /** That queue merges a group once its last commit passed, whatever became of the commits before it. */
+  readonly queueOnLast?: true;
   /** Every commit of the pull request must be signed and verified. */
   readonly signed: boolean;
 }

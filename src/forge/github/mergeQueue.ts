@@ -1,6 +1,6 @@
 import { HostError, isHostError } from "../types.js";
 import type { MergeQueue, MergeQueueEntry, PrRef, QueueRemoval } from "../types.js";
-import type { QueueLine, QueueRemovalReason, QueuedAhead, RepoRef, Sha } from "../types.js";
+import type { QueueLine, QueueRemovalReason, QueuedOther, RepoRef, Sha } from "../types.js";
 import { ownerAndName } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optSha, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
@@ -74,8 +74,8 @@ function lineOf(pr: PrRef, pull: Record<string, unknown>): QueueLine | null {
   if (!isRecord(entry)) return null;
   const id = reqString(entry, "id", WHAT);
   const position = reqInt(entry, "position", WHAT);
-  const ahead: QueuedAhead[] = [];
-  const behind: PrRef[] = [];
+  const ahead: QueuedOther[] = [];
+  const behind: QueuedOther[] = [];
   let complete = at(entry, "mergeQueue.entries.pageInfo.hasNextPage") === false;
   let listed = false;
   for (const node of reqArray(entry, "mergeQueue.entries.nodes", WHAT)) {
@@ -88,12 +88,10 @@ function lineOf(pr: PrRef, pull: Record<string, unknown>): QueueLine | null {
       continue;
     }
     const number = reqInt(node, "pullRequest.number", WHAT);
-    if (reqInt(node, "position", WHAT) > position) behind.push({ repo: pr.repo, number });
-    else {
-      const headSha = reqSha(node, "pullRequest.headRefOid", WHAT);
-      const commit = optSha(node, "headCommit.oid", WHAT) ?? null;
-      ahead.push({ pr: { repo: pr.repo, number }, headSha, commit });
-    }
+    const headSha = reqSha(node, "pullRequest.headRefOid", WHAT);
+    const commit = optSha(node, "headCommit.oid", WHAT) ?? null;
+    const other = { pr: { repo: pr.repo, number }, headSha, commit };
+    (reqInt(node, "position", WHAT) > position ? behind : ahead).push(other);
   }
   const headSha = reqSha(pull, "headRefOid", WHAT);
   const commit = optSha(entry, "headCommit.oid", WHAT) ?? null;

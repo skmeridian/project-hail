@@ -59,7 +59,8 @@ describe("GitHub merge queue", () => {
     };
     const five = { pr: { repo, number: 5 }, headSha: "5".repeat(40), commit: `${"5".repeat(39)}f` };
     const ahead = [five];
-    const behind = [{ repo, number: 9 }];
+    const nine = { pr: { repo, number: 9 }, headSha: "9".repeat(40), commit: `${"9".repeat(39)}f` };
+    const behind = [nine];
     const full = { id: "MQE_1", headSha: HEAD, commit: BASE, ahead, behind, complete: true };
     assert.deepEqual(await read(whole, false, { oid: BASE }), full);
     assert.deepEqual(await read(whole, false, null), { ...full, commit: null });

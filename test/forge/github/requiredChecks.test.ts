@@ -258,6 +258,16 @@ describe("rules about a merge that Hail leaves to GitHub", () => {
         [],
       ],
       [
+        [{ ...from(11, "merge_queue"), parameters: { grouping_strategy: "HEADGREEN" } }],
+        { queue: true, queueOnLast: true },
+        [],
+      ],
+      [
+        [{ ...from(11, "merge_queue"), parameters: { grouping_strategy: "ALLGREEN" } }],
+        { queue: true },
+        [],
+      ],
+      [
         [
           review({ allowed_merge_methods: ["merge", "squash"] }),
           from(11, "required_linear_history"),

@@ -95,8 +95,8 @@ export interface MergeQueueEntry {
   readonly enqueuedBy?: Actor;
 }
 
-/** A pull request ahead of another one in a merge queue, with its present head. */
-export interface QueuedAhead {
+/** Another pull request in the same merge queue, with its present head. */
+export interface QueuedOther {
   readonly pr: PrRef;
   readonly headSha: Sha;
   /** The commit the queue built for it, or null while there is none or the forge does not say. */
@@ -115,9 +115,9 @@ export interface QueueLine {
   readonly headSha: Sha;
   /** The commit the queue built and tests, or null while there is none. */
   readonly commit: Sha | null;
-  readonly ahead: readonly QueuedAhead[];
+  readonly ahead: readonly QueuedOther[];
   /** The pull requests behind it, as far as the list says: what the queue built for them holds this one too. */
-  readonly behind: readonly PrRef[];
+  readonly behind: readonly QueuedOther[];
   /** False when the list came back cut off or with a gap: more may be ahead than `ahead` says. */
   readonly complete: boolean;
 }
