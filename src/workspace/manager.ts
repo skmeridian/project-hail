@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import type { Clock, HoldingTracker, Logger } from "../core/types.js";
+import type { Clock, Logger, ResourceRecord, ResourceTracker } from "../core/types.js";
 import type { MirrorCache } from "./cache.js";
 import { readStamp } from "./cache.js";
 import { resetGitDirConfig, sealGitDir, writeAgentRepo } from "./agentRepo.js";
@@ -14,7 +14,7 @@ import { assertFullSha, assertSafeBranchName, isSafeSourceRef } from "./refs.js"
 import { clearStaleGitLocks, pathExists, removeTree } from "./remove.js";
 import { HeadMovedError } from "./types.js";
 import type {
-  LeftProcess,
+  ReleaseOptions,
   Workspace,
   WorkspaceLease,
   WorkspaceManager,
@@ -41,7 +41,7 @@ export interface GitWorkspaceManagerOptions {
   readonly layout: WorkRootLayout;
   readonly lock: KeyedLock;
   readonly cache: MirrorCache;
-  readonly tracker: HoldingTracker;
+  readonly tracker: ResourceTracker;
   readonly clock: Clock;
   readonly log: Logger;
   /** This host's name in the ledger. */
@@ -59,9 +59,10 @@ export interface GitWorkspaceManagerOptions {
  * locked while in use, and given a time-to-live that each use extends.
  *
  * A checkout given back with a process still in it is never removed here and
- * never used again. Its ledger rows are held by the run, so the janitor
- * waits until that process is gone. Until then the thread's jobs get
- * checkouts of their own.
+ * never used again. The row of every process in it depends on the row of
+ * the agent's half, and that one on the row of the host's half, so the janitor
+ * waits until the last process is gone. Until then the thread's jobs get checkouts
+ * of their own.
  */
 export class GitWorkspaceManager implements WorkspaceManager {
   private readonly options: GitWorkspaceManagerOptions;
@@ -105,41 +106,29 @@ export class GitWorkspaceManager implements WorkspaceManager {
     };
     const expiry = request.expiresAt === undefined ? {} : { expiresAt: request.expiresAt };
     // Register before create: from here on a crash leaves rows the janitor can act on.
-    const record = await tracker.register({
-      kind: "workspace",
-      locator: dirs.agentDir,
-      host,
-      owner: request.owner,
-      ...expiry,
-    });
-    let hostRecordId: string;
+    const common = { kind: "workspace" as const, host, owner: request.owner, ...expiry };
+    const hostRecord = await tracker.register({ ...common, locator: dirs.hostDir });
+    let record: ResourceRecord;
     try {
-      hostRecordId = (
-        await tracker.register({
-          kind: "workspace",
-          locator: dirs.hostDir,
-          host,
-          owner: request.owner,
-          ...expiry,
-        })
-      ).id;
+      const dependsOn = hostRecord.id;
+      record = await tracker.register({ ...common, locator: dirs.agentDir, dependsOn });
     } catch (error) {
-      await tracker.release(record.id);
+      await tracker.release(hostRecord.id);
       throw error;
     }
     let released = false;
-    const release = async (left?: LeftProcess): Promise<void> => {
+    const release = async ({ processLeft = false }: ReleaseOptions = {}): Promise<void> => {
       if (released) return;
       released = true;
-      if (left !== undefined) {
-        await this.leave(request, [record.id, hostRecordId], left);
+      if (processLeft) {
+        log.event("workspace.left", { thread: request.threadKey, mode: "ephemeral" });
         return;
       }
       try {
         await removeTree(layout.root, dirs.agentDir);
         await tracker.release(record.id);
         await removeTree(layout.hostRoot, dirs.hostDir);
-        await tracker.release(hostRecordId);
+        await tracker.release(hostRecord.id);
         log.event("workspace.released", { thread: request.threadKey, mode: "ephemeral" });
       } catch (error) {
         // The ledger row stays, so the janitor retries the removal.
@@ -176,21 +165,19 @@ export class GitWorkspaceManager implements WorkspaceManager {
     const unlock: ReleaseLock = await lock.acquire(dirs.agentDir, request.signal);
     let released = false;
     const ids: string[] = [];
-    const release = async (left?: LeftProcess): Promise<void> => {
+    const release = async ({ processLeft = false }: ReleaseOptions = {}): Promise<void> => {
       if (released) return;
       released = true;
-      if (left !== undefined) {
+      if (processLeft) {
+        log.event("workspace.left", { thread: request.threadKey, mode: "per-thread" });
         try {
-          await writeFile(path.join(dirs.hostDir, LEFT_STAMP), JSON.stringify(left), "utf8");
+          await writeFile(path.join(dirs.hostDir, LEFT_STAMP), "", "utf8");
         } catch {
           // Nothing would tell the next job, so the lock stays taken as long as this worker runs.
-          await this.leave(request, ids, left);
           return;
         }
-        // Nobody uses it again, so its time is up; the janitor still waits for the process.
-        if (await this.leave(request, ids, left)) {
-          for (const id of ids) await tracker.extend(id, clock.now()).catch(() => undefined);
-        }
+        // Nobody uses it again, so its time is up; the janitor still waits for its processes.
+        for (const id of ids) await tracker.extend(id, clock.now()).catch(() => false);
       }
       await unlock().catch(() => undefined);
       log.event("workspace.released", { thread: request.threadKey, mode: "per-thread" });
@@ -215,8 +202,10 @@ export class GitWorkspaceManager implements WorkspaceManager {
         (await pathExists(path.join(gitDir, "HEAD")))
       ) {
         try {
-          await tracker.extend(resourceId, expiresAt);
-          await tracker.extend(hostResourceId, expiresAt);
+          for (const id of [resourceId, hostResourceId]) {
+            // The janitor has begun to remove it.
+            if (!(await tracker.extend(id, expiresAt))) throw new Error("no longer in the ledger");
+          }
           // Nothing written there since the last job is trusted: start from the host's own configuration.
           await resetGitDirConfig(gitDir);
           // The checkout's lock is held: old lock files and worktree records
@@ -242,20 +231,10 @@ export class GitWorkspaceManager implements WorkspaceManager {
         if (resourceId !== null) await tracker.release(resourceId);
         if (hostResourceId !== null) await tracker.release(hostResourceId);
         const owner = { kind: "thread" as const, id: request.threadKey };
-        const record = await tracker.register({
-          kind: "workspace",
-          locator: dirs.agentDir,
-          host,
-          owner,
-          expiresAt,
-        });
-        const hostRecord = await tracker.register({
-          kind: "workspace",
-          locator: dirs.hostDir,
-          host,
-          owner,
-          expiresAt,
-        });
+        const common = { kind: "workspace" as const, host, owner, expiresAt };
+        const hostRecord = await tracker.register({ ...common, locator: dirs.hostDir });
+        const dependsOn = hostRecord.id;
+        const record = await tracker.register({ ...common, locator: dirs.agentDir, dependsOn });
         resourceId = record.id;
         hostResourceId = hostRecord.id;
         await makeScratch(dirs);
@@ -272,25 +251,6 @@ export class GitWorkspaceManager implements WorkspaceManager {
       await release();
       throw error;
     }
-  }
-
-  /** Ties the workspace's rows to a run whose process may still write there. True when both are tied. */
-  private async leave(
-    request: WorkspaceRequest,
-    ids: readonly string[],
-    left: LeftProcess,
-  ): Promise<boolean> {
-    const { tracker, log } = this.options;
-    let held = 0;
-    for (const id of ids) {
-      const done = await tracker.hold(id, { kind: "run", id: left.runId }).catch(() => false);
-      if (done) held += 1;
-    }
-    log.event("workspace.left", {
-      ...{ thread: request.threadKey, mode: this.options.policy.mode, run: left.runId },
-      held: held === ids.length,
-    });
-    return held === ids.length;
   }
 
   /**

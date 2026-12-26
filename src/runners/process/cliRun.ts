@@ -339,7 +339,10 @@ async function runPrepared(
         ...(deps.inspectProcess === undefined ? {} : { inspect: deps.inspectProcess }),
       },
       spec,
-      { owner: { kind: "run", id: request.runId }, expiresAt },
+      {
+        ...{ owner: { kind: "run", id: request.runId }, expiresAt },
+        ...(request.workspaceId === undefined ? {} : { dependsOn: request.workspaceId }),
+      },
       (child) => {
         kill = () => void child.kill();
         markFinal = () => child.markFinal();

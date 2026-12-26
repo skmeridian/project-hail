@@ -86,6 +86,10 @@ export interface TurnRun {
   readonly headSha: string;
   readonly signal: AbortSignal;
   readonly onActivity: () => void;
+  /** The ledger's row of the checkout `cwd` is in. */
+  readonly workspaceId: string;
+  /** Called when a run's process could not be ended, before anything else is done with its result. */
+  readonly onProcessLeft: () => void;
 }
 
 type TurnDeps = Pick<
@@ -229,6 +233,8 @@ async function decide(
  *   was not recorded is a fault and fails the job: spend is never silently
  *   lost.
  * - The agent gets a mandatory result nonce and no code-host credential.
+ * - Whoever gives the checkout back learns of a process that stayed in it,
+ *   also when the turn then ends with an error.
  */
 export async function runTicket(
   deps: TurnDeps,
@@ -245,6 +251,7 @@ export async function runTicket(
       role: input.role,
       profile: input.profile,
       cwd: run.cwd,
+      workspaceId: run.workspaceId,
       prompt: run.prompt,
       auth: deps.runnerAuth(ticket.runner.id),
       timeoutMs: settings.timeoutMs,
@@ -262,6 +269,7 @@ export async function runTicket(
     await deps.budget.release(ticket.reservationId);
     throw error;
   }
+  if (result.processLeft === true) run.onProcessLeft();
   if (!(await deps.budget.settle(ticket.reservationId, result.usage))) {
     input.log.event("budget.settle.unrecorded", { run: ticket.runId, runner: ticket.runner.id });
     throw new Error("the usage of an agent run could not be recorded");

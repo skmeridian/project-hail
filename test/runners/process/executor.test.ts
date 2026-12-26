@@ -280,6 +280,16 @@ describe("agent executor (CLI runners)", () => {
     assert.ok(log.names().includes("agent.work-preserved"));
   });
 
+  it("registers the process as depending on the workspace it runs in", async () => {
+    const { ledger, run } = setup();
+    await run((child) => child.end(), request({ workspaceId: "res-77" }));
+    const rows = [...ledger.rows.values()].filter(({ kind }) => kind === "process");
+    assert.deepEqual(
+      rows.map(({ dependsOn }) => dependsOn),
+      ["res-77"],
+    );
+  });
+
   it("keeps no work of a process that could not be ended", async () => {
     const { preserved, run } = setup();
     const result = await run((child) =>

@@ -1,8 +1,6 @@
 import type {
-  HoldingTracker,
   NewResource,
   ResourceIntent,
-  ResourceOwner,
   ResourceRecord,
   TwoPhaseResourceTracker,
 } from "../../src/core/types.js";
@@ -12,9 +10,9 @@ import type {
  * and a journal of calls so a test can assert "registered before created" and
  * "released at the end".
  */
-export class MemoryResourceTracker implements TwoPhaseResourceTracker, HoldingTracker {
+export class MemoryResourceTracker implements TwoPhaseResourceTracker {
   readonly rows = new Map<string, ResourceRecord>();
-  /** Every call in order, as `register:<id>`, `intent:<id>`, `attach:<id>=<locator>`, `release:<id>`, `extend:<id>`, `hold:<id>`. */
+  /** Every call in order, as `register:<id>`, `intent:<id>`, `attach:<id>=<locator>`, `release:<id>`, `extend:<id>`. */
   readonly journal: string[] = [];
   /** When set, the next `register` rejects with this error. */
   failNextRegister: Error | undefined;
@@ -76,16 +74,11 @@ export class MemoryResourceTracker implements TwoPhaseResourceTracker, HoldingTr
     return Promise.resolve();
   }
 
-  extend(resourceId: string, expiresAt: Date): Promise<void> {
+  extend(resourceId: string, expiresAt: Date): Promise<boolean> {
     const row = this.rows.get(resourceId);
     if (row !== undefined) this.rows.set(resourceId, { ...row, expiresAt });
     this.journal.push(`extend:${resourceId}`);
-    return Promise.resolve();
-  }
-
-  hold(resourceId: string, holder: ResourceOwner): Promise<boolean> {
-    this.journal.push(`hold:${resourceId}=${holder.kind}:${holder.id}`);
-    return Promise.resolve(this.rows.get(resourceId)?.state === "active");
+    return Promise.resolve(row?.state === "active");
   }
 
   /** Rows not yet released. Empty at the end of a test means nothing leaked. */

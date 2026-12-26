@@ -252,7 +252,8 @@ test("a run whose process could not be ended: its checkout is given back as stil
   }));
   await run(w);
   assert.equal(w.agents.calls.length, 1);
-  assert.deepEqual(w.checkouts.left, [w.agents.calls[0]?.request.runId]);
+  assert.deepEqual(w.checkouts.left, [true]);
+  assert.equal(w.agents.calls[0]?.request.workspaceId, "res-1");
 });
 
 test("a missing result block gets exactly one repair turn that does not repeat the context", async () => {

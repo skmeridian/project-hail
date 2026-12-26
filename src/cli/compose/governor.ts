@@ -1,7 +1,7 @@
 import { configFor } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
-import type { Clock, EffectLedger, Logger, HoldingTracker } from "../../core/types.js";
+import type { Clock, EffectLedger, Logger, ResourceTracker } from "../../core/types.js";
 import { TransientError } from "../../core/types.js";
 import { PgWorkLog } from "../../core/workLog.js";
 import type { ForgeRegistry } from "../../forge/types.js";
@@ -41,7 +41,7 @@ const PUSH_NOTHING: PushPolicy = {
 
 /** What measuring a change takes: git, and room for a checkout. */
 export interface MeasuringInput {
-  readonly tracker: HoldingTracker;
+  readonly tracker: ResourceTracker;
   readonly hostname: string;
   /** The host's environment; the git runner picks its own allowlist from it. */
   readonly hostEnv: Readonly<Record<string, string | undefined>>;

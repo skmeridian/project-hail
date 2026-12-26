@@ -9,13 +9,7 @@ import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifac
 import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
-import type {
-  Clock,
-  HoldingTracker,
-  Logger,
-  TwoPhaseResourceTracker,
-  VerdictRecord,
-} from "../../core/types.js";
+import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
 import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
 import type { CodeHost, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
@@ -82,7 +76,7 @@ export interface AgentStepInput {
   readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs" | "shadowCommits">;
   /** Checked in the transaction of every budget reservation: a stale owner starts no paid run. */
   readonly fence: WriteFence;
-  readonly tracker: TwoPhaseResourceTracker & HoldingTracker;
+  readonly tracker: TwoPhaseResourceTracker;
   readonly clock: Clock;
   readonly log: Logger;
   readonly hostname: string;

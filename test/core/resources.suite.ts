@@ -143,12 +143,13 @@ export function resourceStoreSuite(name: string, factory: StoreFactory): void {
       const row = await store.register(workspace());
       clock.advance(MINUTE);
       const later = new Date(clock.now().getTime() + 99 * MINUTE);
-      await store.extend(row.id, later);
+      assert.equal(await store.extend(row.id, later), true);
       // Extending is a use: eviction takes the least recently used first.
       assert.equal((await store.get(row.id))?.lastUsedAt.getTime(), clock.now().getTime());
       assert.equal((await store.get(row.id))?.expiresAt.getTime(), later.getTime());
       await store.release(row.id);
-      await store.extend(row.id, new Date(0));
+      assert.equal(await store.extend(row.id, new Date(0)), false);
+      assert.equal(await store.extend("not-an-id", later), false);
       assert.equal((await store.get(row.id))?.expiresAt.getTime(), later.getTime());
     });
 

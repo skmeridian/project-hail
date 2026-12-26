@@ -58,14 +58,8 @@ export interface FinishedRound extends Pushed {
 interface Keep {
   /** Whether the work in it is saved. */
   work: boolean;
-  /** The run whose process could not be ended. */
-  left?: { readonly runId: string };
-}
-
-/** The process of this run may still write to the checkout: nothing is taken from it and nobody gets it next. */
-function leftBy(keep: Keep, { runId }: Ticket): void {
-  keep.work = false;
-  keep.left = { runId };
+  /** A process could not be ended and may still write to the checkout: nothing is taken from it and nobody gets it next. */
+  processLeft?: true;
 }
 
 /**
@@ -128,13 +122,17 @@ export async function runFixRound(
       ...{ prompt: renderFixPrompt(prompted).text, nonce },
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
+      workspaceId: checkout.workspaceId,
       headSha,
       signal: ctx.signal,
       onActivity: () => ctx.activity(),
+      onProcessLeft: () => {
+        keep.work = false;
+        keep.processLeft = true;
+      },
     };
     const first = await runTurn(deps, turn, run, ticket);
     if (first.kind !== "ran") return refusalStop(first, at);
-    if (first.result.processLeft === true) leftBy(keep, first.ticket);
     const unfinished: ParsedResult<CheckedFixResult> = {
       ok: false,
       why: "missing",
@@ -151,7 +149,6 @@ export async function runFixRound(
       });
       if (repair.kind === "ran") {
         answer = repair.result;
-        if (answer.processLeft === true) leftBy(keep, repair.ticket);
         authors.push(...repair.started);
         parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
       }
@@ -202,7 +199,7 @@ export async function runFixRound(
         log.event("fix.preserve-failed", { head: headSha });
       }
     }
-    await checkout.release(keep.left);
+    await checkout.release(keep);
   }
   if (!("newHead" in ended)) return ended;
 
