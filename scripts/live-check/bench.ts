@@ -21,6 +21,14 @@ export function createBench(
   const base = repoPath(repo);
   const write = (method: "POST" | "PUT", path: string, body: unknown): Promise<unknown> =>
     pacer.run(undefined, () => api.json({ method, path: `${base}${path}`, repo, body }));
+  const commit = async (branch: string, path: string): Promise<string> => {
+    const made = await write("PUT", `/contents/${encodeRefPath(path)}`, {
+      message: "test: an invented change",
+      content: Buffer.from("An invented line.\n").toString("base64"),
+      branch,
+    });
+    return reqString(made, "commit.sha", WHAT);
+  };
   /** The file each commit added. */
   const added = new Map<string, string>();
   return {
@@ -29,15 +37,11 @@ export function createBench(
       const start =
         from ?? reqString(await api.json({ method: "GET", path, repo }), "commit.sha", WHAT);
       await write("POST", "/git/refs", { ref: `refs/heads/${name}`, sha: start });
-      const made = await write("PUT", `/contents/${encodeRefPath(fileOf(name))}`, {
-        message: "test: an invented change",
-        content: Buffer.from("An invented line.\n").toString("base64"),
-        branch: name,
-      });
-      const sha = reqString(made, "commit.sha", WHAT);
+      const sha = await commit(name, fileOf(name));
       added.set(sha, fileOf(name));
       return sha;
     },
+    addCommit: (branch) => commit(branch, fileOf(`${branch}/more`)),
     openThread: async (pr, head) => {
       await write("POST", `/pulls/${String(pr.number)}/comments`, {
         body: "An invented remark of the live check.",

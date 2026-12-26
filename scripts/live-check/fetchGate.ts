@@ -40,7 +40,9 @@ const parsed = (body: string | undefined): unknown => {
 /** Why a GraphQL request may not go out, or null: a query about this repository may, a listed mutation with `writes`. */
 function graphqlRefusal(body: unknown, slug: string, writes: boolean): string | null {
   const query = at(body, "query");
-  if (writes && typeof query === "string" && isListedMutation(query)) return null;
+  if (writes && typeof query === "string" && isListedMutation(query, at(body, "variables"))) {
+    return null;
+  }
   if (typeof query !== "string" || !/^\s*query\b/u.test(query)) return "GraphQL that is no query";
   if (/\b(?:mutation|subscription)\b/u.test(query)) return "GraphQL that is no query";
   const variables = at(body, "variables");
