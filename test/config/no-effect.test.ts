@@ -109,7 +109,10 @@ describe("the list of settings without effect", () => {
   it("holds every setting whose name appears nowhere in the code that could act on it", () => {
     // Two fill `authz.roles` inside the loader. `tenant_id` belongs to a kind of forge the start refuses.
     const elsewhere = ["maintainers", "command_authors", "tenant_id"];
+    // Belongs to a reviewer of `type: agent`, which the start refuses as well.
+    const refused = "reviewers.*.distinct_from_reviewer";
     const missing = [...settings()]
+      .filter((setting) => setting !== refused)
       .filter((setting) => !/^(?:defaults|secrets\.providers)\b/u.test(setting))
       .map((setting) => setting.replace(/\.roles\.\w+\./u, ".roles.*."))
       .filter((setting) => nameOf(setting) !== "*" && !named(nameOf(setting)))
