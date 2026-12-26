@@ -42,6 +42,7 @@ For more than one, a table: pull request, state, who must act, cause, since when
 | What is it doing now?         | `doing`. A tool that runs for long is work, not a hang                                                                               |
 | Is the worker alive?          | `worker`: say its `note`. `stopped` is normal between scheduled runs; `unknown` means unknown, not dead                              |
 | How many work, how many wait? | `counts`: `working` against `queued` and `waiting`                                                                                   |
+| Where is Hail switched off?   | every entry whose `state` is `off`, with `since`; `offForLong` says how many have been for long                                      |
 | What do you need from me?     | every entry whose `whoActs` is not `nobody`; name the role, you do not know which one the person has                                 |
 | Did my fix land?              | that pull request. Two answers: is the commit on the branch (`head`, and `doneByHail` for a fix by Hail), and is it merged (`state`) |
 
