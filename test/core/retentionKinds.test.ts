@@ -59,6 +59,8 @@ const GOES: readonly string[] = [
   "fix-claims",
   "fix-dequeue",
   "fix-external-declined",
+  "fix-left-queue",
+  "fix-left-queue-told",
   "fix-no-work",
   "fix-post",
   "fix-push",
@@ -103,6 +105,8 @@ const GOES: readonly string[] = [
   "thread-settled",
   "thread-stranger",
   "thread-would-resolve",
+  "update-push",
+  "update-shadowed",
 ];
 
 it("asks for a decision about every kind of effect: kept for good, or gone with the pull request", () => {

@@ -146,7 +146,7 @@ A pull request can change a workflow and with it its own checks. A result counts
 | `checks-workflow-changed`  | The pull request changes the file (or adds it).                                                                          | A person has to look at that change and merge. The pull request's own checks cannot vouch for it.        |
 | `checks-workflow-differs`  | Neither is known, or the pull request goes into a branch that is neither the default one nor listed.                     | Compare the two versions. Bring the one Hail compares with into this branch, or let a person merge.      |
 
-- **Hail does not update the branch by itself yet.** No handler for branch updates exists.
+- **Hail does not update the branch for this.** It updates a branch only where [`sync`](configuration.md#sync) asks for one that contains the tip of its base.
 - **A check that has not started is something else.** It is waited for (`checks-pending`), with one waiting time for all checks.
 - In shadow mode the decision is `would-not-merge` with one of these reasons, also for a stored fix: Hail asks for no permission to push a workflow file, so its commit would run the same version.
 
