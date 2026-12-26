@@ -1,5 +1,6 @@
 import type { Checks, OwnCheck, RepoRef } from "../types.js";
 import { HostError } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import { repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import type { WritePacer } from "./pacing.js";
@@ -12,8 +13,6 @@ export interface OwnChecksOptions {
   /** The App's id as GitHub states it, not as the configuration spells the issuer. */
   readonly appId: () => Promise<number>;
 }
-
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 const OUTCOMES = {
   pending: { status: "in_progress" },
@@ -37,7 +36,7 @@ export function createOwnChecks({
     // The same form as `checkSourceId` gives a run of an App.
     ownSource: async () => `app:${String(await appId())}`,
     publishOwn: async (repo: RepoRef, check: OwnCheck): Promise<void> => {
-      if (!FULL_SHA.test(check.sha)) {
+      if (!isFullCommitId(check.sha)) {
         throw new HostError("validation", "a check is published on a full commit id");
       }
       await pacer.run(undefined, () =>
