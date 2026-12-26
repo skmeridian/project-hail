@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { EffectNotSentError } from "../../../src/core/types.js";
+import { EffectNotSentError, neverLeft } from "../../../src/core/types.js";
 import type { EffectLedger, JobStore, Lease } from "../../../src/core/types.js";
 
 /** A ledger under test, the job store its lease fence reads, and control over time. */
@@ -260,6 +260,46 @@ export function effectLedgerSuite(
       assert.equal(await jobs.finish(lease, { kind: "done", summary: "ok" }), true);
       assert.equal(await ledger.markAttempted(T1, KIND, "b", lease), false);
       assert.equal((await ledger.get(T1, KIND, "b"))?.state, "reserved");
+    });
+
+    it("takes back an attempt under a lease only while that lease still holds", async () => {
+      const { ledger, jobs } = await make();
+      const lease = await claimLease(jobs);
+      for (const key of ["a", "b"]) {
+        await ledger.reserve(T1, KIND, key);
+        assert.equal(await ledger.markAttempted(T1, KIND, key, lease), true);
+      }
+      const forged = { ...lease, token: "forged" };
+      assert.equal(await ledger.release(T1, KIND, "a", true, forged), false);
+      assert.equal(await ledger.release(T1, KIND, "a", false, lease), false);
+      assert.equal(await ledger.release(T1, KIND, "a", true, lease), true);
+      assert.equal(await ledger.get(T1, KIND, "a"), null);
+      assert.equal(await jobs.finish(lease, { kind: "done", summary: "ok" }), true);
+      assert.equal(await ledger.release(T1, KIND, "b", true, lease), false);
+      assert.equal((await ledger.get(T1, KIND, "b"))?.state, "attempted");
+    });
+
+    it("tells an attempt that never left from one that did, and from one that does not say", async () => {
+      const { ledger, jobs } = await make();
+      const lease = await claimLease(jobs);
+      for (const key of ["stayed", "left", "old"]) {
+        await ledger.reserve(T1, KIND, key);
+        assert.equal(await ledger.markLeaving(T1, KIND, key, lease), false, "not attempted yet");
+        assert.equal(await ledger.markAttempted(T1, KIND, key, lease, key !== "old"), true);
+      }
+      const forged = { ...lease, token: "forged" };
+      assert.equal(await ledger.markLeaving(T1, KIND, "stayed", forged), false);
+      assert.equal(await ledger.markLeaving(T1, KIND, "left", lease), true);
+      assert.equal(await ledger.markLeaving(T1, KIND, "left", lease), true, "sent once more");
+      const rows = await Promise.all(["stayed", "left", "old"].map((k) => ledger.get(T1, KIND, k)));
+      assert.deepEqual(rows.map(neverLeft), [true, false, false]);
+      assert.equal(await jobs.finish(lease, { kind: "done", summary: "ok" }), true);
+      assert.equal(await ledger.takeBackNeverLeft(T1, KIND, "stayed", lease), false, "a stale job");
+      const next = await claimLease(jobs);
+      assert.equal(await ledger.takeBackNeverLeft(T1, KIND, "stayed", next), true);
+      assert.equal(await ledger.takeBackNeverLeft(T1, KIND, "left", next), false);
+      assert.equal(await ledger.takeBackNeverLeft(T1, KIND, "old", next), false);
+      assert.equal(await ledger.get(T1, KIND, "stayed"), null);
     });
 
     it("takes over a reservation abandoned before anything was sent, never an attempted one", async () => {

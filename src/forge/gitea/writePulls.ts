@@ -6,6 +6,7 @@ import type { GiteaContext } from "./context.js";
 import { DRAFT_PREFIXES, hasDraftPrefix, toPullRequest } from "./mappers.js";
 import { fetchPull, pullPath } from "./readPulls.js";
 import { sha } from "./wire.js";
+import { unconfirmed } from "../accepted.js";
 
 /** The write half of {@link PullRequests}. */
 export type PullWrites = Pick<PullRequests, "create" | "update" | "setDraft" | "merge">;
@@ -109,7 +110,7 @@ async function merge(
   try {
     after = await readPull(context, pr);
   } catch (err) {
-    throw failure ?? asError(err);
+    throw failure ?? unconfirmed(err);
   }
   if (after.headSha !== expected) {
     throw new HostError(

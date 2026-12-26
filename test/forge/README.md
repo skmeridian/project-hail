@@ -25,3 +25,7 @@ describeCodeHostConformance({
 - Set `statefulWrites: false` when the stub only replays canned answers. The tests that read back after a write are skipped; the tests that a stale head is refused still run.
 
 Tests for a capability the adapter does not declare skip themselves. [`fakeCodeHost.conformance.test.ts`](fakeCodeHost.conformance.test.ts) is a complete example.
+
+## An accepted merge
+
+[`acceptedMerge.test.ts`](acceptedMerge.test.ts) holds one rule for every adapter: once the code host accepted a merge, no error of what is read after it is the answer to that merge. Its table has one entry per kind of code host and does not compile without one.

@@ -414,6 +414,16 @@ describe("command handler", () => {
       assert.deepEqual(kinds(again), ["run.fixer"]);
     });
 
+  it("retry goes on when the merge on record never left", async () => {
+    const s = await setup();
+    const head = s.pr.headSha;
+    const { effects } = s.harness;
+    await effects.reserve(s.threadKey, MERGE_EFFECT, head, head);
+    await effects.markAttempted(s.threadKey, MERGE_EFFECT, head, undefined, true);
+    assert.equal(kinds(await s.say(MONA, "bot:retry")).length, 1);
+    assert.deepEqual(botPosts(s), []);
+  });
+
   it("retry says that a merge with an unknown outcome is not tried again, and changes nothing", async () => {
     const s = await setup();
     const head = s.pr.headSha;
