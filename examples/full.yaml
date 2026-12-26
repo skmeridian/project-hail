@@ -133,6 +133,7 @@ workspace:
 
 jobs:
   concurrency: 3
+  max_heavy_jobs: 6
 
 # Rules this deployment adds on top of the built-in ones. Paths are relative to this file.
 policy:
@@ -312,6 +313,9 @@ defaults:
   sync:
     policy: merge-base
     require_up_to_date: true
+
+  queue:
+    max_working: 3
 
 repos:
   octo-org/widgets: { mode: shadow }

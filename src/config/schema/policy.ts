@@ -198,6 +198,8 @@ export const fix = z
     enabled: z.boolean().default(true),
     /** Automatic retries after a failed fixer run, counted per head: a new head starts again. */
     auto_retry: count.default(1),
+    /** Start the fixer when a person who may use the fix command requests changes, once per review. */
+    on_change_request: z.boolean().default(false),
     /** Run the repository's check commands on the host before pushing, and refuse the push when they fail. */
     verify_checks: z.boolean().default(true),
     /**

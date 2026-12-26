@@ -22,7 +22,7 @@ const FILE = {
 };
 
 /** Four pull requests, a budget of `limit` runs a day, and the policy the worker uses. */
-function scene(scope: "global" | "thread", limit: number) {
+function scene(scope: "global" | "thread", limit: number, { size = 1, smallest = 1 } = {}) {
   const h = createHarness({ stages: { internal: "required", external: "off" } });
   const midnight = new Date(h.clock.now().getTime() + 5 * HOUR);
   const spent = new Map<string, number>();
@@ -33,20 +33,27 @@ function scene(scope: "global" | "thread", limit: number) {
     const day = h.clock.now() < midnight ? "today" : "tomorrow";
     const id = `${scopeId ?? ""} ${day}`;
     const used = spent.get(id) ?? 0;
-    if (used < limit) {
-      spent.set(id, used + 1);
+    if (used + size <= limit) {
+      spent.set(id, used + size);
       return reserve(subject, estimate);
     }
     const rule: BudgetLimit = {
       ...{ scope, limit, window: { kind: "per_day" }, unit: "agent_runs", softRatio: 0.8 },
       ...(scopeId === undefined ? {} : { scopeId }),
     };
-    const status = { limit: rule, used, level: "exhausted" as const, resetsAt: midnight };
+    const status = {
+      limit: rule,
+      used,
+      projected: used + size,
+      level: "exhausted" as const,
+      resetsAt: midnight,
+    };
     return Promise.resolve<BudgetReserveResult>({ ok: false, status });
   };
   const onExhaustion = createOnExhaustion({
     ...{ breakers, clock: h.clock, log: h.log, metrics: h.deps.metrics, policy: {} },
     candidates: () => Promise.resolve([]),
+    smallestRun: () => smallest,
   });
   Object.assign(ports, { onExhaustion });
   const pulls = Array.from({ length: 4 }, () => h.addOptedInPr({ files: [FILE] }));
@@ -112,6 +119,28 @@ describe("a used-up budget", () => {
     assert.deepEqual(await breakers.listOpen(h.clock.now()), []);
     assert.equal(logged("budget.stopped"), 1);
     assert.notEqual((await review(1)).job.outcome?.reason, "budget-exhausted", "the other goes on");
+  });
+
+  it("with room for a smaller run stops only the pull request whose run is too large", async () => {
+    const { h, review, logged, notices, breakers } = scene("global", 10, { size: 6, smallest: 4 });
+    assert.equal((await review(0)).result, "done");
+    assert.equal((await review(1)).job.outcome?.reason, "budget-exhausted");
+    const told = await notices();
+    assert.equal(told.length, 1);
+    const text = JSON.stringify(told[0]?.payload);
+    assert.match(text, /not used up \(6 of 10\), but this run is expected to add 6/u);
+    assert.match(text, /smaller runs go on/u);
+    assert.match(text, /Raise the budget, or wait/u);
+    assert.deepEqual(await breakers.listOpen(h.clock.now()), []);
+    assert.equal(logged("breaker.opened"), 0);
+  });
+
+  it("with too little room for the smallest run pauses once and tells nobody", async () => {
+    const { h, review, notices, breakers } = scene("global", 10, { size: 6, smallest: 5 });
+    assert.equal((await review(0)).result, "done");
+    assert.equal((await review(1)).job.state, "queued");
+    assert.deepEqual(await notices(), []);
+    assert.equal((await breakers.listOpen(h.clock.now())).length, 1);
   });
 
   it("that is smaller than one run stops that pull request and says that waiting does not help", async () => {

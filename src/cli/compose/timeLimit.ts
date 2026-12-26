@@ -45,10 +45,14 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
       return repo.review.internal === "off" ? 0 : agentTime(config, repo.roles.review);
     case "run.fixer": {
       if (!repo.fix.enabled) return 0;
-      const { setup, commands, claim_tests: tests } = repo.checks;
-      // The checks before the push, then one claimed test with the fix and without it.
+      const { setup, commands, claim_tests: tests, recheck_timeout: again } = repo.checks;
+      // A failed command runs again, and then without the fix: the limit holds for each.
+      const rechecked =
+        repo.fix.verify_checks && commands.length > 0 ? 2 * parseDuration(again) : 0;
+      const checks = total(setup) + total(commands) + rechecked;
+      // After the checks, one claimed test with the fix and without it.
       const claimed = tests.length === 0 ? 0 : 2 * (total(setup) + longest(tests));
-      return agentTime(config, repo.roles.fix) + total(setup) + total(commands) + claimed;
+      return agentTime(config, repo.roles.fix) + checks + claimed;
     }
     case "run.scan":
       // Every audit runs on the head and on the commit the branch started from.
@@ -73,9 +77,11 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
  * fits ({@link ClaimWindow.fits}).
  *
  * Not counted: a second agent that takes over because the first one's
- * allowance ran out, and claimed tests after the first. A job that takes
- * longer for such a reason and is cut off by the host loses nothing: its
- * lease runs out and another worker takes it.
+ * allowance ran out, a second command that fails in the same round, and
+ * claimed tests after the first. A job that takes
+ * longer for such a reason and is cut off by the host loses what its agent did:
+ * its lease runs out, another worker starts it again, and the claim counts
+ * towards the limit of claims that nobody gave back.
  */
 export function jobBounds(config: HailConfig): ReadonlyMap<JobKind, number> {
   const repos = servedRepos(config).flatMap((slug) => config.repos[slug] ?? []);
