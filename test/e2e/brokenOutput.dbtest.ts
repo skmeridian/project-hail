@@ -72,7 +72,7 @@ describe("a worker whose log nobody can read any more", () => {
     const steps = await db.query("SELECT step FROM step_budget");
     assert.deepEqual(steps.rows, []);
     const stops = await db.query("SELECT step, used FROM retry_budget WHERE used > 0");
-    assert.deepEqual(stops.rows, [{ step: "run.internal-review#interrupted", used: 1 }]);
+    assert.deepEqual(stops.rows, [{ step: "run.internal-review#log-lost", used: 1 }]);
     const processes = await db.query("SELECT state FROM resource WHERE kind = 'process'");
     assert.deepEqual(processes.rows, [{ state: "released" }]);
     assert.deepEqual(running.writes(), []);

@@ -306,7 +306,10 @@ export async function composeWorker(
         let stops = 0;
         let started: Worker | undefined;
         // The first request lets in-flight jobs finish; a second one interrupts them.
-        const pass = (): void => started?.stop(stops > 1 ? { abortInFlight: true } : {});
+        const pass = (): void => {
+          const logLost = runtime.logOutput?.logLost() ?? false;
+          started?.stop(stops > 1 ? { abortInFlight: true, logLost } : {});
+        };
         removeStop = runtime.onStop(() => {
           stops += 1;
           log.event("worker.stop-requested", { count: stops });
@@ -314,7 +317,7 @@ export async function composeWorker(
         });
         // A worker whose log is broken from the start claims nothing: this line has failed by then.
         log.event("worker.starting", { mode: options.mode });
-        await runtime.logSettled?.();
+        await runtime.logOutput?.settled();
         const worker = await startWorker(
           {
             store: jobs,

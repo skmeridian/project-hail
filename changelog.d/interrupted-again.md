@@ -1,1 +1,1 @@
-Fixed: a job whose agent is interrupted by a stopping worker for the fourth time at one commit counts the attempt, so that a worker that is restarted and stops again and again does not start one agent after another. A worker whose output is broken from the start claims no job.
+Fixed: a job whose agent is interrupted for the fourth time at one commit because its worker cannot write its log counts the attempt, so that a supervisor that restarts the worker does not start one agent after another. A worker whose output is broken from the start claims no job.

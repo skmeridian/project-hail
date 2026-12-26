@@ -3,7 +3,7 @@ import { splitOutcome } from "./followUps.js";
 import { OwnershipLostError } from "./ownershipFence.js";
 import { DEFAULT_RETRY_POLICY, decideAfterError, errorText } from "./retry.js";
 import type { ErrorDisposition, RetryPolicy } from "./retry.js";
-import { INTERRUPTIONS_FREE, interruptionScope, resolveRetryScope } from "./retryBudget.js";
+import { LOG_LOST_FREE, logLostScope, resolveRetryScope } from "./retryBudget.js";
 import type { HeadReader, RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
 import { REASON_REQUEUE_LIMIT } from "./jobRow.js";
 import { defaultFailureNotice, defaultReplanJob, fallbackFailureNotice } from "./jobEndings.js";
@@ -58,6 +58,9 @@ export {
 } from "./jobEndings.js";
 export type { FailureNoticeOf, FreshHead, HeadBoundFields, ReplanJobOf } from "./jobEndings.js";
 
+/** The reason of a shutdown signal whose worker stops because it cannot write its log. */
+export const LOG_LOST = "log-lost";
+
 /** Dependencies of {@link runJob}. */
 export interface JobRunnerDeps {
   readonly store: JobLeaseStore;
@@ -110,7 +113,8 @@ export interface JobRunnerDeps {
   /**
    * Aborted when in-flight work must stop because the worker is shutting
    * down. A job interrupted this way goes back to the queue with its attempt
-   * refunded; being interrupted is not the job's fault.
+   * refunded; being interrupted is not the job's fault. With the reason
+   * {@link LOG_LOST} that holds only {@link LOG_LOST_FREE} times.
    */
   readonly shutdown?: AbortSignal;
 }
@@ -419,22 +423,21 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
   let scope: RetryScope | null = null;
   let counter: RetryCounter | null = null;
   let cause = settled.error;
-  // The handler gave up because this worker stops. That is nobody's fault, but it must not repeat for ever.
+  // The handler gave up because this worker stops. That is nobody's fault, and `max_deferrals` bounds it.
   const interrupted =
     deps.shutdown?.aborted === true && classifyError(cause).retryClass === "fatal";
-  let freeStop: RetryScope | null = null;
-  if (interrupted && deps.retryBudget !== undefined && deps.headReader !== undefined) {
-    const stops = await interruptionScope(job, deps.headReader);
+  let lostLog: RetryScope | null = null;
+  if (interrupted && deps.shutdown?.reason === LOG_LOST) {
+    // This one repeats by itself when a supervisor restarts the worker. What cannot be counted counts.
+    const stops = await logLostScope(job, deps.headReader);
+    let before = LOG_LOST_FREE;
     try {
-      const before = stops === null ? 0 : await deps.retryBudget.read(stops, "attempt");
-      if (before < INTERRUPTIONS_FREE) freeStop = stops;
-      else
-        cause = new TransientError(
-          `interrupted again: its worker stopped ${String(before + 1)} times`,
-        );
+      before = (await deps.retryBudget?.read(stops, "attempt")) ?? LOG_LOST_FREE;
     } catch (err) {
       log.event("job.retry-budget.error", { error: errorText(err) });
     }
+    if (before < LOG_LOST_FREE) lostLog = stops;
+    else cause = new TransientError("interrupted again: its worker could not write its log");
   }
   const retryClass = classifyError(cause).retryClass;
   if (retryClass === "transient") counter = "attempt";
@@ -477,7 +480,7 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
   if (interrupted && retryClass === "fatal") {
     const error = errorText(cause);
     disposition = { action: "requeue", availableAt: clock.now(), reason: "worker-shutdown", error };
-    [scope, counter] = [freeStop, "attempt"];
+    [scope, counter] = [lostLog, "attempt"];
   }
 
   switch (disposition.action) {
@@ -565,7 +568,7 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     case "requeue": {
       const { availableAt, reason, error } = disposition;
       const { written, ended } = await deferJob({ availableAt, reason }, settled.error);
-      // After a shutdown this counts the interruption, and neither an attempt nor a "not now".
+      // After a shutdown nothing is spent, except the count of a lost log.
       await spend(written);
       if (written !== "ok") return written;
       if (ended !== "requeued") return ended;

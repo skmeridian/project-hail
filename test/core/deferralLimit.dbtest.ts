@@ -36,6 +36,7 @@ beforeEach(async () => {
 async function runUntilStopped(
   maxDeferrals: number,
   head: string | null,
+  extra: { readonly error?: Error; readonly shutdown?: AbortSignal } = {},
 ): Promise<{ results: JobRunResult[]; log: MemoryLogger }> {
   const fence = unfenced("a test without an owner");
   const store = new PgJobStore(testDb.db, {
@@ -45,7 +46,8 @@ async function runUntilStopped(
   });
   await store.enqueue({ kind: KIND, threadKey: KEY, dedupeKey: `${KEY}:review`, payload: {} });
   const registry = createHandlerRegistry();
-  registry.register(KIND, () => Promise.reject(new RunnersPausedError("invented pause")));
+  const error = extra.error ?? new RunnersPausedError("invented pause");
+  registry.register(KIND, () => Promise.reject(error));
   const log = new MemoryLogger();
   const results: JobRunResult[] = [];
   for (;;) {
@@ -61,6 +63,7 @@ async function runUntilStopped(
           log,
           retryBudget: new PgRetryBudgetStore(testDb.db, { fence }),
           headReader: { headOf: () => Promise.resolve(head) },
+          ...(extra.shutdown === undefined ? {} : { shutdown: extra.shutdown }),
           retryPolicy: { ...DEFAULT_RETRY_POLICY, maxNotNowRequeues: maxDeferrals },
         },
         claimed,
@@ -87,6 +90,18 @@ describe("a job that is deferred again and again", () => {
       { kind: KIND, state: "failed", reason: "requeue-limit", about: null },
       { kind: "run.notice", state: "queued", reason: null, about: "requeue-limit" },
     ]);
+  });
+
+  it("ends a job that people interrupt again and again, without charging an attempt", async () => {
+    const extra = { error: new Error("aborted"), shutdown: AbortSignal.abort() };
+    const { results } = await runUntilStopped(3, "a1b2c3d", extra);
+    assert.deepEqual(results, ["requeued", "requeued", "requeued", "failed"]);
+    assert.deepEqual(await rows(), [
+      { kind: KIND, state: "failed", reason: "requeue-limit", about: null },
+      { kind: "run.notice", state: "queued", reason: null, about: "requeue-limit" },
+    ]);
+    const spent = await testDb.db.query("SELECT step FROM retry_budget WHERE used > 0");
+    assert.deepEqual(spent.rows, []);
   });
 
   it("does not start again with a new job for the same step at the same commit", async () => {

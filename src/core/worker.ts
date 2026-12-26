@@ -1,5 +1,5 @@
 import { claimableKinds } from "./handlers.js";
-import { DEFAULT_HEARTBEAT_MS, runJob } from "./jobRunner.js";
+import { DEFAULT_HEARTBEAT_MS, LOG_LOST, runJob } from "./jobRunner.js";
 import type { FailureNoticeOf, JobRunnerDeps } from "./jobRunner.js";
 import type { HeadReader, RetryBudgetStore } from "./retryBudget.js";
 import { errorText } from "./retry.js";
@@ -173,9 +173,11 @@ export interface Worker {
   /**
    * Stops claiming and lets in-flight jobs finish. With `abortInFlight` their
    * signal is aborted at once; an interrupted job returns to the queue with
-   * its attempt refunded. Safe to call more than once.
+   * its attempt refunded. Safe to call more than once. `logLost` says that the
+   * worker stops because it cannot write its log: that would repeat after each
+   * restart, so such interruptions are counted (`LOG_LOST_FREE`).
    */
-  stop(options?: { readonly abortInFlight?: boolean }): void;
+  stop(options?: { readonly abortInFlight?: boolean; readonly logLost?: boolean }): void;
   /**
    * Stops claiming and ends once in-flight jobs finish, without ever aborting
    * them. The hook a supervisor calls to retire this worker generation.
@@ -381,7 +383,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
     stop(stopOptions): void {
       loop.stop();
       if (stopOptions?.abortInFlight === true) {
-        shutdown.abort();
+        shutdown.abort(stopOptions.logLost === true ? LOG_LOST : undefined);
       } else if (!ended && options.shutdownGraceMs !== undefined && graceTimer === undefined) {
         graceTimer = clock.setTimer(() => {
           shutdown.abort();
