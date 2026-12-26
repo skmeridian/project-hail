@@ -363,7 +363,15 @@
       "properties": {
         "max_size": { "default": "48KB", "$ref": "#/$defs/__schema33" },
         "quote_limit": { "default": "4KB", "$ref": "#/$defs/__schema33" },
-        "post_attempts": { "default": 3, "$ref": "#/$defs/__schema12" }
+        "post_attempts": { "default": 3, "$ref": "#/$defs/__schema12" },
+        "stop_reminder": {
+          "default": "3d",
+          "anyOf": [
+            { "type": "number", "const": 0 },
+            { "type": "string", "const": "0" },
+            { "$ref": "#/$defs/__schema3" }
+          ]
+        }
       },
       "additionalProperties": false
     },
