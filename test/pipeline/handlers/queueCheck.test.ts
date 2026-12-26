@@ -603,6 +603,86 @@ describe("Hail's own check on the commit of a merge queue", () => {
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
   });
 
+  it("tells once what to grant when the code host refuses the check, and is no answer then", async () => {
+    const s = await queued({ reviewCheck: NAME, by: "bob" });
+    s.h.host.setQueueCommit(s.pr.ref, BUILT);
+    s.h.host.fail("checks.publishOwn", "forbidden");
+    const report = await s.look();
+    assert.equal(nextLook(s, report), RECHECK_MS);
+    const [told, ...more] = notices(report);
+    assert.ok(told !== undefined);
+    assert.deepEqual([told.payload["reason"], more], ["review-check-not-published", []]);
+    await s.h.store.supersedeQueued(told.threadKey, "test", ["run.notice"]);
+    const { kind, threadKey, dedupeKey, payload } = told;
+    await s.h.run({ kind, threadKey, dedupeKey, payload });
+    const [notice] = s.h.host.peekComments({ kind: "pr", ...s.pr.ref });
+    assert.match(notice?.body ?? "", /Checks: write/u);
+    assert.deepEqual(notices(await s.look()), [], "told once");
+    s.h.host.clearFailures();
+    assert.equal(nextLook(s, await s.look()), QUEUE_POLL_MS);
+    assert.equal(s.atQueue().at(-1), "success@built");
+  });
+
+  it("tells it too when a success cannot be taken back", async () => {
+    const s = await succeeded();
+    await BLOCKS["hold"]?.stop(s);
+    s.h.host.fail("checks.publishOwn", "forbidden");
+    const reasons = notices(await s.look()).map(({ payload }) => payload["reason"]);
+    assert.ok(reasons.includes("review-check-not-published"), reasons.join());
+  });
+
+  describe("while the gate does not let the pull request pass", () => {
+    /** Somebody else queued it, and the gate waits (a draft) or refuses. */
+    async function gated(change: (s: Scene) => unknown) {
+      const s = await queued({ reviewCheck: NAME, by: "bob" });
+      const { h, pr } = s;
+      const key = h.threadKey(pr.ref);
+      h.host.setQueueCommit(pr.ref, BUILT);
+      await change(s);
+      await h.store.supersedeQueued(key, "test");
+      const gate = await h.run(h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }, "gate-2"));
+      const looks = (report: RunReport) =>
+        report.queued.filter(({ kind, payload }) => kind === "run.merge" && payload["execute"]);
+      /** Runs the look that `report` planned, when its time has come. */
+      const follow = async (report: RunReport): Promise<RunReport> => {
+        const [look, ...more] = looks(report);
+        assert.ok(look !== undefined);
+        assert.deepEqual(more, []);
+        await h.store.supersedeQueued(key, "test", ["run.merge", "run.notice"]);
+        h.clock.advance(Math.max(0, look.availableAt.getTime() - h.clock.now().getTime()));
+        return h.run({ kind: look.kind, threadKey: key, dedupeKey: "look", payload: look.payload });
+      };
+      return { ...s, key, gate, looks, follow };
+    }
+
+    it("still gets its answer on the queue's commit, and the wait of the gate stays", async () => {
+      const s = await gated(({ h, pr }) => h.host.editPr(pr.ref, { draft: true }));
+      const waits = await s.h.waits.list(s.key);
+      assert.equal(waits.length, 1);
+      const first = await s.follow(s.gate);
+      assert.deepEqual(s.atQueue(), ["success@built"]);
+      assert.deepEqual([first.queued.length, nextLook(s, first)], [1, QUEUE_POLL_MS]);
+      assert.deepEqual(await s.h.waits.list(s.key), waits);
+      // A hold that comes now takes it back, as for every other entry.
+      await BLOCKS["hold"]?.stop(s);
+      const second = await s.follow(first);
+      assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
+      await BLOCKS["hold"]?.lift(s);
+      await s.follow(second);
+      assert.deepEqual(s.atQueue(), ["success@built", "pending@built", "success@built"]);
+    });
+
+    it("is not looked at without the opt-in, or when Hail publishes no check", async () => {
+      const off = await gated(({ h, pr }) => h.host.editPr(pr.ref, { labels: [], draft: true }));
+      assert.deepEqual(off.looks(off.gate), []);
+      const shadow = await gated((s) => {
+        s.h.mode = "shadow";
+        s.h.host.editPr(s.pr.ref, { draft: true });
+      });
+      assert.deepEqual(shadow.looks(shadow.gate), []);
+    });
+  });
+
   it("lifts a request for changes only for the approval of the same person", async () => {
     const s = await succeeded();
     const review = (author: typeof BOB | string, state: "changes_requested" | "commented") =>

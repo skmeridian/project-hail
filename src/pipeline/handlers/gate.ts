@@ -1,3 +1,4 @@
+import { FOLLOWS_QUEUE } from "../../core/killSwitch.js";
 import { RateLimitedError } from "../../core/types.js";
 import type { Handler, HandlerContext, NewJob, WaitTrigger } from "../../core/types.js";
 import { decideStop } from "../gate/evaluate.js";
@@ -92,6 +93,19 @@ export function executeJob(threadKey: string, head: string): NewJob {
     payload: { headSha: head, execute: true },
   };
 }
+
+/**
+ * The look at a merge-queue entry of `head` that the gate itself does not let
+ * go on. Somebody else queued the pull request, and the queue waits for Hail's
+ * own check, which is about the reviews and not about the whole gate.
+ */
+function lookForGate(threadKey: string, head: string): NewJob {
+  const job = executeJob(threadKey, head);
+  return { ...job, payload: { ...job.payload, waitsFor: FOLLOWS_QUEUE, [LOOK_FOR_GATE]: true } };
+}
+
+/** Marks a look at a merge-queue entry while the gate waits or has refused. What ends that is the gate's. */
+export const LOOK_FOR_GATE = "lookForGate";
 
 /** True for the job built by {@link executeJob}. */
 export function isExecuteJob(payload: Readonly<Record<string, unknown>>): boolean {
@@ -250,6 +264,8 @@ async function evaluate(
   if (setup === null) return gateMissing(ctx, EVENT, threadKey, head, target.settings.tags.retry);
   await endScanWait(deps, target, threadKey, head, facts.scans);
   let decision = decideStop(setup.gate.evaluate(facts.snapshot, facts.inputs));
+  /** The pull request is in a merge queue that may wait for Hail's own check. */
+  let inQueue = false;
   if (
     (decision.kind === "park" || decision.kind === "wait") &&
     decision.blocker.retryAt === undefined
@@ -271,6 +287,8 @@ async function evaluate(
   if (decision.kind !== "skip") {
     const { reviewCheck } = target.settings;
     const shown = await showReviews(deps, ctx, target, facts);
+    inQueue =
+      shown !== "off" && facts.snapshot.pr.ok && facts.snapshot.pr.value.inMergeQueue === true;
     if (shown === "refused" && decision.kind === "merge" && reviewCheck !== undefined) {
       const blocker = unpublishedBlocker(reviewCheck);
       decision = { kind: "refuse", blocker, blockers: [blocker], notice: true };
@@ -309,8 +327,9 @@ async function evaluate(
   });
   // A pass that goes on is recorded by the merge, which decides the rest.
   const goesOn = (outcome.followUps ?? []).length > 0 && said === null;
-  const lost = decision.kind === "skip" ? [] : (facts.newComments?.jobs ?? []);
   if (decision.kind === "merge" && goesOn) return outcome;
+  const look = inQueue ? [lookForGate(threadKey, head)] : [];
+  const lost = decision.kind === "skip" ? [] : (facts.newComments?.jobs ?? []);
   if (decision.kind === "refuse") {
     // Told or told already: the row names the notice a live run stands on.
     const context = { threadKey, head, retryTag: target.settings.tags.retry };
@@ -329,10 +348,10 @@ async function evaluate(
   } else {
     await recordDecision({ ...at, head }, judged);
   }
-  if (lost.length === 0) return outcome;
   // Their events are late or lost, so nobody else would handle these comments.
-  ctx.log.event("gate.comments-found", { head, comments: lost.length });
-  return { ...outcome, followUps: [...(outcome.followUps ?? []), ...lost] };
+  if (lost.length > 0) ctx.log.event("gate.comments-found", { head, comments: lost.length });
+  if (lost.length + look.length === 0) return outcome;
+  return { ...outcome, followUps: [...(outcome.followUps ?? []), ...look, ...lost] };
 }
 
 /**

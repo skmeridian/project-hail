@@ -12,6 +12,7 @@ import type { Blocker } from "../types.js";
 import { ignore, isOutcome, ownership, ownershipLost, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
+import { LOOK_FOR_GATE } from "./gate.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
@@ -27,6 +28,7 @@ import { postOnce } from "./post.js";
 import { claimUnanswered, entryIdentity, isFollowed } from "./queueEntry.js";
 import { isHostFailure, queueLookMs, showAtQueue } from "./queueCheck.js";
 import { takeBackAtQueue, tellOnce } from "./queueCheck.js";
+import type { AtQueue } from "./queueCheck.js";
 import { QUEUE_CHECK_PENDING } from "./queueBlock.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
@@ -156,10 +158,14 @@ function lostComments({ newComments }: GateFacts): readonly NewJob[] {
   return newComments?.jobs ?? [];
 }
 
-/** The usual look at an entry in the queue. */
-function watchQueue({ deps, threadKey, head }: MergeJob, ms = QUEUE_POLL_MS): NewJob {
-  return followQueue(deps, threadKey, head, ms);
+/** The usual look at an entry in the queue. One that the gate asked for stays one. */
+function watchQueue({ deps, ctx, threadKey, head }: MergeJob, ms = QUEUE_POLL_MS): NewJob {
+  const job = followQueue(deps, threadKey, head, ms);
+  return isForGate(ctx) ? { ...job, payload: { ...job.payload, [LOOK_FOR_GATE]: true } } : job;
 }
+
+const isForGate = ({ job }: Pick<HandlerContext, "job">): boolean =>
+  job.payload[LOOK_FOR_GATE] === true;
 
 /** Plans the merge of `head` and carries it out. */
 async function mergeHead(
@@ -520,15 +526,30 @@ async function refused(
   byGate: boolean,
   facts: GateFacts,
 ): Promise<StageOutcome> {
-  const { snapshot } = facts;
-  const { reason, stop, notice, retryAt, predicate } = refusal;
+  const { reason, stop } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
   if (reason === "already-queued") {
     const shown = await showAtQueue(run, facts);
     const next = await followForeign(run, reason, queueLookMs(run.scope, shown));
     return withJobs(next, [...lostComments(facts), ...shown.told]);
   }
-  const { blocked, unheard, off, success, explained, told } = await takeBackAtQueue(run, facts);
+  const shown = await takeBackAtQueue(run, facts);
+  const outcome = await refusedAt(run, refusal, byGate, facts, shown);
+  // Where something is in the way, the notice about that is part of the outcome.
+  return shown.blocked ? outcome : withJobs(outcome, shown.told);
+}
+
+/** {@link refused}, after the look at Hail's own check in the queue. */
+async function refusedAt(
+  run: MergeRun,
+  refusal: MergeRefusal,
+  byGate: boolean,
+  facts: GateFacts,
+  shown: AtQueue,
+): Promise<StageOutcome> {
+  const { snapshot } = facts;
+  const { reason, stop, notice, retryAt, predicate } = refusal;
+  const { blocked, unheard, off, success, explained, told } = shown;
   // While a success stands somebody looks whether it must go, also when Hail does nothing else here.
   const watch = success ? [watchQueue(run)] : [];
   if (stop === "skip") {
@@ -557,6 +578,14 @@ async function refused(
     // Out of tries, the notice names the switch that could not be read.
     const spent = predicate === KILL_SWITCH_REASON ? { spentReason: KILL_SWITCH_UNREAD } : {};
     throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason }, spent);
+  }
+  if (byGate && isForGate(run.ctx)) {
+    // The gate knows already: its wait or its notice stands, and only the entry is looked at.
+    const queued = snapshot.pr.ok && snapshot.pr.value.inMergeQueue === true;
+    return ended(reason, "the gate does not pass; only the merge queue was looked at", [
+      ...lostComments(facts),
+      ...(queued ? [watchQueue(run, queueLookMs(run.scope, shown))] : watch),
+    ]);
   }
   if (byGate) {
     const again = replan(run, run.head, reason, unheard ? COMMENT_LOOK_MS : RECHECK_MS);

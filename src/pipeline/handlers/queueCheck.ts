@@ -5,7 +5,7 @@ import type { HandlerContext, NewJob } from "../../core/types.js";
 import { RateLimited, currentChecks, isHostError } from "../../forge/types.js";
 import type { QueueLine } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
-import { noticeKey } from "../notices.js";
+import { gateBlockedNotice, noticeKey } from "../notices.js";
 import type { Notice } from "../types.js";
 import { NOTICE_EFFECT, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
@@ -18,6 +18,7 @@ import { blockNotice, blockWords, hasUnheard, isSwitchedOff } from "./queueBlock
 import { mayAct, queueBlocks } from "./queueBlock.js";
 import type { QueueBlock } from "./queueBlock.js";
 import { publishReviewCheck, reviewCheckState, standingState } from "./reviewCheck.js";
+import { unpublishedBlocker } from "./reviewCheck.js";
 
 /** The job that looks at an entry, and the pull request it is about. */
 export interface QueueLook {
@@ -62,7 +63,7 @@ export interface AtQueue {
   readonly success: boolean;
   /** A notice says, or is about to say, that the entry waits for a request for changes or an open review thread. */
   readonly explained: boolean;
-  /** That notice, until it was posted. */
+  /** That notice, or the one that the code host refuses Hail's check, until it was posted. */
   readonly told: readonly NewJob[];
 }
 
@@ -100,6 +101,7 @@ const NOTHING: AtQueue = {
  *   back at the same commit. A new commit of the queue is decided anew; nothing is carried over.
  * - Before a success is taken back, what is in the way is read once more.
  * - Whatever is written, the queue's commit still stands for the head that was judged, read right before.
+ * - A write that is refused for want of permission is no answer: one notice says what to grant.
  * - What the code host does not answer publishes nothing, and following the entry goes on.
  */
 export async function showAtQueue(look: QueueLook, facts: GateFacts): Promise<AtQueue> {
@@ -174,6 +176,19 @@ async function tellWhy(
   return { explained: true, told: await tellOnce(look, notice) };
 }
 
+/** The one notice that the code host does not let Hail publish its check, which the queue waits for. */
+async function tellRefused(
+  look: QueueLook,
+  head: string,
+  facts: GateFacts | null,
+): Promise<NewJob[]> {
+  const { scope, threadKey } = look;
+  if (facts === null || !mayAct(facts)) return [];
+  const { reviewCheck = "", tags } = scope.settings;
+  const context = { threadKey, head, retryTag: tags.retry };
+  return tellOnce(look, gateBlockedNotice(context, [unpublishedBlocker(reviewCheck)]));
+}
+
 /** The facts read again. Null: they could not be read. */
 async function readAgain({ deps, ctx, scope }: QueueLook): Promise<GateFacts | null> {
   try {
@@ -219,7 +234,10 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
         ...{ threadKey, head, state: "pending", stopped: { reason, words: blockWords(blocks) } },
         ...{ queueCommit: commit, still: sameHead },
       });
-      if (result !== "stands") return { ...NOTHING, success: true };
+      if (result !== "stands") {
+        const told = result === "refused" ? await tellRefused(look, head, known) : [];
+        return { ...NOTHING, success: true, told };
+      }
       for (const { what } of blocks) {
         deps.metrics.inc("hail_queue_checks_taken_back_total", { reason: what });
       }
@@ -262,5 +280,7 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
     ...{ threadKey, head, state: due, queueCommit: commit },
     still: due === "success" ? async () => isDeepStrictEqual(await read(), line) : sameHead,
   });
-  return result === "off" ? { ...NOTHING, success: stands === "success" } : answer;
+  if (result === "stands") return answer;
+  const told = result === "refused" ? await tellRefused(look, head, facts) : [];
+  return { ...NOTHING, success: stands === "success", told };
 }
