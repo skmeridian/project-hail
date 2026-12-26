@@ -15,6 +15,7 @@ import type {
   Runner,
 } from "../../runners/types.js";
 import type { AgentStepDeps, RoleSettings } from "./ports.js";
+import { throwIfStopped } from "./runStopped.js";
 
 /** What a turn runs with. Everything is decided by the host before the model is called. */
 export interface TurnInput {
@@ -228,6 +229,8 @@ async function decide(
  *   result, or released when nothing ran. A settle that reports the usage
  *   was not recorded is a fault and fails the job: spend is never silently
  *   lost.
+ * - The result of a run that was stopped is thrown away, after its usage was
+ *   settled ({@link throwIfStopped}).
  * - The agent gets a mandatory result nonce and no code-host credential.
  */
 export async function runTicket(
@@ -266,6 +269,7 @@ export async function runTicket(
     input.log.event("budget.settle.unrecorded", { run: ticket.runId, runner: ticket.runner.id });
     throw new Error("the usage of an agent run could not be recorded");
   }
+  throwIfStopped(run.signal);
   return result;
 }
 
