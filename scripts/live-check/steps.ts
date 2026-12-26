@@ -6,6 +6,7 @@
 import type { CodeHost, PrRef, RepoRef, Sha } from "../../src/forge/types.js";
 import type { ServiceKey, WriteMethod } from "../../src/forge/writeOps.js";
 import type { AnswerLoser } from "./answerLoser.js";
+import type { GitSide } from "./gitSide.js";
 import { OWN_PREFIX, OWN_TITLE } from "./safety.js";
 
 /** The name of a write of the code host contract, such as `prs.merge`. */
@@ -34,6 +35,8 @@ export interface Bench {
 export interface RunContext {
   readonly host: CodeHost;
   readonly bench: Bench;
+  /** Pushes through git. Missing on the fake code host, which has none. */
+  readonly git?: GitSide;
   readonly repo: RepoRef;
   /** The account id Hail writes as, read from the code host. */
   readonly selfId: string;
@@ -49,6 +52,8 @@ export interface RunContext {
   readonly hostCommits: Map<string, Sha>;
   /** The pull request that conflicts with its base, and its head. */
   conflict?: { readonly pr: PrRef; readonly head: Sha };
+  /** The commit the branch of the pushes is at. */
+  pushedSha?: Sha;
   pr?: PrRef;
   threadId?: string;
 }
@@ -60,6 +65,8 @@ export interface Step {
   readonly what: string;
   /** How it should end: `ok`, or the kind of error that refuses it. */
   readonly expected: string;
+  /** Why the fake has no answer to compare with. Then the code host is judged alone. */
+  readonly noFake?: string;
   /** Tries it and says what a read showed afterwards: fixed words only, never text from the code host. */
   run(context: RunContext): Promise<string>;
 }
@@ -254,7 +261,6 @@ const LATER = "no step for it yet";
 const NO_ISSUES = "the GitHub adapter has no issues";
 /** The writes no step tries, each with the reason. A test holds this list and the steps to the contract. */
 export const NOT_TRIED: Readonly<Partial<Record<WriteOp, string>>> = {
-  "identity.pushCredentials": LATER,
   "mergeQueue.enqueue": LATER,
   "mergeQueue.dequeue": LATER,
   "reviews.requestReview": "an App cannot be asked for a review; only a user account can",

@@ -1,11 +1,12 @@
 /** Runs the steps on a code host and lays the answers of two of them side by side. */
 import { isHostError } from "../../src/forge/types.js";
 import { MERGE_STEPS } from "./mergeSteps.js";
+import { PUSH_STEPS } from "./pushSteps.js";
 import { FIRST_STEPS, NOT_TRIED, NotTriedError } from "./steps.js";
 import type { RunContext, Step } from "./steps.js";
 
 /** All steps, in order. */
-export const STEPS: readonly Step[] = [...FIRST_STEPS, ...MERGE_STEPS];
+export const STEPS: readonly Step[] = [...FIRST_STEPS, ...MERGE_STEPS, ...PUSH_STEPS];
 
 /** How one step ended. */
 export interface Answer {
@@ -60,7 +61,7 @@ function verdictOf(step: Step, real: Answer, fake: Answer): CompareRow["verdict"
   if (real.result === "not tried") return "not tried";
   // The real answer is judged first; the fake only against an answer that is right.
   if (real.result !== step.expected || real.after.includes("NOT ")) return "UNEXPECTED";
-  return words(real) === words(fake) ? "as expected" : "FAKE DIFFERS";
+  return step.noFake !== undefined || words(real) === words(fake) ? "as expected" : "FAKE DIFFERS";
 }
 
 /** Compares the answers step by step. Both lists are in the order of `steps`. */
@@ -73,7 +74,8 @@ export function compare(
     const [ours, theirs] = [fake[index] ?? NOT_RUN, real[index] ?? NOT_RUN];
     return {
       tried: `${step.op}: ${step.what}`,
-      ...{ real: words(theirs), fake: words(ours), verdict: verdictOf(step, theirs, ours) },
+      ...{ real: words(theirs), fake: step.noFake ?? words(ours) },
+      verdict: verdictOf(step, theirs, ours),
     };
   });
 }

@@ -31,10 +31,11 @@ const FIXED: readonly string[] = [
   "core.attributesFile=/dev/null",
 ].flatMap((setting) => ["-c", setting]);
 
-/** The commands of one checkout and one push that talk to nobody. */
+/** The commands of one checkout, one commit by the host and one push that talk to nobody. */
 const LOCAL: ReadonlySet<string> = new Set([
-  ...["init", "checkout", "clean", "reset", "symbolic-ref", "rev-parse", "rev-list", "merge-base"],
-  ...["cat-file", "diff", "pack-objects", "index-pack", "verify-pack"],
+  ...["init", "checkout", "clean", "symbolic-ref", "rev-parse", "rev-list", "merge-base"],
+  ...["read-tree", "write-tree", "update-index", "ls-files", "commit-tree", "update-ref"],
+  ...["cat-file", "diff", "diff-files", "diff-tree"],
 ]);
 
 /** Something git could take for another repository. */
