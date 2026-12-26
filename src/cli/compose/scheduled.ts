@@ -22,6 +22,7 @@ import {
   createUnseenTask,
   takeUnseen,
 } from "../../pipeline/poll/index.js";
+import { createHoldReminderTask, dueReminders } from "../../pipeline/holdReminderTask.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
@@ -101,6 +102,24 @@ export function unseenTaskOf(config: HailConfig, { forges, db }: TaskBase): Tick
     jobs: ingestQueueOf(config, db),
     defaultForgeId,
   });
+}
+
+/**
+ * The look for a hold by comment that was forgotten: one reminder after
+ * `notices.stop_reminder`, and no task when that is `0`.
+ */
+export function holdReminderTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {
+  const { stop_reminder: after } = config.notices;
+  if (after === 0 || after === "0") return [];
+  const { defaultForgeId } = forges;
+  const seconds = Math.ceil(parseDuration(after) / 1000);
+  return [
+    createHoldReminderTask({
+      due: () => dueReminders(db, servedRefs(config), defaultForgeId, seconds),
+      jobs: ingestQueueOf(config, db),
+      defaultForgeId,
+    }),
+  ];
 }
 
 /**
@@ -202,7 +221,7 @@ export async function runPollOnce(
 /**
  * `hail tick`: everything that needs a schedule, once, then everything is
  * closed: polling where a forge has it enabled, queue upkeep, the look for
- * closings nobody saw, and database retention. A new kind of scheduled work is added here.
+ * closings nobody saw, reminders of a hold, and database retention. A new kind of scheduled work is added here.
  *
  * Invariant: every task is idempotent and safe to run at the same time on
  * several hosts, so a tick may come late, twice or not at all.
@@ -219,6 +238,7 @@ export async function runScheduled(
     ...pollTasksOf(config, base).map(({ task }) => task),
     ...queueTasksOf(config, base),
     unseenTaskOf(config, base),
+    ...holdReminderTasksOf(config, base),
     retentionTaskOf(config, base),
   ]);
 }
@@ -233,6 +253,7 @@ export function dueTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] 
   return [
     ...pollTasksOf(config, base),
     { task: unseenTaskOf(config, base), everyMs: HOUR_MS },
+    ...holdReminderTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
     { task: retentionTaskOf(config, base), everyMs: HOUR_MS },
   ];
 }

@@ -3,7 +3,7 @@ import { LeaseLostError, TransientError } from "../../core/types.js";
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
-import { INFORMATIONAL_NOTICES, buildNotice, usualActions } from "../notices.js";
+import { HOLD_REMINDER, INFORMATIONAL_NOTICES, buildNotice, usualActions } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
@@ -12,6 +12,7 @@ import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, recordShadow, standingRow } from "./effect.js";
 import { gateDepsOf } from "./gateFacts.js";
+import { remindOfHold } from "./holdReminder.js";
 import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
@@ -158,6 +159,11 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
   const { payload } = ctx.job;
   const head = text(payload, "headSha") ?? pr.headSha;
+  if (payload["notice"] === HOLD_REMINDER) {
+    return pr.state === "open"
+      ? remindOfHold(deps, ctx, scope)
+      : ignore(ctx, "notice.skipped", "pr-closed", "the pull request is not open");
+  }
   const asked = await noticeFor(deps, scope, threadKey, payload, head);
   if (asked === null) return invalid(ctx);
   const informational = INFORMATIONAL_NOTICES.includes(asked.kind);

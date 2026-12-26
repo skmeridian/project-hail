@@ -32,8 +32,13 @@ export interface Act {
   readonly sawHead: boolean;
 }
 
-/** Posts one host-written refusal, at most once per `(kind, key)` on the pull request. */
-export async function refuse(act: Act, kind: string, key: string, sentence: string): Promise<void> {
+/** Posts one host-written answer to a command, at most once per `(kind, key)` on the pull request. */
+export async function refuse(
+  act: Pick<Act, "deps" | "ctx" | "scope" | "threadKey">,
+  kind: string,
+  key: string,
+  sentence: string,
+): Promise<void> {
   const { deps, ctx, scope, threadKey } = act;
   const namespace = scope.settings.markerNamespace;
   const text = guardOutbound(sentence, {
