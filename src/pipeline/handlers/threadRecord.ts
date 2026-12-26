@@ -26,7 +26,9 @@ import { headContains } from "./verifiedFix.js";
  * the code host.
  */
 export const THREAD_SETTLED_EFFECT = "thread-settled";
-/** Hail opened a thread again: key = the thread and the trusted person's comment that it was for. */
+/** Hail resolved a thread: key = the thread and its newest reply then, or the thread alone when it had none. */
+export const THREAD_RESOLVE_EFFECT = "thread-resolve";
+/** Hail opened a thread again: key = the thread and the comment that it was for. */
 export const THREAD_REOPEN_EFFECT = "thread-reopen";
 
 const recorded = z.object({ head: z.string() });
@@ -137,38 +139,20 @@ async function resolvedByHail(
   const by = thread.resolvedBy;
   if (!thread.resolved || by === undefined) return false;
   if (by !== null) return deps.self(scope.repo.forgeId).accountIds.includes(by.id ?? "");
-  return isDone(deps, scope, {
-    ...{ threadKey, kind: THREAD_RESOLVE_EFFECT },
-    key: roundKey(thread.id, await reopenedFor(deps, scope, threadKey, thread)),
-  });
-}
-
-/** The effect kind of a resolved thread: key = {@link roundKey}. */
-export const THREAD_RESOLVE_EFFECT = "thread-resolve";
-
-/** A key for one answer to a thread: `of`, and the comment the thread was opened again for, if any. */
-export function roundKey(of: string, reopened: string | null): string {
-  return reopened === null ? of : `${of}:${reopened}`;
-}
-
-/** The newest comment that Hail opened this thread again for, or null. */
-export async function reopenedFor(
-  deps: HandlerDeps,
-  scope: Scope,
-  threadKey: string,
-  thread: ReviewThread,
-): Promise<string | null> {
+  // The newest act on record decides: a resolve after a reply, or an opening for a comment.
+  const did = (kind: string, key: string): Promise<boolean> =>
+    isDone(deps, scope, { threadKey, kind, key });
   for (const { id } of thread.replies.toReversed()) {
     if (id === undefined) continue;
-    const key = { threadKey, kind: THREAD_REOPEN_EFFECT, key: `${thread.id}:${id}` };
-    if (await isDone(deps, scope, key)) return id;
+    if (await did(THREAD_RESOLVE_EFFECT, `${thread.id}:${id}`)) return true;
+    if (await did(THREAD_REOPEN_EFFECT, `${thread.id}:${id}`)) return false;
   }
-  return null;
+  return did(THREAD_RESOLVE_EFFECT, thread.id);
 }
 
 /**
- * Opens each thread again that Hail resolved and a trusted person commented in
- * afterwards. The comment may object, and Hail does not read whether it does.
+ * Opens each thread again that Hail resolved and that somebody whose word
+ * counts commented in afterwards. The comment may object, and Hail does not read whether it does.
  * An open thread is visible, holds the merge, and goes to the next fix round.
  *
  * Invariants:

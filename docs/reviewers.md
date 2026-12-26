@@ -285,11 +285,12 @@ A verified fix answers only the thread it was named for, at the head its test ra
 
 Hail does not read whether a comment agrees with it. Only who wrote it counts, by account id. A trusted person is a maintainer listed under [`trust.maintainers` or `authz.roles.maintainer.users`](configuration.md#trust).
 
-| Who comments after Hail's answer | What happens                                                                                                                                                                                                                                    |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A trusted person                 | The thread blocks the merge until a trusted person resolves it. If Hail had resolved it, Hail opens it again, once per comment. One notice per head says what to do.                                                                            |
-| The external reviewer            | Hail's answer no longer stands, until the same reviewer passes this commit after its comment. That verdict counts in every form Hail accepts from the reviewer, also as a plain comment. If none comes, a trusted person replies in the thread. |
-| Anybody else                     | Nothing.                                                                                                                                                                                                                                        |
+| Who comments after Hail's answer                                                                          | What happens                                                                                                                                                                                                                                    |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A trusted person                                                                                          | The thread blocks the merge until a trusted person resolves it. If Hail had resolved it, Hail opens it again, once per comment. One notice per head says what to do.                                                                            |
+| The external reviewer                                                                                     | Hail's answer no longer stands, until the same reviewer passes this commit after its comment. That verdict counts in every form Hail accepts from the reviewer, also as a plain comment. If none comes, a trusted person replies in the thread. |
+| Another person who can write to the repository or has a role in Hail, or whose access Hail could not read | The same as for a trusted person: the thread blocks until a trusted person resolves it. The comment answers nothing by itself.                                                                                                                  |
+| Anybody else                                                                                              | Nothing.                                                                                                                                                                                                                                        |
 
 So after your own comment you have two ways:
 
@@ -298,9 +299,11 @@ So after your own comment you have two ways:
 
 Hail never opens a thread that a person resolved. When the code host names nobody as the one who resolved it, as GitHub may for an app, Hail opens it only if it has its own act on record. When somebody who is not trusted resolved it, such as the author of the pull request, it stays resolved and still blocks. A trusted person then opens it and resolves it again.
 
+**While a fix round runs**, the fixer knows only the comments it was shown at the start. When somebody whose comment counts here, or the external reviewer, wrote or changed a comment that the fixer was not shown, Hail posts its reply but does not record it as the answer, and leaves the thread open. The same holds for a comment that Hail withholds from the fixer.
+
 **Object before you resolve, not after.** Hail does not know when a thread was resolved, because GitHub does not say it. When a trusted person resolves a thread and objects in it afterwards, Hail takes the thread as settled. To object then, open the thread again, or [hold the merge](configuration.md#commands).
 
-**Azure DevOps** does not say who resolved a thread. There the trusted person's comment itself is the decision: the thread counts as answered, and Hail does not open it again. To object, set the thread to active again.
+**Azure DevOps** does not say who resolved a thread. There the trusted person's comment itself is the decision: the thread counts as answered, and Hail does not open it again. A comment by another person whose word counts waits for a trusted person's comment after it. To object, set the thread to active again.
 
 #### A reply that somebody changed
 

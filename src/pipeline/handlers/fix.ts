@@ -86,7 +86,8 @@ const NO_WORK_EFFECT = "fix-no-work";
  * - While a trusted person's request for changes stands, every round is
  *   handed its text and open comments as findings to answer
  *   (`readRequestedWork`). They never block here: the gate holds the merge.
- * - Threads are answered by the host and resolved only on verified claims.
+ * - Threads are answered by the host and resolved only on verified claims, and
+ *   never over a comment the fixer was not shown (`saysMoreThanShown`).
  * - A head whose blocking findings were all declined on a trusted
  *   instruction is recorded as passed (source `decline`), and is not handed
  *   to a model again. A deferred finding stays open and is a human's to decide.
@@ -373,6 +374,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       specLines: instructions.specLines,
       internalIds: work.internalIds,
       threadIds: readable.map((thread) => thread.id),
+      shown: Object.fromEntries(readable.map(({ id, shown }) => [id, shown])),
       lineAllowance: governed.lineAllowance,
     };
     const ended = await runFixRound(deps, scene, promptInput, turn, ticket, () =>
