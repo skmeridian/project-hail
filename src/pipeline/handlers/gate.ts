@@ -262,7 +262,7 @@ async function evaluate(
     baseTip: () => baseTipOf(target, target.pull),
     canMerge,
     scans: facts.scans,
-    pushedBySelf: pushedBySelf(facts),
+    tellMissing: pushedBySelf(facts) || facts.snapshot.voided?.noted === true,
     notice: (notice) => (said = setup.notice?.(notice) ?? notice),
     // A blocker, not a wait that ends by itself: only a person helps here, and is told now.
     atLimit: ({ reason, detail }) =>
@@ -349,8 +349,8 @@ interface ActOn {
   readonly canMerge: boolean;
   readonly retryTag: string;
   readonly scans: ScanFacts;
-  /** True when Hail itself pushed the head, so earlier approvals stopped counting because of it. */
-  readonly pushedBySelf: boolean;
+  /** True when earlier approvals stopped counting because Hail pushed the head, or because the base branch changed. */
+  readonly tellMissing: boolean;
   readonly stages: StagePolicy;
   /** Reads the tip of the base branch. Asked only before an update. */
   baseTip(): Promise<string>;
@@ -446,10 +446,10 @@ async function act(
       if (scan.length > 0) ctx.log.event("gate.scan-asked", { head });
       if (
         blocker.reason === APPROVALS_MISSING &&
-        on.pushedBySelf &&
+        on.tellMissing &&
         !(await on.noticeStands(APPROVALS_MISSING))
       ) {
-        // People may have approved before Hail pushed. Said once at this head; the wait above
+        // People may have approved before that. Said once at this head; the wait above
         // stays, so an approval still wakes the gate.
         const notice = on.notice(gateBlockedNotice(on, [blocker]));
         return done(`parked: ${blocker.reason}`, [...scan, stopJob(notice)]);

@@ -1,8 +1,9 @@
 import type { JobKind } from "../../core/types.js";
-import { retryAtOf } from "../types/snapshot.js";
+import { readable, retryAtOf } from "../types/snapshot.js";
 import type { Blocker, GatePredicate, GateResult, PrSnapshot, StopKind } from "../types.js";
 import { DEFAULT_GATE_CONFIG, DEFAULT_PARK_EXPIRY_MS, DEFAULT_WAIT_EXPIRY_MS } from "./inputs.js";
 import type { GateContext, GateInputs } from "./inputs.js";
+import { inlineName } from "./predicateKit.js";
 import { UNIVERSAL_PREDICATES } from "./predicates.js";
 
 type UnreadablePolicy = GatePredicate["onUnreadable"];
@@ -132,6 +133,25 @@ export function boundStop(blocker: Blocker, snapshot: PrSnapshot, context: GateC
 }
 
 /**
+ * What people are told when a predicate blocks because a change of the base
+ * branch voided an approval, or nothing. That is the reason exactly when the
+ * predicate answers something else with the approvals as they were given.
+ */
+function voidedApprovalText(
+  predicate: AnyPredicate,
+  blocker: Blocker,
+  { voided, ...snapshot }: PrSnapshot,
+  context: GateContext,
+): string {
+  if (voided === undefined) return "";
+  const { from, to, before } = voided;
+  const without = predicate.check({ ...snapshot, approval: readable(before) }, context);
+  // The message counts too: it says how many approvals there are.
+  if (without !== "pass" && without.message === blocker.message) return "";
+  return ` The base branch changed from ${inlineName(from)} to ${inlineName(to)} after the approval. Please approve again.`;
+}
+
+/**
  * Evaluates predicates in order over one snapshot.
  *
  * Invariants:
@@ -163,7 +183,8 @@ export function evaluateGate(
     if (predicate.inputs.some((field) => !snapshot[field].ok)) continue;
     const result = predicate.check(snapshot, context);
     if (result === "pass") continue;
-    blockers.push(boundStop(result, snapshot, context));
+    const said = voidedApprovalText(predicate, result, snapshot, context);
+    blockers.push(boundStop({ ...result, message: `${result.message}${said}` }, snapshot, context));
     if (result.stop === "skip") break;
   }
   if (blockers.length > 0) return { kind: "blocked", blockers };
