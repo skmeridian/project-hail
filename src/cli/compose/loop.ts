@@ -14,7 +14,8 @@ import { fillHead } from "../../util/headPlaceholder.js";
  * The consent policy of a repository. `auto` is settled here against what the
  * forge can do, with the configured label and words; every other mode is passed
  * on as written. The words are part of the policy only where they give
- * consent; elsewhere they are tags like any other. Consent itself is still read fresh before every side effect.
+ * consent; elsewhere they are tags like any other. Consent itself is still
+ * read fresh before every side effect.
  */
 export function toConsentPolicy(repo: RepoConfig, capabilities: ForgeCapabilities): ConsentPolicy {
   const { consent } = repo;
