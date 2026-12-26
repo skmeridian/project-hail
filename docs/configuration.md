@@ -80,6 +80,7 @@ With `--here` it looks at the machine it runs on. Use it where the worker will r
 | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | Are `workspace.root` and `workspace.host_root` there, and kept from the agents? Asked as a worker does at its start | problem, or a warning when `accept_detection_only` accepts it |
 | Is the program of every agent that a role names on `PATH`, or at the full path in `command`?                        | problem                                                       |
+| Is the program of every command in `sync.lockfiles` there?                                                          | warning                                                       |
 | Are the workspace directories kept out of `PATH`?                                                                   | warning                                                       |
 | Is a variable with its API key set?                                                                                 | problem                                                       |
 | For a subscription: is the variable set that says where its sign-in is?                                             | warning                                                       |
@@ -1163,8 +1164,8 @@ sync:
 - **Where it runs:** in a clean copy of the merged files, in the directory of the lockfile. It starts from the base branch's version, or from git's merge when the text did not conflict.
 - **What it sees:** the environment an agent gets, without credentials and with an empty home directory. So a private registry that needs a login does not work.
 - **What Hail takes:** the lockfile and nothing else. The log event `lockfile.rebuild` counts the other files the command changed (`other_files`); they are thrown away.
-- **The program** is looked up once, when the worker starts, and never in a checkout. When it is missing, the log says `lockfile.program-missing`, and conflicts go to a person.
-- **The push policy** lets exactly the bytes through that the command wrote. A lockfile somebody changed afterwards is judged like any other file.
+- **The program** is looked up once, when the worker starts, and never in a checkout. When it is missing, the log says `lockfile.program-missing`, and conflicts go to a person. `hail config check --here` names it beforehand.
+- **The push policy** lets exactly the bytes through that the command wrote. A lockfile somebody changed afterwards is judged like any other file, and a rebuilt one is still reviewed after the push, like the rest of the commit.
 
 **Nothing is run when the pull request changes what the tool does.** Hail compares the merged files with the base branch, and asks a person when one of these differs or cannot be read:
 

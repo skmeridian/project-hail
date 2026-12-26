@@ -311,6 +311,49 @@ describe("tool settings: dependencies that come from no registry", () => {
   });
 });
 
+describe("tool settings: what Python manifests name", () => {
+  const project = (more: string, files: Files): Files => ({
+    "pyproject.toml": `[project]\nname = "gadget"\n\n${more}`,
+    ...files,
+  });
+  const changing = (more: string, file: string): boolean =>
+    asks(project(more, { [file]: "before\n" }), project(more, { [file]: "after\n" }));
+
+  it("follows a find-links list over several lines", () => {
+    const list = '[tool.uv]\nfind-links = [\n  "https://r.invalid/a[1]", # one\n  "wheels",\n]\n';
+    assert.equal(changing(list, "wheels/widget.whl"), true);
+    assert.equal(changing(list, "docs/widget.md"), false);
+    const after = `${list}exclude = ["docs"]\n`;
+    assert.equal(changing(after, "docs/widget.md"), false, "the list has ended");
+  });
+
+  it("asks for a build hook of hatch, by its usual name and by a name of its own", () => {
+    assert.equal(changing("", "hatch_build.py"), true);
+    const hook = '[tool.hatch.build.hooks.custom]\npath = "tools/hook.py"\n';
+    assert.equal(changing(hook, "tools/hook.py"), true);
+    const version = '[tool.hatch.version]\npath = "src/gadget/about.py"\n';
+    assert.equal(changing(version, "src/gadget/about.py"), false);
+  });
+
+  it("asks when a file of a source in a directory changes", () => {
+    for (const source of [
+      '[tool.uv.sources]\nwidget = { path = "libs/widget", editable = true }\n',
+      '[tool.uv.sources]\nwidget = [\n  { path = "./libs/widget", marker = "x" },\n]\n',
+      "[tool.uv.sources.widget]\npath = 'libs/widget'\n",
+      '[tool.poetry.dependencies]\nwidget = { path = "libs/widget" }\n',
+      '[dependency-groups]\ndev = ["widget @ file:libs/widget"]\n',
+    ]) {
+      assert.equal(changing(source, "libs/widget/build.py"), true, source);
+      assert.equal(changing(source, "libs/gadget/build.py"), false, source);
+    }
+    const unknown = '[dependency-groups]\ndev = ["widget @ file:${ROOT}/libs/widget"]\n';
+    assert.equal(changing(unknown, "docs/a.md"), true, "a path with a variable");
+    const pipfile = { Pipfile: '[packages]\nwidget = {path = "libs/widget"}\n' };
+    const at = (text: string): Files => ({ ...pipfile, "libs/widget/build.py": text });
+    assert.equal(asks(at("before\n"), at("after\n")), true);
+  });
+});
+
 describe("tool settings: Pipfile and requirements files", () => {
   it("compares the sources of a Pipfile, not its packages", () => {
     const at = (url: string, packages: string): Files => ({
