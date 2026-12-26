@@ -154,7 +154,8 @@ describe("a write that waits for its turn", () => {
       stub.reply({ body: { data: { dequeuePullRequest: { mergeQueueEntry: null } } } });
       const made = {
         ...{ threadKey: "octo-org/widgets#7", kind: "merge", key: HEAD, head: HEAD },
-        ...{ state: "confirmed", detail: { mode: "queue", state: "requested" } },
+        state: "confirmed",
+        detail: { mode: "queue", state: "requested" },
         ...{ updatedAt: new Date(0), readAt: new Date(0) },
       } as const;
       let asked = 0;
