@@ -66,6 +66,12 @@ export interface RunRequest {
    * inspects the resulting commits and applies its checks before any push.
    */
   readonly cwd: string;
+  /**
+   * The ledger's row of the workspace `cwd` is in. The process is registered
+   * as depending on it, so the workspace is not removed before the process is
+   * gone. Every run in a checkout names it.
+   */
+  readonly workspaceId?: string;
   readonly prompt: string;
   /** Resolved by the host from configuration. Model ids are never hard-coded. */
   readonly model?: string;
@@ -85,6 +91,12 @@ export interface RunRequest {
   readonly priorWork?: PreservedWork;
   /** Called on every sign of life, to feed the job's activity heartbeat. */
   readonly onActivity?: () => void;
+  /**
+   * Called when a process of the run could not be ended, before the run
+   * returns or throws. It may still write to the checkout, so that must not be
+   * removed. `RunResult.processLeft` says the same for a run that returns.
+   */
+  readonly onProcessLeft?: () => void;
   readonly signal?: AbortSignal;
   /**
    * The head commit the run was planned on. Before the host pushes anything

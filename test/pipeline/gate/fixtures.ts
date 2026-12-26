@@ -81,6 +81,7 @@ export function passingInputs(over: Partial<GateInputs> = {}): GateInputs {
     vulnerabilities: { head: HEAD, outcome: "clean" },
     budget: { stopped: false },
     pendingInstruction: readable(false),
+    newComments: readable(false),
     waitingSince: null,
     replyAuthors: { botId: BOT_ID, trustedIds: [ALICE_ID] },
     ...over,

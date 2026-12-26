@@ -1,5 +1,10 @@
-import { sameAccount } from "../../forge/types.js";
-import type { ApprovalRecord, ApprovalSummary, PullRequest } from "../../forge/types.js";
+import { isListedBot, sameAccount } from "../../forge/types.js";
+import type {
+  ApprovalRecord,
+  ApprovalSummary,
+  BotAccounts,
+  PullRequest,
+} from "../../forge/types.js";
 import type { ApproverRole } from "../../pipeline/types.js";
 
 /** Longest pull request text a rule inspects. Beyond it the text is cut, so matching time is bounded. */
@@ -50,17 +55,19 @@ export interface HeadApprovals {
  *
  * Invariants: anybody can approve on a public repository, so an approval
  * counts only when the host read, by account id, that the account may
- * (`roles`). One by the author, by a bot, by one of `botLogins`, by an account
+ * (`roles`). One by the author, by a bot, by one of `bots`, by an account
  * without an id, of another commit, or one the forge ties to no commit counts
  * for nothing. A role that was not read is never a yes: it is `unread`.
+ *
+ * Hail's own id is always among `bots`: the configuration refuses a code host
+ * without `bot_id`, so no worker starts without it.
  */
 export function humanApprovalsAtHead(
   pr: PullRequest,
   approval: ApprovalSummary,
   roles: readonly ApproverRole[],
-  botLogins: readonly string[],
+  bots: BotAccounts,
 ): HeadApprovals {
-  const bots = new Set(botLogins.map((login) => login.toLowerCase()));
   // Each person's latest review decides: a later "changes requested" withdraws an approval.
   const latest = new Map<string, ApprovalRecord>();
   for (const record of approval.approvers) {
@@ -73,7 +80,7 @@ export function humanApprovalsAtHead(
   let unread = 0;
   for (const [id, { approver, state, commit }] of latest) {
     if (state !== "approved" || commit !== pr.headSha) continue;
-    if (approver.isBot === true || bots.has(approver.login.toLowerCase())) continue;
+    if (approver.isBot === true || isListedBot(approver, bots)) continue;
     if (sameAccount(approver, pr.author)) continue;
     const may = roles.find(({ accountId }) => accountId === id)?.mayApprove ?? "unread";
     if (may === "yes") count += 1;
