@@ -900,9 +900,15 @@ checks:
 
 Let the command print its failures as well: the fixer gets the output and not the report.
 
-- **A test fails with the fix and not without it:** the fix's fault, however many old failures there are. The fixer gets the output, and its brief names the tests that are not its own. The same holds when no test loads with the fix and some do without.
-- **Every test that fails also fails without the fix:** Hail runs the commands that are left and then pushes. For that, the test of every finding the fixer calls fixed has to be in a report, and to have passed. The summary of the fix names the old failures. With `known_failures: wait` Hail stops here with one notice and keeps the work.
-- **Nothing to compare:** a report is missing, cannot be read or names no failed test; a test that passes without the fix did not run with it; or the command failed twice through other tests each time. Hail stops with one notice and keeps the work.
+- **A test fails with the fix and not without it:** the fix's fault, however many old failures there are. The fixer gets the output, and its brief names the tests that are not its own. The same holds when the report names no test at all with the fix and some without it.
+- **Every test that fails also fails without the fix:** Hail runs the commands that are left and then pushes. For that, the test of every finding the fixer calls fixed has to be in a report, and to have passed. Hail looks for the file by its path from the top of the repository. Where the report gives only a part of the path or only a class, the name has to belong to exactly one test in all reports. The summary of the fix names the old failures. With `known_failures: wait` Hail stops here with one notice and keeps the work.
+- **In doubt Hail does not push.** It stops with one notice and keeps the work when:
+  - a report is missing, cannot be read or names no failed test;
+  - something failed that is no test: an error of a whole suite or file, or an exit code that is not the same with and without the fix;
+  - several tests in one place share a name and ended differently;
+  - a test that passes without the fix did not run with it;
+  - the command failed twice, through other tests each time.
+- **A coverage limit belongs in a command of its own.** When a test fails already, the limit gives the same exit code and stands in no report, so nobody can see it. The same holds for every other check that is no test.
 - The merge gate is as strict as before: a required check that is red on the code host still blocks the merge.
 - It is one file for each command, at most 16 MiB. A tool that writes a directory of reports cannot be used here, nor can a runner that starts once per package and writes the same file each time; configure one command per package.
 - The report is written by code of the pull request. Hail reads it as data: it follows no link, loads nothing the file names, and passes the names of tests through the same filters as other untrusted text. What it says is evidence and no proof, like the exit code.

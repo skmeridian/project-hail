@@ -211,6 +211,12 @@ for (const [reason, run, words, mark] of [
     undefined,
   ],
   [
+    "check-not-compared",
+    { kind: "undecided", name: "unit", obstacle: { name: "unit", why: "tests-unclear" } },
+    /unit.*do not explain every failure.*coverage limit/u,
+    undefined,
+  ],
+  [
     "known-failures-wait",
     { kind: "held", why: "wait", old: [{ command: "unit", names: ["a <red> test"], count: 1 }] },
     /unit.*1 test\)(?!.*<red>).*checks\.known_failures/u,

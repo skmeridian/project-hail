@@ -133,12 +133,13 @@ export interface CheckNotes {
  * Why a command gave no answer. Only a comparison knows the last ones:
  * `out-of-time`, its time (`checks.recheck_timeout`) was over; `unstable`, an
  * earlier command passed on the commit and then failed on it;
- * `tests-unstable`, the command failed twice and no test did; and
- * `tests-missing`, tests that pass without the fix did not run with it.
+ * `tests-unstable`, the command failed twice and no test did;
+ * `tests-missing`, tests that pass without the fix did not run with it; and
+ * `tests-unclear`, its reports are missing or do not explain every failure.
  */
 export type CheckObstacle =
   | ("not-started" | "stopped" | "setup-failed" | "link-leads-out" | "out-of-time" | "unstable")
-  | ("tests-unstable" | "tests-missing");
+  | ("tests-unstable" | "tests-missing" | "tests-unclear");
 
 /** A test the fixer names as the proof of a fix. Untrusted, and either part may be missing. */
 export interface ProvingTest {

@@ -13,9 +13,8 @@ import type { CheckCommand, CheckCopyDeps, CheckedCommit } from "./checkCopy.js"
 import { bytes } from "./host.js";
 import type { HostCommand } from "./hostCommands.js";
 import { ComposeError } from "./runtime.js";
-import { areProved, failedTwice, judgeTests, named, tally } from "./testComparison.js";
-import type { FailedTwice, TestRun } from "./testComparison.js";
-import type { ReportedTest } from "./testReport.js";
+import { areProved, failedTwice, judgeTests, named } from "./testComparison.js";
+import type { CommandRun, FailedTwice } from "./testComparison.js";
 
 /** What is run before a fix is pushed to one repository. */
 export interface FixCheckSettings {
@@ -82,8 +81,8 @@ export interface FixCheckOptions extends CheckCopyDeps {
 interface Suspect {
   readonly index: number;
   readonly output: string;
-  readonly first: TestRun;
-  readonly again: TestRun;
+  readonly first: CommandRun;
+  readonly again: CommandRun;
   /** Null: the reports do not explain the failures. */
   readonly twice: FailedTwice | null;
 }
@@ -145,35 +144,34 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
     const unstable: string[] = [];
     /** What is known to fail without the fix too, by the place of the command. */
     const old = new Map<number, OldFailures>();
-    /** Every report from the commit with the fix. */
-    const reports: (readonly ReportedTest[])[] = [];
+    /** Every run on the commit with the fix, by the place of the command. */
+    const runs = commands.map((): CommandRun[] => []);
 
     /** The second run of a command that failed. Resolves with the answer, or null to go on. */
     const failedAgain = (
       index: number,
-      before: TestRun,
-      { output, tests }: { readonly output: string; readonly tests: readonly ReportedTest[] },
+      before: CommandRun,
+      again: CommandRun & { readonly output: string },
     ): { readonly suspect?: Suspect; readonly end: CheckRun | null } => {
       const name = commands[index]?.name ?? "";
-      const again = tally(tests);
       const twice = failedTwice(before, again);
       // Each test passed once on this commit, and still the command failed twice: nobody knows why.
       if (twice?.failing.size === 0) return { end: undecided(name, name, "tests-unstable") };
       // The commands after it matter only when this one may turn out not to be the fix's fault.
       const end: CheckRun | null = twice === null ? { kind: "not-the-fix", name } : null;
-      return { suspect: { index, output, first: before, again, twice }, end };
+      return { suspect: { index, output: again.output, first: before, again, twice }, end };
     };
 
     /**
      * One run of everything in a new copy of the fix. `doubt` is the command
      * that failed in the copy before.
      */
-    const attempt = (doubt: { readonly index: number; readonly tests: TestRun } | null) => {
+    const attempt = (doubt: { readonly index: number; readonly run: CommandRun } | null) => {
       const doubted = doubt === null ? undefined : commands[doubt.index]?.name;
       const refused: Attempt = {
         end: { kind: "unknown", name: first.name, why: "link-leads-out" },
       };
-      return withCheckCopy<Attempt & { readonly failed?: TestRun }>(
+      return withCheckCopy<Attempt & { readonly failed?: CommandRun }>(
         ...([options, request, limits, refused] as const),
         async ({ run, compare }) => {
           const obstacle = await prepare(setup, (command) =>
@@ -195,21 +193,22 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
           for (const [index, command] of commands.entries()) {
             const { name } = command;
             if (doubt === null || doubted === undefined || index > doubt.index) {
-              const { end, tests } = await run(command, "fix.check");
-              reports.push(tests);
-              if (end === "failed") return { ...answer(index), failed: tally(tests) };
+              const ran = await run(command, "fix.check");
+              const { end } = ran;
+              runs[index]?.push(ran);
+              if (end === "failed") return { ...answer(index), failed: ran };
               if (end !== "passed") return answer({ kind: "unknown", name, why: end });
               continue;
             }
             const ran = await compare(command, "fix.check.again");
-            reports.push(ran.tests);
+            runs[index]?.push(ran);
             const failed = ran.end === "failed";
             if (!failed && ran.end !== "passed") return answer(undecided(doubted, name, ran.end));
             if (index < doubt.index) {
               // It passed on this commit before, and the doubted one may need what it makes.
               if (failed && !old.has(index)) return answer(undecided(doubted, name, "unstable"));
             } else if (failed) {
-              const again = failedAgain(index, doubt.tests, ran);
+              const again = failedAgain(index, doubt.run, ran);
               ({ suspect } = again);
               if (again.end !== null) return answer(again.end);
             } else {
@@ -245,18 +244,21 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
         if (obstacle !== null) return undecided(name, obstacle.name, obstacle.why);
         // Those before it too: a test may need what an earlier command builds.
         for (const [place, command] of commands.slice(0, index + 1).entries()) {
-          const { end, tests } = await without(command);
+          const ran = await without(command);
+          const { end } = ran;
           if (end !== "passed" && end !== "failed") return undecided(name, command.name, end);
           if (place < index) continue;
           if (end === "passed") return itsFault([]);
-          const judged = judgeTests(suspect.first, suspect.again, tally(tests), twice);
+          const judged = judgeTests(suspect.first, suspect.again, ran);
           switch (judged.kind) {
             case "the-fix":
               return itsFault(judged.old);
             case "missing":
               return undecided(name, name, "tests-missing");
-            case "no-tests":
-              return { kind: "not-the-fix", name };
+            case "unclear":
+              return command.report === undefined
+                ? { kind: "not-the-fix", name }
+                : undecided(name, name, "tests-unclear");
             case "old": {
               const failures = { command: name, ...named(judged.old) };
               old.set(index, failures);
@@ -268,21 +270,21 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
       });
     };
 
-    let doubt: { readonly index: number; readonly tests: TestRun } | null = null;
+    let doubt: { readonly index: number; readonly run: CommandRun } | null = null;
     for (;;) {
-      const { end, suspect, failed }: Attempt & { failed?: TestRun } = await attempt(doubt);
+      const { end, suspect, failed }: Attempt & { failed?: CommandRun } = await attempt(doubt);
       const blamed: CheckRun | null = suspect === undefined ? null : await withoutFix(suspect);
       if (blamed !== null) return blamed;
       // Each new copy gets past the command that failed in the one before, or gives the answer.
       if (typeof end === "number") {
-        doubt = { index: end, tests: failed ?? new Map() };
+        doubt = { index: end, run: failed ?? { code: null, report: null } };
         continue;
       }
       if (end.kind !== "passed") return end;
       const known = [...old.values()];
       if (known.length > 0) {
         if (knownFailures === "wait") return { kind: "held", why: "wait", old: known };
-        if (!areProved(proofs, reports)) return { kind: "held", why: "unproven", old: known };
+        if (!areProved(proofs, runs)) return { kind: "held", why: "unproven", old: known };
       }
       return {
         ...end,

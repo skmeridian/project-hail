@@ -10,7 +10,8 @@ import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { CommandEnd, HostCommand, HostCommandDeps } from "./hostCommands.js";
 import { readReport } from "./reportFile.js";
 import { withoutCopy } from "./testComparison.js";
-import type { ReportedTest, ReportFormat } from "./testReport.js";
+import type { CommandRun } from "./testComparison.js";
+import type { ReportFormat } from "./testReport.js";
 
 /** A command of `checks.commands`. */
 export interface CheckCommand extends HostCommand {
@@ -36,11 +37,9 @@ export interface CheckedCommit {
 export type CheckEvent = "fix.check" | "fix.check.again" | "fix.check.without";
 
 /** How a command ended in a copy, and what is left of it. */
-export interface CheckEnd {
+export interface CheckEnd extends CommandRun {
   readonly end: CommandEnd | "out-of-time";
   readonly output: string;
-  /** Empty without a report, and for one that cannot be read. */
-  readonly tests: readonly ReportedTest[];
 }
 
 /** A clean copy of a commit to run commands in. */
@@ -101,6 +100,7 @@ export function withCheckCopy<T>(
     const env = await commandEnv(deps, tree);
     const run = async (command: CheckCommand, event: CheckEvent): Promise<CheckEnd> => {
       let output = "";
+      let code: number | null = null;
       const report = path.join(tree.scratchDir, `report-${randomUUID()}`);
       const args = command.run.map((arg) =>
         command.report === undefined ? arg : arg.replaceAll("{report}", () => report),
@@ -110,6 +110,9 @@ export function withCheckCopy<T>(
         { ...command, run: args },
         {
           ...{ cwd: tree.repoDir, env, jobId, signal, event, onLeft: tree.leave },
+          onExit: (exit) => {
+            code = exit;
+          },
           onLine: (line) => {
             onActivity?.();
             output = `${output}${stripVTControlCharacters(line)}\n`;
@@ -119,17 +122,17 @@ export function withCheckCopy<T>(
         },
       );
       const answered = end === "passed" || end === "failed";
-      const tests =
+      const written =
         answered && command.report !== undefined ? await readReport(command.report, report) : null;
       const copy = path.basename(path.dirname(tree.repoDir));
       return {
         ...{ end, output: lastLines(output, maxOutputChars) },
-        tests: withoutCopy(tests ?? [], copy),
+        ...{ code, report: written === null ? null : withoutCopy(written, copy) },
       };
     };
     let left = limits.compareMs;
     const compare = async (command: CheckCommand, event: CheckEvent): Promise<CheckEnd> => {
-      if (left <= 0) return { end: "out-of-time", output: "", tests: [] };
+      if (left <= 0) return { end: "out-of-time", output: "", code: null, report: null };
       const from = now();
       const ran = await run({ ...command, timeoutMs: Math.min(command.timeoutMs, left) }, event);
       left -= now() - from;

@@ -61,6 +61,7 @@ const OBSTACLE: Readonly<Record<CheckObstacle, string>> = {
   "out-of-time": "did not finish in the time for this comparison (checks.recheck_timeout)",
   unstable: "passed on this commit before and failed when it ran again",
   "tests-unstable": "failed twice, and no test failed both times",
+  "tests-unclear": "fails without the fix too, and its reports do not explain every failure",
   "tests-missing": "reports tests that pass without the fix and did not run with it",
 };
 
@@ -73,6 +74,8 @@ function actionFor({ name, why }: { readonly name: string; readonly why: CheckOb
       return `Make "${name}" reliable: it does not always give the same answer for the same commit.`;
     case "tests-unstable":
       return `Make the tests of "${name}" reliable: they do not always give the same answer for the same commit.`;
+    case "tests-unclear":
+      return `Look at the output of "${name}" for a failure that belongs to no test, such as an error of a whole file or a coverage limit, and at whether it writes its report.`;
     case "tests-missing":
       return `Look at which tests "${name}" runs with the fix and which without it.`;
     case "link-leads-out":
@@ -98,7 +101,13 @@ const REPAIR = "Repair the command (checks.setup, checks.commands) or the host i
 export function isHostFault(checks: NoAnswer): boolean {
   if (checks.kind === "not-the-fix" || checks.kind === "held") return false;
   const why = checks.kind === "unknown" ? checks.why : checks.obstacle.why;
-  return !["link-leads-out", "unstable", "tests-unstable", "tests-missing"].includes(why);
+  return ![
+    "link-leads-out",
+    "unstable",
+    "tests-unstable",
+    "tests-missing",
+    "tests-unclear",
+  ].includes(why);
 }
 
 /** The one stop for a fix the checks could not judge. The work is kept, and nothing blames the fixer. */

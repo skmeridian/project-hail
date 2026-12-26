@@ -363,9 +363,16 @@ describe("the checks before a push", () => {
       ...js("unit", link),
       ...{ run: [process.execPath, "-e", link, "{report}"], report: "junit" },
     };
-    assert.deepEqual(await checkProved({ commands: [linked] }), {
-      ...{ kind: "not-the-fix", name: "unit" },
-    });
+    const unclear = {
+      ...{ kind: "undecided", name: "unit", obstacle: { name: "unit", why: "tests-unclear" } },
+    };
+    assert.deepEqual(await checkProved({ commands: [linked] }), unclear);
+    // Something besides the tests fails with the fix, and only the exit code tells.
+    const limit = suite(
+      "unit",
+      "t.red = false; t.counts = true; if (fixed) process.once('exit', () => { process.exitCode = 9; })",
+    );
+    assert.deepEqual(await checkProved({ commands: [limit] }), unclear);
   });
 
   it("is undecided when a command fails twice through other tests each time", async () => {
