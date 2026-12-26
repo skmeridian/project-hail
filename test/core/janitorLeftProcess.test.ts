@@ -63,7 +63,7 @@ describe("runJanitor: a process that was left in a checkout", () => {
     runJanitor(
       world.deps({
         removers: { process: processRemover(control) },
-        starterLives: (row) => starterLives(control, row, world.now()),
+        starterLives: (row) => starterLives(control, row),
       }),
     );
 

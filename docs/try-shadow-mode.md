@@ -229,7 +229,7 @@ Then one command is the whole installation. Run it in the same terminal, in `~/h
 hail worker --mode loop --capabilities agent | tee -ia hail.log
 ```
 
-Keep the `-i`: without it, Ctrl+C ends Hail at once and leaves the agent running.
+Keep the `-i`: without it, Ctrl+C ends `tee` as well, and Hail then interrupts the agent instead of waiting for it.
 
 It writes one line for everything it does. Good signs in the first minute are `ownership.claimed` (it found your repository) and `poll.repo.done` (it read the pull requests).
 
@@ -351,7 +351,7 @@ Set a limit at your agent's provider as well. It is the only one that still hold
 | You want                             | Do this                                                                                                                                                                                                |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Stop Hail                            | Press Ctrl+C in its terminal. It takes nothing new and waits for the agent that is running. Press Ctrl+C again to end that agent too. The work goes back into the queue and goes on at the next start. |
-| Keep Hail away from one pull request | Remove the label `bot`. An agent that is running ends its run; its result is not used.                                                                                                                 |
+| Keep Hail away from one pull request | Remove the label you set for Hail (`bot` in this guide). An agent that is running ends its run; its result is not used.                                                                                |
 | Stop agents, and with them the cost  | Stop Hail. There is no other switch for this.                                                                                                                                                          |
 
 `hail kill-switch on` stops **merges only**. Reviews and fixes go on, and go on costing tokens. In shadow mode there is nothing to merge, so it is not the switch you want.
@@ -369,7 +369,7 @@ If the machine crashed, or you ended Hail with `kill -9`, start it again as in s
 2. Delete the database: `docker rm -f -v hail-db`.
 3. Delete the files: `rm -rf ~/hail-trial ~/hail-trial-key ~/project-hail`.
 4. On GitHub, uninstall and delete the app: in the settings where you made it, **Developer settings > GitHub Apps**, your app, **Advanced**.
-5. Delete the label `bot`.
+5. Delete the label you set for Hail (`bot` in this guide). **Not if another bot uses the same label:** then only take it off the pull requests that you gave to Hail.
 
 Hail wrote nothing else to GitHub, and it installs nothing in your system.
 
