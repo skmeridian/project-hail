@@ -9,7 +9,7 @@ import { MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 
 /** A person the code host knows, who cannot write here. */
-const STRANGER = { login: "sam", id: "u-sam", isBot: false };
+const STRANGER = { login: "stranger-sam", id: "u-sam", isBot: false };
 const OTHER = { login: "ola", id: "u-ola", isBot: false };
 const WRITER = { login: "wim", id: "u-wim", isBot: false };
 const APP = { login: "scanner[bot]", id: "u-scan", isBot: true };
@@ -56,9 +56,9 @@ describe("an open thread by an account without write access and without a role",
     s.open(STRANGER, { url });
     s.open(STRANGER);
     assert.equal(await s.gate(), "merge");
-    const [told, ...more] = s.said();
-    assert.ok(told?.includes(`2 open comment thread(s): ${url}, \`src/widget.ts:1\``));
-    assert.doesNotMatch(told, /auth check|sam/u);
+    const [told = "", ...more] = s.said();
+    assert.ok(told.includes(`2 open comment thread(s): ${url}, \`src/widget.ts:1\``));
+    assert.doesNotMatch(told, /auth check|stranger-sam/u);
     await s.gate();
     assert.deepEqual([more.length, s.said().length], [0, 1]);
   });

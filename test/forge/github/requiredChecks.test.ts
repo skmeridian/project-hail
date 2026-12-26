@@ -173,6 +173,7 @@ describe("the checks GitHub requires for a base branch", () => {
         { kind: "unknown", name: "invented_rule" },
       ],
       leftToHost: [],
+      conversations: false,
     });
   });
 
