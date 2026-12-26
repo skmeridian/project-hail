@@ -1,9 +1,12 @@
 import { isLeaseNotHeld } from "../../core/types.js";
 import type { HandlerContext, JobKind, TimerHandle } from "../../core/types.js";
-import { refreshCommandConsent } from "../consent/index.js";
+import { RateLimited } from "../../forge/types.js";
+import type { PrRef } from "../../forge/types.js";
+import { deriveCommandConsent, refreshCommandConsent } from "../consent/index.js";
+import type { ConsentDecision } from "../consent/index.js";
 
 import { prOf } from "./common.js";
-import type { HandlerDeps } from "./deps.js";
+import type { HandlerDeps, RepoSettings } from "./deps.js";
 import { ConsentWithdrawnError } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { RunStoppedError } from "./runStopped.js";
@@ -31,6 +34,39 @@ export type RunCheckFactory = (deps: HandlerDeps, ctx: HandlerContext) => RunChe
 const CONSENT_EVENTS: readonly JobKind[] = ["comment", "pr.edited", "pr.labeled", "pr.unlabeled"];
 
 /**
+ * Reads consent as the code host has it now. Under consent by command that is
+ * the whole list of comments, not only what an earlier event left in the store.
+ *
+ * Invariant: the store is written only when the comments no longer opt in, and
+ * then from the list that was just read. A refresh marks the store as stale
+ * first; one that failed here, with no event queued to repeat it, would leave
+ * consent closed for everybody after this look.
+ */
+async function consentNow(
+  deps: HandlerDeps,
+  settings: RepoSettings,
+  pr: PrRef,
+  threadKey: string,
+): Promise<ConsentDecision> {
+  const { consent: policy, consentContext } = settings;
+  if (policy.mode === "command") {
+    const { comments } = deps.forges.get(pr.repo.forgeId);
+    const listed = await comments.list({ kind: "pr", ...pr });
+    if (deriveCommandConsent(policy, threadKey, listed, consentContext)?.state !== "on") {
+      await refreshCommandConsent(
+        {
+          ...{ ...consentContext, policy, store: deps.commandConsent },
+          listComments: () => Promise.resolve(listed),
+          threadKeyOf: () => threadKey,
+        },
+        pr,
+      );
+    }
+  }
+  return deps.readConsent(pr);
+}
+
+/**
  * Whether the pull request is still opted in.
  *
  * The event that says otherwise waits behind the running step, because a
@@ -38,45 +74,44 @@ const CONSENT_EVENTS: readonly JobKind[] = ["comment", "pr.edited", "pr.labeled"
  * asks the code host only when something new is there, or five minutes after
  * the last time.
  *
- * Invariant: ends a run only on consent that was read and is gone. While it
- * cannot be read the run goes on; every write of the step reads it again.
+ * Invariants:
+ * - Ends a run only on consent that was read and is gone. While it cannot be
+ *   read the run goes on; every write of the step reads it again.
+ * - An event counts as looked at only once consent was read after it. A read
+ *   that failed is repeated a minute later, or when the code host allows it.
  */
 export const consentCheck: RunCheckFactory = (deps, ctx) => {
   const { threadKey } = ctx.job;
   const seen = new Set<string>();
-  let due = ctx.clock.now().getTime() + CONSENT_LOOK_MS;
+  const now = (): number => ctx.clock.now().getTime();
+  let due = now() + CONSENT_LOOK_MS;
+  let notBefore = 0;
   return async () => {
     const pr = prOf(deps, ctx.job);
     const settings = pr === null ? null : deps.settingsFor(pr.repo);
-    if (pr === null || settings === null) return null;
+    if (pr === null || settings === null || now() < notBefore) return null;
     const queued = await deps.jobs.list({ threadKey, states: ["queued"], kinds: CONSENT_EVENTS });
     // A later event of one comment joins the queued job and changes only what it carries.
     const news = queued
-      .map((job) => ({ kind: job.kind, mark: `${job.id} ${JSON.stringify(job.payload)}` }))
-      .filter(({ mark }) => !seen.has(mark));
-    const now = ctx.clock.now().getTime();
-    if (news.length === 0 && now < due) return null;
-    news.forEach(({ mark }) => seen.add(mark));
-    due = now + CONSENT_RETRY_MS;
-    if (settings.consent.mode === "command" && news.some(({ kind }) => kind === "comment")) {
-      const { comments } = deps.forges.get(pr.repo.forgeId);
-      await refreshCommandConsent(
-        {
-          ...settings.consentContext,
-          ...{ policy: settings.consent, store: deps.commandConsent },
-          listComments: (target) => comments.list(target),
-          threadKeyOf: () => threadKey,
-        },
-        pr,
-      );
+      .map((job) => `${job.id} ${JSON.stringify(job.payload)}`)
+      .filter((mark) => !seen.has(mark));
+    if (news.length === 0 && now() < due) return null;
+    // Until the read below succeeded: however it fails, it is not repeated at once.
+    due = notBefore = now() + CONSENT_RETRY_MS;
+    try {
+      const consent = await consentNow(deps, settings, pr, threadKey);
+      if (consent.reason === "rate-limited" || consent.reason === "unreadable") {
+        notBefore = Math.max(notBefore, consent.retryAt?.getTime() ?? 0);
+        return null;
+      }
+      news.forEach((mark) => seen.add(mark));
+      notBefore = 0;
+      due = now() + CONSENT_LOOK_MS;
+      return consent.granted ? null : new ConsentWithdrawnError(consent);
+    } catch (error) {
+      if (error instanceof RateLimited) notBefore = Math.max(notBefore, error.resetAt.getTime());
+      throw error;
     }
-    const consent = await deps.readConsent(pr);
-    if (consent.reason === "rate-limited" || consent.reason === "unreadable") {
-      due = Math.max(due, consent.retryAt?.getTime() ?? 0);
-      return null;
-    }
-    due = now + CONSENT_LOOK_MS;
-    return consent.granted ? null : new ConsentWithdrawnError(consent);
   };
 };
 
