@@ -1,0 +1,12 @@
+{
+  "item": "The repository's own rules for the agents (`instructions.file`)",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/cli/compose/repoInstructions.test.ts",
+    "test/pipeline/prompts/prompts.test.ts",
+    "test/cli/onlineCheck.test.ts"
+  ],
+  "limits": "Read through the fake code host in the tests; the GitHub read itself was run once against a public repository. No model has ever been given such rules, so nothing is known about how well it follows them or how it treats a hostile text in them. GitHub only: for another code host `hail worker` does not start with the setting."
+}

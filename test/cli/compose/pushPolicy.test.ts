@@ -43,3 +43,13 @@ test("only the operator's allow list lifts a guard, one at a time", () => {
   const tests = policy({ fix: { allow: ["test-changes"] } });
   assert.ok(tests.harnessPaths.length > 0 && tests.mayChangeTests === true);
 });
+
+test("allowing test helpers opens neither workflows nor test configuration", () => {
+  const found = policy({ fix: { allow: ["test-helpers"] } });
+  assert.deepEqual([found.mayChangeTestHelpers, found.mayChangeTests], [true, false]);
+  const harness = pathMatcher(found.harnessPaths);
+  for (const path of [".github/workflows/ci.yml", "vitest.config.ts", "package.json"]) {
+    assert.ok(harness(path), path);
+  }
+  assert.equal(policy().mayChangeTestHelpers, false);
+});
