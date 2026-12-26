@@ -24,7 +24,7 @@
 | `pulls.ts`           | Pull request reads: get, list, mergeability, size, files, diff                                                   |
 | `lastPusher.ts`      | Who pushed the current head of a pull request, from the repository activity                                      |
 | `unsignedCommits.ts` | The commits of a pull request GitHub does not call verified                                                      |
-| `bodyEditor.ts`      | Who last edited a pull request body, read together with that body; absent when not certain                       |
+| `bodyHistory.ts`     | Who last edited a pull request body, and every version of it; absent when not certain or not complete            |
 | `comments.ts`        | Comment reads with edit state, last editor and minimized flag; posting a comment                                 |
 | `labels.ts`          | Label reads; add, remove and ensure                                                                              |
 | `reviews.ts`         | Review list and the approval summary; approve at a named commit; request reviewers                               |

@@ -223,7 +223,7 @@ defaults:
   # see docs/limits.md. These tighten two of the defaults.
   limits:
     pr:
-      max_changed_lines: { max: 800, action: stop }
+      max_changed_lines: { max: 500, action: stop }
     fix:
       max_rounds_per_pr: { max: 4 }
 

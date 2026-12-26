@@ -327,6 +327,24 @@ describe("push decision and host findings", () => {
     }
   });
 
+  it("names a commit, a line and a rule for a hit in a message, whatever files are allowed", () => {
+    const commit = "a".repeat(40);
+    const text = `commit-object ${commit} 2\ntitle\n${sample.line}\ncommit ${commit}\n`;
+    const everyFile = { allow: [{ path: "**", reason: "invented" }], inlinePragma: false };
+    const decision = decidePush(scanDiff(text, everyFile));
+    assert.ok(!decision.push);
+    assert.match(decision.why, /- commit-message-or-header:2 \[private-key\] .*\(commit a{12}\)/u);
+    assert.ok(!JSON.stringify(decision).includes(sample.secret));
+    const theRule = { allow: [{ rule: sample.ruleId, reason: "invented" }], inlinePragma: false };
+    assert.deepEqual(decidePush(scanDiff(text, theRule)), { push: true });
+  });
+
+  it("never repeats a file name that is shaped like a secret", () => {
+    const token = SAMPLES.find(({ ruleId }) => ruleId === "github-token")?.secret ?? "";
+    const named = scanDiff(diffAdding(`keys/${token}`, [sample.line]), EMPTY_ALLOW_LIST);
+    assert.ok(!JSON.stringify(decidePush(named)).includes(token));
+  });
+
   it("caps the list and defangs hostile file names", () => {
     const many = {
       findings: Array.from({ length: 25 }, (_unused, i) => ({

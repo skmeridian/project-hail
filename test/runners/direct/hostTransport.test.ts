@@ -88,6 +88,29 @@ describe("host-mediated transport", () => {
     assert.equal(response.headers.get("retry-after"), "30");
   });
 
+  it("passes the named protocol headers on and nothing else", async () => {
+    let given: Readonly<Record<string, string>> | undefined;
+    const model: ModelClient = {
+      endpoint: BASE,
+      post: (_path, _body, options) => {
+        given = options?.headers;
+        return Promise.resolve(ok("fine"));
+      },
+    };
+    await fetchThroughModelClient(model, BASE)(`${BASE}/messages`, {
+      method: "POST",
+      headers: {
+        ...{ "Anthropic-Version": "1", "anthropic-beta": "2", "Content-Type": "application/json" },
+        ...{ Authorization: "invented", "X-Api-Key": "invented", "x-goog-api-key": "invented" },
+        ...{ "X-Auth-Token": "invented", Host: "elsewhere.example" },
+      },
+      body: "{}",
+    });
+    assert.deepEqual(given, {
+      ...{ "anthropic-version": "1", "anthropic-beta": "2", "content-type": "application/json" },
+    });
+  });
+
   it("refuses a URL outside the endpoint, a non-POST request and an invalid status", async () => {
     const { model, posts } = fakeModel([{ status: 99, headers: {}, body: "" }]);
     const mediated = fetchThroughModelClient(model, BASE);

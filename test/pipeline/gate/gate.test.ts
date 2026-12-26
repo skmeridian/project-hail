@@ -6,6 +6,7 @@ import {
   DEFAULT_GATE_CONFIG,
   NO_HOST_RULES,
   UNIVERSAL_PREDICATES,
+  checksGreen,
   decideStop,
   evaluateGate,
   universalGate,
@@ -122,11 +123,19 @@ describe("universalGate", () => {
     [
       "a human who requested changes",
       {
-        approval: readable({
-          state: "changes_requested",
-          approvers: [
-            { approver: { login: "bob" }, state: "changes_requested", at: "2026-01-01T00:00:00Z" },
+        changeRequests: readable({
+          clearTag: "bot:clear-review",
+          standing: [
+            {
+              reviewId: "7",
+              accountId: "42",
+              trusted: false,
+              ...{ listed: false, writes: "yes" as const },
+              unread: false,
+              submittedAt: "2026-01-01T12:00:00Z",
+            },
           ],
+          uncounted: [],
         }),
       },
       {},
@@ -152,6 +161,8 @@ describe("universalGate", () => {
       { pendingInstruction: readable(true) },
       "route:run.fixer:instruction-pending",
     ],
+    ["a comment nobody handled yet", {}, { newComments: readable(true) }, "wait:new-comments"],
+    ["unreadable new comments", {}, { newComments: unreadable() }, "wait:unreadable"],
     [
       "an unreadable pending-instruction read",
       {},
@@ -320,14 +331,6 @@ describe("universalGate", () => {
       }),
       "merge",
     );
-  });
-
-  it("ignores a bot's change request here and a human's approval elsewhere", () => {
-    const approvers = [
-      { approver: { login: "lint-bot[bot]", isBot: true }, state: "changes_requested", at: "t" },
-      { approver: { login: "bob" }, state: "approved", at: "t" },
-    ] as const;
-    assert.equal(gate({ approval: readable({ state: "approved", approvers }) }), "merge");
   });
 
   it("refuses on red checks when configured not to route to the fixer", () => {
@@ -518,7 +521,7 @@ describe("unreadable inputs", () => {
     ["consent", "wait:unreadable"],
     ["pr", "wait:unreadable"],
     ["bodyTrust", "wait:unreadable"],
-    ["approval", "wait:unreadable"],
+    ["changeRequests", "wait:unreadable"],
     ["internalVerdict", "wait:unreadable"],
     ["externalVerdict", "wait:unreadable"],
     ["threads", "wait:unreadable"],
@@ -879,11 +882,11 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
 
   it("accepts the bot's own reply and a trusted account's", () => {
     const bot = { login: "hail-bot[bot]", id: BOT_ID };
-    assert.equal(answered([by(bot, "Deferred to #12.")]), "merge");
-    assert.equal(
-      answered([by(bot, "Declined: out of scope.\r\nSpec: caching is opt-in")]),
-      "merge",
-    );
+    const declined = thread(true, [by(bot, "Declined. Spec: caching is opt-in")]);
+    const settledThreads = [declined.id];
+    const replyAuthors = { botId: BOT_ID, trustedIds: [ALICE_ID] };
+    const recorded = { replyAuthors: { ...replyAuthors, settledThreads } };
+    assert.equal(gate({ threads: readable([declined]) }, recorded), "merge");
     assert.equal(answered([by({ login: "alice", id: ALICE_ID })]), "merge");
   });
 
@@ -903,25 +906,78 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
   });
 });
 
+it("takes no reply for a person's when its trusted account is also a listed bot", () => {
+  const alice = { login: "Alice", id: ALICE_ID };
+  const answered = (ids: string[], logins: string[]): string =>
+    gate(
+      { threads: readable([thread(true, [{ author: alice, body: "Done.", published: true }])]) },
+      { replyAuthors: { botId: BOT_ID, trustedIds: [ALICE_ID], bots: { ids, logins } } },
+    );
+  assert.equal(answered([BOT_ID], ["hail-bot[bot]"]), "merge");
+  assert.equal(answered([ALICE_ID], []), "refuse:threads-unanswered");
+  assert.equal(answered([], ["alice"]), "refuse:threads-unanswered");
+});
+
 describe("the bot's own reply answers a thread only in a canonical form", () => {
   const bot = { login: "hail-bot[bot]", id: BOT_ID };
-  const answered = (body: string, verifiedFixes?: readonly string[]): string =>
-    gate(
-      { threads: readable([thread(true, [{ author: bot, body, published: true }])]) },
+  const answered = (body: string, verified?: readonly string[], of = "T"): string => {
+    const answer = thread(true, [{ author: bot, body, published: true }]);
+    return gate(
+      { threads: readable([{ ...answer, id: "T" }]) },
       {
         replyAuthors: {
           botId: BOT_ID,
           trustedIds: [ALICE_ID],
-          ...(verifiedFixes ? { verifiedFixes } : {}),
+          ...(verified
+            ? {
+                verifiedFixes: verified.map((sha) => ({
+                  thread: of,
+                  sha,
+                  at: "measured" as const,
+                })),
+              }
+            : {}),
         },
       },
     );
+  };
   const unanswered = "refuse:threads-unanswered";
 
-  it("does not accept free text, a decline without a Spec line or a deferral to nothing", () => {
+  it("accepts a fix measured on another head only when a review is required at this one", () => {
+    const answer = thread(true, [
+      { author: bot, body: `Fixed in ${HEAD}. Test: test/a.test.ts`, published: true },
+    ]);
+    const at = (measured: "measured" | "contained", config: Partial<GateContext["config"]>) =>
+      gate(
+        {
+          threads: readable([{ ...answer, id: "T" }]),
+          ...(config.externalReview === "required"
+            ? { externalVerdict: readable({ kind: "approved", at: HEAD, by: ["second-reader"] }) }
+            : {}),
+        },
+        {
+          replyAuthors: {
+            ...{ botId: BOT_ID, trustedIds: [ALICE_ID] },
+            verifiedFixes: [{ thread: "T", sha: HEAD, at: measured }],
+          },
+        },
+        { allowUnreviewed: true, ...config },
+      );
+    for (const internalReview of ["off", "advisory"] as const) {
+      for (const externalReview of ["off", "advisory"] as const) {
+        const config = { internalReview, externalReview };
+        assert.equal(at("contained", config), unanswered, "nothing would see it undone");
+        assert.equal(at("measured", config), "merge");
+      }
+      assert.equal(at("contained", { internalReview, externalReview: "required" }), "merge");
+    }
+    assert.equal(at("contained", { internalReview: "required", externalReview: "off" }), "merge");
+  });
+
+  it("does not go by the words of a decline or a deferral, which others can change", () => {
     assert.equal(answered("Done."), unanswered);
-    assert.equal(answered("Declined, not needed."), unanswered);
-    assert.equal(answered("Deferred to later."), unanswered);
+    assert.equal(answered("Declined. Spec: caching is opt-in"), unanswered);
+    assert.equal(answered("Deferred to #12."), unanswered);
   });
 
   it("counts Fixed in only for a verified commit and only with a test named", () => {
@@ -929,6 +985,9 @@ describe("the bot's own reply answers a thread only in a canonical form", () => 
     assert.equal(answered(body), unanswered, "no claim was verified");
     assert.equal(answered(body, [OTHER]), unanswered, "another commit was verified");
     assert.equal(answered(body, [HEAD]), "merge");
+    assert.equal(answered(body, [HEAD], "other"), unanswered, "verified for another thread");
+    const long = "a".repeat(64);
+    assert.equal(answered(`Fixed in ${long}. Test: x`, [long]), "merge", "a SHA-256 commit id");
     assert.equal(answered(`Fixed in ${HEAD.slice(0, 9)}.`, [HEAD]), unanswered, "names no test");
     assert.equal(answered("Fixed in abc. Test: x", [HEAD]), unanswered, "names no commit");
   });
@@ -955,5 +1014,41 @@ describe("a rate limit is a wait until the stated time", () => {
     );
     assert.ok(inCheck.kind === "blocked");
     assert.deepEqual(inCheck.blockers[0]?.retryAt, retryAt);
+  });
+});
+
+describe("the notice for a required check that names no producer", () => {
+  const messageFor = (unbound?: GateInputs["checks"]["unbound"]): string => {
+    const checks: GateInputs["checks"] = {
+      ...{ head: HEAD, verdict: "missing", reason: "required-unbound", hostRules: NO_HOST_RULES },
+      ...(unbound === undefined ? {} : { unbound }),
+    };
+    const result = checksGreen.check(passingSnapshot(), context({ ...passingInputs(), checks }));
+    assert.ok(result !== "pass" && "message" in result);
+    return result.message;
+  };
+
+  it("says who reported it, without advising to trust them", () => {
+    const text = messageFor([
+      { name: "build", reportedBy: ["app:4242", "user:77"] },
+      { name: "deploy", reportedBy: [] },
+    ]);
+    assert.match(text, /`build`: reported at this commit by `app:4242`, `user:77`\./u);
+    assert.match(text, /`deploy`: nothing with an id has reported it/u);
+    assert.match(text, /Anyone who can post a check can choose its name/u);
+    assert.doesNotMatch(messageFor([{ name: "deploy", reportedBy: [] }]), /Anyone/u);
+    assert.doesNotMatch(messageFor(), /reported/u);
+  });
+
+  it("quotes names and ids as data and keeps the list short", () => {
+    const text = messageFor([
+      { name: "a`@octo-org/all <b>\n# hi", reportedBy: ["app:1:workflow:x`](https://e.test)"] },
+      { name: "many", reportedBy: Array.from({ length: 8 }, (_, i) => `app:${String(i)}`) },
+      ...Array.from({ length: 6 }, (_, i) => ({ name: `c${String(i)}`, reportedBy: [] })),
+    ]);
+    assert.doesNotMatch(text, /[@<>()[\]#\n]/u);
+    assert.equal((text.match(/`/gu) ?? []).length % 2, 0);
+    assert.match(text, /`app:4`, 3 more\./u);
+    assert.match(text, /`c2`: .* 3 more\. Anyone/u);
   });
 });

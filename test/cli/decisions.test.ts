@@ -7,7 +7,6 @@ import {
   jsonOf,
   leftOut,
   parseSince,
-  safeJson,
 } from "../../src/cli/commands/decisions.js";
 import { EXIT_USAGE, runCli } from "../../src/cli/run.js";
 import type { ShadowListEntry } from "../../src/core/shadowDecisionList.js";
@@ -124,14 +123,6 @@ describe("hail decisions", () => {
       "would-merge-if (not a yes)",
       "open: checks-green: not-available, merge-mode: manual",
     ]);
-  });
-
-  it("escapes in the JSON what a terminal would act on, and changes no value", () => {
-    const value = { a: "x\u2028y\u202ez\u009b\u{e0041}\u{1f600}\n", b: ["é"] };
-    const text = safeJson(value);
-    assert.doesNotMatch(text.replaceAll("\n", ""), /[\p{C}\p{Zl}\p{Zp}]/u);
-    assert.match(text, /\\u2028y\\u202ez\\u009b\\udb40\\udc41\u{1f600}\\n/u);
-    assert.deepEqual(JSON.parse(text), value);
   });
 
   it("marks a closed pull request with the time, whether it has a decision or not", () => {

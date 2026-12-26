@@ -179,4 +179,23 @@ describe("statusOf", () => {
     assert.match(command("kill-switch") ?? "", /hail kill-switch off$/u);
     assert.equal(statusOf(facts({ job: job() }), NOW).command, null);
   });
+
+  it("names the repository's own words, and says when it has only the default ones", () => {
+    const words = { retry: "/again", extend: "/more", unhold: "/go", clearReview: "/clear" };
+    const stopped = (reason: string) => facts({ stop: { reason, at: ago(1) } });
+    const held = facts({ holds: { count: 1, since: ago(1) } });
+    for (const [given, word] of [
+      ...([[stopped("no-result"), "/again"] as const, [stopped("size-limit"), "/more"]] as const),
+      ...([[held, "/go"] as const, [stopped("changes-requested"), "/clear <review id>"]] as const),
+    ]) {
+      const own = statusOf(given, NOW, words);
+      assert.ok(own.command?.includes(`: ${word}`), own.command ?? "none");
+      assert.deepEqual([own.command?.includes("bot:"), own.defaultWord], [false, false]);
+      const other = statusOf(given, NOW);
+      assert.deepEqual([other.command?.includes(": bot:"), other.defaultWord], [true, true]);
+    }
+    const operator = statusOf(stopped("kill-switch"), NOW);
+    assert.equal(operator.defaultWord, false, "no word of a comment in it");
+    assert.ok(!statusOf(stopped("queue-changes-requested"), NOW).command?.includes("retry"));
+  });
 });
