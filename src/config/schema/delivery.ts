@@ -82,6 +82,8 @@ export const checks = z
     setup: z.array(namedCommand).default([]),
     /** Commands the host runs to verify a fix before pushing, such as lint and tests. */
     commands: z.array(namedCommand).default([]),
+    /** The most time for finding out whether a failed command is the fix's fault. */
+    recheck_timeout: duration.default("30m"),
     /** How the host runs the one test a fix claim names. Without a matching entry a claim stays unproven. */
     claim_tests: z.array(claimTest).default([]),
   })
