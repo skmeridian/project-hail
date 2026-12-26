@@ -59,6 +59,8 @@ export async function cleanUp(
   repo: RepoRef,
   owner: Owner,
   pacer: WritePacer,
+  /** Takes one of the tool's pull requests out of the queue. A failure is recorded and cleanup goes on. */
+  leaveQueue?: (number: number) => Promise<void>,
 ): Promise<Cleaned> {
   const base = repoPath(repo);
   const byApp = (item: unknown): boolean => isByApp(foundItem(item), owner.appId, owner.selfId);
@@ -96,9 +98,17 @@ export async function cleanUp(
       ...{ name: "branches", list: "/branches" },
       mine: async (item) => {
         if (!named(OWN_PREFIX)(item)) return false;
+        const name = reqString(item, "name", WHAT);
         const tip = reqString(item, "commit.sha", WHAT);
-        const ofRun = owner.run !== undefined && named(`${OWN_PREFIX}${owner.run}/`)(item);
-        const own = ofRun || (await isOwnTip(api, repo, tip, { defaultTip, selfId: owner.selfId }));
+        const ofRun = owner.run !== undefined && name.startsWith(`${OWN_PREFIX}${owner.run}/`);
+        const own =
+          ofRun ||
+          (await isOwnTip(api, repo, tip, {
+            defaultTip,
+            selfId: owner.selfId,
+            name,
+            ...(owner.run === undefined ? {} : { run: owner.run }),
+          }));
         if (!own) foreignTips += 1;
         return own;
       },
@@ -135,6 +145,16 @@ export async function cleanUp(
     }
     for (const item of own) {
       try {
+        if (leaveQueue !== undefined && name === "open pull requests") {
+          try {
+            await leaveQueue(reqInt(item, "number", WHAT));
+          } catch (error) {
+            // Closing still happens. A second cleanup takes the entry out if it is still there.
+            if (kindOf(error) !== "not_found") {
+              failed.push(`one of the open pull requests, still in the queue (${kindOf(error)})`);
+            }
+          }
+        }
         const { path, ...call } = removal(item);
         await pacer.run(undefined, () => api.rest({ ...call, path: `${base}${path}`, repo }));
         removed[name] += 1;

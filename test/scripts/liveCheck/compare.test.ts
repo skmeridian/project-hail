@@ -5,8 +5,8 @@ import { STEPS, compare, formatTable, runSteps } from "../../../scripts/live-che
 import type { Answer } from "../../../scripts/live-check/compare.js";
 import { fakeRun } from "../../../scripts/live-check/fakeRun.js";
 import { describeAuthors } from "../../../scripts/live-check/mergeSteps.js";
-import { NOT_TRIED } from "../../../scripts/live-check/steps.js";
-import type { Step } from "../../../scripts/live-check/steps.js";
+import { FIRST_STEPS, NOT_TRIED } from "../../../scripts/live-check/steps.js";
+import type { RunContext, Step } from "../../../scripts/live-check/steps.js";
 import { HostError } from "../../../src/forge/types.js";
 import { FORGE_METHOD_ACCESS } from "../../../src/forge/writeOps.js";
 
@@ -129,5 +129,54 @@ describe("live check: running and comparing", () => {
     const table = formatTable(rows).split("\n");
     assert.equal(table[2], "| prs.merge: same | ok: x | ok: x | as expected |");
     assert.equal(table.length, 2 + rows.length + Object.keys(NOT_TRIED).length);
+  });
+});
+
+describe("live check: a read that is not what was asked", () => {
+  const named = (what: string): Step => {
+    const found = FIRST_STEPS.find((candidate) => candidate.what === what);
+    if (found === undefined) throw new Error(what);
+    return found;
+  };
+  const until = async (context: RunContext, what: string): Promise<void> => {
+    const index = FIRST_STEPS.findIndex((candidate) => candidate.what === what);
+    await runSteps(FIRST_STEPS.slice(0, index), context);
+  };
+  /** The same wrong read on both sides is still unexpected: `NOT` is the mark. */
+  const stillWrong = (step: Step, after: string): void => {
+    const rows = compare([step], [{ result: "ok", after }], [{ result: "ok", after }]);
+    assert.equal(rows[0]?.verdict, "UNEXPECTED");
+  };
+
+  it("says NOT for a draft, a label and a thread", async () => {
+    const draft = fakeRun();
+    await until(draft, "mark it ready");
+    const draftHost = Object.create(draft.host, {
+      prs: { value: { ...draft.host.prs, setDraft: () => Promise.resolve() } },
+    }) as RunContext["host"];
+    const draftAfter = await named("mark it ready").run({ ...draft, host: draftHost });
+    assert.equal(draftAfter, "NOT no draft");
+    stillWrong(named("mark it ready"), draftAfter);
+
+    const labeled = fakeRun();
+    await until(labeled, "put the label on");
+    const labels = labeled.host.labels;
+    assert.ok(labels);
+    const labelHost = Object.create(labeled.host, {
+      labels: { value: { ...labels, add: () => Promise.resolve() } },
+    }) as RunContext["host"];
+    const labelAfter = await named("put the label on").run({ ...labeled, host: labelHost });
+    assert.equal(labelAfter, "NOT on it");
+    stillWrong(named("put the label on"), labelAfter);
+
+    const threaded = fakeRun();
+    await until(threaded, "resolve the thread");
+    const threads = threaded.host.threads;
+    const threadHost = Object.create(threaded.host, {
+      threads: { value: { ...threads, setResolved: () => Promise.resolve() } },
+    }) as RunContext["host"];
+    const threadAfter = await named("resolve the thread").run({ ...threaded, host: threadHost });
+    assert.equal(threadAfter, "NOT resolved");
+    stillWrong(named("resolve the thread"), threadAfter);
   });
 });

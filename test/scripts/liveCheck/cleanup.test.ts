@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { createBench } from "../../../scripts/live-check/bench.js";
 import { cleanUp, describeCleanup } from "../../../scripts/live-check/cleanup.js";
+import { isOwnTip } from "../../../scripts/live-check/inventory.js";
 import { GitHubApi } from "../../../src/forge/github/api.js";
 import { UNPACED } from "../../../src/forge/github/pacing.js";
 import { HostError } from "../../../src/forge/types.js";
@@ -110,6 +111,54 @@ describe("live check: the cleanup", () => {
     const { api } = setup(() => new HostError("not_found", "gone"));
     assert.deepEqual((await cleanUp(api, REPO, OWNER, UNPACED)).failed, []);
   });
+
+  it("leaves a branch at the default tip whose name the tool does not make", async () => {
+    const tips = { ...TIPS, "live-check/notes": MAIN, "live-check/r1/other/head": MAIN };
+    const { api, removals } = setup(undefined, tips);
+    const cleaned = await cleanUp(api, REPO, { ...OWNER, run: "r9" }, UNPACED);
+    const deleted = removals().filter((line) => line.includes("/refs/"));
+    assert.deepEqual(deleted, ["DELETE /git/refs/heads/live-check/r1/head"]);
+    assert.match(cleaned.failed.join(), /2 branch\(es\) under live-check\/, left alone/u);
+  });
+
+  it("takes a pull request out of the queue before it closes it", async () => {
+    const order: string[] = [];
+    const { api, removals } = setup((url) => {
+      if (url.endsWith("/pulls/1")) order.push("close");
+      return { status: 204 };
+    });
+    const leaveQueue = (number: number): Promise<void> => {
+      order.push(`leave ${String(number)}`);
+      return Promise.resolve();
+    };
+    const cleaned = await cleanUp(api, REPO, OWNER, UNPACED, leaveQueue);
+    assert.deepEqual(cleaned.failed, []);
+    const leaveAt = order.indexOf("leave 1");
+    assert.ok(leaveAt >= 0 && leaveAt < order.indexOf("close"));
+    assert.deepEqual(
+      order.filter((line) => line.startsWith("leave")),
+      ["leave 1"],
+    );
+    assert.ok(removals().includes("PATCH /pulls/1"));
+  });
+
+  it("goes on when leaving the queue fails, and keeps that error's text out", async () => {
+    const { api, removals } = setup();
+    const leaveQueue = (): Promise<void> =>
+      Promise.reject(new HostError("forbidden", "secret words"));
+    const said = describeCleanup(await cleanUp(api, REPO, OWNER, UNPACED, leaveQueue)).join("\n");
+    assert.match(said, /still in the queue \(forbidden\)/u);
+    assert.doesNotMatch(said, /secret/u);
+    assert.ok(removals().includes("PATCH /pulls/1"));
+    assert.equal(removals().length, 5);
+  });
+
+  it("counts a queue entry that is already gone as no failure", async () => {
+    const { api, removals } = setup();
+    const leaveQueue = (): Promise<void> => Promise.reject(new HostError("not_found", "gone"));
+    assert.deepEqual((await cleanUp(api, REPO, OWNER, UNPACED, leaveQueue)).failed, []);
+    assert.ok(removals().includes("PATCH /pulls/1"));
+  });
 });
 
 describe("live check: the set-up side", () => {
@@ -129,5 +178,81 @@ describe("live check: the set-up side", () => {
     assert.equal(file?.["branch"], "live-check/r1/head");
     assert.equal(remark?.["path"], "live-check/r1/head.txt");
     assert.equal(remark?.["commit_id"], made);
+  });
+
+  it("creates the queue file without a blob id, and replaces the line with one", async () => {
+    const start = "a".repeat(40);
+    const made = "b".repeat(40);
+    const next = "c".repeat(40);
+    const blob = "d".repeat(40);
+    const branch = "live-check/r1/queue/head";
+    const file = `${base}/contents/live-check/queue.txt`;
+    const puts: unknown[] = [];
+    let gets = 0;
+    const stub = new StubTransport()
+      .on("POST", `${base}/git/refs`, { status: 201, json: {} })
+      .on("GET", new RegExp(`^${file}\\?`, "u"), () => {
+        gets += 1;
+        return gets === 1 ? new HostError("not_found", "absent") : { json: { sha: blob } };
+      })
+      .on("PUT", file, (request) => {
+        puts.push(request.body);
+        return { json: { commit: { sha: puts.length === 1 ? made : next } } };
+      });
+    const api = new GitHubApi({ transport: stub, apiUrl: API });
+    const bench = createBench(api, REPO, "main", UNPACED, { start: () => undefined, end: () => 0 });
+    assert.equal(
+      await bench.prepareFile(branch, start, "live-check/queue.txt", "A line of r1."),
+      made,
+    );
+    assert.equal(
+      await bench.prepareFile(branch, start, "live-check/queue.txt", "A line of r2."),
+      next,
+    );
+    const body = (value: unknown): Record<string, unknown> => {
+      assert.equal(typeof value, "object");
+      assert.ok(value !== null);
+      return value as Record<string, unknown>;
+    };
+    const [first, second] = [body(puts[0]), body(puts[1])];
+    assert.equal(first["sha"], undefined);
+    assert.equal(second["sha"], blob);
+    assert.equal(first["branch"], branch);
+    assert.equal(second["branch"], branch);
+    const text = (record: Record<string, unknown>): string =>
+      Buffer.from(String(record["content"]), "base64").toString("utf8");
+    assert.equal(text(first), "A line of r1.\n");
+    assert.equal(text(second), "A line of r2.\n");
+  });
+});
+
+describe("live check: a branch at the default tip", () => {
+  const api = new GitHubApi({
+    transport: new StubTransport().on("GET", /./u, () => new Error("the author was asked")),
+    apiUrl: API,
+  });
+  const own = (name: string, run?: string): Promise<boolean> =>
+    isOwnTip(api, REPO, MAIN, {
+      defaultTip: MAIN,
+      selfId: 9001,
+      name,
+      ...(run === undefined ? {} : { run }),
+    });
+
+  it("is the tool's own only for a name a run makes, or for this run", async () => {
+    assert.equal(await own("live-check/r1/head"), true);
+    assert.equal(await own("live-check/r1/base"), true);
+    assert.equal(await own("live-check/r1/queue/head"), true);
+    assert.equal(await own("live-check/r1/push/base"), true);
+    assert.equal(await own("live-check/r1/conflict/head"), true);
+    assert.equal(await own("live-check/r1/lost-work/head"), true);
+    assert.equal(await own("live-check/r1/lost-fail/base"), true);
+    assert.equal(await own("live-check/note/head"), false);
+    assert.equal(await own("live-check/r1/other/head"), false);
+    assert.equal(await own("live-check/r1/lost-other/head"), false);
+    assert.equal(await own("live-check/notes"), false);
+    assert.equal(await own("live-check/r1"), false);
+    assert.equal(await own("live-check/notes", "r9"), false);
+    assert.equal(await own("live-check/r9/made-up", "r9"), true);
   });
 });

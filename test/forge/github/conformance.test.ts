@@ -65,7 +65,6 @@ function pullJson(pull: {
     requested_reviewers: [],
     updated_at: "2026-01-02T00:00:00Z",
     merged_at: null,
-    merge_commit_sha: null,
     html_url: `${WEB}/${CONFORMANCE.slug}/pull/${String(pull.number)}`,
     auto_merge: null,
     maintainer_can_modify: false,
