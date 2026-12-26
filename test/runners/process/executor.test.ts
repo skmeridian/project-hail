@@ -247,11 +247,16 @@ describe("agent executor (CLI runners)", () => {
       // The provider's own message about the limit may arrive as text.
       assert.equal(await ended(refused(kind), "INIT m", "SAY limit reached", "USAGE 0 0"), true);
       assert.equal(await ended(refused(kind), "SAY working", "USAGE 900 40"), undefined);
+      // A second message may be the model's, whatever the figure says.
+      const spoke = ["SAY I changed a.ts", "SAY limit reached", "USAGE 0 0"];
+      assert.equal(await ended(refused(kind), ...spoke), undefined);
       assert.equal(await ended(refused(kind), "TOOL edit a.ts", "USAGE 0 0"), undefined);
       // A CLI that prints no figure may have done more than it said.
       assert.equal(await ended(refused(kind), "INIT m"), undefined);
     }
     assert.equal(await ended(refused("failed"), "USAGE 0 0"), undefined);
+    // Text nobody classified stays counted.
+    assert.equal(await ended(refused("failed"), "SAY limit reached", "USAGE 0 0"), undefined);
     assert.equal(await ended(refused("capacity", { replyLost: true }), "USAGE 0 0"), undefined);
   });
 
