@@ -553,6 +553,7 @@
                 "type": { "type": "string", "const": "token" },
                 "token": { "$ref": "#/$defs/__schema1" },
                 "read_token": { "$ref": "#/$defs/__schema1" },
+                "accept_unproven_read_token": { "default": false, "type": "boolean" },
                 "username": { "$ref": "#/$defs/__schema2" }
               },
               "required": ["type", "token"],
@@ -1110,7 +1111,10 @@
         "enabled": { "default": true, "type": "boolean" },
         "auto_retry": { "default": 1, "$ref": "#/$defs/__schema12" },
         "verify_checks": { "default": true, "type": "boolean" },
-        "protected_paths": { "default": [], "$ref": "#/$defs/__schema49" },
+        "protected_paths": {
+          "default": [".gitattributes", ".gitmodules"],
+          "$ref": "#/$defs/__schema49"
+        },
         "test_paths": {
           "default": [
             "**/test/**",

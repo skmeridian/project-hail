@@ -64,8 +64,12 @@ export interface CommandRequest {
   readonly policy: CommandPolicy;
 }
 
-/** Actions that create the opt-in and so cannot be required to come after it. */
-const STARTS_CONSENT: readonly Action[] = ["opt-in", "consent.on"];
+/**
+ * Actions that count whatever the opt-in is. The first two create it. The
+ * others only stop: a hold or an `off` that was written before the opt-in, or
+ * in the same second, still says what its author wants.
+ */
+const ANY_TIME: readonly Action[] = ["opt-in", "consent.on", "hold", "consent.off"];
 
 function deny(action: Action, role: Role, reason: DenyReason): Decision {
   return { allowed: false, action, role, reason };
@@ -81,8 +85,8 @@ function deny(action: Action, role: Role, reason: DenyReason): Decision {
  * hidden; its author is not a bot or a listed bot identity; the forge
  * positively reports that it was never edited (or, under `trusted-editor`,
  * names a last editor who is not a bot and holds the role too); the author
- * holds the action's minimum role now; and the comment was created after the
- * pull request's current opt-in.
+ * holds the action's minimum role now; and, unless the action only stops, the
+ * comment was created after the pull request's current opt-in.
  *
  * Invariants: an account with role `none` is refused for every action, so an
  * outsider's comment causes no work; a comment whose edit history is unknown
@@ -131,7 +135,7 @@ export function authorizeCommand(request: CommandRequest): Decision {
     return deny(action, role, author.unreadable.length > 0 ? "role-unreadable" : "role-too-low");
   }
 
-  if (!STARTS_CONSENT.includes(action)) {
+  if (!ANY_TIME.includes(action)) {
     if (!request.optIn.ok) return deny(action, role, "opt-in-unreadable");
     if (request.optIn.value === null) return deny(action, role, "not-opted-in");
     const optedInAt = Date.parse(request.optIn.value.at);

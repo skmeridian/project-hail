@@ -6,7 +6,12 @@ import { after, before, describe, it } from "node:test";
 import { KeyedLock } from "../../src/workspace/lock.js";
 import { isInside, safeDirName } from "../../src/workspace/paths.js";
 import { assertLinear } from "../util/growth.js";
-import { clearStaleGitLocks, pathExists, removeTree } from "../../src/workspace/remove.js";
+import {
+  clearStaleGitLocks,
+  pathExists,
+  removeTree,
+  withScratch,
+} from "../../src/workspace/remove.js";
 import type { TempRoot } from "./support/harness.js";
 import { makeTempRoot, memoryAdvisory } from "./support/harness.js";
 
@@ -163,5 +168,32 @@ describe("KeyedLock", () => {
     await Promise.all([1, 2, 3].map(() => lock.withLock("k", () => Promise.resolve())));
     assert.deepEqual(held, ["k", "k", "k"]);
     assert.equal(worst, 1);
+  });
+});
+
+describe("withScratch", () => {
+  const held = (): Promise<void> => Promise.reject(new Error("EBUSY"));
+
+  it("removes the files after the work, also when it fails", async () => {
+    const removed: string[] = [];
+    const remove = (target: string): Promise<void> => {
+      removed.push(target);
+      return Promise.resolve();
+    };
+    assert.equal(await withScratch(["a", "b"], () => Promise.resolve(7), remove), 7);
+    const failing = withScratch(["c"], () => Promise.reject(new Error("work")), remove);
+    await assert.rejects(failing, /work/u);
+    assert.deepEqual(removed, ["a", "b", "c"]);
+  });
+
+  it("calls a file that stays held a transient error, and keeps the work's own error", async () => {
+    await assert.rejects(
+      withScratch(["a"], () => Promise.resolve(7), held),
+      { name: "TransientError" },
+    );
+    await assert.rejects(
+      withScratch(["a"], () => Promise.reject(new Error("work")), held),
+      /work/u,
+    );
   });
 });

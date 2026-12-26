@@ -40,6 +40,8 @@ export interface FakeCodeHostOptions {
     readonly graph?: boolean;
     readonly ci?: boolean;
     readonly ciReruns?: boolean;
+    /** `reviews.texts`. */
+    readonly reviewTexts?: boolean;
   };
 }
 
