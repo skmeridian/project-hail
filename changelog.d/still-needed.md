@@ -1,0 +1,1 @@
+Added: `bot:review` answers a review that found the change superseded: the change is still needed. Hail reviews the commit once more without that question, and that review counts. It is not an approval of the merge.

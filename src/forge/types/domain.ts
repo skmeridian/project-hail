@@ -440,8 +440,9 @@ export interface CheckAnnotation {
 }
 
 /**
- * A result from a commit with another version of its workflow file than the default
- * branch has now, or with one that branch does not have.
+ * A result from a commit with another version of its workflow file than the
+ * branch it is compared with has now (`Checks.atCommit`), or with one that
+ * branch does not have.
  *
  * Invariant: this explains why the result does not count. It is never a reason
  * to count it, so nothing may use `withheldSourceId` as a producer.
@@ -451,7 +452,7 @@ export interface OtherWorkflow {
   readonly withheldSourceId: string;
   /** The workflow file. Untrusted text; quote it. */
   readonly path: string;
-  /** The branch whose version was compared: the default branch. Absent when a commit was given instead. */
+  /** The branch whose version was compared. Absent when a commit was given instead. */
   readonly branch?: string;
   /**
    * Which side changed the file since the two parted. `head`: the commits that
@@ -546,4 +547,10 @@ export function prRefFromThreadKey(threadKey: string, defaultForgeId: string): P
     repo: { forgeId: parsed.forgeId ?? defaultForgeId, slug: parsed.repo },
     number: parsed.number,
   };
+}
+
+/** Whether a thread key names a pull request of `repo`: the same slug on the same forge. A key that does not parse does not. */
+export function isThreadOf(repo: RepoRef, threadKey: string, defaultForgeId: string): boolean {
+  const of = prRefFromThreadKey(threadKey, defaultForgeId)?.repo;
+  return of?.slug === repo.slug && of.forgeId === repo.forgeId;
 }

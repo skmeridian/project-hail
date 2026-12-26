@@ -23,6 +23,7 @@ export type NoticeKind =
   | "config-invalid"
   | "job-failed"
   | "wait-expired"
+  | "work-lost"
   | "merged"
   | "resumed"
   | "step-waiting";
