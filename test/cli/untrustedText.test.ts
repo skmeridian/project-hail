@@ -6,11 +6,12 @@ import { QUOTE, quoted, safeJson, visible } from "../../src/cli/untrustedText.js
 const body = (lines: readonly string[]): string => lines.map((l) => l.slice(QUOTE.length)).join("");
 
 describe("text of others on a terminal", () => {
-  it("is escaped in a JSON document, and a parser reads the same value", () => {
-    const value = { text: "a\u001b[2J\u009b\u202e\u2028\u{e0041}\r\né" };
-    const printed = safeJson(value);
-    assert.ok(!/[^\n\P{C}]|[\p{Zl}\p{Zp}]/u.test(printed));
-    assert.deepEqual(JSON.parse(printed), value);
+  it("escapes in the JSON what a terminal would act on, and changes no value", () => {
+    const value = { a: "x\u2028y\u202ez\u009b\u{e0041}\u{1f600}\n", b: ["é"] };
+    const text = safeJson(value);
+    assert.doesNotMatch(text.replaceAll("\n", ""), /[\p{C}\p{Zl}\p{Zp}]/u);
+    assert.match(text, /\\u2028y\\u202ez\\u009b\\udb40\\udc41\u{1f600}\\n/u);
+    assert.deepEqual(JSON.parse(text), value);
   });
 
   it("shows what could steer the terminal, turn a line around or hide", () => {

@@ -182,6 +182,7 @@ describe("hail decisions show against Postgres and real files", () => {
     assert.deepEqual(top, {
       ...{ version: 1, thread: KEY, repo: "octo-org/widgets", number: 10 },
       ...{ currentHead: "9".repeat(40), due: { kind: "nothing", lastJob: null } },
+      closedAt: null,
       patchCommand: "hail decisions show octo-org/widgets#10 --fix <file>",
     });
     assert.deepEqual(
@@ -338,6 +339,26 @@ describe("hail decisions show against Postgres and real files", () => {
       (await hail("10")).out,
       /still at work on it; next is the review, due 2031-03-04/u,
     );
+
+    await scratch.db.query(
+      "UPDATE job SET state = 'claimed', claimed_at = now(), heartbeat_at = now() WHERE state = 'queued'",
+    );
+    assert.match((await hail("10")).out, /at work on it now: the review, since/u);
+    await scratch.db.query(
+      "UPDATE job SET heartbeat_at = now() - interval '3 minutes' WHERE state = 'claimed'",
+    );
+    assert.match((await hail("10")).out, /took up the review at .* no sign of life since/u);
+    await scratch.db.query("DELETE FROM job");
+    await scratch.db.query(
+      "INSERT INTO thread_wait (thread_key, head, reason, expires_at) VALUES ($1, $2, 'external-pending', now() - interval '1 hour')",
+      [KEY, HEAD],
+    );
+    assert.match(
+      (await hail("10")).out,
+      /waited for something \[external-pending\]\. That wait is over since[\s\S]*bot:retry/u,
+    );
+    await scratch.db.query("UPDATE thread SET closed_at = $1", [AT]);
+    assert.match((await hail("10")).out, /closed or merged before Hail had decided \[closed\]/u);
 
     await thread("octo-org/gadgets");
     const several = await hail("10");

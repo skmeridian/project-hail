@@ -54,10 +54,12 @@ export function storyJson(
   entry: ShadowListEntry,
   stories: readonly HeadStory[],
 ): Record<string, unknown> {
-  const { threadKey, repo, number, currentHead, due } = entry;
+  const { threadKey, repo, number, currentHead, closedAt, due } = entry;
   return {
     version: STORY_VERSION,
     ...{ thread: threadKey, repo, number, currentHead },
+    /** Hail does not know whether it was merged or only closed. */
+    closedAt,
     /** Why the current head has no decision; null when it has one. As in `hail decisions --json`. */
     due,
     /** Writes the last fix at the first of `heads` to a new file. */
