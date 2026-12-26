@@ -1,8 +1,10 @@
+import type { OutputWatch } from "./closedPipe.js";
 import type { ConfigEnv, ConfigFiles } from "../config/load.js";
 import type { ConnectOptions, Db } from "../core/db.js";
 import type { Migration } from "../core/migrate.js";
 import type { Clock } from "../core/types.js";
 import type { FetchFn } from "../forge/transport.js";
+import type { CloneProbe } from "./compose/cloneProbe.js";
 import type { ArgSpec, ParsedArgs } from "./args.js";
 
 /** Exit code for a successful run. */
@@ -25,18 +27,29 @@ export interface CliContext {
   readonly stderr: (text: string) => void;
   readonly env: ConfigEnv;
   readonly files: ConfigFiles;
+  /** Writes a new file; false when something is there already, which then stays as it is. */
+  readonly createFile: (target: string, bytes: Uint8Array) => Promise<boolean>;
+  /** The bytes of a file from an offset to its present end; null when there is no such file. */
+  readonly readFrom: (target: string, offset: number) => Promise<Uint8Array | null>;
   /** Opens a database pool. Lazy: nothing connects until the first statement. */
   readonly connectDb: (options: ConnectOptions) => Db;
   /** Reads the migrations shipped with this build. */
   readonly readMigrations: () => Promise<Migration[]>;
   /** The network. Injected, so a command never opens a socket in a test. */
   readonly fetch: FetchFn;
+  /** Asks a remote with git whether it can be read. It changes nothing and writes no file. */
+  readonly probeClone: CloneProbe;
   readonly clock: Clock;
+  /** When this process started, which is earlier than the first read of the clock. */
+  readonly startedAt: Date;
   /** This host's name and process id, for the worker id. */
   readonly hostname: string;
   readonly pid: number;
+  readonly platform: NodeJS.Platform;
   /** Registers a listener for stop requests (interrupt, terminate). @returns a function that removes it. */
   readonly onStop: (listener: () => void) => () => void;
+  /** The log's own output. Absent: every line arrives. */
+  readonly logOutput?: Pick<OutputWatch, "settled" | "logLost">;
   /** The version string to report. */
   readonly version: string;
 }

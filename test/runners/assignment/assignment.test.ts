@@ -144,6 +144,7 @@ describe("assign", () => {
     assert.deepEqual(decision, {
       kind: "paused",
       reason: 'Every runner for role "review" is paused (alpha: usage-exhausted).',
+      held: [breaker("alpha", { until: later(30) })],
       retryAt: later(30),
     });
   });
@@ -167,6 +168,7 @@ describe("assign", () => {
     assert.deepEqual(decision, {
       kind: "paused",
       reason: 'Every runner for role "review" is paused (alpha: manual).',
+      held: [breaker("alpha", { reason: "manual" })],
     });
   });
 
@@ -190,6 +192,7 @@ describe("assign", () => {
       assert.deepEqual(decision, {
         kind: "paused",
         reason: `Agent work is paused at ${scope} scope (budget).`,
+        held: [breaker("", { scope, reason: "budget", until: later(60) })],
         retryAt: later(60),
       });
     });

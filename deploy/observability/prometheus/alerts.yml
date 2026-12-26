@@ -40,6 +40,22 @@ groups:
           summary: "More than 20% of jobs are failing"
           description: "Look at job.failed log events for the error and the job kind."
 
+      - alert: HailMergeQueueNotLeft
+        expr: sum by (reason) (increase(hail_merge_queue_not_left_total[20m])) > 2
+        labels:
+          severity: critical
+        annotations:
+          summary: "A pull request that must not merge is still in the merge queue ({{ $labels.reason }})"
+          description: "Hail cannot take its entry out. Take the pull request out of the queue on the code host. The merge.queue_left.warn and merge.held log events name it."
+
+      - alert: HailNoticeNotPosted
+        expr: sum by (reason) (increase(hail_notices_failed_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A pull request stopped and its notice was not posted ({{ $labels.reason }})"
+          description: "Nobody was told on the pull request. The notice.failed log event names it and says what stopped."
+
   - name: hail-agents-and-budgets
     rules:
       - alert: HailBreakerOpen
@@ -66,7 +82,7 @@ groups:
           severity: warning
         annotations:
           summary: "A {{ $labels.scope }} budget or provider allowance ran out (action: {{ $labels.action }})"
-          description: "See the notice on the affected pull request, or the budget status, for what was preserved and how to resume."
+          description: "With the action pause, `hail breaker list` shows what waits and until when. With stop, the notice on the affected pull request says how to go on."
 
   - name: hail-code-host
     rules:

@@ -2,12 +2,15 @@ import type { ProbingBreakerStore } from "../../core/breakers.js";
 import { probeAttempts } from "../../core/breakers.js";
 import type {
   BreakerRecord,
+  BudgetLimit,
   Clock,
   ExhaustionEvent,
   Logger,
   NewBreaker,
 } from "../../core/types.js";
-import { decideExhaustion } from "../../pipeline/exhaustion.js";
+import type { MetricName } from "../../observability/catalogue.js";
+import type { Metrics } from "../../observability/types.js";
+import { decideExhaustion, scopeOf } from "../../pipeline/exhaustion.js";
 import type {
   ExhaustionConfig,
   ExhaustionDecision,
@@ -48,6 +51,10 @@ export function breakerToOpen(event: ProviderEvent, decision: ExhaustionDecision
       ...{ until: null, nextProbeAt: null, detail: { code: `provider-${event.reason}` } },
     };
   }
+  return endingAtProbe(breaker);
+}
+
+function endingAtProbe(breaker: NewBreaker): NewBreaker {
   return breaker.until === null && breaker.nextProbeAt !== null
     ? { ...breaker, until: breaker.nextProbeAt, nextProbeAt: null }
     : breaker;
@@ -55,36 +62,45 @@ export function breakerToOpen(event: ProviderEvent, decision: ExhaustionDecision
 
 /** What {@link createOnExhaustion} joins. */
 export interface OnExhaustionOptions {
-  readonly breakers: Pick<ProbingBreakerStore, "get" | "open">;
+  readonly breakers: Pick<ProbingBreakerStore, "get" | "open" | "openIfAbsent">;
   readonly policy: ExhaustionConfig;
   readonly clock: Pick<Clock, "now">;
   readonly log: Logger;
+  readonly metrics: Pick<Metrics<MetricName>, "inc">;
   /** The role's other runners in the order they would be tried, with fresh facts about each. */
   candidates(subject: {
     readonly threadKey: string;
     readonly role: string;
   }): Promise<readonly RunnerAvailability[]>;
+  /** What the smallest configured run that counts against a budget adds to it; null when there is none. */
+  smallestRun(limit: BudgetLimit): number | null;
 }
 
 /**
  * Applies the exhaustion policy when a runner reports that it ran out, was
- * signed out or is outdated.
+ * signed out or is outdated, and when a run would exceed one of Hail's own
+ * budgets.
  *
- * Invariants: the breaker is stored before this resolves; an unreadable
- * store rejects, so the job fails instead of going on without a pause. A
- * pause only a person can end is logged as `breaker.opened` with
- * `manual: true`; there is no operator channel in this build.
+ * Invariants:
+ * - The breaker is stored before this resolves; an unreadable store rejects,
+ *   so the job fails instead of going on without a pause.
+ * - A pause only a person can end is logged as `breaker.opened` with
+ *   `manual: true`; there is no operator channel in this build.
+ * - However many pull requests find a budget used up at the same moment, one
+ *   of them opens the pause and logs it. The others find it open.
+ * - False, which stops the one pull request, only where the policy says stop,
+ *   names nothing that would keep the next assignment from being refused, or
+ *   where a smaller run still fits into the budget.
  */
 export function createOnExhaustion(
   options: OnExhaustionOptions,
 ): (
   event: ExhaustionEvent,
-  subject: { readonly threadKey: string; readonly role: string },
-) => Promise<void> {
+  subject: { readonly threadKey: string; readonly role: string; readonly runner: string },
+) => Promise<boolean> {
+  const { breakers, log, metrics } = options;
   return async (event, subject) => {
-    if (event.kind !== "provider") {
-      throw new Error("only provider exhaustion reaches the runner policy");
-    }
+    const { scope, scopeId } = scopeOf(event);
     const now = options.clock.now();
     const runners = await options.candidates(subject);
     const decision = decideExhaustion(
@@ -92,27 +108,46 @@ export function createOnExhaustion(
       {
         now,
         threadKey: subject.threadKey,
-        runner: event.runner,
+        runner: subject.runner,
         roleFailover: runners.map((runner) => runner.id),
         runners,
         downgraded: false,
         // The handlers cannot re-run a turn with cheaper settings.
         downgradeAllowed: false,
-        interrupted: true,
+        interrupted: event.kind === "provider",
         resultValid: false,
-        probeAttempts: failedReturns(await options.breakers.get("runner", event.runner), now),
+        smallestRun: event.kind === "budget" ? options.smallestRun(event.status.limit) : null,
+        probeAttempts: failedReturns(await breakers.get(scope, scopeId), now),
       },
       options.policy,
     );
-    const breaker = breakerToOpen(event, decision);
-    await options.breakers.open(breaker);
-    options.log.event("breaker.opened", {
-      scope: breaker.scope,
-      scope_id: breaker.scopeId,
-      reason: breaker.reason,
-      action: decision.action.kind,
-      until: breaker.until?.toISOString() ?? null,
-      manual: breaker.until === null,
-    });
+    const count = (action: string): void => {
+      metrics.inc("hail_budget_exhaustions_total", { scope, action });
+    };
+    const opened = (breaker: NewBreaker): void => {
+      count(decision.action.kind);
+      log.event("breaker.opened", {
+        scope: breaker.scope,
+        scope_id: breaker.scopeId,
+        reason: breaker.reason,
+        action: decision.action.kind,
+        until: breaker.until?.toISOString() ?? null,
+        manual: breaker.until === null,
+      });
+    };
+    if (event.kind === "provider") {
+      const breaker = breakerToOpen(event, decision);
+      await breakers.open(breaker);
+      opened(breaker);
+      return true;
+    }
+    if (decision.breaker === null) {
+      count("stop");
+      log.event("budget.stopped", { scope, scope_id: scopeId, thread_key: subject.threadKey });
+      return false;
+    }
+    const pause = endingAtProbe(decision.breaker);
+    if (await breakers.openIfAbsent(pause, now)) opened(pause);
+    return true;
   };
 }

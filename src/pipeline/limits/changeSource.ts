@@ -13,6 +13,8 @@ export interface CheckoutQuestion {
 
 /** What the host's own checkout says about a change. */
 export interface CheckoutFacts {
+  /** The tip of the base branch the change was compared with. */
+  readonly baseSha: string;
   /** Every file that differs between the merge base and the head, with line counts and the length at each side. */
   readonly files: readonly DiffStatFile[];
   readonly tree: SizeTreeFacts;

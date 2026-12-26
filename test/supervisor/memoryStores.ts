@@ -104,14 +104,6 @@ export class MemoryGenerationStore implements GenerationStore {
     return Promise.resolve(rows);
   }
 
-  pruneFinished(before: Date, limit: number): Promise<number> {
-    const doomed = this.rows
-      .filter((row) => row.finishedAt !== null && row.finishedAt < before)
-      .slice(0, limit);
-    this.rows = this.rows.filter((row) => !doomed.includes(row));
-    return Promise.resolve(doomed.length);
-  }
-
   private find(id: string): GenerationRecord | undefined {
     return this.rows.find((row) => row.id === id);
   }
@@ -161,13 +153,5 @@ export class MemoryReloadRequestStore implements ReloadRequestStore {
 
   get(id: string): Promise<ReloadRequest | null> {
     return Promise.resolve(this.rows.find((row) => row.id === id) ?? null);
-  }
-
-  pruneCompleted(before: Date, limit: number): Promise<number> {
-    const doomed = this.rows
-      .filter((row) => row.completedAt !== null && row.completedAt < before)
-      .slice(0, limit);
-    this.rows = this.rows.filter((row) => !doomed.includes(row));
-    return Promise.resolve(doomed.length);
   }
 }

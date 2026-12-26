@@ -9,6 +9,7 @@ import {
   externalAgentJob,
 } from "../../../src/pipeline/handlers/externalAgentRecord.js";
 import { FIX_AUTHOR_EFFECT } from "../../../src/pipeline/handlers/fixAuthor.js";
+import type { AgentAccount } from "../../../src/pipeline/handlers/ports.js";
 import type { ExternalAgentSettings } from "../../../src/pipeline/handlers/stageKit.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { createAgentReviewer } from "../../../src/reviewers/agent.js";
@@ -35,6 +36,10 @@ const reviewed = (verdict: "pass" | "changes"): ScriptedStep =>
           ].map((finding) => ({ ...finding, file: "src/widget.ts", category: "correctness" })),
   }));
 
+const TEAM: AgentAccount = {
+  ...{ account: "name:team", maxRuns: 1, everyHost: true, leaseMs: 300_000, whenBusy: "wait" },
+};
+
 interface Options {
   readonly runners?: readonly string[];
   readonly stage?: "required" | "advisory";
@@ -42,6 +47,8 @@ interface Options {
   readonly rotateEveryRounds?: number;
   /** False: the code host cannot give the whole commit list, so the authors are unknown. */
   readonly commits?: boolean;
+  /** Whether the agents work under one sign-in with room for one run. */
+  readonly shared?: boolean;
   readonly rules?: Partial<Pick<ExternalAgentSettings, "notFixer" | "notReviewer">>;
 }
 
@@ -51,7 +58,12 @@ function scene(options: Options = {}) {
   const h = createStageHarness(
     {
       stages: { internal: "off", external: stage },
-      agent: { runners: runners.map((id) => fakeRunner(id)), failover: runners.slice(1) },
+      agent: {
+        ...{ runners: runners.map((id) => fakeRunner(id)), failover: runners.slice(1) },
+        ...(options.shared === true
+          ? { accounts: Object.fromEntries(runners.map((id) => [id, TEAM])) }
+          : {}),
+      },
     },
     (harness) => ({
       agentReviews: agentReviewReader(() => harness.stage),
@@ -364,11 +376,44 @@ describe("run.external-agent handler", () => {
     });
     const ran = await s.ask();
     assert.equal(ran.job.outcome?.reason, "head-moved");
-    assert.equal(s.only(ran, "run.external-review").payload["headSha"], "d".repeat(40));
+    assert.equal(s.only(ran, "run.measure").payload["headSha"], "d".repeat(40));
     assert.equal(await s.h.effects.get(s.key, AGENT_REVIEW_EFFECT, `second:${asked}:1`), null);
     assert.deepEqual(s.comments(), []);
     assert.equal((await s.agentRun(1, asked)).job.outcome?.reason, "head-moved");
     assert.equal(s.h.agent.agents.calls.length, 1);
+  });
+
+  it("records nothing when the base branch changed during the run, and asks again", async () => {
+    const s = scene();
+    s.h.agent.agents.script(async (runner, request) => {
+      s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+      return reviewed("pass")(runner, request);
+    }, reviewed("pass"));
+    const ran = await s.ask();
+    assert.equal(ran.job.outcome?.reason, "base-changed");
+    s.only(ran, "run.external-review");
+    assert.equal(await s.h.effects.get(s.key, AGENT_REVIEW_EFFECT, `second:${s.head()}:1`), null);
+    assert.deepEqual(s.comments(), []);
+    assert.equal((await s.ask()).job.outcome?.reason, "external-agent-approved");
+  });
+
+  it("an agent whose sign-in is in use makes the job wait and is no result", async () => {
+    const s = scene({ runners: ["alpha"], shared: true });
+    s.h.agent.fullAccounts.add("name:team");
+    const ran = await s.ask();
+    assert.equal(ran.job.state, "queued");
+    assert.equal(await s.h.effects.get(s.key, AGENT_REVIEW_EFFECT, `second:${s.head()}:1`), null);
+  });
+
+  it("in shadow mode a run without a result is no review either, and people are told", async () => {
+    const s = scene();
+    s.h.mode = "shadow";
+    const useless: ScriptedStep = () => ({ finalMessage: "Looks fine to me, approved." });
+    s.h.agent.agents.script(useless, useless);
+    assert.equal((await s.ask()).job.outcome?.reason, "external-agent-declined");
+    const ended = await s.external();
+    assert.equal(ended.job.outcome?.reason, "external-stalled");
+    assert.match(s.notice(ended), /no usable review/u);
   });
 
   it("a duplicate job runs no second agent and posts nothing twice", async () => {

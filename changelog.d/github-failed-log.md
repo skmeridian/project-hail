@@ -1,0 +1,1 @@
+Added: The GitHub adapter can read the end of the logs of failed GitHub Actions jobs (`ci.failedLog`), read-only and within a size limit. It needs the Actions read permission. A log that is cut now starts at a line start on GitHub and GitLab, so that half a credential is not left at the cut.

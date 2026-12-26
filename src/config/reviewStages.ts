@@ -1,3 +1,4 @@
+import type { HailConfig, RepoConfig } from "./types.js";
 import type { ReviewStageMode, ReviewStages } from "../util/reviewStages.js";
 
 export { anyReviewRequired, unreviewedMergeRefused } from "../util/reviewStages.js";
@@ -30,6 +31,15 @@ export function reviewStagesOf(settings: ReviewStageSettings): ReviewStages {
     external:
       review.external ?? (settings.external_review.reviewers.length > 0 ? "required" : "off"),
   };
+}
+
+/** The reviewers of type `agent` that a repository's external review uses. Empty when the stage is off. */
+export function agentReviewersOf(
+  config: Pick<HailConfig, "reviewers">,
+  repo: RepoConfig,
+): readonly string[] {
+  if (reviewStagesOf(repo).external === "off") return [];
+  return repo.external_review.reviewers.filter((id) => config.reviewers[id]?.type === "agent");
 }
 
 /**

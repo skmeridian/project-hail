@@ -1,10 +1,10 @@
 import { tryParseDuration } from "../util/duration.js";
 import type { RiskRule, RiskSeverity } from "./riskyChanges.js";
 import {
-  CI_DEFINITION_PATHS,
   DEPENDENCY_LOCKFILES,
   DEPENDENCY_MANIFESTS,
   LOCKFILE_MANIFESTS,
+  watchesCiDefinitions,
 } from "./riskyChanges.js";
 import { SECRET_RULE_IDS } from "./rules.js";
 import type { SecretScanPolicy } from "./scan.js";
@@ -64,6 +64,7 @@ export type SecuritySourceInput =
           }
         | undefined;
       readonly timeout: string;
+      readonly config_files?: readonly string[] | undefined;
     };
 
 /** The security gate's settings in the form its functions take. */
@@ -80,6 +81,8 @@ export interface SecuritySettings {
   readonly forgeSources: readonly ("forge-alerts" | "dependency-review")[];
   /** Id of every configured source, for `evaluateVulnPolicy`. */
   readonly sourceIds: readonly string[];
+  /** Globs of files that configure an audit command, besides those Hail knows. Never taken from a pull request. */
+  readonly scannerConfigFiles: readonly string[];
   readonly riskRules: readonly RiskRule[];
 }
 
@@ -171,7 +174,7 @@ export function securitySettingsFromConfig(section: SecuritySection): SecuritySe
     // `dependency-added` is approximated: any change to a dependency manifest trips it.
     const paths = rule.paths ?? DEPENDENCY_MANIFESTS;
     // A rule that watches a CI definition location also watches the scripts those definitions call.
-    const ciScripts = paths.some((path) => CI_DEFINITION_PATHS.includes(path));
+    const ciScripts = watchesCiDefinitions(paths);
     return { ...base, kind: "paths", paths, ...(ciScripts ? { ciScripts } : {}) };
   });
 
@@ -193,6 +196,9 @@ export function securitySettingsFromConfig(section: SecuritySection): SecuritySe
     commands,
     forgeSources,
     sourceIds,
+    scannerConfigFiles: section.vulnerabilities.sources.flatMap((source) =>
+      source.type === "command" ? (source.config_files ?? []) : [],
+    ),
     riskRules,
   };
 }

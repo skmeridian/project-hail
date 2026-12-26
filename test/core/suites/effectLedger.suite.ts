@@ -58,6 +58,16 @@ export function effectLedgerSuite(
       assert.equal(await ledger.has("octo-org/widgets#2", KIND, "blocked:aaa"), false);
     });
 
+    it("says how old a row is by the clock that dated it", async () => {
+      const { ledger, age } = await make();
+      await ledger.record(T1, KIND, "blocked:aaa");
+      await age(90);
+      const row = await ledger.get(T1, KIND, "blocked:aaa");
+      assert.ok(row);
+      const seconds = (row.readAt.getTime() - row.updatedAt.getTime()) / 1_000;
+      assert.ok(seconds >= 90 && seconds < 150, String(seconds));
+    });
+
     it("runs the write once when many workers race for the same key", async () => {
       const { ledger } = await make();
       let calls = 0;

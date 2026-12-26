@@ -14,9 +14,8 @@ const STATUS: Readonly<Record<string, PushedFile["status"]>> = {
 
 /** What `readPushFacts` is told about the run. */
 export interface PushFactsInput {
-  /** The host's git directory and the working tree. */
+  /** The host's git directory. The working tree is not read. */
   readonly gitDir: string;
-  readonly workTree: string;
   readonly cwd: string;
   readonly expectedBranch: string;
   /** The branch the agent's repository is on, or null. */
@@ -27,6 +26,8 @@ export interface PushFactsInput {
   readonly newHead: string;
   /** Which files are tests, by the policy. */
   isTest(file: string): boolean;
+  /** Whether to look for changed files the tests rely on. It reads the imports of the whole tree. */
+  readonly support: boolean;
   /** Reads the tip of the base branch from the remote. Called only when the run made a merge. */
   readonly baseTip?: () => Promise<string>;
   readonly signal?: AbortSignal;
@@ -44,7 +45,6 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
   const local = {
     cwd: input.cwd,
     gitDir: input.gitDir,
-    workTree: input.workTree,
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   };
   const newHead = input.newHead;
@@ -111,6 +111,7 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     ...{ before, newHead, insertions: scanned.insertions },
     files: pending.map(({ file }) => file),
     isTest: (file) => input.isTest(file),
+    support: input.support,
   });
   return {
     startHead: input.startHead,
@@ -133,7 +134,8 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     })),
     secrets: scanned.secrets,
     disableMarkers: scanned.disableMarkers,
-    testSupport: tests.testSupport,
+    testScripts: tests.testScripts,
+    testHelpers: tests.testHelpers,
   };
 }
 

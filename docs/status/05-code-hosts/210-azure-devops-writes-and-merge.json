@@ -1,0 +1,8 @@
+{
+  "item": "Azure DevOps: writes and merge",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/azure-devops.md", "test/forge/azure-devops/writes.test.ts"],
+  "limits": "Never sent to an organization. The merge head guard is emulated; approvals (votes) name no commit."
+}

@@ -5,6 +5,7 @@ import {
   JOB_KINDS,
   JOB_NEEDS,
   LONG_KINDS,
+  claimLane,
   canRun,
   classifyError,
   isJobKind,
@@ -48,7 +49,7 @@ const never = (): never => {
 
 describe("core contracts", () => {
   it("lists the stable job kinds and derives the long lane from needs", () => {
-    assert.equal(JOB_KINDS.length, 22);
+    assert.equal(JOB_KINDS.length, 23);
     assert.equal(new Set(JOB_KINDS).size, JOB_KINDS.length);
     assert.deepEqual([...LONG_KINDS].sort(), [
       "run.external-agent",
@@ -56,6 +57,8 @@ describe("core contracts", () => {
       "run.internal-review",
       "run.resolve-conflict",
     ]);
+    const heavy = JOB_KINDS.filter((kind) => claimLane(kind) === "heavy" && !LONG_KINDS.has(kind));
+    assert.deepEqual(heavy, ["run.measure", "run.scan"]);
     assert.ok(isJobKind("run.merge"));
     assert.ok(!isJobKind("run.unknown"));
     for (const kind of JOB_KINDS) assert.ok(Array.isArray(JOB_NEEDS[kind]), kind);
@@ -127,11 +130,12 @@ describe("core contracts", () => {
       heartbeat: () => Promise.resolve(true),
       finish: () => Promise.resolve(true),
       fail: () => Promise.resolve(true),
-      requeueWithoutAttempt: () => Promise.resolve(true),
+      requeueWithoutAttempt: () => Promise.resolve("requeued"),
       supersede: () => Promise.resolve(false),
       supersedeQueued: () => Promise.resolve(0),
       reap: () => Promise.resolve({ requeued: [], superseded: [] }),
       reapDeadHolders: () => Promise.resolve({ requeued: [], superseded: [] }),
+      dueJobs: () => Promise.resolve([]),
       stats: () =>
         Promise.resolve({
           byState: { queued: 0, claimed: 1, done: 0, failed: 0 },
@@ -146,6 +150,7 @@ describe("core contracts", () => {
       ensure: never,
       beginCycle: () => Promise.resolve(1),
       setPhase: () => Promise.resolve(true),
+      setClosed: () => Promise.resolve(),
       setHead: () => Promise.resolve(true),
       list: () => Promise.resolve([]),
     };
@@ -170,6 +175,7 @@ describe("core contracts", () => {
     };
     const runs: AgentRunStore = {
       start: never,
+      startWithin: () => Promise.resolve(null),
       touch: () => Promise.resolve(true),
       finish: () => Promise.resolve(),
       get: () => Promise.resolve(null),
@@ -183,7 +189,8 @@ describe("core contracts", () => {
     const resources: ResourceTracker = {
       register: never,
       release: () => Promise.resolve(),
-      extend: () => Promise.resolve(),
+      extend: () => Promise.resolve(true),
+      isNeeded: () => Promise.resolve(false),
     };
     const breakers: BreakerStore = {
       listOpen: () => Promise.resolve([]),

@@ -1,0 +1,14 @@
+{
+  "item": "`gemini` adapter (Gemini CLI)",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-26",
+  "evidence": [
+    "docs/runners.md",
+    "test/runners/adapters/bundled.test.ts",
+    "test/runners/adapters/streams.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "Experimental. Started with version 0.74.1 on Linux in api-key mode, in a container without a network, against a local stand-in for the model; no real model was asked. Runs in the restricted mode of the CLI; a later version may behave differently. `subscription` mode was not tried and needs a setting in the settings of the CLI. Enforcement is prompt-only for both profiles.",
+  "covers": ["adapter:gemini"]
+}

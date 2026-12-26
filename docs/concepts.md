@@ -79,7 +79,7 @@ The predicates are plain code. No model is asked whether to merge. Each predicat
 
 ### Hold
 
-A trusted person's instruction not to merge, placed on the pull request. The gate stays closed until it is lifted. If Hail cannot tell whether a hold is present, it behaves as if one is.
+An instruction not to merge: placed by a trusted person's command, or written as a marker in the description. The gate stays closed until it is lifted. The fixer does not start on a held pull request, and a hold placed while it runs stops its push: the work is kept as a patch, and one notice says how to lift the hold. Reviews still run. If Hail cannot tell whether a hold is present, it behaves as if one is.
 
 ## Acting on the world
 
@@ -109,7 +109,7 @@ The record of everything Hail creates outside the database: workspaces, temporar
 
 ### Janitor
 
-`hail gc`. It removes every ledger resource whose owner is gone or whose time has passed, sweeps the work directory for anything that is not in the ledger, and enforces the disk budget and data retention. A resource the janitor cannot find or remove is a bug in the code that created it.
+`hail gc`. It removes every ledger resource whose owner is gone or whose time has passed, sweeps the work directory for anything that is not in the ledger, and enforces the disk budget and data retention. A resource the janitor cannot find or remove is a bug in the code that created it. A worker does the same for its own host when it is due.
 
 ### Budget
 
@@ -117,4 +117,4 @@ A configured limit on what Hail may spend: tokens, cost, agent runs, rounds or t
 
 ### Tick
 
-`hail tick`. Periodic work (reconciling after lost webhooks, reaping expired leases, running the janitor) is an idempotent job that any external scheduler can trigger. It is safe to run late, twice or concurrently.
+`hail tick`. Periodic work (reconciling after lost webhooks, reaping expired leases) is an idempotent job that any external scheduler can trigger. It is safe to run late, twice or concurrently. Today it polls, reaps and applies database retention; reconciling is not built yet.

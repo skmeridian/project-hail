@@ -1,0 +1,12 @@
+{
+  "item": "Presence of worker processes (`worker_presence`: who runs, in which mode, with which capabilities, last sign of life)",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/core/workerPresence.dbtest.ts",
+    "test/core/workerPresence.test.ts",
+    "test/e2e/shadowOnce.dbtest.ts"
+  ],
+  "limits": "Written by `hail worker` only; `hail tick` and `hail serve` do not sign in. A worker that is stopping and still finishes a job counts as alive. Nothing reads the table yet."
+}

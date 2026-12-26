@@ -1,0 +1,123 @@
+/**
+ * What a review was made on besides the commit: the base branch and the diff.
+ *
+ * A pull request can be pointed at another branch without a new commit, and
+ * then it would change something else. So a review counts for its commit AND
+ * for its base (ADR 0014). This module holds the record and the one rule that
+ * reads it.
+ */
+import { createHash } from "node:crypto";
+
+import type { JsonObject, Logger, VerdictRecord } from "../../core/types.js";
+import type { PullRequest } from "../../forge/types.js";
+
+import type { Scope } from "./common.js";
+
+/** The member of a verdict's `detail` that holds the {@link ReviewedBase}. */
+const BASE_DETAIL = "base";
+
+/** The base of a pull request at the time of a review. */
+export interface ReviewedBase {
+  /** The branch it pointed at. Null: it changed during the review, so only `diff` says what was read. */
+  readonly branch: string | null;
+  /** {@link diffHash} of the exact diff that was reviewed. Null for an external reviewer: nobody says which one it read. */
+  readonly diff: string | null;
+  /** The newest commit of that branch, or null when it could not be read. */
+  readonly tip: string | null;
+}
+
+/** The base of a pull request now, for {@link countsOnBase}. */
+export interface PresentBase {
+  readonly branch: string;
+  /** {@link diffHash} of the diff now. Null: not read, so only the branch can match. */
+  readonly diff: string | null;
+}
+
+/** The identity of a diff: equal only for the same text, context lines included. */
+export function diffHash(diff: string): string {
+  return createHash("sha256").update(diff, "utf8").digest("hex");
+}
+
+/**
+ * The base a review is made on, with the branch's newest commit read now.
+ *
+ * Invariant: a tip that cannot be read is logged, left null and stops
+ * nothing. The review counts all the same; it only cannot be used for a
+ * later commit.
+ */
+export async function readReviewedBase(
+  scope: Pick<Scope, "host" | "repo">,
+  pull: Pick<PullRequest, "baseBranch" | "headSha">,
+  diff: string | null,
+  log: Logger,
+): Promise<ReviewedBase> {
+  const branch = pull.baseBranch;
+  const base = { branch, diff: diff === null ? null : diffHash(diff) };
+  let reason = "missing";
+  try {
+    const tip = await scope.host.repo.branchHead(scope.repo, branch);
+    if (tip !== null) return { ...base, tip };
+  } catch (error) {
+    reason = error instanceof Error ? error.name : "error";
+  }
+  log.event("review.base-unknown", { head: pull.headSha, reason });
+  return { ...base, tip: null };
+}
+
+/** The part of a verdict's `detail` that records `base`. */
+export function baseDetail(base: ReviewedBase): JsonObject {
+  return { [BASE_DETAIL]: { ...base } };
+}
+
+/** The same part of a stored verdict, for a record that stands on that verdict. */
+export function baseDetailOf(record: Pick<VerdictRecord, "detail">): JsonObject {
+  const base = record.detail[BASE_DETAIL];
+  return base === undefined ? {} : { [BASE_DETAIL]: base };
+}
+
+/** A verdict's `detail` without its base: what the reviewer answered, whenever it was recorded. */
+export function answerDetail(detail: JsonObject): JsonObject {
+  return Object.fromEntries(Object.entries(detail).filter(([key]) => key !== BASE_DETAIL));
+}
+
+/** What a stored verdict says about its base, or null when it says nothing usable. Pure. */
+export function reviewedBaseOf(record: Pick<VerdictRecord, "detail">): ReviewedBase | null {
+  const base = record.detail[BASE_DETAIL];
+  if (typeof base !== "object" || base === null || Array.isArray(base)) return null;
+  const text = (value: unknown): string | null =>
+    typeof value === "string" && value !== "" ? value : null;
+  const { branch, diff, tip } = base as JsonObject;
+  return { branch: text(branch), diff: text(diff), tip: text(tip) };
+}
+
+/**
+ * Whether a verdict was given on the base the pull request has now. Pure.
+ *
+ * Invariant: the same branch, or the very same diff. A verdict that names
+ * neither counts for no base, so the review is made again.
+ */
+export function countsOnBase(record: Pick<VerdictRecord, "detail">, present: PresentBase): boolean {
+  const base = reviewedBaseOf(record);
+  if (base === null) return false;
+  if (base.branch === present.branch) return true;
+  return base.diff !== null && base.diff === present.diff;
+}
+
+/**
+ * The base of `pull` now. The diff is read only when one of `records` was
+ * given at this head on another base, because only then can it decide.
+ *
+ * Invariant: a diff that cannot be read throws. It is never "the same".
+ */
+export async function presentBase(
+  scope: Pick<Scope, "host" | "pr">,
+  pull: Pick<PullRequest, "baseBranch" | "headSha">,
+  records: readonly Pick<VerdictRecord, "headSha" | "detail">[],
+): Promise<PresentBase> {
+  const branch = pull.baseBranch;
+  const elsewhere = records.some((record) => {
+    const base = record.headSha === pull.headSha ? reviewedBaseOf(record) : null;
+    return base !== null && base.diff !== null && base.branch !== branch;
+  });
+  return { branch, diff: elsewhere ? diffHash(await scope.host.prs.diff(scope.pr)) : null };
+}

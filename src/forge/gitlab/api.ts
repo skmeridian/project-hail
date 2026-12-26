@@ -58,7 +58,7 @@ export function isGitLabProjectPath(slug: string): boolean {
 export function nextLink(header: string | undefined): string | null {
   if (header === undefined) return null;
   for (const part of header.split(",")) {
-    const match = /<([^>]+)>\s*;\s*rel="?next"?/iu.exec(part);
+    const match = /<([^<>]+)>\s*;\s*rel="?next"?/iu.exec(part);
     if (match?.[1] !== undefined) return match[1];
   }
   return null;

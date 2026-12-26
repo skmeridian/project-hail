@@ -20,6 +20,7 @@ export const MIN_RELEASE_AGE_MINUTES: number;
 
 export function stripYamlComment(line: string): string;
 export function checkWorkflow(file: string, text: string): Finding[];
+export function checkAction(file: string, text: string): Finding[];
 export function checkCompose(file: string, text: string): Finding[];
 export function checkDockerfile(file: string, text: string): Finding[];
 export function checkPackageJson(file: string, text: string): Finding[];

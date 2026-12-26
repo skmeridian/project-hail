@@ -23,7 +23,7 @@ Changelog fragments. A pull request with a user-visible change adds one small fi
 | `pnpm changelog:check`   | Checks that every fragment here is valid. Changes nothing.                                                |
 | `pnpm changelog:collect` | Folds every fragment into `CHANGELOG.md` under Unreleased, in file-name order, and deletes the fragments. |
 
-A maintainer runs `pnpm changelog:collect` when preparing a release, or whenever the directory has grown, and commits the result as its own pull request. If any fragment is invalid, nothing is folded and nothing is deleted.
+A maintainer runs `pnpm changelog:collect` when preparing a release, or whenever the directory has grown, and commits the result as its own pull request. That is also the moment to refresh the status page with `pnpm status:write`. If any fragment is invalid, nothing is folded and nothing is deleted.
 
 CI (the `changelog` job) runs the check on every pull request and refuses one that edits `CHANGELOG.md` directly. The only change to `CHANGELOG.md` it accepts is one that also removes fragments, which is what folding does. To reword an entry that was already folded, a maintainer makes that edit in the pull request that folds the next batch.
 

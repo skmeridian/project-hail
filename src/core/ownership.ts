@@ -7,7 +7,7 @@
  * holder, another holder, a store that could not be read, a repository that
  * is not configured, not routed here or off) is "no".
  */
-import type { Logger, RepoOwnership, RepoOwnershipStore } from "./types.js";
+import type { Logger, OwnershipShare, RepoOwnership, RepoOwnershipStore } from "./types.js";
 
 /** The part of a repository reference the lease key is built from. Fits the forge `RepoRef`. */
 export interface OwnedRepo {
@@ -56,27 +56,35 @@ export interface OwnershipConfig {
 /** Why an instance may not act on a repository. */
 export type OwnershipRefusal =
   | "not-listed"
+  /** Served when this process started; its configuration file no longer lists it, or switches it off. */
+  | "dropped"
   | "not-routed-here"
   | "off"
   | "no-stable-id"
   | "ownership-unreadable"
   | "unclaimed"
+  | "lease-lapsed"
   | "owned-by-another-instance";
 
 /**
  * The answer of {@link mayActOn}. `mode` is passed on to the forge write
- * guard; `epoch` is the lease the answer was read under, which every write
- * decided on it must still find in force.
+ * guard; `epoch` and `share` are the lease the answer was read under, which
+ * every write decided on it must still find in force.
  */
 export type OwnershipDecision =
-  | { readonly allowed: true; readonly mode: "live" | "shadow"; readonly epoch: number }
+  | {
+      readonly allowed: true;
+      readonly mode: "live" | "shadow";
+      readonly epoch: number;
+      readonly share: OwnershipShare;
+    }
   | { readonly allowed: false; readonly reason: OwnershipRefusal };
 
 /**
  * Whether this instance may do work for a repository. Pure, and it fails
  * closed: the only way to `allowed: true` is a repository that is listed,
  * routed to this instance, not off, and whose lease was read and names this
- * instance for exactly this repository. Shadow mode needs the lease too: it
+ * instance for exactly this repository, with a live share of this process. Shadow mode needs the lease too: it
  * writes nothing to the forge but it does write Hail's own state.
  *
  * `ownership` must be a fresh read; the lease can be lost at any time, so the
@@ -102,7 +110,8 @@ export function mayActOn(
   ) {
     return { allowed: false, reason: "owned-by-another-instance" };
   }
-  return { allowed: true, mode: repo.mode, epoch: owner.epoch };
+  if (owner.share === null) return { allowed: false, reason: "lease-lapsed" };
+  return { allowed: true, mode: repo.mode, epoch: owner.epoch, share: owner.share };
 }
 
 /**

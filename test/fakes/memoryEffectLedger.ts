@@ -18,7 +18,7 @@ export type LeaseCheck = (lease: Lease) => boolean | Promise<boolean>;
  * and applies the same transition rules, so it passes the same suite.
  */
 export class MemoryEffectLedger implements EffectLedger {
-  private readonly rows = new Map<string, EffectRecord>();
+  private readonly rows = new Map<string, Omit<EffectRecord, "readAt">>();
   private readonly staleMs: number;
 
   constructor(
@@ -56,7 +56,8 @@ export class MemoryEffectLedger implements EffectLedger {
   }
 
   get(threadKey: string, kind: string, key: string): Promise<EffectRecord | null> {
-    return Promise.resolve(this.rows.get(id(threadKey, kind, key)) ?? null);
+    const row = this.rows.get(id(threadKey, kind, key));
+    return Promise.resolve(row === undefined ? null : { ...row, readAt: this.clock.now() });
   }
 
   list(
@@ -81,7 +82,10 @@ export class MemoryEffectLedger implements EffectLedger {
     const stale =
       existing?.state === "reserved" &&
       existing.updatedAt.getTime() < this.clock.now().getTime() - this.staleMs;
-    if (existing !== undefined && !stale) return Promise.resolve({ reserved: false, existing });
+    if (existing !== undefined && !stale) {
+      const read = { ...existing, readAt: this.clock.now() };
+      return Promise.resolve({ reserved: false, existing: read });
+    }
     this.put(threadKey, kind, key, { state: "reserved", head: head ?? null, detail: null });
     return Promise.resolve({ reserved: true });
   }

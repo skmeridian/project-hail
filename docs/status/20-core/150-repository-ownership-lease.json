@@ -1,0 +1,13 @@
+{
+  "item": "Repository ownership lease",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/core/ownership.dbtest.ts",
+    "test/core/ownership.test.ts",
+    "test/e2e/shadowOnce.dbtest.ts",
+    "test/e2e/twoWorkers.dbtest.ts"
+  ],
+  "limits": "The worker takes and renews the lease, checks it before each job and each write, and puts a job back when another instance holds the repository. Several workers of one instance share it, and the last one that ends gives it up; tested with two real worker processes, one of them stopped or killed during an agent run of the other. The lease epoch fences every store the worker composes. Every adapter reads the immutable repository id a lease needs; outside GitHub that is tested against stubs only."
+}

@@ -6,6 +6,7 @@ import { expiryNoticeJob } from "../../../src/core/waits.js";
 import type { PrRef } from "../../../src/forge/types.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
+import { fixLiveNotice } from "../../../src/pipeline/handlers/shared.js";
 import { BOB, BOT, createHarness } from "./harness.js";
 import type { Harness } from "./harness.js";
 import { assertShadowParity } from "./parity.js";
@@ -62,6 +63,15 @@ describe("notice handler", () => {
     assert.doesNotMatch(body ?? "", /bot:retry/u);
   });
 
+  it("a fixer that may not run here: the notice says what a person can do and offers no retry", async () => {
+    const { harness, pr, threadKey } = setup();
+    const { why, ...notice } = fixLiveNotice({ threadKey, head: pr.headSha });
+    await harness.run(noticeJob(threadKey, { ...notice, detail: why }));
+    const [body] = posts(harness, pr.ref);
+    assert.match(body ?? "", /Fix the open findings yourself and push/u);
+    assert.doesNotMatch(body ?? "", /bot:retry/u);
+  });
+
   it("posts exactly one notice per stop however many jobs ask for it", async () => {
     const { harness, pr, job } = setup();
     await harness.run(job());
@@ -69,6 +79,36 @@ describe("notice handler", () => {
     assert.equal(again.job.outcome?.reason, "already");
     assert.equal(posts(harness, pr.ref).length, 1);
     assert.equal(harness.metrics.length, 1);
+  });
+
+  it("goes back to the queue when the repository is lost before the post, and its owner posts it once", async () => {
+    // Lost before the handler began, right before the write, and after the write was reserved.
+    for (const lostAt of [1, 2, 3]) {
+      let asked = 0;
+      let owner = false;
+      const { harness, pr, job } = setup({
+        overrides: {
+          mayAct: () => {
+            asked += 1;
+            if (owner) return Promise.resolve({ allowed: true, epoch: 2 });
+            if (asked < lostAt) return Promise.resolve({ allowed: true, epoch: 1 });
+            return Promise.resolve({ allowed: false, notNow: true });
+          },
+        },
+      });
+      const lost = await harness.run(job());
+      assert.equal(lost.result, "requeued", `lost at read ${String(lostAt)}`);
+      assert.deepEqual([lost.job.state, lost.job.attempts], ["queued", 0]);
+      assert.equal(posts(harness, pr.ref).length, 0);
+
+      owner = true;
+      harness.clock.advance(5_000);
+      const posted = await harness.run(job());
+      assert.equal(posted.job.id, lost.job.id, "the same job");
+      assert.equal(posted.job.outcome?.reason, "posted");
+      await harness.run(job({}, ":again"));
+      assert.equal(posts(harness, pr.ref).length, 1);
+    }
   });
 
   it("settles a post of unknown outcome by reading its marker back from the bot's own comment", async () => {

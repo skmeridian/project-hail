@@ -66,7 +66,7 @@ export async function runOnce<T>(
   return { ran: true, value };
 }
 
-const COLUMNS = `thread_key, kind, key, state, head, detail, updated_at`;
+const COLUMNS = `thread_key, kind, key, state, head, detail, updated_at, clock_timestamp() AS read_at`;
 
 interface EffectRow {
   readonly thread_key: string;
@@ -76,6 +76,7 @@ interface EffectRow {
   readonly head: string | null;
   readonly detail: unknown;
   readonly updated_at: Date;
+  readonly read_at: Date;
 }
 
 function toRecord(row: EffectRow): EffectRecord {
@@ -87,6 +88,7 @@ function toRecord(row: EffectRow): EffectRecord {
     head: row.head,
     detail: row.detail === null ? null : asJsonObject(row.detail),
     updatedAt: row.updated_at,
+    readAt: row.read_at,
   };
 }
 

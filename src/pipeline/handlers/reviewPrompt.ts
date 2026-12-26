@@ -14,8 +14,10 @@ import { identifySpecLines } from "../protocol/claims.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import { repairMessage } from "../protocol/parse.js";
 import type { Finding, FindingFingerprint, ParsedResult, Severity } from "../types.js";
-import type { RoleSettings, TrustedInstructions } from "./ports.js";
-import { INTERNAL_SOURCE } from "./shared.js";
+import type { BaseChanges, RoleSettings, TrustedInstructions } from "./ports.js";
+import { repoInstructionParts } from "./repoInstructions.js";
+import { INTERNAL_SOURCE, isSuperseded } from "./shared.js";
+import { baseChangeBlocks, STILL_NEEDED_QUESTION } from "./superseded.js";
 
 /** One file's section of a unified diff. */
 export interface DiffSection {
@@ -162,6 +164,8 @@ export interface ReviewPromptInput {
   /** The internal reviewer's findings at the previously reviewed head, if any. */
   readonly priorFindings: readonly Finding[];
   readonly instructions: TrustedInstructions;
+  /** What the base did to the same files, or null: then the prompt says nothing about it. */
+  readonly baseChanges: BaseChanges | null;
   readonly settings: Pick<RoleSettings, "template" | "maxDataChars">;
   readonly nonce: string;
 }
@@ -188,18 +192,23 @@ export function renderReviewPrompt(input: ReviewPromptInput): RenderedPrompt {
     { kind: "changed-files", text: changed.join("\n") },
     { kind: "diff", text: fitted.text, files: fitted.shown, omittedFiles: fitted.omitted },
   ];
-  if (input.priorFindings.length > 0) {
-    data.push({ kind: "prior-findings", text: findingLines(input.priorFindings), maxChars: 4_000 });
+  // Whether the change is superseded is asked afresh, with fresh material, or not at all.
+  const prior = input.priorFindings.filter((finding) => !isSuperseded(finding));
+  if (prior.length > 0) {
+    data.push({ kind: "prior-findings", text: findingLines(prior), maxChars: 4_000 });
   }
   data.push({ kind: "pr-description", text: pull.body, maxChars: 4_000 });
+  data.push(...baseChangeBlocks(input.baseChanges));
+  const rules = repoInstructionParts(input.instructions);
   return renderPrompt({
     template: settings.template,
     specLines: identifySpecLines(input.instructions.specLines),
+    ...(input.baseChanges === null ? {} : { question: STILL_NEEDED_QUESTION }),
     data,
     maxDataChars: settings.maxDataChars,
-    run: { head: input.headSha },
+    run: { head: input.headSha, ...rules.run },
     nonce: input.nonce,
-    ...(input.instructions.overlay === undefined ? {} : { overlay: input.instructions.overlay }),
+    ...rules.overlay,
   });
 }
 
