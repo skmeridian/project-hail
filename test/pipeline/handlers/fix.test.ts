@@ -307,6 +307,22 @@ test("every push outcome is answered", async (t) => {
       preserved: false,
     },
     {
+      name: "refused by the code host for good: one notice that says why, the work is kept",
+      push: { kind: "remote-refused", because: "workflow-files" },
+      kind: "done",
+      reason: "workflow-push-refused",
+      next: ["run.notice"],
+      preserved: true,
+    },
+    {
+      name: "the code host found a secret in it: one notice, the work is not kept",
+      push: { kind: "remote-refused", because: "secret-found" },
+      kind: "done",
+      reason: "secret-push-refused",
+      next: ["run.notice"],
+      preserved: false,
+    },
+    {
       name: "the remote head moved: no notice, planned again at the new head",
       push: { kind: "head-moved", remoteHead: "d".repeat(40) },
       kind: "superseded",
@@ -554,6 +570,14 @@ test("rules decide before the model is called", async (t) => {
         branch,
       );
     }
+    // Asked again before the push: the base branch may have become the pull request's own.
+    const later = await ready();
+    later.agents.script((...asked) => {
+      later.host.editPr(later.pr, { baseBranch: later.pull().headBranch });
+      return fixed()(...asked);
+    });
+    assert.equal((await run(later)).reason, "shared-branch");
+    assert.ok(!later.fixCheckouts.calls.some((call) => call.startsWith("push")));
     const { host, pr, harness } = await ready();
     assert.ok(harness.settings !== null);
     const scope = { host, repo: pr.repo, settings: harness.settings };
@@ -1327,7 +1351,7 @@ test("a repository taken over after the push pauses the job before the next writ
   assert.deepEqual(w.posted(), []);
 });
 
-test("a queued pull request leaves the merge queue before the push, or nothing is pushed", async (t) => {
+test("a queued pull request leaves the merge queue before a fixer starts, or nothing is run", async (t) => {
   const queued = async (): Promise<World> => {
     const w = await ready();
     w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
@@ -1338,8 +1362,18 @@ test("a queued pull request leaves the merge queue before the push, or nothing i
   const pushed = (w: World): boolean =>
     w.fixCheckouts.calls.some((call) => call.startsWith("push"));
 
-  await t.test("dequeued first, then pushed", async () => {
-    const w = await queued();
+  await t.test("dequeued first, then run and pushed", async () => {
+    const w = await ready();
+    w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
+    w.host.setQueueState(w.pr, "queued");
+    let outAtStart = -1;
+    w.agents.script((...asked) => {
+      outAtStart = w.host.callsTo("mergeQueue.dequeue").length;
+      // Somebody queues it again while the agent works: it is taken out once more before the push.
+      w.host.setQueueState(w.pr, "queued");
+      w.host.editQueueEntry(w.pr, { enqueuedAt: "2026-01-01T01:00:00.000Z" });
+      return fixed()(...asked);
+    });
     let inQueue: unknown = "not pushed";
     const onPushed = w.fixCheckouts.onPushed;
     w.fixCheckouts.onPushed = (head) => {
@@ -1347,17 +1381,69 @@ test("a queued pull request leaves the merge queue before the push, or nothing i
       onPushed(head);
     };
     assert.equal((await run(w)).reason, "fix-pushed");
-    assert.equal(inQueue, 1);
+    assert.equal(outAtStart, 1);
+    assert.equal(inQueue, 2);
   });
   for (const op of ["mergeQueue.dequeue", "mergeQueue.entry"] as const) {
     await t.test(`${op} fails`, async () => {
       const w = await queued();
       w.host.fail(op, "transient", { times: 1 });
       await assert.rejects(run(w), HostError);
+      assert.equal(w.agents.calls.length, 0);
       assert.equal(pushed(w), false);
-      assert.ok(w.fixCheckouts.calls.includes("preserve"));
+      assert.deepEqual(w.runs.started, [], "no run to give back");
+      assert.deepEqual(w.budget.reserved, [], "and no budget");
     });
   }
+  await t.test("people are told in the summary, once, and not about Hail's own entry", async () => {
+    const said = /took this pull request out of the merge queue to work on it\./u;
+    const theirs = await queued();
+    assert.equal((await run(theirs)).reason, "fix-pushed");
+    assert.equal(theirs.posted().filter((body) => said.test(body)).length, 1);
+    assert.equal(theirs.posted().length, 1, "no comment of its own");
+
+    const own = await queued();
+    const [id = ""] = own.deps.self(own.pr.repo.forgeId).accountIds;
+    own.host.editQueueEntry(own.pr, { enqueuedBy: { id, login: "hail-bot", isBot: true } });
+    assert.equal((await run(own)).reason, "fix-pushed");
+    assert.ok(!own.posted().some((body) => said.test(body)));
+  });
+  await t.test("a stop says it in its notice, any other end in one short comment", async () => {
+    const again =
+      /out of the merge queue to work on it; nothing was pushed, so it can be queued again\./u;
+    const stopped = await queued();
+    stopped.fixCheckouts.pushOutcome = { kind: "refused", violations: [] };
+    const [notice, ...more] = notices(await run(stopped));
+    assert.match(JSON.stringify(notice?.["what"]), again);
+    assert.deepEqual(more, []);
+    assert.deepEqual(stopped.posted(), []);
+
+    const moved = await queued();
+    moved.fixCheckouts.pushOutcome = { kind: "head-moved", remoteHead: "d".repeat(40) };
+    assert.equal((await run(moved)).reason, "head-moved");
+    assert.equal(moved.posted().length, 1);
+    assert.match(moved.posted()[0] ?? "", again);
+  });
+  await t.test("a job that failed after it left the queue: the next one says it", async () => {
+    const w = await queued();
+    w.fixCheckouts.pushOutcome = { kind: "unknown" };
+    await assert.rejects(run(w), TransientError);
+    assert.deepEqual(w.posted(), []);
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [] };
+    w.agents.script(fixed());
+    assert.match(JSON.stringify(notices(await run(w))[0]?.["what"]), /can be queued again/u);
+  });
+  await t.test("queued again before the push is refused: tried again, no notice", async () => {
+    const w = await ready();
+    w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
+    w.agents.script(fixed());
+    w.fixCheckouts.pushOutcome = () => {
+      w.host.setQueueState(w.pr, "queued");
+      return { kind: "remote-refused", because: "branch-rules" };
+    };
+    await assert.rejects(run(w), TransientError);
+    assert.deepEqual(w.posted(), []);
+  });
   await t.test("the repository changes hands after the dequeue: nothing is pushed", async () => {
     const w = await queued();
     const confirm = w.effects.confirm.bind(w.effects);

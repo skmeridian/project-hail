@@ -17,9 +17,9 @@ const SILENT: Logger = { event: () => undefined, child: () => SILENT };
 /** What the tool works with. */
 export interface LiveHost {
   readonly repo: RepoRef;
-  /** The adapter behind the write guard, composed as a worker composes it. Its writes are off. */
+  /** The adapter behind the write guard, composed as a worker composes it. It writes once the gate does. */
   readonly host: CodeHost;
-  /** For what the adapter has no call for. It carries the token that only reads. */
+  /** For what the adapter has no call for. */
   readonly api: GitHubApi;
 }
 
@@ -58,17 +58,25 @@ export async function buildHost(
     now: () => clock.now(),
   });
   const { fetch } = gate;
-  const forges = await composeForges(config, { secrets, fetch, clock, log: SILENT }, () => "off");
+  const forges = await composeForges(
+    config,
+    { secrets, fetch, clock, log: SILENT },
+    ({ slug: asked }) => (gate.writing() && asked === slug ? "live" : "off"),
+  );
   const tokens = createGitHubAppTokens({ fetch, clock, issuer: String(appId), privateKey: key });
-  const transport = new FetchTransport({
-    baseUrl: "https://api.github.com",
-    ...{ fetch, clock },
-    tokens: tokens.forUse("read"),
-    defaultHeaders: githubApiHeaders(),
-  });
+  const transport = (use: "read" | "write"): FetchTransport =>
+    new FetchTransport({
+      baseUrl: "https://api.github.com",
+      ...{ fetch, clock },
+      tokens: tokens.forUse(use),
+      defaultHeaders: githubApiHeaders(),
+    });
   return {
     repo: { forgeId: FORGE, slug },
     host: forges.get(FORGE),
-    api: new GitHubApi({ transport, now: () => clock.now() }),
+    api: new GitHubApi({
+      ...{ transport: transport("write"), readTransport: transport("read") },
+      now: () => clock.now(),
+    }),
   };
 }

@@ -292,6 +292,23 @@ describe("run.merge handler: the gate", () => {
       );
     });
 
+    it("is updated by the next step, which sees what the gate saw", async () => {
+      const s = scene(upToDate);
+      s.h.host.setMergeability(s.pr.ref, { conflicts: "none", hostVerdict: "blocked" });
+      s.h.host.setBehindBase(s.pr.ref, true);
+      const { sync } = s.h.agent;
+      sync.onPushed = (head) => {
+        s.h.host.pushHead(s.pr.ref, head);
+      };
+      const [update, ...others] = (await s.run()).queued;
+      assert.deepEqual([update?.kind, others], ["run.update-branch", []]);
+      assert.ok(update);
+      const { job } = await s.h.run(again(update, s.key));
+      assert.equal(job.outcome?.reason, "branch-updated");
+      assert.deepEqual(sync.calls, [`acquire:${s.pr.headSha}`, "mergeBase", "push:send"]);
+      assert.deepEqual(looks(s), [s.pr.headSha, s.pr.headSha]);
+    });
+
     it("waits when the code host does not say", async () => {
       const s = scene(upToDate);
       s.h.host.fail("prs.behindBase", "forbidden");

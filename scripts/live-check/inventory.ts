@@ -5,16 +5,45 @@ import {
   at,
   isRecord,
   optInt,
+  optString,
   reqArray,
   reqBool,
   reqInt,
   reqString,
 } from "../../src/forge/github/json.js";
 import type { RepoRef } from "../../src/forge/types.js";
-import { MARKER_PATH, RULES_BRANCH } from "./safety.js";
+import { MARKER_PATH, OWN_PREFIX, RULES_BRANCH } from "./safety.js";
 import type { FoundItem, Inventory } from "./safety.js";
 
 const WHAT = "GitHub response";
+
+/** What the safety rules look at in an issue, a pull request or a comment. A comment has no title. */
+export const foundItem = (item: unknown): FoundItem => ({
+  title: optString(item, "title", WHAT) ?? "",
+  isPullRequest: isRecord(at(item, "pull_request")),
+  appId: optInt(item, "performed_via_github_app.id", WHAT) ?? null,
+  openerId: optInt(item, "user.id", WHAT) ?? null,
+});
+
+/**
+ * Whether the last commit of a branch is the tool's: the code host names the
+ * App's account as its author, or it is the default branch's own last commit,
+ * so that the branch holds nothing of its own (a set-up that broke off).
+ *
+ * It guards against a person's branch under the tool's prefix, not against
+ * somebody who forges an author.
+ */
+export async function isOwnTip(
+  api: GitHubApi,
+  repo: RepoRef,
+  tip: string,
+  { defaultTip, selfId }: { readonly defaultTip: string | null; readonly selfId: number | null },
+): Promise<boolean> {
+  if (tip === defaultTip) return true;
+  if (selfId === null) return false;
+  const path = `${repoPath(repo)}/commits/${tip}`;
+  return optInt(await api.json({ method: "GET", path, repo }), "author.id", WHAT) === selfId;
+}
 
 /**
  * Reads the inventory. `known` is told the id of the repository as soon as it
@@ -63,13 +92,18 @@ export async function readInventory(
 
   const all = { state: "all" } as const;
   // Pull requests are in this list too, each with the App that opened it.
-  const items = (await api.paginate({ ...get("/issues"), query: all })).map((item): FoundItem => ({
-    title: reqString(item, "title", WHAT),
-    isPullRequest: isRecord(at(item, "pull_request")),
-    appId: optInt(item, "performed_via_github_app.id", WHAT) ?? null,
-  }));
+  const items = (await api.paginate({ ...get("/issues"), query: all })).map(foundItem);
+  // Not `identity.whoami`: it names no repository, and an App's token is always for one.
+  const viewer = await api.graphql("query { viewer { databaseId } }", {}, { repo });
+  const selfId = optInt(viewer, "viewer.databaseId", WHAT) ?? null;
+  const defaultTip = branches.find(({ name }) => name === defaultBranch)?.tip ?? null;
+  let foreignTips = 0;
+  for (const { name, tip } of branches) {
+    if (!name.startsWith(OWN_PREFIX)) continue;
+    if (!(await isOwnTip(api, repo, tip, { defaultTip, selfId }))) foreignTips += 1;
+  }
   return {
-    ...{ id, defaultBranch, marker, items },
+    ...{ id, defaultBranch, marker, items, selfId, foreignTips },
     slug: reqString(facts, "full_name", WHAT),
     fork: reqBool(facts, "fork", WHAT),
     archived: reqBool(facts, "archived", WHAT),
