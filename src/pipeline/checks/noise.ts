@@ -53,7 +53,8 @@ export function failedToLoad(text: string): boolean {
  */
 export function failedOutsideCode(log: string | null): boolean {
   if (log === null) return false;
-  if (findFailingLine(log)?.test !== undefined || failedToLoad(log)) return false;
+  const said = findFailingLine(log);
+  if (said?.test !== undefined || said?.loadFailed === true || failedToLoad(log)) return false;
   if (RUNNER_LOST.some((pattern) => pattern.test(log))) return true;
   const steps = failedSteps(log);
   return (

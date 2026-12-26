@@ -185,6 +185,21 @@ describe("planJanitor: hosts", () => {
     ]);
   });
 
+  it("measures the silence of a host on the database's clock, whatever this host's own says", () => {
+    const theirs = row({ id: "10", host: "worker-b", owner: job("41") });
+    const seenThenPlanned = (lastSeenAt: Date, now: Date): unknown[] => [
+      ...planJanitor({
+        ...input({
+          resources: [theirs],
+          hosts: [{ host: "worker-b", lastSeenAt, diskBlocked: null }],
+        }),
+        now,
+      }).actions,
+    ];
+    assert.deepEqual(seenThenPlanned(ago(HOUR), ahead(30 * DAY)), [], "this clock is ahead");
+    assert.equal(seenThenPlanned(ago(8 * DAY), ago(30 * DAY)).length, 1, "this clock is behind");
+  });
+
   it("judges a host that never reported by its rows' last sign of life", () => {
     const stale = row({
       id: "10",
@@ -427,7 +442,7 @@ describe("planJanitor: orphan sweep", () => {
     assert.deepEqual(plan.actions, []);
   });
 
-  it("does not treat another host's row as covering a local path", () => {
+  it("keeps a path another host registered, and says so: both may share the volume", () => {
     const theirs = row({ id: "1", host: "worker-b", locator: path.join(WORK, "ws-x") });
     const plan = planJanitor(
       input({
@@ -436,7 +451,11 @@ describe("planJanitor: orphan sweep", () => {
         roots: [listing("work", [entry(path.join(WORK, "ws-x"))])],
       }),
     );
-    assert.deepEqual(removals(plan), ["ws-x:orphan"]);
+    assert.deepEqual(plan.actions, []);
+    assert.deepEqual(
+      plan.warnings.map((warning) => warning.code),
+      ["tracked-by-other-host"],
+    );
   });
 
   it("refuses to sweep a root without the marker file", () => {
@@ -509,8 +528,16 @@ describe("evaluateDisk", () => {
     assert.deepEqual([verdict.acceptAgentJobs, verdict.reason], [false, "max-disk"]);
   });
 
-  it("does not block on a measurement it does not have, or a limit that is off", () => {
-    assert.equal(evaluateDisk(null, null, limits).acceptAgentJobs, true);
+  it("blocks when free space is unknown, and says over budget first", () => {
+    assert.equal(evaluateDisk(null, null, limits).reason, "disk-unreadable");
+    assert.equal(evaluateDisk(null, 101, limits).reason, "max-disk");
+    assert.equal(evaluateDisk(disk(0), 101, limits).reason, "max-disk");
+  });
+
+  it("does not block on a use it does not know, or a limit that is off", () => {
+    assert.equal(evaluateDisk(disk(50), null, limits).acceptAgentJobs, true);
+    const off = { maxBytes: null, minFreeBytes: null };
+    assert.equal(evaluateDisk(null, null, off).acceptAgentJobs, true);
     assert.equal(
       evaluateDisk(disk(0), 10 ** 12, { maxBytes: null, minFreeBytes: null }).acceptAgentJobs,
       true,

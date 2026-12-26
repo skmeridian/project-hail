@@ -5,7 +5,8 @@ import type { MergeQueueEntry } from "../../forge/types.js";
 
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { recordFact, standingRow } from "./effect.js";
+import { liveKeyOf, recordFact, standingRow } from "./effect.js";
+import { MERGE_EFFECT, MERGE_READ_EFFECT } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue } from "./mergeRun.js";
 import type { MergeJob } from "./mergeRun.js";
 import type { StageOutcome } from "./stageKit.js";
@@ -95,6 +96,43 @@ export async function entryIdentity(
   } catch {
     return {};
   }
+}
+
+/**
+ * Settles a request to queue `head` that was never answered, when its entry
+ * is there now: the record then says that Hail made it, and every stop and
+ * hold treats it like any other entry of Hail's. Asked before those are
+ * looked at, because they take out only what is on record.
+ *
+ * Invariant: the entry must be Hail's by account and by id or time
+ * ({@link ownerOfEntry}), with the attempt as the time. Any other entry, none,
+ * or one that cannot be read leaves the attempt as it is; the merge settles it
+ * by reading and never asks twice.
+ */
+export async function claimUnanswered(
+  deps: Pick<HandlerDeps, "self" | "effects" | "metrics">,
+  scope: Scope,
+  threadKey: string,
+  head: string,
+): Promise<void> {
+  const queue = scope.host.mergeQueue;
+  if (queue === undefined) return;
+  const key = await liveKeyOf(deps, { threadKey, kind: MERGE_EFFECT, key: head });
+  const row = await deps.effects.get(threadKey, MERGE_EFFECT, key);
+  if (row?.state !== "attempted") return;
+  const entry = await queue.entry(scope.pr).catch(() => null);
+  if (entry === null) return;
+  const detail = { enqueuedAt: row.updatedAt.toISOString(), absent: 0 };
+  const own = deps.self(scope.repo.forgeId).accountIds;
+  if (ownerOfEntry(own, entry, { key: head, head, detail }) !== "hail") return;
+  await deps.effects.confirm(threadKey, MERGE_EFFECT, key, {
+    ...detail,
+    ...(entry.id === undefined ? {} : { entryId: entry.id }),
+    mode: "queue",
+    state: "requested",
+  });
+  await deps.effects.clearHead(threadKey, MERGE_READ_EFFECT, head);
+  deps.metrics.inc("hail_merges_total", { mode: "queue", result: "requested" });
 }
 
 /**

@@ -52,6 +52,8 @@ describe("commitMatchesHead", () => {
     [HEAD, HEAD, true],
     [HEAD.slice(0, 7), HEAD, true],
     [HEAD.slice(0, 12).toUpperCase(), HEAD, true],
+    ["ab".repeat(32), "ab".repeat(32), true],
+    ["ab".repeat(20), "ab".repeat(32), true],
     [HEAD.slice(0, 6), HEAD, false],
     [OLD.slice(0, 7), HEAD, false],
     [`${HEAD}0`, HEAD, false],
@@ -86,7 +88,7 @@ describe("compilePattern", () => {
 
 describe("scannable", () => {
   it("normalises CR and CRLF line ends and bounds the length", () => {
-    assert.equal(scannable("a\r\nb\rc\n"), "a\nb\nc\n");
+    assert.equal(scannable("a\r\nb\rc\u2028d\u2029e\n"), "a\nb\nc\nd\ne\n");
     assert.equal(scannable("x".repeat(70_000)).length, 65_536);
   });
 });

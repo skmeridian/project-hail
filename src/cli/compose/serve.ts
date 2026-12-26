@@ -1,18 +1,24 @@
+import type { ConfigOrigin } from "../../config/load.js";
 import type { HailConfig } from "../../config/types.js";
-import { ConfigError } from "../../config/errors.js";
-import type { Db } from "../../core/db.js";
+import type { Db, Queryable } from "../../core/db.js";
+import { isRepoIdKnown } from "../../core/repoNames.js";
 import { createGitHubWebhookSource } from "../../forge/github/index.js";
 import type { WebhookSource } from "../../forge/types.js";
-import { SecretError } from "../../secrets/index.js";
 import { createWebhookHandler } from "../../webhook/handler.js";
 import { createHealthMonitor } from "../../webhook/health.js";
 import { createWebhookServer } from "../../webhook/server.js";
 import type { ListenOptions } from "../../webhook/server.js";
+import type { WebhookDeps } from "../../webhook/types.js";
 import { composeLogging, requireServed } from "./base.js";
-import { forgesInUse } from "./forges.js";
+import { followConfig } from "./configNow.js";
+import type { ConfigNow } from "./configNow.js";
+import { forgesInUse, listedRepo } from "./forges.js";
+import { composeMetrics } from "./metrics.js";
+import type { ProcessMetrics } from "./metrics.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { ingestQueueOf, processedEventsOn } from "./scheduled.js";
+import { readSetting } from "./secrets.js";
 import type { ComposedSecrets } from "./secrets.js";
 
 /** The largest delivery that is read. The events Hail subscribes to are far smaller. */
@@ -21,21 +27,6 @@ const MAX_CONNECTIONS = 128;
 /** How long requests in flight may take to finish after a stop request. */
 const DRAIN_MS = 10_000;
 const PROBE = { intervalMs: 10_000, timeoutMs: 5_000 };
-
-/** Reads one webhook secret, and names the setting when that fails. */
-async function readSetting(
-  secrets: Pick<ComposedSecrets, "read">,
-  setting: string,
-  value: string,
-): Promise<string> {
-  try {
-    return await secrets.read(value);
-  } catch (error) {
-    // Both name a variable, a file or a declared secret, and never a value.
-    const known = error instanceof SecretError || error instanceof ConfigError;
-    throw new ComposeError(`${setting} cannot be read${known ? `: ${error.message}` : ""}`);
-  }
-}
 
 /**
  * The webhook source of every forge that a served repository lives on and
@@ -88,17 +79,40 @@ export async function composeWebhookSources(
   return sources;
 }
 
+/**
+ * Which repositories events are taken in for: those of the configuration,
+ * and one whose id has a thread already. That one was renamed, and the worker
+ * decides about its events.
+ *
+ * A repository that is not listed is looked up in the file as it is now,
+ * because the code host does not send a delivery again that was answered with
+ * success. When the file cannot be used, this throws and the delivery is
+ * refused: "not known" is not "not configured".
+ */
+export function servesRepo(current: ConfigNow, db: Queryable): WebhookDeps["serves"] {
+  return async (repo) => {
+    if (listedRepo(current.known(), repo) !== undefined) return true;
+    const config = await current.reread();
+    if (listedRepo(config, repo) !== undefined) return true;
+    if (repo.id === undefined) return false;
+    return isRepoIdKnown(db, repo.forgeId === config.default_forge ? "" : repo.forgeId, repo.id);
+  };
+}
+
 /** Listens until a stop request, then lets the requests in flight finish. */
 async function serveUntilStopped(
   {
     sources,
     db,
     log,
+    current,
+    reporting,
   }: Pick<ReturnType<typeof composeLogging>, "log"> & {
     readonly sources: ReadonlyMap<string, WebhookSource>;
     readonly db: Db;
+    readonly current: ConfigNow;
+    readonly reporting: ProcessMetrics;
   },
-  config: HailConfig,
   { clock, onStop }: Pick<HostRuntime, "clock" | "onStop">,
   listen: ListenOptions,
 ): Promise<void> {
@@ -107,8 +121,12 @@ async function serveUntilStopped(
     handle: createWebhookHandler({
       ...{ clock, log, maxBodyBytes: MAX_BODY_BYTES },
       sourceFor: (forgeId) => sources.get(forgeId),
-      store: ingestQueueOf(config, db),
+      serves: servesRepo(current, db),
+      store: ingestQueueOf(current.known(), db),
       processedEvents: processedEventsOn(db),
+      onDelivery: (forge, result) => {
+        reporting.metrics.inc("hail_webhook_deliveries_total", { forge, result });
+      },
     }),
     health: createHealthMonitor({
       ...{ ...PROBE, clock, log },
@@ -126,10 +144,13 @@ async function serveUntilStopped(
       const code = error instanceof Error && "code" in error ? String(error.code) : "unknown";
       throw new ComposeError(`cannot listen on the address given by --host and --port (${code})`);
     });
+    // After the webhook port is taken, so a wrong metrics port can never cost a delivery.
+    reporting.start(db);
     await stopped;
     await server.close(DRAIN_MS);
   } finally {
     removeStop();
+    await reporting.close();
   }
 }
 
@@ -139,22 +160,34 @@ async function serveUntilStopped(
  *
  * Invariant: it holds the webhook secrets and the database and nothing
  * else: no credential for a code host, no agent, no ownership lease and no
- * file. Any number of copies may run at once.
+ * file. Any number of copies may run at once. Metrics have a listener of
+ * their own and are never offered on the port that takes webhooks.
  *
  * @throws {ComposeError} when it cannot start; the message names settings, never a value.
  */
 export async function runServe(
   config: HailConfig,
   runtime: HostRuntime,
-  options: ListenOptions & { readonly schema?: string },
+  options: ListenOptions & {
+    readonly schema?: string;
+    readonly origin: ConfigOrigin;
+    readonly metricsPort?: number;
+  },
 ): Promise<void> {
   requireServed(config);
   const logging = composeLogging(config, runtime, options);
   const { log, secrets } = logging;
   const sources = await composeWebhookSources(config, secrets);
+  const current = followConfig(config, { origin: options.origin, files: runtime.files }, log);
+  const reporting = composeMetrics({
+    ...{ config, log, secrets, command: "serve", staysUp: true },
+    ...{ fetch: runtime.fetch, clock: runtime.clock },
+    ...(options.metricsPort === undefined ? {} : { port: options.metricsPort }),
+    configNow: () => current.known(),
+  });
   const db = await logging.openDb();
   try {
-    await serveUntilStopped({ sources, db, log }, config, runtime, options);
+    await serveUntilStopped({ sources, db, log, current, reporting }, runtime, options);
   } finally {
     await db.close().catch(() => undefined);
   }

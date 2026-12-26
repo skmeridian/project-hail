@@ -1,10 +1,16 @@
+import { isHostError } from "../../forge/types.js";
 import type { QueueRemovalReason } from "../../forge/types.js";
+import { failurePlaces, withPlace } from "../checks/annotations.js";
+import type { FailurePlace } from "../checks/annotations.js";
 import { findFailingLine } from "../checks/failingLine.js";
 import type { FailingLine } from "../checks/failingLine.js";
+import { plainLogText, redactLogText } from "../checks/failureText.js";
+import type { SecretLocator } from "../checks/failureText.js";
 import { failedOutsideCode } from "../checks/noise.js";
 import type { RerunCandidate } from "../merge/rerun.js";
 
 import { readCheckOutputs } from "./checkLogs.js";
+import type { FailingCheck } from "./fixPorts.js";
 import type { MergeRun } from "./mergeRun.js";
 
 /** A check that failed on the commit the queue tested, with what its output says. All text is untrusted. */
@@ -43,7 +49,9 @@ export const MAX_CHECKS_NAMED = 3;
 const MAX_NAME_CHARS = 60;
 const MAX_LINE_CHARS = 110;
 /** Room for what the checks printed. A notice field is cut at 1000 characters, and the ways out come last in it. */
-const MAX_DETAIL_CHARS = 300;
+const MAX_DETAIL_CHARS = 420;
+/** The same where the notice also says what became of a re-run. */
+export const DETAIL_CHARS_WITH_RERUN = 300;
 
 /** Untrusted text as one code span: it can neither end the span nor run on. */
 function code(text: string, maxChars: number): string {
@@ -53,12 +61,32 @@ function code(text: string, maxChars: number): string {
   return `\`${kept === "" ? "?" : kept}\``;
 }
 
+/** What failed, its error unless left out, and where, as far as each is known. */
+function describeLine(failure: FailingLine, withError: boolean): string {
+  const { test, file, line, loadFailed } = failure;
+  const error = withError ? failure.error : undefined;
+  const place = file === undefined || line === undefined ? file : `${file}:${String(line)}`;
+  const where = place === undefined ? "" : code(place, MAX_LINE_CHARS);
+  const why = error === undefined ? "" : code(error, MAX_LINE_CHARS);
+  if (loadFailed === true) {
+    const what = where === "" ? "a test file did not load" : `${where} did not load`;
+    return why === "" ? what : `${what}: ${why}`;
+  }
+  const what = [test === undefined ? "" : code(test, MAX_LINE_CHARS), why]
+    .filter((part) => part !== "")
+    .join(": ");
+  // A runner that names the file in the test's name has said it already.
+  const known = where === "" || (line === undefined && test?.startsWith(file ?? "") === true);
+  return known ? what : what === "" ? `at ${where}` : `${what} at ${where}`;
+}
+
 /** The first failed checks by name, each with its failed test and error while there is room. */
-function describe(failed: readonly FailedInQueue[]): string {
-  let room = MAX_DETAIL_CHARS;
+function describe(failed: readonly FailedInQueue[], maxChars: number): string {
+  let room = maxChars;
   const named = failed.slice(0, MAX_CHECKS_NAMED).map(({ name, line }) => {
-    const said = [line?.test, line?.error].filter((part) => part !== undefined);
-    const detail = said.map((part) => code(part, MAX_LINE_CHARS)).join(": ");
+    let detail = line === null ? "" : describeLine(line, true);
+    // Without room for all of it, the place is worth more than the error.
+    if (detail.length > room && line?.file !== undefined) detail = describeLine(line, false);
     if (detail === "" || detail.length > room) return code(name, MAX_NAME_CHARS);
     room -= detail.length;
     return `${code(name, MAX_NAME_CHARS)} (${detail})`;
@@ -75,7 +103,10 @@ function describe(failed: readonly FailedInQueue[]): string {
  * test several pull requests together, a failed check is never called the
  * fault of this one.
  */
-export function evictionText({ reason, failed }: EvictionFacts): string {
+export function evictionText(
+  { reason, failed }: EvictionFacts,
+  maxChars = MAX_DETAIL_CHARS,
+): string {
   const opening = "The merge queue removed the pull request";
   if (reason === "conflict") return `${opening} because of a merge conflict.`;
   if (reason === "manual") return `${opening} because somebody took it out.`;
@@ -93,14 +124,34 @@ export function evictionText({ reason, failed }: EvictionFacts): string {
     return `${opening}${cause}. No check is reported as failed on the commit it tested.`;
   }
   return (
-    `${opening}${cause}. Failed on the commit it tested: ${describe(failed)}. ` +
+    `${opening}${cause}. Failed on the commit it tested: ${describe(failed, maxChars)}. ` +
     "That commit can hold other pull requests too, so the cause may be in one of them."
   );
 }
 
-/** What a check printed, without the header lines Hail's readers add. */
-function withoutHeaders(output: string | null): string | null {
-  return output?.replace(/^=== job .*$/gmu, "") ?? null;
+/** The failed test or error in the output of a check, without the header lines Hail's readers add. */
+function lineOf(output: string | null): FailingLine | null {
+  if (output === null) return null;
+  return findFailingLine(output.replace(/^=== job .*$/gmu, ""));
+}
+
+/** Where the check itself says that it failed; empty when it says nothing or cannot be read. */
+async function readPlaces(
+  { ctx, scope }: MergeRun,
+  { annotationsId }: FailingCheck,
+  locate: SecretLocator,
+): Promise<readonly FailurePlace[]> {
+  const { checks } = scope.host;
+  if (annotationsId === undefined || checks.annotations === undefined) return [];
+  try {
+    const found = await checks.annotations(scope.repo, annotationsId, ctx.signal);
+    return failurePlaces(found, (text) => redactLogText(plainLogText(text), locate));
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    const reason = isHostError(error) ? error.kind : "failed";
+    ctx.log.event("merge.queue-annotations-unavailable", { reason });
+    return [];
+  }
 }
 
 async function readFailed(
@@ -127,18 +178,22 @@ async function readFailed(
           settings,
           maxBytes: OUTPUT_BYTES * read.length,
         });
-  return {
-    running,
-    failed: failed.map((check, index) => {
-      const output = withoutHeaders(outputs[index]?.text ?? null);
-      return {
-        name: check.name,
-        line: output === null ? null : findFailingLine(output),
-        outsideCode: index < MAX_CHECKS_READ && failedOutsideCode(outputs[index]?.job ?? null),
-        ...(check.pipelineId === undefined ? {} : { pipelineId: check.pipelineId }),
-      };
-    }),
-  };
+  const failures: QueueFailure[] = [];
+  for (const [index, check] of failed.entries()) {
+    const noise = index < MAX_CHECKS_READ && failedOutsideCode(outputs[index]?.job ?? null);
+    const places =
+      settings === undefined || (index >= MAX_CHECKS_NAMED && !noise)
+        ? []
+        : await readPlaces(run, check, settings.locateSecrets);
+    failures.push({
+      name: check.name,
+      line: withPlace(lineOf(outputs[index]?.text ?? null), places),
+      // A check that names a file of the repository failed because of the code.
+      outsideCode: noise && places.length === 0,
+      ...(check.pipelineId === undefined ? {} : { pipelineId: check.pipelineId }),
+    });
+  }
+  return { running, failed: failures };
 }
 
 /**

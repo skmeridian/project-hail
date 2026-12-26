@@ -1,0 +1,1 @@
+Fixed: a closed pull request no longer ends in the error "no handler is implemented for job kind run.cleanup-workspace". That job is gone; the cleaning pass of each host removes what a crashed worker left.

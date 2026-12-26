@@ -1,5 +1,5 @@
 import type { Actor, ConsentGrant, ConsentMode } from "../../forge/types.js";
-import type { IsoTime, PullRequest } from "../../forge/types.js";
+import type { IsoTime, PullRequest, RepoRef } from "../../forge/types.js";
 import type { ConsentState, Readable } from "../types.js";
 import { readable, unreadable } from "../types.js";
 
@@ -83,8 +83,8 @@ export interface CommandConsentEntry {
  * Invariant: only the newest refresh may write. `markStale` opens a new
  * generation and `set` applies only under the current one, so a slow refresh
  * cannot put back an older `on` after a newer one found `off`. The comment's
- * time could not decide this: editing the newest command out of a comment
- * legitimately brings an older one back.
+ * time could not decide this: a trusted person who edits the newest command out
+ * of a comment legitimately brings an older one back.
  */
 export interface CommandConsentStore {
   /** The entry for a thread; `{ record: null, stale: false }` when nothing is stored. */
@@ -149,6 +149,46 @@ export interface ConsentContext {
    * the bot's own account never opts a pull request in.
    */
   mayOptIn?(actor: IdentifiedActor): boolean;
+}
+
+/**
+ * Asks the forge whether the account may opt in by its role in the
+ * repository. Supplied only when the operator switched that on.
+ *
+ * Invariant: a failed read throws. It is never "no" and never "yes".
+ */
+export type OptInByRole = (repo: RepoRef, actor: IdentifiedActor) => Promise<boolean>;
+
+/**
+ * Whether the account may opt a pull request in without asking the forge:
+ * identified by id, not the bot, and allowed by the installation's own list.
+ */
+export function mayOptIn(ctx: ConsentContext, actor: Actor | null | undefined): boolean {
+  const known = identified(actor);
+  if (known === null || isSelfAccount(ctx, known)) return false;
+  return ctx.mayOptIn === undefined ? ctx.isTrustedAuthor(known) : ctx.mayOptIn(known);
+}
+
+/**
+ * The context in which `actor` may opt in as well, when its role in the
+ * repository says so; otherwise the context as it was. The author allowlist
+ * is not touched: a role lets nobody's own pull request in.
+ *
+ * Invariant: the forge is asked only about an identified account that is not
+ * the bot and may not opt in already.
+ *
+ * @throws what the lookup throws.
+ */
+export async function withOptInByRole<T extends ConsentContext>(
+  ctx: T,
+  byRole: OptInByRole | undefined,
+  repo: RepoRef,
+  actor: Actor | null | undefined,
+): Promise<T> {
+  const known = identified(actor);
+  if (byRole === undefined || known === null || isSelfAccount(ctx, known)) return ctx;
+  if (mayOptIn(ctx, known) || !(await byRole(repo, known))) return ctx;
+  return { ...ctx, mayOptIn: (other) => other.id === known.id || mayOptIn(ctx, other) };
 }
 
 /** The actor with its stable id, or null when the forge reported none (or a blank one). */

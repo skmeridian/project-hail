@@ -1,3 +1,4 @@
+import { TransientError } from "../../core/types.js";
 import type { HoldRecord } from "../../core/types.js";
 import type { Comment, PullRequest } from "../../forge/types.js";
 import { wordsAfterTag } from "../../util/tags.js";
@@ -17,6 +18,9 @@ import { recordFact, standingRow } from "./effect.js";
 
 /** Effect kind: a time of the code host at which the pull request was at a head. Key and head = the commit, detail `{ at }`. */
 export const HEAD_AT_EFFECT = "head-at";
+/** Effect kind: when the newest `unhold` that was handled and allowed was written. One row per thread, detail `{ at }`. */
+export const UNHOLD_AT_EFFECT = "unhold-at";
+const NEWEST = "newest";
 /** Shortest commit name a command may give, as in `bot:approve 1a2b3c4`. */
 export const MIN_COMMIT_CHARS = 7;
 
@@ -43,12 +47,37 @@ export function writtenAt(
  * moves there: a head that comes back after another one starts anew, and a
  * crash in between can only lose the record, never keep an old one.
  */
-export async function forgetHead(
-  deps: HandlerDeps,
-  threadKey: string,
-  head: string,
-): Promise<void> {
+async function forgetHead(deps: HandlerDeps, threadKey: string, head: string): Promise<void> {
   await deps.effects.clearHead(threadKey, HEAD_AT_EFFECT, head);
+}
+
+/**
+ * Moves the thread to the head of `pr` and records since when it is there.
+ * `recorded` is the head the thread has now, null before the first one.
+ * `allowed` re-reads consent before each write. Returns whether the head is new.
+ *
+ * Invariant: throws when somebody else moved the thread in between.
+ */
+export async function arriveAtHead(
+  deps: HandlerDeps,
+  scope: Pick<Scope, "host" | "repo">,
+  threadKey: string,
+  recorded: string | null,
+  pr: Pick<PullRequest, "headSha" | "updatedAt">,
+  allowed: () => Promise<void>,
+): Promise<boolean> {
+  const head = pr.headSha;
+  const moved = recorded !== head;
+  if (moved) {
+    await allowed();
+    await forgetHead(deps, threadKey, head);
+    if (!(await deps.threads.setHead(threadKey, head, recorded))) {
+      throw new TransientError("the recorded head changed meanwhile");
+    }
+  }
+  // A command given later can then be placed after this head.
+  await noteHead(deps, scope, threadKey, pr, allowed);
+  return moved;
 }
 
 /**
@@ -60,7 +89,7 @@ export async function forgetHead(
  *   pushed after that time is another head.
  * - The first time stands while the head stays.
  */
-export async function noteHead(
+async function noteHead(
   deps: HandlerDeps,
   scope: Pick<Scope, "host" | "repo">,
   threadKey: string,
@@ -111,6 +140,45 @@ export function namesHead(named: readonly string[], head: string): boolean {
   return named.every(
     (commit) => commit.length >= MIN_COMMIT_CHARS && head.toLowerCase().startsWith(commit),
   );
+}
+
+/** When the newest allowed `unhold` of a thread was written; null when there was none. */
+async function newestUnhold(
+  deps: Pick<HandlerDeps, "effects">,
+  threadKey: string,
+): Promise<number | null> {
+  const at = (await deps.effects.get(threadKey, UNHOLD_AT_EFFECT, NEWEST))?.detail?.["at"];
+  return typeof at === "string" ? timeOf(at) : null;
+}
+
+/**
+ * Remembers an `unhold` that was allowed, by when it was written. An older one
+ * than the one known changes nothing, nor does one without a time.
+ */
+export async function noteUnhold(
+  deps: Pick<HandlerDeps, "effects">,
+  threadKey: string,
+  comment: Comment,
+): Promise<void> {
+  const written = writtenAt(comment);
+  const known = await newestUnhold(deps, threadKey);
+  if (written === null || (known !== null && known >= written.getTime())) return;
+  await deps.effects.confirm(threadKey, UNHOLD_AT_EFFECT, NEWEST, { at: written.toISOString() });
+}
+
+/**
+ * Whether the hold that `comment` asks for was over before Hail recorded it:
+ * an allowed `unhold` is newer. False when a time is not known or both are
+ * equal, so the hold counts then.
+ */
+export async function liftedAlready(
+  deps: Pick<HandlerDeps, "effects">,
+  threadKey: string,
+  comment: Comment,
+): Promise<boolean> {
+  const written = writtenAt(comment);
+  const lifted = await newestUnhold(deps, threadKey);
+  return written !== null && lifted !== null && written.getTime() < lifted;
 }
 
 /**

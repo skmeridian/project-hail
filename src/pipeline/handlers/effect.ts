@@ -10,6 +10,7 @@ import {
   LIVE_KEY_SUFFIX,
   onceWhenLive,
   SHADOW_EFFECT_FLAG,
+  shadowText,
   writeModeOf,
 } from "../../forge/writeGuard.js";
 import type { CodeHost, RepoRef } from "../../forge/types.js";
@@ -24,6 +25,8 @@ export interface EffectKey {
   readonly key: string;
   /** The head the effect is about, so a trusted retry can clear it for that head. */
   readonly head?: string;
+  /** The whole text the write sends. Kept on the row only when shadow mode holds the write back. */
+  readonly text?: string;
 }
 
 /**
@@ -123,6 +126,8 @@ export async function effect<T>(
   if (result.state === "attempted" && probe === undefined) throw new EffectUnsettledError(key.kind);
   throw new TransientError(`effect ${key.kind} is ${result.state ?? "pending"}; settling later`);
 }
+
+export { shadowText };
 
 /** The flag on an effect row that was recorded in shadow mode: the write guard's, so there is one rule. */
 export const SHADOW_FLAG = SHADOW_EFFECT_FLAG;
@@ -285,7 +290,10 @@ export async function recordFact(
 
 /**
  * Puts `detail` on an effect that `effect()` just settled, under the key that
- * stands in the current mode, flagged in shadow mode.
+ * stands in the current mode.
+ *
+ * Invariant: the flag stays as `effect()` left it. In shadow mode that may
+ * have settled a write that was sent for real before the mode changed.
  */
 export async function describeEffect(
   deps: HandlerDeps,
@@ -295,6 +303,8 @@ export async function describeEffect(
 ): Promise<void> {
   const shadow = writeModeOf(target.host, target.repo) === "shadow";
   const effectKey = shadow ? key.key : await liveKeyOf(deps, key);
-  const stored = shadow ? { ...detail, [SHADOW_FLAG]: true } : detail;
+  const row = await deps.effects.get(key.threadKey, key.kind, effectKey);
+  const sent = !shadow || (row?.state === "confirmed" && !isShadowRow(row));
+  const stored = sent ? detail : { ...detail, [SHADOW_FLAG]: true };
   await deps.effects.confirm(key.threadKey, key.kind, effectKey, stored);
 }

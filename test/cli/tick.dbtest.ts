@@ -13,7 +13,7 @@ import { memoryFetch, testContext } from "./support.js";
 
 // `hail tick` as a command, on the real queue and the real tables.
 
-const config = (polling: boolean): string => `
+const config = (polling: boolean, more = ""): string => `
 version: 1
 secrets:
   bot: env:HAIL_BOT_CREDENTIAL
@@ -35,7 +35,7 @@ repos:
   octo-org/widgets: { mode: shadow }
 cleanup: { batch_size: 10 }
 retention: { deliveries: 7d }
-`;
+${more}`;
 
 describe("hail tick against Postgres", () => {
   let scratch: TestDb;
@@ -49,7 +49,7 @@ describe("hail tick against Postgres", () => {
     await scratch.db.query("TRUNCATE job, delivery, thread, effect CASCADE");
   });
 
-  const tick = async (polling = false) => {
+  const tick = async (polling = false, more = "") => {
     const { fetch, seen } = memoryFetch();
     const { context, out, err } = testContext({
       env: {
@@ -57,7 +57,7 @@ describe("hail tick against Postgres", () => {
         HAIL_HOOK_VALUE: "invented-hook-value",
         HAIL_DATABASE_URL: testDatabaseUrl(),
       },
-      files: new FakeConfigFiles({ "hail.yaml": config(polling) }),
+      files: new FakeConfigFiles({ "hail.yaml": config(polling, more) }),
       clock: systemClock,
       connectDb,
       readMigrations: () => readMigrations(),
@@ -153,9 +153,32 @@ describe("hail tick against Postgres", () => {
     }
   });
 
+  it("sends its metrics once before it ends, and a receiver that refuses does not fail it", async () => {
+    await scratch.db.query(
+      `INSERT INTO job (kind, dedupe_key, thread_key, state)
+       VALUES ('comment', 'd', 'octo-org/widgets#1', 'queued')`,
+    );
+    const { code, seen, events } = await tick(
+      false,
+      "observability: { metrics: { exporter: otlp, endpoint: 'https://collector.example.test' } }\n",
+    );
+    assert.equal(code, EXIT_OK);
+    const [push, ...others] = seen;
+    assert.deepEqual(others, []);
+    assert.equal(push?.url, "https://collector.example.test/v1/metrics");
+    assert.match(push.body ?? "", /"hail_queue_depth"/u);
+    assert.match(push.body ?? "", /"hail\.command","value":\{"stringValue":"tick"\}/u);
+    // The network of this test answers 404 to everything it does not know.
+    const failed = events.filter(({ event }) => event === "otlp.export.failed");
+    assert.deepEqual(
+      failed.map(({ status }) => status),
+      [404],
+    );
+  });
+
   it("polls as well where a forge has polling enabled, and never writes there", async () => {
     const { seen, events } = await tick(true);
-    const about = events.filter(({ task }) => task === "ingest.poll");
+    const about = events.filter(({ task }) => task === "ingest.poll:main");
     assert.ok(about.length > 0, "the polling task ran");
     assert.ok(seen.length > 0);
     assert.deepEqual(

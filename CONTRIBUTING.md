@@ -64,7 +64,7 @@ Never commit real names, logins, e-mail addresses, tokens, private repository na
 5. Update the documentation the change makes untrue, and for a user-visible change add a fragment in [`changelog.d/`](changelog.d/README.md): one small file named `<short-slug>.md` whose first line starts with the category, for example `Added: ...`. Do not edit [CHANGELOG.md](CHANGELOG.md) directly; CI refuses it, and fragments are folded in with `pnpm changelog:collect`.
 6. Fill in the pull request checklist, including the CLA checkbox.
 
-`main` accepts changes only through pull requests with a green `ci` check.
+`main` accepts changes only through pull requests with green `ci` and `dependency-review` checks. If you are not a member of this repository, your workflows wait for a maintainer's approval. Until then the checks are shown as pending; [docs/supply-chain.md](docs/supply-chain.md#what-an-outside-contributor-sees) says more.
 
 ## Raising a verification level
 

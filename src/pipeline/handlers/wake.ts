@@ -3,11 +3,12 @@ import type { HandlerContext, Job, JobKind, NewJob } from "../../core/types.js";
 import { prRefFromThreadKey, repoRefFromKey } from "../../forge/types.js";
 import type { Comment } from "../../forge/types.js";
 
-import { ignore, ownership, ownershipLost } from "./common.js";
+import { carries, coverageOf, WORK_KINDS } from "./carried.js";
+import { ignore, ownership, ownershipLost, readPr } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import type { HandlerFactory } from "./registry.js";
-import { routeHandler, WORK_KINDS } from "./route.js";
+import { routeHandler, routeOpen } from "./route.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Log event of a check event about a commit, with the number of pull requests it was handed to. */
@@ -86,6 +87,40 @@ export const checksHandler: HandlerFactory = (deps) => {
     };
   };
 };
+
+/**
+ * The next step of an opted-in pull request that nothing carries, after a
+ * comment job that found consent standing. Under consent by command a comment
+ * can give consent back without being a command: a trusted person edits an
+ * `off` out, or an `on` in again whose first run is on record. The withdrawal
+ * ended everything, so nobody else would start the loop.
+ *
+ * Invariants:
+ * - `planned` is what the comment job itself leaves. When that carries the
+ *   thread, or anything else does, nothing is planned, so no step runs twice.
+ * - A closed opt-in is a new one, whatever carries the thread, as in the router.
+ * - Asks the code host only when there is something to start, or while no head
+ *   is on record. The router plans the step, and reads consent before each change.
+ * - `reopened`: the job itself opened a closed opt-in. It is as new as a closed one.
+ */
+export async function startUncarried(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  scope: Scope,
+  { threadKey, reopened }: { readonly threadKey: string; readonly reopened: boolean },
+  planned: readonly NewJob[],
+): Promise<readonly NewJob[]> {
+  if (planned.some(carries)) return [];
+  const optedIn = !reopened && (await deps.optIns.get(threadKey)) !== null;
+  const head = (await deps.threads.get(threadKey))?.headSha ?? null;
+  if (optedIn && head !== null) {
+    const state = await coverageOf(deps, scope, ctx.job, { threadKey, head }, []);
+    if (state !== "uncovered") return [];
+  }
+  const pr = await readPr(scope);
+  if (pr?.state !== "open") return [];
+  return (await routeOpen(deps, ctx, scope, pr, reopened)).followUps ?? [];
+}
 
 /**
  * How long after a comment the step that waits for one looks. Everything

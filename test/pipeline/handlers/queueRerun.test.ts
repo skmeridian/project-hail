@@ -102,6 +102,23 @@ describe("an eviction whose checks failed outside the code", () => {
     assert.equal(enqueued.length, 1, "never put back by itself");
   });
 
+  it("takes a failure that the check attaches to a file for one of the code", async () => {
+    const s = await dropped();
+    const failed = [{ name: "unit", pipelineId: "77", annotationsId: "5" }];
+    Object.assign(s.h.stage.facts, {
+      queueChecks: () => Promise.resolve({ running: false, failed }),
+    });
+    const { repo } = s.pr.ref;
+    s.h.host.setAnnotations(repo, "5", [
+      { path: ".github", line: 1, level: "failure", message: "exit code 1" },
+      { path: "src/widgets/a.ts", line: 9, level: "failure", message: "No total" },
+    ]);
+    const { notices } = await s.look();
+    assert.equal(s.sent(), 0);
+    assert.match(notices[0] ?? "", /at `src\/widgets\/a\.ts:9`/u);
+    assert.doesNotMatch(notices[0] ?? "", /problem of the network/u);
+  });
+
   it("stops at the limit of rounds", async () => {
     const s = await dropped(NOISE, 2);
     for (let n = 0; n < 2; n += 1) {

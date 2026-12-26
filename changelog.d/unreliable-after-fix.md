@@ -1,0 +1,1 @@
+Added: when Hail compares the tests of a failed command (`report` in `checks.commands`), the summary of the fix names each test that failed once and passed once with the fix and did not fail without it, because the fix may have made it unreliable. It still does not hold the fix back.

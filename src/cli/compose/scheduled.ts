@@ -1,9 +1,11 @@
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
+import { createTryAdvisoryLock } from "../../core/advisoryLock.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import { ownershipWriteFence } from "../../core/ownershipFence.js";
 import { createProcessedEventStore } from "../../core/processedEventsPg.js";
 import { PgJobStore } from "../../core/queue.js";
+import { agreementName, heldRepoId } from "../../core/repoAgreements.js";
 import { retentionRules } from "../../core/retention.js";
 import { retentionTask } from "../../core/retentionTask.js";
 import { reapStaleLeasesTask, runTick } from "../../core/tick.js";
@@ -15,6 +17,7 @@ import type { RepoRef } from "../../forge/types.js";
 import {
   PgPollCursorStore,
   UNSEEN_AFTER_SECONDS,
+  POLL_TASK_ID,
   createPollTask,
   createUnseenTask,
   takeUnseen,
@@ -25,8 +28,10 @@ import { composeBase, requireServed } from "./base.js";
 import type { ProcessBase } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
 import { toQueueLimits, toRetentionDays } from "./host.js";
+import { composeMetrics } from "./metrics.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
+import { requestReserve } from "./requestReserve.js";
 
 /** The processed-event record on the core database type; the store's own type is wider, its values are text and dates. */
 export function processedEventsOn(db: Db): ProcessedEventStore {
@@ -48,7 +53,7 @@ export function polledRepos(config: HailConfig): RepoRef[] {
 }
 
 /** What scheduled work stands on. */
-type TaskBase = Pick<ProcessBase, "db" | "forges">;
+type TaskBase = Pick<ProcessBase, "db" | "forges" | "log">;
 
 /** The queue of a process that runs no handler: it ingests and reaps, and any other write is refused. */
 export function ingestQueueOf(config: HailConfig, db: Db): PgJobStore {
@@ -99,23 +104,55 @@ export function unseenTaskOf(config: HailConfig, { forges, db }: TaskBase): Tick
 }
 
 /**
- * Polling ingest over the composed code hosts and the Postgres queue.
+ * The right to poll a repository, held as a lock in Postgres, so that every
+ * process that polls shares it. The schema is part of the key: two
+ * installations in one database do not wait for each other.
+ */
+function pollClaimOn(db: Db): (repoKey: string) => Promise<(() => Promise<void>) | null> {
+  const lock = createTryAdvisoryLock(db);
+  return async (repoKey) => {
+    const { rows } = await db.query<{ schema: string }>("SELECT current_schema() AS schema");
+    return lock(`poll:${rows[0]?.schema ?? ""}:${repoKey}`);
+  };
+}
+
+/**
+ * Polling ingest over the composed code hosts and the Postgres queue: one
+ * task for each forge that is polled, due every `forges.*.polling.interval`.
  *
  * Invariant: it only reads the forge, and only records deliveries and
  * enqueues jobs. It decides nothing, so it needs no ownership lease: two
  * hosts polling at once record each delivery once.
  */
-export function pollTaskOf(config: HailConfig, { forges, db }: TaskBase): TickTask {
+export function pollTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] {
+  const polled = polledRepos(config);
+  return Object.entries(config.forges).flatMap(([forgeId, { polling }]) => {
+    const repos = polled.filter((repo) => repo.forgeId === forgeId);
+    if (repos.length === 0) return [];
+    const task = { ...pollTaskOf(repos, config, base), id: `${POLL_TASK_ID}:${forgeId}` };
+    return [{ task, everyMs: parseDuration(polling.interval) }];
+  });
+}
+
+function pollTaskOf(
+  repos: readonly RepoRef[],
+  config: HailConfig,
+  { forges, db, log }: TaskBase,
+): TickTask {
+  const reserve = requestReserve(config, forges, log);
   // Polling only ingests, which needs no lease; any other write from here is refused.
   const readOnly = ownershipWriteFence(() => null);
   return createPollTask({
-    repos: () => polledRepos(config),
+    repos: () => repos,
     sourceFor: (forgeId) => {
       const host = forges.get(forgeId);
       const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
       const stableId = host.repo.stableId?.bind(host.repo);
       return {
-        listPrs: (repo, filter) => host.prs.list(repo, filter),
+        listPrs: async (repo, filter) => {
+          await reserve.beforePoll(repo);
+          return host.prs.list(repo, filter);
+        },
         getPr: (pr) => host.prs.get(pr),
         listComments: (target, options) => host.comments.list(target, options),
         listReviews: (pr) => host.reviews.list(pr),
@@ -135,6 +172,8 @@ export function pollTaskOf(config: HailConfig, { forges, db }: TaskBase): TickTa
     jobs: ingestQueueOf(config, db),
     processedEvents: processedEventsOn(db),
     defaultForgeId: forges.defaultForgeId,
+    claimRepo: pollClaimOn(db),
+    heldId: (repo) => heldRepoId(db, agreementName(repo)),
   });
 }
 
@@ -156,7 +195,8 @@ export async function runPollOnce(
     );
   }
   const base = await composeBase(config, runtime, options);
-  return runTasks(config, base, runtime, [pollTaskOf(config, base), ...queueTasksOf(config, base)]);
+  const polls = pollTasksOf(config, base).map(({ task }) => task);
+  return runTasks("poll", config, base, runtime, [...polls, ...queueTasksOf(config, base)]);
 }
 
 /**
@@ -175,8 +215,8 @@ export async function runScheduled(
   options: { readonly schema?: string } = {},
 ): Promise<TickReport> {
   const base = await composeBase(config, runtime, options);
-  return runTasks(config, base, runtime, [
-    ...(polledRepos(config).length === 0 ? [] : [pollTaskOf(config, base)]),
+  return runTasks("tick", config, base, runtime, [
+    ...pollTasksOf(config, base).map(({ task }) => task),
     ...queueTasksOf(config, base),
     unseenTaskOf(config, base),
     retentionTaskOf(config, base),
@@ -190,12 +230,8 @@ const HOUR_MS = 60 * 60_000;
  * worker takes back stale jobs on its own, more often than this.
  */
 export function dueTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] {
-  const polled = polledRepos(config).map(({ forgeId }) => config.forges[forgeId]?.polling.interval);
-  const intervals = polled.flatMap((every) => (every === undefined ? [] : [parseDuration(every)]));
   return [
-    ...(intervals.length === 0
-      ? []
-      : [{ task: pollTaskOf(config, base), everyMs: Math.min(...intervals) }]),
+    ...pollTasksOf(config, base),
     { task: unseenTaskOf(config, base), everyMs: HOUR_MS },
     { task: retentionTaskOf(config, base), everyMs: HOUR_MS },
   ];
@@ -211,8 +247,9 @@ export function allDone(report: TickReport): boolean {
   return report.ok && report.tasks.every((task) => (task.counts?.["failed"] ?? 0) === 0);
 }
 
-/** Runs tasks once in order and closes the database. A stop request ends the run before the next task or repository. */
+/** Runs tasks once in order, sends the metrics and closes the database. A stop request ends the run before the next task or repository. */
 async function runTasks(
+  command: "poll" | "tick",
   config: HailConfig,
   base: ProcessBase,
   runtime: HostRuntime,
@@ -222,7 +259,12 @@ async function runTasks(
   const removeStop = runtime.onStop(() => {
     stop.abort();
   });
+  const reporting = composeMetrics({
+    ...{ config, command, staysUp: false, log: base.log },
+    ...{ fetch: runtime.fetch, clock: runtime.clock, secrets: { read: base.readSecret } },
+  });
   try {
+    reporting.start(base.db);
     // So that no worker begins the same work again right after a timer did it.
     await scheduleOf(config, base.db).record(tasks.map(({ id }) => id));
     return await runTick(tasks, {
@@ -233,6 +275,7 @@ async function runTasks(
     });
   } finally {
     removeStop();
+    await reporting.close();
     await base.db.close().catch(() => undefined);
   }
 }

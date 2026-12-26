@@ -1,6 +1,7 @@
 # Project Hail: external review, quick setup. One person gives the second opinion.
 #
-# WORKS TODAY: this file loads, and `hail config check --strict` accepts it.
+# WORKS TODAY: this file loads, and `hail config check` has nothing against it but
+# the choice that `workspace` below leaves to you.
 # DOES NOT WORK YET: Hail is pre-alpha. The worker reads the reviewer in shadow
 # mode only: it posts nothing and merges nothing. See docs/status.md.
 #
@@ -40,6 +41,19 @@ reviewers:
     accounts:
       # The account id decides. The login is a note for readers.
       - { id: "1002", login: bob }
+
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
 
 defaults:
   trust:

@@ -29,13 +29,10 @@ agents:
     type: cli
     adapter: example-cli-a
     auth: { mode: subscription }
-    # Allow for long, quiet thinking.
-    idle_timeout: 20m
   beta:
     type: cli
     adapter: example-cli-b
     auth: { mode: subscription }
-    idle_timeout: 20m
 
 reviewers:
   second-opinion:
@@ -52,6 +49,19 @@ budgets:
 jobs:
   # Per worker. More agents do not help while conflicts set the pace.
   concurrency: 4
+
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
 
 defaults:
   trust:
@@ -86,8 +96,6 @@ defaults:
   sync:
     # The queue already does this; requiring it too would update every branch after every merge.
     require_up_to_date: false
-    lockfiles:
-      - { path: pnpm-lock.yaml, regenerate: [pnpm, install, --lockfile-only] }
   checks:
     # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
     setup:
@@ -96,4 +104,4 @@ defaults:
       - { name: test, run: [pnpm, test] }
 
 repos:
-  octo-org/widgets: {}
+  octo-org/widgets: { mode: shadow }

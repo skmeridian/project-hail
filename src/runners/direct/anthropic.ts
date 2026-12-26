@@ -4,6 +4,7 @@ import { ProviderApiError, ProviderConnectionError, ProviderProtocolError } from
 import {
   callProvider,
   checkProviderOptions,
+  configuredHeaders,
   count,
   DEFAULT_MAX_REPLY_CHARS,
   guardStream,
@@ -46,7 +47,7 @@ const RESERVED = ["model", "messages", "tools", "stream", "system", "max_tokens"
 
 function headers(options: AnthropicOptions, apiKey: string | undefined) {
   return {
-    ...options.headers,
+    ...configuredHeaders(options),
     "content-type": "application/json",
     "anthropic-version": options.apiVersion ?? DEFAULT_ANTHROPIC_VERSION,
     ...(apiKey === undefined ? {} : { "x-api-key": apiKey }),

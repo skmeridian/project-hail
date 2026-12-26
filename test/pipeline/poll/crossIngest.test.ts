@@ -62,6 +62,7 @@ function rig() {
     secrets: [SECRET],
   });
   const handle = createWebhookHandler({
+    serves: () => true,
     sourceFor: (forgeId) => (forgeId === DEFAULT_FORGE ? github : undefined),
     store: queue,
     processedEvents,

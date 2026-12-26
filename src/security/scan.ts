@@ -1,8 +1,15 @@
 import type { AllowList } from "./allowList.js";
 import { isAllowed, pragmaRules } from "./allowList.js";
 import { parseUnifiedDiff } from "./diff.js";
+import type { NewFile } from "./diff.js";
 import { baseName, matchesPath, normalisePath } from "./pathMatch.js";
-import { ENV_FILE_RULE_ID, FORBIDDEN_FILE_RULE_ID, SECRET_RULES } from "./rules.js";
+import {
+  ENV_FILE_RULE_ID,
+  FORBIDDEN_FILE_RULE_ID,
+  SECRET_RULES,
+  UNSCANNED_LINE_RULE_ID,
+} from "./rules.js";
+import type { SecretRule } from "./rules.js";
 
 /**
  * Where a scanned line comes from. `added`: the change under scan introduces
@@ -18,7 +25,7 @@ export type LineOrigin = "added" | "existing";
  */
 export interface SecretFinding {
   readonly ruleId: string;
-  /** File path with forward slashes. */
+  /** File path with forward slashes, or {@link COMMIT_OBJECT_PATH} for a line of the commit itself. */
   readonly path: string;
   /** 1-based line number in the scanned version of the file. */
   readonly line: number;
@@ -53,9 +60,10 @@ export interface SecretScanResult {
   readonly incomplete?: true;
 }
 
-/** Lines are scanned in windows of this size so a huge line cannot make a pattern slow. */
-const WINDOW = 8192;
-const OVERLAP = 1024;
+/** Stands in place of a file for a hit in a commit's message, names, e-mail addresses or other headers. */
+export const COMMIT_OBJECT_PATH = "commit-message-or-header";
+/** Stands in place of a file whose name itself looks like a secret, so that the name is not repeated. */
+export const FILE_NAME_PATH = "name-of-a-new-file";
 
 const ENV_FILE = /^\.env(?:\..+)?$/u;
 const ENV_TEMPLATE = /\.(?:example|sample|template|dist|defaults)$/u;
@@ -74,33 +82,40 @@ function fileRule(path: string, policy: SecretScanPolicy): string | null {
   return forbidden ? FORBIDDEN_FILE_RULE_ID : null;
 }
 
-function windows(text: string): string[] {
-  if (text.length <= WINDOW) return [text];
-  const parts: string[] = [];
-  for (let at = 0; at < text.length; at += WINDOW - OVERLAP)
-    parts.push(text.slice(at, at + WINDOW));
-  return parts;
+/** True when the rule finds a secret in this line. */
+function matches(rule: SecretRule, text: string): boolean {
+  for (const match of text.matchAll(rule.pattern)) {
+    const value =
+      rule.groups.length === 0
+        ? match[0]
+        : rule.groups.map((group) => match[group]).find((one) => one !== undefined);
+    if (value === undefined || value === "") continue;
+    if (rule.accept === undefined || rule.accept(value, match)) return true;
+  }
+  return false;
 }
 
-/** Ids of the rules that match this line, each at most once. Returns ids only; the matched text is dropped here. */
+/**
+ * Ids of the rules that match this line, each at most once. Returns ids only;
+ * the matched text is dropped here.
+ *
+ * Invariants: the line is scanned as a whole, because a secret that lies
+ * across a cut would be missed. The regex engine gives up (`RangeError`) on
+ * one match of several million characters; the line then has the id
+ * `unscanned-line` as well, so it is never taken for clean.
+ */
 export function matchRules(text: string): string[] {
-  const hits = new Set<string>();
-  for (const part of windows(text)) {
-    for (const rule of SECRET_RULES) {
-      if (hits.has(rule.id)) continue;
-      for (const match of part.matchAll(rule.pattern)) {
-        let value: string | undefined = match[0];
-        if (rule.groups.length > 0) {
-          value = rule.groups.map((group) => match[group]).find((v) => v !== undefined);
-        }
-        if (value === undefined || value === "") continue;
-        if (rule.accept !== undefined && !rule.accept(value, match)) continue;
-        hits.add(rule.id);
-        break;
-      }
+  const hits: string[] = [];
+  let unscanned = false;
+  for (const rule of SECRET_RULES) {
+    try {
+      if (matches(rule, text)) hits.push(rule.id);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      unscanned = true;
     }
   }
-  return [...hits];
+  return unscanned ? [...hits, UNSCANNED_LINE_RULE_ID] : hits;
 }
 
 class Collector {
@@ -138,6 +153,28 @@ class Collector {
     for (const ruleId of matchRules(text)) this.report(ruleId, path, line, origin, text, commit);
   }
 
+  /** A line of a commit object. An allowance for files does not cover it, only one for the rule as a whole. */
+  commitLine(commit: string, line: number, raw: string): void {
+    for (const ruleId of matchRules(raw.replaceAll("\0", ""))) {
+      if (this.allow.allow.some((entry) => entry.path === undefined && entry.rule === ruleId)) {
+        this.suppressed += 1;
+      } else {
+        this.findings.push({ ruleId, path: COMMIT_OBJECT_PATH, line, origin: "added", commit });
+      }
+    }
+  }
+
+  /** The name of a new file. The finding does not repeat it: the name may be the secret. */
+  name({ path, header, commit }: NewFile): void {
+    for (const ruleId of matchRules(header)) {
+      if (isAllowed(this.allow, ruleId, path)) this.suppressed += 1;
+      else {
+        const hit = { ruleId, path: FILE_NAME_PATH, line: 1, origin: "added" } as const;
+        this.findings.push({ ...hit, ...(commit === undefined ? {} : { commit }) });
+      }
+    }
+  }
+
   result(): SecretScanResult {
     return { findings: this.findings, suppressed: this.suppressed };
   }
@@ -150,16 +187,24 @@ class Collector {
  * reported once, whatever it contains.
  *
  * The text may be a history (see `parseUnifiedDiff`): every commit is then
- * scanned on its own, so a secret that a later commit removes is found too.
+ * scanned on its own, so a secret that a later commit removes is found too,
+ * and so is one in a commit's message, names or headers where they are shown.
+ * With `fileNames` the names of the files it creates are scanned as well.
  * A text that does not show all of the change gives an `incomplete` result.
  */
-export function scanDiff(diff: string, allow: SecretScanPolicy): SecretScanResult {
+export function scanDiff(
+  diff: string,
+  allow: SecretScanPolicy,
+  options: { readonly fileNames?: boolean } = {},
+): SecretScanResult {
   const parsed = parseUnifiedDiff(diff);
   const collector = new Collector(allow);
   for (const file of parsed.touched) collector.file(file.path, "added", file.commit);
   for (const { path, line, text, commit } of parsed.added) {
     collector.line(path, line, "added", text, commit);
   }
+  for (const { commit, line, text } of parsed.objects) collector.commitLine(commit, line, text);
+  if (options.fileNames === true) for (const file of parsed.created) collector.name(file);
   return parsed.complete ? collector.result() : { ...collector.result(), incomplete: true };
 }
 
@@ -194,17 +239,19 @@ export function mergeScanResults(results: readonly SecretScanResult[]): SecretSc
   };
 }
 
+const WITHOUT_PATTERN: Readonly<Record<string, string>> = {
+  [FORBIDDEN_FILE_RULE_ID]: "file of a kind that must not be committed",
+  [UNSCANNED_LINE_RULE_ID]:
+    "line too long to scan for secrets: break it up, or allow-list the file if it is generated",
+};
+
 /**
  * One line for a notice or a log: path, line, rule id and the rule's
  * description. Built only from the finding, so it cannot contain the value.
  */
-export function describeFinding(finding: SecretFinding): string {
+export function describeFinding(finding: Omit<SecretFinding, "origin">): string {
   const rule = SECRET_RULES.find((candidate) => candidate.id === finding.ruleId);
-  const what =
-    rule?.description ??
-    (finding.ruleId === FORBIDDEN_FILE_RULE_ID
-      ? "file of a kind that must not be committed"
-      : "environment file committed");
+  const what = rule?.description ?? WITHOUT_PATTERN[finding.ruleId] ?? "environment file committed";
   const commit = finding.commit === undefined ? "" : ` (commit ${finding.commit.slice(0, 12)})`;
   return `${finding.path}:${String(finding.line)} [${finding.ruleId}] ${what}${commit}`;
 }
