@@ -1,8 +1,8 @@
 {
-  "item": "Policy plugins and catalogue rules",
+  "item": "Policy plugins",
   "level": "unit",
   "wired": "no",
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "evidence": [
     "test/policy/load.test.ts",
     "test/policy/compose.test.ts",

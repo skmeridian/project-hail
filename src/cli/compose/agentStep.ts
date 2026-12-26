@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
-import { configFor, routeRepo } from "../../config/resolve.js";
+import { configFor } from "../../config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifacts.js";
 import { createBreakerStore } from "../../core/breakerStore.js";
@@ -17,6 +17,7 @@ import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
 import type { BodyHistory, BodyRevision, CodeHost } from "../../forge/types.js";
 import type { ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
@@ -48,10 +49,12 @@ import { claimSettingsFor } from "./claimTests.js";
 import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
+import type { OnExhaustionOptions } from "./exhaustion.js";
 import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
 import { toLoopLimits } from "./limits.js";
 import { toPushPolicy } from "./pushPolicy.js";
+import { readRepoInstructions } from "./repoInstructions.js";
 import { failingChecksAt } from "./requiredChecks.js";
 import { runLogPath } from "./runLogs.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
@@ -84,6 +87,7 @@ export interface AgentStepInput {
   readonly tracker: TwoPhaseResourceTracker;
   readonly clock: Clock;
   readonly log: Logger;
+  readonly metrics: OnExhaustionOptions["metrics"];
   readonly hostname: string;
   /** The platform the agents and the commands that check a fix claim run on. */
   readonly platform: NodeJS.Platform;
@@ -250,7 +254,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   // The second line of defence behind `fixUnsupported` below, which ends the step with a notice.
   // Whoever lets the fixer run in live mode changes both in the same pull request.
   const assertShadow = (repo: RepoRef): void => {
-    if (routeRepo(config, repo.slug) !== "shadow") {
+    // The guard's own answer: a worker that started live may have been taken down to shadow.
+    if (writeModeOf(forges.get(repo.forgeId), repo) !== "shadow") {
       throw new AgentPortUnavailableError(
         "the fix role for a repository that is not in shadow mode",
       );
@@ -360,16 +365,18 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     fixUnsupported: (repo) => {
       const found = repoOf(repo);
       const wanted = found !== null && fixSettingsOf(found) !== null;
-      return wanted && routeRepo(config, repo.slug) !== "shadow";
+      return wanted && writeModeOf(forges.get(repo.forgeId), repo) !== "shadow";
     },
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
       if (repo === null) return { specLines: [] };
-      return readInstructions(config, repo, pull, {
-        host: forges.get(pull.ref.repo.forgeId),
+      const from = forges.get(pull.ref.repo.forgeId);
+      const given = await readInstructions(config, repo, pull, {
+        host: from,
         history: (threadKey) => stores.verdicts.history(threadKey),
         defaultForgeId: forges.defaultForgeId,
       });
+      return { ...given, ...(await readRepoInstructions(repo, pull, from)) };
     },
     steps: stores.steps,
     verdicts: stores.verdicts,
@@ -381,7 +388,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     accountOf: (id) => runners.accountOf(id),
     leftCheckouts: (threadKey) => countLeftCheckouts(db, { host: hostname, threadKey }),
     onExhaustion: createOnExhaustion({
-      ...{ breakers, clock, log, candidates },
+      ...{ breakers, clock, log, candidates, metrics: input.metrics },
       policy: toExhaustionConfig(config),
     }),
     agents: {
