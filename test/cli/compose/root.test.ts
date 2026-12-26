@@ -12,10 +12,10 @@ import {
   assertSchemaCurrent,
   servedRepos,
   warnUncheckedFixes,
-  weakestWriteEnforcement,
 } from "../../../src/cli/compose/startChecks.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
+import { weakestWriteEnforcement } from "../../../src/config/checks/workerStart.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import type { Db } from "../../../src/core/db.js";
@@ -202,6 +202,28 @@ describe("composeForges", () => {
     assert.ok(!Object.values(ENV).includes(pushing.password), "shadow mode gave out a push token");
   });
 
+  it("names the setting of a credential that cannot be read, is empty or is no key", async () => {
+    const refusedWith = async (auth: Raw, secrets: Raw): Promise<string> => {
+      const cfg = config("shadow", { secrets, forges: { main: { ...MAIN_FORGE, auth } } });
+      return refusal(() => deps(cfg).build());
+    };
+    const token = { type: "token", token: "${secret:bot}" };
+    assert.equal(
+      await refusedWith(token, { bot: "env:HAIL_NOT_SET" }),
+      "forges.main.auth.token cannot be read: secret 'bot': environment variable HAIL_NOT_SET is not set",
+    );
+    const reader = { ...token, read_token: "${secret:reader}" };
+    assert.match(
+      await refusedWith(reader, { bot: "env:HAIL_BOT_CREDENTIAL", reader: "file:/no/such.txt" }),
+      /^forges\.main\.auth\.read_token cannot be read: secret 'reader': the file does not exist/u,
+    );
+    const app = { type: "app", app_id: 1001, private_key: "${secret:key}" };
+    assert.equal(
+      await refusedWith(app, { key: "env:HAIL_BOT_CREDENTIAL" }),
+      "forges.main.auth.private_key: the app private key could not be parsed as a PEM private key",
+    );
+  });
+
   it("refuses a forge kind that is not composed, but only when a served repository needs it", async () => {
     const gitlab = {
       kind: "gitlab",
@@ -299,8 +321,35 @@ describe("workspace isolation preflight", () => {
 
   it("refuses write roles when the roots are not configured", async () => {
     const message = await refusal(check(config("shadow"), workspace).run);
-    assert.match(message, /roots-not-configured/u);
-    assert.match(message, /roles that write a workspace are refused/u);
+    assert.match(message, /^ {2}- workspace\.root is not set$/mu);
+    assert.match(message, /^ {2}- workspace\.host_root is not set$/mu);
+  });
+
+  it("says everything that is wrong with the directories at once, whatever the roles are", async () => {
+    const missing: RootProbe = { ...probe(true), stat: () => Promise.resolve(null) };
+    const nested = config("shadow", {
+      workspace: { root: "/srv/hail", host_root: "/srv/hail/host" },
+    });
+    const options = { capabilities: workspace, warn: () => undefined, rootProbe: missing };
+    const message = await refusal(() => assertRootIsolation(nested, options));
+    assert.match(message, /^ {2}- workspace\.root: the directory does not exist/mu);
+    assert.match(message, /^ {2}- workspace\.host_root: the directory does not exist/mu);
+    assert.match(message, /^ {2}- workspace\.root and workspace\.host_root: .*roots-overlap/mu);
+    assert.doesNotMatch(message, /host-root-missing/u, "one problem is said once");
+
+    const reviewOnly = config("shadow", {
+      defaults: {
+        trust: { maintainers: [{ id: "1001" }] },
+        roles: { review: { agents: ["helper"] } },
+        fix: { enabled: false },
+      },
+      workspace: roots,
+    });
+    assert.match(
+      await refusal(() => assertRootIsolation(reviewOnly, options)),
+      /workspace\.root:/u,
+    );
+    await check(reviewOnly, workspace).run();
   });
 
   it("refuses when an unsandboxed agent can write the host root, unless detection only is accepted", async () => {
@@ -326,7 +375,7 @@ describe("workspace isolation preflight", () => {
 });
 
 describe("composeWorker refusals", () => {
-  it("refuses agent jobs without the two workspace directories, and closes the database", async () => {
+  it("refuses agent jobs without the two workspace directories before it opens the database", async () => {
     // No role writes a workspace here, so the isolation check has nothing to say.
     const noFixer = config("shadow", {
       defaults: {
@@ -335,17 +384,10 @@ describe("composeWorker refusals", () => {
         fix: { enabled: false },
       },
     });
-    let closed = 0;
-    const db: Db = {
-      query: () => Promise.resolve({ rows: [], rowCount: 0 }),
-      retry: (_safety, fn) => fn(1),
-      transaction: () => assert.fail("nothing may be written"),
-      close: () => {
-        closed += 1;
-        return Promise.resolve();
-      },
-    };
-    const { runtime } = testRuntime({ env: ENV, connectDb: () => db });
+    const { runtime } = testRuntime({
+      env: ENV,
+      connectDb: () => assert.fail("the database is not opened"),
+    });
     const message = await refusal(() =>
       composeWorker(noFixer, runtime, {
         mode: "once",
@@ -354,7 +396,6 @@ describe("composeWorker refusals", () => {
       }),
     );
     assert.match(message, /workspace\.root and workspace\.host_root/u);
-    assert.equal(closed, 1);
   });
 
   const compose = (
@@ -386,7 +427,7 @@ describe("composeWorker refusals", () => {
 
   it("needs routing.instance_id", async () => {
     const cfg = config("shadow", { routing: {} });
-    assert.match(await refusal(compose(cfg).run), /routing\.instance_id is required/u);
+    assert.match(await refusal(compose(cfg).run), /routing\.instance_id: is required/u);
   });
 
   it("runs shadow mode only: a live served repository is refused before anything is built", async () => {

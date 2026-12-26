@@ -21,6 +21,8 @@ export interface ShadowReason {
   readonly reason: string;
   /** Who would be asked, for an external review: reviewer names of the configuration. */
   readonly names?: readonly string[];
+  /** The base branch it is about, its name cleaned, and the open pull request that is waited for. */
+  readonly base?: { readonly branch: string; readonly stackedOn: number | null };
 }
 
 /** The notice a live run would have posted, in the host's own wording. It was not posted. */
@@ -53,6 +55,12 @@ export interface ShadowDecision {
   readonly review: ShadowReviewUsed | null;
   /** The external verdict that was used. Null: none was. */
   readonly external: ShadowReviewUsed | null;
+  /**
+   * The commit whose dependencies were really checked for known
+   * vulnerabilities, and the result, for a stored fix. It is the pushed head
+   * when the fix changed no dependency file. Absent: no result was used.
+   */
+  readonly vulnerabilities?: { readonly commit: string; readonly outcome: string };
   /** Open threads that do not count, because the fix answered them and a live run would have resolved them. */
   readonly resolvedByFix: number;
   readonly notice: ShadowNotice | null;

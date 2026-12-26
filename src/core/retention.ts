@@ -50,6 +50,8 @@ export interface RetentionDays {
   readonly scanResult: number | null;
   /** Commits a fix made in shadow mode (`shadow_commit`): content of the repository. */
   readonly shadowCommit: number | null;
+  /** What those commits change, for a person (`shadow_patch`), from the time the pull request closed. */
+  readonly shadowPatch: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -63,6 +65,7 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   processedEvent: 30,
   scanResult: 30,
   shadowCommit: 7,
+  shadowPatch: 14,
 };
 
 /**
@@ -128,6 +131,13 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       where: `NOT ${SHADOW_COMMIT_NEEDED}`,
       keepDays: days.shadowCommit,
     },
+    // People compare after they have merged by hand, so it outlives the commit it belongs to.
+    {
+      table: "shadow_patch",
+      timeColumn: "created_at",
+      pullRequest: "must-be-closed",
+      keepDays: days.shadowPatch,
+    },
     {
       table: "conflict_try",
       timeColumn: "started_at",
@@ -137,6 +147,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
     { table: "runtime_config_audit", timeColumn: "at", keepDays: days.audit },
     // One row for each kind of work; an old one belongs to an instance that is gone.
     { table: "scheduled_task", timeColumn: "started_at", keepDays: days.resource },
+    { table: "forge_pause", timeColumn: "blocked_until", keepDays: days.resource },
     {
       table: "resource",
       timeColumn: "released_at",

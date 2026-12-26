@@ -90,6 +90,9 @@ export function reqRecord(value: unknown, path: string, what: string): JsonRecor
 
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
+/** Whether a text is a full commit id, as opposed to an abbreviation or the name of a branch. */
+export const isFullSha = (text: string): boolean => SHA_RE.test(text);
+
 /**
  * The commit id at `path`, lower-cased. Only a full SHA-1 or SHA-256 hex id is
  * accepted: commit ids become parts of dedupe keys and expected-head guards,

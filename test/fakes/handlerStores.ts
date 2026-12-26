@@ -9,6 +9,8 @@ import type { LimitGrant, LimitGrantStore, OptInStore } from "../../src/pipeline
 
 type Now = () => Date;
 
+type StoredEffect = Omit<EffectRecord, "readAt">;
+
 /**
  * In-memory {@link EffectLedger}. Keeps the contract's promises: a key runs
  * at most once, a throw leaves the effect `attempted` (only
@@ -18,7 +20,7 @@ type Now = () => Date;
  */
 export class MemoryEffectLedger implements EffectLedger {
   leaseLost = false;
-  private readonly rows = new Map<string, EffectRecord>();
+  private readonly rows = new Map<string, StoredEffect>();
 
   constructor(private readonly now: Now = () => new Date()) {}
 
@@ -26,9 +28,9 @@ export class MemoryEffectLedger implements EffectLedger {
     return JSON.stringify([threadKey, kind, key]);
   }
 
-  private put(threadKey: string, kind: string, key: string, patch: Partial<EffectRecord>): void {
+  private put(threadKey: string, kind: string, key: string, patch: Partial<StoredEffect>): void {
     const id = this.id(threadKey, kind, key);
-    const base: EffectRecord = this.rows.get(id) ?? {
+    const base: StoredEffect = this.rows.get(id) ?? {
       threadKey,
       kind,
       key,
@@ -42,7 +44,7 @@ export class MemoryEffectLedger implements EffectLedger {
 
   /** Every row, for assertions. */
   all(): EffectRecord[] {
-    return [...this.rows.values()];
+    return [...this.rows.values()].map((row) => ({ ...row, readAt: this.now() }));
   }
 
   /** Seeds a row in a given state, as an earlier job would have left it. */
@@ -51,7 +53,8 @@ export class MemoryEffectLedger implements EffectLedger {
   }
 
   get(threadKey: string, kind: string, key: string): Promise<EffectRecord | null> {
-    return Promise.resolve(this.rows.get(this.id(threadKey, kind, key)) ?? null);
+    const row = this.rows.get(this.id(threadKey, kind, key));
+    return Promise.resolve(row === undefined ? null : { ...row, readAt: this.now() });
   }
 
   async has(threadKey: string, kind: string, key: string): Promise<boolean> {

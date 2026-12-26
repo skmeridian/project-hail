@@ -24,7 +24,7 @@
 | `pulls.ts`           | Pull request reads: get, list, mergeability, size, files, diff                                                   |
 | `lastPusher.ts`      | Who pushed the current head of a pull request, from the repository activity                                      |
 | `unsignedCommits.ts` | The commits of a pull request GitHub does not call verified                                                      |
-| `bodyEditor.ts`      | Who last edited a pull request body, read together with that body; absent when not certain                       |
+| `bodyHistory.ts`     | Who last edited a pull request body, and every version of it; absent when not certain or not complete            |
 | `comments.ts`        | Comment reads with edit state, last editor and minimized flag; posting a comment                                 |
 | `labels.ts`          | Label reads; add, remove and ensure                                                                              |
 | `reviews.ts`         | Review list and the approval summary; approve at a named commit; request reviewers                               |
@@ -70,7 +70,7 @@ An event whose sender is one of the configured `selfAccountIds` or `selfLogins` 
 - Logins have one spelling: GraphQL reports an App account without the `[bot]` suffix that REST and webhooks use, so the mappers restore it.
 - Actors carry the stable account id as well as the login.
 - A comment's edit state is explicit: `edited` says whether it changed, `lastEditor` names who. An edit by an account that no longer exists is `edited: true` with no editor, and is never a command.
-- Checks are read at a full commit id, never at a branch name. Every result carries that commit and a stable `sourceId`, never a display name: `app:<id>:workflow:<path>` for a GitHub Actions check, `app:<id>` for another App's check run, `user:<id>` for a commit status. A workflow check keeps its source id only when its workflow file is identical on the base commit; one whose workflow was added or edited since has none.
+- Checks are read at a full commit id, never at a branch name. Every result carries that commit and a stable `sourceId`, never a display name: `app:<id>:workflow:<path>` for a GitHub Actions check, `app:<id>` for another App's check run, `user:<id>` for a commit status. A workflow check keeps its source id only when its workflow file is identical on the default branch, whatever the base of the pull request is; one whose workflow was added or edited since has none.
 - Mergeability keeps "still computing" as its own `unknown` state.
 
 ## Writes
@@ -78,7 +78,7 @@ An event whose sender is one of the configured `selfAccountIds` or `selfLogins` 
 - Every write that depends on a commit carries the expected head; GitHub's refusal is `head_moved`.
 - A merge is never sent twice. An unknown outcome is settled by reading the pull request.
 - A thread reply is read back and must be published before the call returns.
-- With a `readTransport`, every GET and GraphQL query uses a credential that cannot write.
+- With a `readTransport`, every GET and GraphQL query uses a credential that cannot write. One question about the writing credential itself is asked with that one: whether it may push to a branch with classic protection.
 
 Every call, its documentation, the permission it needs and what was verified live are listed in [`docs/forges/github.md`](../../../docs/forges/github.md).
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import path from "node:path";
 
 import { configFor } from "../../config/resolve.js";
@@ -7,15 +7,14 @@ import type { HailConfig } from "../../config/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { parseDuration } from "../../util/duration.js";
-import { withCleanTree } from "../../workspace/cleanTree.js";
-import type { CleanTree, TreeOverlay } from "../../workspace/cleanTree.js";
-import type { GitRunner } from "../../workspace/git.js";
+import { LinkLeadsOutError, withCleanTree } from "../../workspace/cleanTree.js";
+import type { CleanTree, CleanTreeDeps, TreeOverlay } from "../../workspace/cleanTree.js";
 import { pathMatcher } from "../../workspace/glob.js";
-import type { WorkRootLayout } from "../../workspace/paths.js";
 import type { ClaimedTest, RunClaimedTest } from "./checkouts.js";
 import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { HostCommand, HostCommandDeps } from "./hostCommands.js";
-import { fileFailed, parseReport, testsNamed } from "./testReport.js";
+import { readReport } from "./reportFile.js";
+import { fileFailed, GROUP_SEPARATOR, testsNamed } from "./testReport.js";
 import type { ReportFormat } from "./testReport.js";
 
 type Observed = FixClaimObservation["run"];
@@ -25,7 +24,6 @@ export type RunOutcome =
   | { readonly kind: "passed"; readonly testsRun: number }
   | { readonly kind: "not-found"; readonly fileFailed: boolean };
 
-const MAX_REPORT_BYTES = 16 * 1024 * 1024;
 /** A directory with one of these is a package of its own: its tests are run from there. */
 const PACKAGE_MARKERS = [
   ...["package.json", "pyproject.toml", "setup.cfg", "setup.py", "go.mod", "Cargo.toml"],
@@ -86,14 +84,13 @@ export interface TestRuns {
 }
 
 /** What {@link createClaimTestRunner} needs. */
-export interface ClaimTestOptions extends HostCommandDeps {
-  readonly git: GitRunner;
-  readonly layout: Pick<WorkRootLayout, "root" | "jobs">;
+export interface ClaimTestOptions extends HostCommandDeps, CleanTreeDeps {
+  readonly tracker: HostCommandDeps["tracker"];
   settingsFor(repo: RepoRef): ClaimSettings;
 }
 
 /** The test's own name, without the groups a runner prints before it. */
-const ownName = (name: string): string => name.split(/\s+[>›]\s+/u).at(-1) ?? name;
+const ownName = (name: string): string => name.split(GROUP_SEPARATOR).at(-1) ?? name;
 
 /**
  * Fills the placeholders of a configured command. Pure.
@@ -144,12 +141,6 @@ async function packageRootOf(repoDir: string, test: string): Promise<string> {
   return "";
 }
 
-async function readReport(file: string): Promise<string | null> {
-  const found = await stat(file).catch(() => null);
-  if (found?.isFile() !== true || found.size > MAX_REPORT_BYTES) return null;
-  return readFile(file, "utf8");
-}
-
 /**
  * Builds what runs one named test in the files of a commit.
  *
@@ -161,7 +152,8 @@ async function readReport(file: string): Promise<string | null> {
  * - The command is the operator's. The target fills placeholders only.
  * - It runs in a clean tree (see `withCleanTree`), with the agents'
  *   environment allowlist and no agent key, under a time limit, and its
- *   whole process tree is gone before this resolves.
+ *   whole process tree is gone before this resolves. A command that could not
+ *   be ended keeps its directory.
  *
  * The code under test is the pull request's and runs with the account of the
  * worker, so a pass is evidence and not proof.
@@ -177,9 +169,11 @@ export function createTestRuns(options: ClaimTestOptions): (target: TestTarget) 
     cwd: string,
     env: Readonly<Record<string, string>>,
     { jobId, signal, onActivity }: TestTarget,
+    onLeft: () => void,
   ): Promise<boolean | null> => {
     // Output is progress: without it a long run looks like a job that hangs. It is not a result.
-    const at = { cwd, env, jobId, signal, event: "claim.command", onLine: () => onActivity?.() };
+    const onLine = (): void => onActivity?.();
+    const at = { ...{ cwd, env, jobId, signal, event: "claim.command" }, onLeft, onLine };
     const end = await runHostCommand(options, command, at);
     return end === "passed" ? true : end === "failed" ? false : null;
   };
@@ -193,7 +187,7 @@ export function createTestRuns(options: ClaimTestOptions): (target: TestTarget) 
     const broken = (detail: string): RunOutcome => ({ kind: "infra-error", detail });
     const env = await commandEnv(options, tree);
     for (const step of setup) {
-      if ((await runOne(step, tree.repoDir, env, claim)) !== true) {
+      if ((await runOne(step, tree.repoDir, env, claim, tree.leave)) !== true) {
         return broken(`the setup command "${step.name}" failed`);
       }
     }
@@ -202,12 +196,13 @@ export function createTestRuns(options: ClaimTestOptions): (target: TestTarget) 
     const file = root === "" ? claim.test : claim.test.slice(root.length + 1);
     const run = fillCommand(command.run, { file, name: claim.testName, report }, platform);
     if (run === null) return broken("the test's name cannot be passed to a command");
-    if ((await runOne({ ...command, run }, path.join(tree.repoDir, root), env, claim)) === null) {
+    const cwd = path.join(tree.repoDir, root);
+    if ((await runOne({ ...command, run }, cwd, env, claim, tree.leave)) === null) {
       return broken("the test did not finish");
     }
-    const text = await readReport(report);
-    const tests = text === null ? null : parseReport(command.report, text);
-    if (tests === null) return broken("the test runner wrote no readable report");
+    const written = await readReport(command.report, report);
+    if (written === null) return broken("the test runner wrote no readable report");
+    const { tests } = written;
     const ran = testsNamed(tests, claim.testName, file).filter(
       (test) => test.outcome !== "skipped",
     );
@@ -233,7 +228,14 @@ export function createTestRuns(options: ClaimTestOptions): (target: TestTarget) 
                 harnessChanged: tree.overlaid.length > 0,
               }
             : null,
-        ),
+        ).catch((error: unknown) => {
+          if (!(error instanceof LinkLeadsOutError)) throw error;
+          options.log.event("claim.refused", { reason: "link-leads-out", link: error.link });
+          return {
+            outcome: { kind: "infra-error" as const, detail: error.message },
+            harnessChanged: false,
+          };
+        }),
     };
   };
 }

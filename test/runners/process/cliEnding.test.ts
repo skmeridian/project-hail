@@ -72,6 +72,22 @@ describe("decideCliEnding", () => {
     assert.match(ending.failure.detail ?? "", /wall-clock limit/u);
   });
 
+  it("uses nothing of a run whose process is still there", () => {
+    for (const exit of [
+      { postFinalKilled: true },
+      { idleKilled: true },
+      { timedOut: true },
+      { aborted: true },
+    ]) {
+      const { ending, asked } = decide({ ...exit, exitCode: null, killFailed: true }, ANSWER);
+      assert.equal(ending.ok, false, JSON.stringify(exit));
+      assert.equal(ending.failure.class, "failed");
+      assert.equal(ending.interrupted, undefined);
+      assert.equal(ending.processLeft, true);
+      assert.equal(asked, 0);
+    }
+  });
+
   it("fails a killed run without asking the adapter, so a kill cannot open a breaker", () => {
     const cases: [Partial<ProcessExit>, string][] = [
       [{ timedOut: true, exitCode: null }, "timeout"],

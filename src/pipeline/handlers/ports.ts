@@ -9,6 +9,7 @@
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type {
+  AccountPlace,
   AgentRunStore,
   BreakerStore,
   BudgetLedger,
@@ -108,6 +109,31 @@ export interface CheckoutRequest {
   readonly onActivity?: () => void;
 }
 
+/** How much of the base's side a review is given. */
+export interface BaseChangeLimits {
+  /** Files shown with the base's diff. The others are named. */
+  readonly maxFiles: number;
+  /** Lines of diffs in all. */
+  readonly maxLines: number;
+}
+
+/** The files a pull request changes and its base changed too since the two parted. Repository text: untrusted. */
+export interface BaseChanges {
+  /** The commit both sides are compared with. */
+  readonly mergeBase: string;
+  readonly baseTip: string;
+  /** Never empty. */
+  readonly files: readonly {
+    readonly path: string;
+    /** The id of its contents at the tip of the base. Null: not there. */
+    readonly blob: string | null;
+    /** What the base did to it, or the hunks nearest to the pull request's own. Null: nothing is shown. */
+    readonly diff: string | null;
+    /** True when `diff` leaves hunks out. */
+    readonly partial: boolean;
+  }[];
+}
+
 /**
  * A prepared checkout and the duty to give it back. The implementation
  * registers the checkout in the resource ledger before creating anything;
@@ -118,8 +144,20 @@ export interface Checkout {
   readonly cwd: string;
   /** A registered per-job directory the agent may write to. */
   readonly scratchDir: string;
-  /** Idempotent; never throws. */
-  release(): Promise<void>;
+  /** Whether a commit is in the history of the head the checkout was made at. The id is untrusted. */
+  contains(sha: string): Promise<boolean>;
+  /**
+   * What the base branch, read from the remote now, did to the files of this
+   * change since the two parted. Null when it touched none of them.
+   */
+  baseChanges(limits: BaseChangeLimits): Promise<BaseChanges | null>;
+  /** The checkout's row in the resource ledger. A process that runs in it is registered as depending on it. */
+  readonly workspaceId: string;
+  /**
+   * Idempotent; never throws. With `processLeft`, a process that ran in it
+   * could not be ended: the checkout is then neither removed nor used again.
+   */
+  release(options?: { readonly processLeft?: boolean }): Promise<void>;
 }
 
 /** The only way a handler gets a checkout. Throws a classified error when the head is not the requested commit. */
@@ -193,6 +231,12 @@ export interface AgentStepPorts {
   settingsFor(repo: RepoRef): AgentRepoSettings | null;
   /** The fix step's settings, or null when the repository has no fixer: nothing is run, and open findings go to a person. */
   fixSettingsFor(repo: RepoRef): FixSettings | null;
+  /**
+   * True when the repository has a fixer that this version of Hail may not
+   * run in the repository's write mode. The fix step then stops with a notice
+   * before anything runs, and `fixSettingsFor` may throw.
+   */
+  fixUnsupported(repo: RepoRef): boolean;
   /** Reads what may instruct the agent for this pull request. Text of the pull request itself is never among it unless trusted. */
   instructionsFor(pull: PullRequest): Promise<TrustedInstructions>;
   readonly steps: StepLedger;
@@ -201,6 +245,10 @@ export interface AgentStepPorts {
   readonly breakers: BreakerStore;
   readonly runners: RunnerRegistry;
   runnerAuth(runnerId: string): RunnerAuth;
+  /** The account behind a runner's sign-in, or null for a runner that shares none (an API key). */
+  accountOf(runnerId: string): AgentAccount | null;
+  /** How many checkouts of a pull request are still on this machine although no job uses them. */
+  leftCheckouts(threadKey: string): Promise<number>;
   /**
    * Applies the exhaustion policy to a provider-side exhaustion event. It
    * must open the breaker the policy names before it resolves: assignment
@@ -211,7 +259,7 @@ export interface AgentStepPorts {
     event: ExhaustionEvent,
     subject: { readonly threadKey: string; readonly role: string },
   ): Promise<void>;
-  readonly runs: Pick<AgentRunStore, "start" | "finish">;
+  readonly runs: Pick<AgentRunStore, "start" | "startWithin" | "finish">;
   readonly agents: AgentPort;
   readonly checkouts: CheckoutPort;
   /** Checkouts of the commits shadow mode keeps. */
@@ -220,8 +268,18 @@ export interface AgentStepPorts {
   readonly fixCheckouts: FixCheckoutPort;
   /** This host's name, for the agent-run row. */
   readonly hostName: string;
+  /**
+   * A new file for the log of one agent run, where only the host writes. It
+   * is named, not made: the executor registers it before it exists.
+   */
+  transcriptFor(run: { readonly threadKey: string; readonly role: string }): string;
   /** A fresh, unguessable result nonce: 16 to 64 letters, digits, `_` or `-`. */
   newNonce(): string;
+}
+
+/** The account behind a runner's sign-in, and what to do when it has no free place. */
+export interface AgentAccount extends AccountPlace {
+  readonly whenBusy: "wait" | "failover";
 }
 
 /** What the review and fix handlers work with: their own ports and the kit they came in. */
