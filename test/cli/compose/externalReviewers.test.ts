@@ -185,11 +185,10 @@ describe("composeExternalReviewers", () => {
     });
   });
 
-  it("refuses an agent reviewer when the file is read, naming the setting", () => {
-    // The worker and `hail config check` read the file the same way, so neither waits for one in silence.
-    assert.throws(() => setup({ second: { type: "agent", agent: "claude" } }), {
-      name: "ConfigError",
-      message: /reviewers\.second\.type/u,
+  it("refuses an agent reviewer, so that nobody waits for one in silence", () => {
+    assert.throws(setup({ second: { type: "agent", agents: ["helper"] } }).of, {
+      name: "ComposeError",
+      message: /octo-org\/widgets.*second.*cannot run as a reviewer yet/u,
     });
   });
 
@@ -207,6 +206,12 @@ describe("composeExternalReviewers", () => {
     assert.deepEqual(built.reviewers.ids(), ["one", "two"]);
     assert.equal(built.waitMs, 40 * MINUTE);
     assert.equal(toMergeConfig(s.config, s.repo, new Date(at(0))).externalWaitMs, built.waitMs);
+  });
+
+  it("carries whether the reviewers take turns", () => {
+    const turns = { reviewers: ["one", "two"], rotate_every_rounds: 2 };
+    const s = setup({ one: SERVICE, two: SERVICE }, { external_review: turns });
+    assert.equal(s.of()?.rotateEveryRounds, 2);
   });
 
   it("asks with the head in place of {head}, once", async () => {

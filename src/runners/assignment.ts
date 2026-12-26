@@ -1,6 +1,6 @@
 /**
  * Role assignment: which runner does a role's next run use. One pure function
- * over configuration, the round counter and the open breakers, so the same
+ * over configuration, the earlier turns and the open breakers, so the same
  * inputs always give the same answer on every host and the whole rule set can
  * be table-tested.
  *
@@ -10,8 +10,12 @@
  *   work flowing is not an option; the role halts instead, loudly.
  * - A paused runner is never chosen. When nothing can run now the answer is
  *   `paused`, which re-queues the job without spending an attempt.
- * - The excluded runner (the author of the change under review, say) is
- *   never chosen.
+ * - A runner under a `require` bar (the author of the change under review,
+ *   say) is never chosen. One under a `prefer` bar is chosen only when
+ *   nobody else can run now.
+ * - Independence wins over rotation, and a barred runner keeps its turn: it
+ *   goes as soon as it is allowed. With three or more runners in each of two
+ *   roles that rotate, nobody waits for ever, whatever the paces.
  * - A runner that reads configuration from the repository checkout is never
  *   chosen for a pull request whose content is not trusted, not as first
  *   choice and not as failover. Not knowing whether it is trusted counts as
@@ -21,24 +25,34 @@ import { satisfiesEnforcement } from "./types.js";
 import type { BreakerStore } from "../core/types.js";
 import { pauseFor, readBreakers } from "./breakers.js";
 import type { ThreadSubject } from "./breakers.js";
-import type { AssignmentDecision, AssignmentInput, Breaker, RoleAssignment } from "./types.js";
+import type { AssignmentDecision, AssignmentInput, Bar, Breaker, RoleAssignment } from "./types.js";
 
 /**
- * The first-choice order for a round, before breakers and enforcement.
+ * The first-choice order for the next round, before breakers and enforcement.
  *
- * A pinned runner is the only first choice. Otherwise rotation starts at
- * `runners[block mod n]`, where `block = floor((round - 1) / rotateEveryRounds)`,
- * and continues through the list; without rotation the list is used as written.
- * Rounds below 1 count as round 1.
+ * A pinned runner is the only first choice, and without rotation the list is
+ * used as written. Otherwise the runner whose last turn is longest ago goes
+ * first, and stays for `rotateEveryRounds` turns in a row. With nobody ever
+ * barred this is plain round-robin. A runner that has waited longer than that
+ * would have made it wait is overdue and goes next, even when another one's
+ * turns in a row are not over.
  */
-export function preferenceOrder(assignment: RoleAssignment, round: number): string[] {
+export function preferenceOrder(assignment: RoleAssignment, turns: readonly string[]): string[] {
   if (assignment.pinned !== undefined) return [assignment.pinned];
   const runners = [...new Set(assignment.runners)];
   const every = assignment.rotateEveryRounds ?? 0;
   if (runners.length === 0 || !Number.isInteger(every) || every <= 0) return runners;
-  const safeRound = Number.isFinite(round) ? Math.max(1, Math.floor(round)) : 1;
-  const start = Math.floor((safeRound - 1) / every) % runners.length;
-  return [...runners.slice(start), ...runners.slice(0, start)];
+  const past = turns.filter((runner) => runners.includes(runner));
+  const waited = (runner: string): number => past.length - 1 - past.lastIndexOf(runner);
+  // The sort is stable: runners that never had a turn keep the order of the list.
+  const order = [...runners].sort((a, b) => waited(b) - waited(a));
+  const [longest] = order;
+  const current = past.at(-1);
+  if (longest === undefined || current === undefined) return order;
+  const inARow = past.length - 1 - past.findLastIndex((runner) => runner !== current);
+  const overdue = waited(longest) > (runners.length - 1) * every;
+  if (inARow >= every || overdue) return order;
+  return [current, ...order.filter((runner) => runner !== current)];
 }
 
 function earliest(dates: readonly (Date | null)[]): Date | undefined {
@@ -51,10 +65,30 @@ function retryTime(breaker: Breaker): Date | null {
 }
 
 /**
- * Decides the runner for one run.
+ * Decides the runner for one run, giving up `prefer` bars only when nobody
+ * can run now: the last bar first, and never a `require` bar. While a runner
+ * is only busy no bar is given up.
+ */
+export function assign(input: AssignmentInput): AssignmentDecision {
+  let bars = input.bars ?? [];
+  let decision = decide(input, bars);
+  // The place of a busy runner becomes free by itself, so nobody stands in for it against a bar.
+  if ((input.busy ?? []).length > 0) return decision;
+  for (const bar of [...bars].reverse()) {
+    if (decision.kind === "run") break;
+    if (bar.strength !== "prefer") continue;
+    bars = bars.filter((other) => other !== bar);
+    decision = decide(input, bars);
+    if (decision.kind === "run") return { ...decision, waived: bar.setting };
+  }
+  return decision;
+}
+
+/**
+ * Decides with every given bar in force.
  *
  * 1. Candidates are the first-choice order, then the failover list, without
- *    duplicates and without the excluded runner.
+ *    duplicates and without the barred runners.
  * 2. Candidates the role cannot use are dropped: not offering the profile,
  *    enforcing it below `minEnforcement`, or needing trusted repository
  *    configuration on a pull request that is not trusted. None left: `halt`.
@@ -62,7 +96,9 @@ function retryTime(breaker: Breaker): Date | null {
  * 4. The first remaining candidate that is not paused runs. Among first
  *    choices only the leading usable one is considered; a pause moves on to
  *    the failover list, not to the next rotation member, so rotation stays
- *    what the operator configured.
+ *    what the operator configured. When the first choice itself is barred the
+ *    turn needs a stand-in anyway: then every other member is considered, in
+ *    rotation order, before the failover list.
  * 5. All paused: `paused`, with the earliest time any of them may resume.
  *
  * `failoverFrom` names the configured first choice whenever another runner
@@ -70,7 +106,7 @@ function retryTime(breaker: Breaker): Date | null {
  * belongs to one runner; the substitute uses its own default); the effort
  * tier is kept because the ladder is shared.
  */
-export function assign(input: AssignmentInput): AssignmentDecision {
+function decide(input: AssignmentInput, bars: readonly Bar[]): AssignmentDecision {
   const { assignment, breakers, enforcement } = input;
   const role = assignment.role;
   const needsTrust = (runner: string): boolean =>
@@ -84,15 +120,18 @@ export function assign(input: AssignmentInput): AssignmentDecision {
     );
   };
   const usable = (runner: string): boolean => enforced(runner) && !needsTrust(runner);
-  const allowed = (runner: string): boolean => input.exclude?.includes(runner) !== true;
+  const allowed = (runner: string): boolean => !bars.some((bar) => bar.agents.includes(runner));
 
-  const preferred = preferenceOrder(assignment, input.round);
+  // A member that can never take the role here has no turn to wait for, so the others keep their pace.
+  const rotating = (assignment.rotateEveryRounds ?? 0) > 0 && assignment.runners.some(usable);
+  const runners = rotating ? assignment.runners.filter(usable) : assignment.runners;
+  const preferred = preferenceOrder({ ...assignment, runners }, input.turns);
   const configuredFirst = preferred[0];
-  const first = preferred.filter(allowed).find(usable);
-  const failover = [...new Set(assignment.failover)].filter(
-    (runner) => allowed(runner) && usable(runner) && runner !== first,
-  );
-  const candidates = first === undefined ? failover : [first, ...failover];
+  const able = preferred.filter((runner) => allowed(runner) && usable(runner));
+  const displaced = configuredFirst !== undefined && !allowed(configuredFirst);
+  const chosen = displaced ? able : able.slice(0, 1);
+  const failover = assignment.failover.filter((runner) => allowed(runner) && usable(runner));
+  const candidates = [...new Set([...chosen, ...failover])];
 
   if (configuredFirst === undefined && candidates.length === 0) {
     return { kind: "halt", reason: `No runner is configured for role "${role}".` };
@@ -115,17 +154,20 @@ export function assign(input: AssignmentInput): AssignmentDecision {
       assignment.minEnforcement === undefined
         ? `offers the "${assignment.profile}" profile`
         : `enforces the "${assignment.profile}" profile at "${assignment.minEnforcement}" or stronger`;
-    const authors = [...new Set([...preferred, ...assignment.failover])].filter(
-      (runner) => !allowed(runner) && usable(runner),
-    );
-    if (authors.length > 0) {
-      const names = authors.map((runner) => `"${runner}"`).join(", ");
+    const barred = [...new Set([...preferred, ...assignment.failover])].filter(usable);
+    const hit = bars.filter((bar) => bar.agents.some((runner) => barred.includes(runner)));
+    if (hit.length > 0) {
+      const who = hit.map((bar) => {
+        const names = bar.agents.filter((runner) => barred.includes(runner));
+        return `${bar.did} (${names.map((runner) => `"${runner}"`).join(", ")})`;
+      });
       return {
         kind: "halt",
+        barred: true,
         reason:
-          `Every agent that could take role "${role}" wrote the change under review (${names}). ` +
+          `Every agent that could take role "${role}" ${who.join(" or ")}. ` +
           'Add another agent to the role\'s "agents" or "failover" list, or set ' +
-          "review.distinct_from_fixer to prefer to accept a review by the change's own author then.",
+          `${hit.map((bar) => bar.setting).join(" or ")} to prefer to accept the same agent then.`,
       };
     }
     return {
@@ -149,6 +191,7 @@ export function assign(input: AssignmentInput): AssignmentDecision {
     return {
       kind: "run",
       runnerId: runner,
+      turnOf: chosen.includes(runner) ? runner : (chosen[0] ?? runner),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(swapped && configuredFirst !== undefined ? { failoverFrom: configuredFirst } : {}),
