@@ -72,9 +72,10 @@ describe("GitHost: what is looked at before a push", () => {
   });
 
   it("refuses a merge of the base branch that leaves out what the base changed", async () => {
-    await origin.commit("main", { "src/kept.txt": "one\n" }, "base has a file");
-    const topic = await freshBranch({ "src/topic.txt": "topic\n" });
-    const tip = await origin.commit("main", { "src/kept.txt": "two\n" }, "base changes it");
+    await origin.commit("main", { "src/kept.txt": "one\n", "src/hand.txt": "one\n" }, "base");
+    const topic = await freshBranch({ "src/hand.txt": "ours\n" });
+    const moved = { "src/kept.txt": "two\n", "src/hand.txt": "theirs\n" };
+    const tip = await origin.commit("main", moved, "base changes both");
     const lease = await rig.checkout(topic.name, topic.sha);
     try {
       const ws = lease.workspace;
@@ -82,16 +83,28 @@ describe("GitHost: what is looked at before a push", () => {
       await root.git.run(["fetch", "--quiet", origin.url, "main"], options);
       const merge = ["merge", "--quiet", "--strategy=ours", "-m", "merge base", tip];
       await root.git.run(merge, options);
-      const outcome = await rig.host.push(ws, {
-        ...{ auth, host: liveHost },
-        baseTip: () => rig.host.baseTip(ws, "main", auth),
-      });
+      await commitFiles(root.git, ws.path, { "src/hand.txt": "ours and theirs\n" }, "by hand");
+      const push = () =>
+        rig.host.push(ws, {
+          ...{ auth, host: liveHost },
+          baseTip: () => rig.host.baseTip(ws, "main", auth),
+        });
+      const counted = () =>
+        rig.log.events
+          .filter(({ name }) => name === "workspace.pushed.settled-by-hand")
+          .map(({ fields }) => fields["files"]);
+      const outcome = await push();
       assert.ok(outcome.kind === "refused");
       assert.deepEqual(
         outcome.violations.map(({ rule, path: file }) => [rule, file]),
         [["base-change-lost", "src/kept.txt"]],
       );
       assert.equal(await remoteSha(topic.name), topic.sha);
+      assert.deepEqual(counted(), [], "only what was pushed is counted");
+
+      await commitFiles(root.git, ws.path, { "src/kept.txt": "two\n" }, "put it back");
+      assert.equal((await push()).kind, "pushed");
+      assert.deepEqual(counted(), [1]);
     } finally {
       await lease.release();
     }

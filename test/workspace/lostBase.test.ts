@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { lostBaseChanges } from "../../src/workspace/lostBase.js";
+import { readMergedBase } from "../../src/workspace/lostBase.js";
 import type { TempRoot } from "./support/harness.js";
 import { makeTempRoot, TEST_IDENTITY } from "./support/harness.js";
 
@@ -17,7 +17,7 @@ const lines = (...changed: readonly (readonly [number, string])[]): string => {
 };
 const crlf = (text: string): string => text.replaceAll("\n", "\r\n");
 
-describe("lostBaseChanges", () => {
+describe("readMergedBase", () => {
   let root: TempRoot;
   let at: { cwd: string; gitDir: string };
 
@@ -50,7 +50,7 @@ describe("lostBaseChanges", () => {
     const remoteHead = await commit(branch, from);
     const tip = await commit(base, from);
     const newHead = await commit(result, remoteHead, tip);
-    return lostBaseChanges(root.git, at, { remoteHead, newHead }, () => Promise.resolve(tip));
+    return readMergedBase(root.git, at, { remoteHead, newHead }, () => Promise.resolve(tip));
   };
 
   const plain = lines();
@@ -230,9 +230,16 @@ describe("lostBaseChanges", () => {
       ["a"],
     ],
   ];
+  /** Both sides collide in these, and the result is neither of the two. */
+  const byHand = [
+    "a conflict is settled with something of both",
+    "the branch went to CRLF and has the change",
+  ];
   for (const [name, point, branch, base, result, expected] of cases) {
     it(name, async () => {
-      assert.deepEqual(await lostIn(point, branch, base, result), expected);
+      const { lost, settledByHand } = await lostIn(point, branch, base, result);
+      assert.deepEqual(lost, expected);
+      assert.equal(settledByHand, byHand.includes(name) ? 1 : 0);
     });
   }
 
@@ -245,11 +252,11 @@ describe("lostBaseChanges", () => {
     const two = await commit({ a: ours, b: theirs }, one, second);
     const heads = { remoteHead, newHead: two };
     const tip = () => Promise.resolve(second);
-    assert.deepEqual(await lostBaseChanges(root.git, at, heads, tip), ["a"]);
+    assert.deepEqual((await readMergedBase(root.git, at, heads, tip)).lost, ["a"]);
     // What a later commit of the run puts back is there.
     const repaired = await commit({ a: both, b: theirs }, two);
     assert.deepEqual(
-      await lostBaseChanges(root.git, at, { remoteHead, newHead: repaired }, tip),
+      (await readMergedBase(root.git, at, { remoteHead, newHead: repaired }, tip)).lost,
       [],
     );
   });
@@ -259,11 +266,14 @@ describe("lostBaseChanges", () => {
     const remoteHead = await commit({ a: ours }, from);
     const unread = () => Promise.reject(new Error("the base was read"));
     const newHead = await commit({ a: both }, remoteHead);
-    assert.deepEqual(await lostBaseChanges(root.git, at, { remoteHead, newHead }, unread), []);
+    assert.deepEqual(
+      (await readMergedBase(root.git, at, { remoteHead, newHead }, unread)).lost,
+      [],
+    );
 
     const stranger = await commit({ z: "z\n" });
     const joined = { remoteHead, newHead: await commit({ a: ours }, remoteHead, stranger) };
     const tip = () => Promise.resolve(stranger);
-    assert.equal(await lostBaseChanges(root.git, at, joined, tip), "unknown");
+    assert.equal((await readMergedBase(root.git, at, joined, tip)).lost, "unknown");
   });
 });

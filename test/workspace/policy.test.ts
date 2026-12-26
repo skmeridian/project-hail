@@ -40,7 +40,7 @@ const facts = (overrides: Partial<PushFacts> = {}): PushFacts => ({
   disableMarkers: [],
   testScripts: [],
   testHelpers: [],
-  lostBaseChanges: [],
+  mergedBase: { lost: [], settledByHand: 0 },
   ...overrides,
 });
 
@@ -49,8 +49,8 @@ const rules = (input: PushFacts): string[] =>
 
 describe("evaluatePushPolicy", () => {
   it("hands a base change that was not found to a person, also when nothing could be compared", () => {
-    const lost = (found: PushFacts["lostBaseChanges"]) =>
-      evaluatePushPolicy(facts({ lostBaseChanges: found }), POLICY).map(
+    const lost = (found: PushFacts["mergedBase"]["lost"]) =>
+      evaluatePushPolicy(facts({ mergedBase: { lost: found, settledByHand: 0 } }), POLICY).map(
         ({ rule, action, path }) => [...[rule, action, path]],
       );
     assert.deepEqual(lost(["a.ts", "b.ts"]), [

@@ -8,10 +8,21 @@ const HOW = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--
 /** The author of commits that exist only to be compared and are never on a branch. */
 const NOBODY = { name: "hail", email: "hail@localhost" };
 
+/** What became of the base's changes in a merge of the run. */
+export interface MergedBase {
+  /** Files in which a change of the base was not found. `unknown`: the two sides have no commit in common. */
+  readonly lost: readonly string[] | "unknown";
+  /**
+   * How many files, in which both sides collided, now are neither what the
+   * branch had nor what the base has. In these a part of the base's change
+   * can be missing without being in `lost`.
+   */
+  readonly settledByHand: number;
+}
+
 /**
  * The files of which a change of the base branch is not in `newHead`, though
- * the run merged that commit of the base in. `"unknown"` when the two sides
- * have no commit in common, so that nothing can be compared.
+ * the run merged that commit of the base in.
  *
  * The base's change since the branch point is merged into the new head once
  * more. Where that adds something, the head lacks it. A file in which the two
@@ -27,34 +38,37 @@ const NOBODY = { name: "hail", email: "hail@localhost" };
  *   is missing: "not found" is all this says.
  * - A git failure throws. "Nothing is missing" is never a guess.
  */
-export async function lostBaseChanges(
+export async function readMergedBase(
   git: GitRunner,
   local: Pick<GitRunOptions, "cwd" | "gitDir" | "signal">,
   heads: { readonly remoteHead: string; readonly newHead: string },
   baseTip: (() => Promise<string>) | undefined,
-): Promise<readonly string[] | "unknown"> {
+): Promise<MergedBase> {
   const { remoteHead, newHead } = heads;
-  if (baseTip === undefined) return [];
+  const none: MergedBase = { lost: [], settledByHand: 0 };
+  if (baseTip === undefined) return none;
   const at: GitRunOptions = { ...local, env: { GIT_LITERAL_PATHSPECS: "1" } };
   const range = ["--max-count=1", "--min-parents=2", newHead, "--not", remoteHead];
   const merges = await git.run(["rev-list", ...range], { ...at, okExitCodes: [0, 128] });
-  if (merges.stdout.trim() === "") return [];
+  if (merges.stdout.trim() === "") return none;
   /** Exit code 1: no commit in common. */
   const common = async (one: string, other: string): Promise<string[]> => {
     const all = ["merge-base", "--all", one, other];
     return splitOutput((await git.run(all, { ...at, okExitCodes: [0, 1] })).stdout, "line");
   };
   const lost = new Set<string>();
+  const settled = new Set<string>();
   for (const merged of await common(newHead, await baseTip())) {
     if (await git.test(["merge-base", "--is-ancestor", merged, remoteHead], at)) continue;
     const points = await common(remoteHead, merged);
-    if (points.length === 0) return "unknown";
+    if (points.length === 0) return { lost: "unknown", settledByHand: 0 };
     for (const point of points) {
-      const missing = await notIn(git, at, { point, merged, remoteHead, newHead });
-      missing.forEach((path) => lost.add(path));
+      const found = await compare(git, at, { point, merged, remoteHead, newHead });
+      found.missing.forEach((path) => lost.add(path));
+      found.settled.forEach((path) => settled.add(path));
     }
   }
-  return [...lost].sort((a, b) => (a < b ? -1 : 1));
+  return { lost: [...lost].sort((a, b) => (a < b ? -1 : 1)), settledByHand: settled.size };
 }
 
 interface Sides {
@@ -66,7 +80,11 @@ interface Sides {
   readonly newHead: string;
 }
 
-async function notIn(git: GitRunner, at: GitRunOptions, sides: Sides): Promise<string[]> {
+async function compare(
+  git: GitRunner,
+  at: GitRunOptions,
+  sides: Sides,
+): Promise<{ readonly missing: readonly string[]; readonly settled: readonly string[] }> {
   const { point, merged, remoteHead, newHead } = sides;
   // The new head already descends from the merged commit, so git would find nothing to merge. Two
   // commits with the same trees, both made from the branch point, are merged instead. Unlike the
@@ -86,13 +104,14 @@ async function notIn(git: GitRunner, at: GitRunOptions, sides: Sides): Promise<s
   const collided = new Set(conflictedPaths);
   const missing = splitOutput(differs.stdout, "nul").filter((path) => !collided.has(path));
 
+  const settled: string[] = [];
   for (const path of collided) {
     const now = await entryAt(git, at, newHead, path);
-    if (now !== (await entryAt(git, at, remoteHead, path))) continue;
     if (now === (await entryAt(git, at, merged, path))) continue;
-    if (!(await holdsChange(git, at, sides, path))) missing.push(path);
+    if (now !== (await entryAt(git, at, remoteHead, path))) settled.push(path);
+    else if (!(await holdsChange(git, at, sides, path))) missing.push(path);
   }
-  return missing;
+  return { missing, settled };
 }
 
 /** Mode, type and id of what is at `path`; empty when nothing is. */

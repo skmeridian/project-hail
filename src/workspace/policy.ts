@@ -1,5 +1,6 @@
 import type { SecretKind } from "../util/redact.js";
 import { pathMatcher } from "./glob.js";
+import type { MergedBase } from "./lostBase.js";
 import type { HelperBasis, TestHelper } from "./testHelpers.js";
 
 /** How a file differs from the remote head because of the run, in the commit about to be pushed. */
@@ -62,8 +63,8 @@ export interface PushFacts {
   readonly testScripts: readonly string[];
   /** Changed files that are, or may be, helpers of the tests. */
   readonly testHelpers: readonly TestHelper[];
-  /** Files in which a change of the merged base branch was not found, or `unknown` when that could not be compared. */
-  readonly lostBaseChanges: readonly string[] | "unknown";
+  /** What became of the base branch's changes, when the run merged it. */
+  readonly mergedBase: MergedBase;
 }
 
 /** A lockfile and the manifests that justify changing it. Names are file names, matched in any directory. */
@@ -174,7 +175,7 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
       detail: "the workspace is not on the pull request branch",
     });
   }
-  const lost = facts.lostBaseChanges;
+  const { lost } = facts.mergedBase;
   for (const path of lost === "unknown" ? [undefined] : lost) {
     found.push({
       rule: "base-change-lost",
