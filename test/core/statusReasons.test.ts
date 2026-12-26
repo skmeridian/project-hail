@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { CONDITIONS, explainReason } from "../../src/core/statusReasons.js";
+import { READER_SQL, withCodes } from "../../scripts/reader-codes.js";
+import { CONDITIONS, STATUS_CODES, explainReason } from "../../src/core/statusReasons.js";
 import { UNIVERSAL_PREDICATES } from "../../src/pipeline/gate/predicates.js";
 import { MERGE_PRECONDITIONS } from "../../src/pipeline/merge/preconditions.js";
 import { RISKY_CHANGE_PREDICATE_ID } from "../../src/policy/rules.js";
@@ -45,7 +47,19 @@ describe("explainReason", () => {
       .filter((code) => ![...CONDITIONS, ...LOGGED].includes(code));
     assert.ok(stored.length > 200, "the reader of the syntax tree found the codes");
     const without = [...stored, ...THROUGH_VARIABLES].filter((code) => !explainReason(code).known);
-    assert.deepEqual(without, [], "add a sentence to src/core/statusReasons.ts for each");
+    assert.deepEqual(
+      without,
+      [],
+      "add a sentence to src/core/statusReasons.ts for each, then run: pnpm reader:write",
+    );
+  });
+
+  it("has the same list in the file of the reader account", () => {
+    const sql = readFileSync(READER_SQL, "utf8");
+    assert.ok(
+      sql === withCodes(sql, STATUS_CODES),
+      "deploy/postgres/reader.sql lacks a change of src/core/statusReasons.ts. Run: pnpm reader:write (it writes the list; do not edit it by hand), then commit the file.",
+    );
   });
 
   it("knows every way in which a code is composed", () => {
